@@ -15,9 +15,9 @@ pub use bridge::{
     toggle_checkbox_in_source,
 };
 pub use clip::{
-    CLIP_KIND_EXCERPT, CLIP_KIND_KEY, ClipError, ClipSource, Clipping, MAX_CLIP_HTML,
-    SOURCE_URL_KEY, clean_tag, clip_file_stem, clip_page, clip_selection, source_note,
-    text_to_html,
+    CLIP_KIND_EXCERPT, CLIP_KIND_KEY, ClipError, ClipSource, Clipping, MAX_CLIP_DEPTH,
+    MAX_CLIP_HTML, SOURCE_URL_KEY, clean_tag, clip_file_stem, clip_page, clip_selection,
+    source_note, source_tag, text_to_html,
 };
 pub use metadata::{NoteMetadata, frontmatter_end_offset, parse_note_metadata, parse_tags};
 pub use pipeline::{

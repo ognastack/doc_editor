@@ -18,6 +18,7 @@ impl AppState {
 
     pub fn close_palette(&mut self) {
         self.palette = None;
+        self.source_picker_cache.replace(None);
         self.palette_selected = 0;
     }
 

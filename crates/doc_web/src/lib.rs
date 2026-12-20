@@ -6,11 +6,12 @@
 //! inspects HTTPS with its own certificate still works), and `HTTPS_PROXY`/`HTTP_PROXY`/
 //! `NO_PROXY` are honoured.
 
+use std::io::Read;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use ureq::ResponseExt;
 use ureq::tls::{RootCerts, TlsConfig};
 
 /// A downloaded page.
@@ -34,7 +35,13 @@ pub enum FetchError {
     TooLarge,
     /// No answer within [`Limits::timeout`].
     TimedOut,
-    /// Anything else on the way: no network, unknown host, refused, a TLS failure.
+    /// A redirect to somewhere that can't be opened (another scheme, a user name), or more
+    /// than five.
+    BadRedirect(String),
+    /// Stopped by the caller before it finished.
+    Cancelled,
+    /// Anything else on the way: no network, unknown host, refused, a TLS failure. The text
+    /// says so in words (never a library's message).
     Network(String),
 }
 
@@ -51,7 +58,9 @@ impl std::fmt::Display for FetchError {
             FetchError::NotAPage(kind) => write!(f, "that address is not a web page ({kind})"),
             FetchError::TooLarge => write!(f, "the page is too large to clip"),
             FetchError::TimedOut => write!(f, "the site took too long to answer"),
-            FetchError::Network(e) => write!(f, "the page could not be downloaded: {e}"),
+            FetchError::BadRedirect(why) => write!(f, "the site redirected {why}"),
+            FetchError::Cancelled => write!(f, "the download was stopped"),
+            FetchError::Network(e) => write!(f, "{e}"),
         }
     }
 }
@@ -81,7 +90,7 @@ impl Default for Limits {
 pub fn normalize_url(input: &str) -> Result<String, FetchError> {
     let s = input.trim().trim_matches(['<', '>']);
     let bad = || FetchError::BadUrl(s.to_owned());
-    if s.is_empty() || s.contains(char::is_whitespace) {
+    if s.is_empty() || s.contains(|c: char| c.is_whitespace() || c.is_control()) {
         return Err(FetchError::BadUrl(input.trim().to_owned()));
     }
     let lower = s.to_ascii_lowercase();
@@ -121,18 +130,19 @@ pub fn normalize_url(input: &str) -> Result<String, FetchError> {
         }
     };
     if let Some(digits) = port.strip_prefix(':')
-        && digits.parse::<u16>().is_err()
+        && (digits.is_empty()
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+            || digits.parse::<u16>().is_err())
     {
         return Err(bad());
     }
     if !port.is_empty() && !port.starts_with(':') {
         return Err(bad());
     }
-    let host = if host.starts_with('[') {
-        if host.len() < 3 {
-            return Err(bad());
-        }
-        host.to_owned()
+    let host = if let Some(inner) = host.strip_prefix('[') {
+        let inner = inner.strip_suffix(']').ok_or_else(bad)?;
+        let ip: std::net::Ipv6Addr = inner.parse().map_err(|_| bad())?;
+        format!("[{ip}]")
     } else {
         ascii_host(host).ok_or_else(bad)?
     };
@@ -141,7 +151,23 @@ pub fn normalize_url(input: &str) -> Result<String, FetchError> {
 
 /// `host` lowercased, each non-ASCII label in punycode; `None` when it isn't a host name.
 fn ascii_host(host: &str) -> Option<String> {
-    let host = host.to_lowercase();
+    // As browsers map them: fullwidth letters and ideographic full stops are plain ones.
+    let mapped: String = host
+        .chars()
+        .map(|c| match c {
+            '\u{3002}' | '\u{FF0E}' | '\u{FF61}' => '.',
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            c => c,
+        })
+        .collect();
+    // Invisible characters would make look-alike hosts.
+    if mapped.chars().any(|c| {
+        matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+    }) {
+        return None;
+    }
+    let host = mapped.to_lowercase();
     let host = host.trim_end_matches('.');
     if host.is_empty() {
         return None;
@@ -155,6 +181,8 @@ fn ascii_host(host: &str) -> Option<String> {
         };
         let ok = !label.is_empty()
             && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
             && label
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
@@ -238,8 +266,21 @@ fn punycode(input: &str) -> Option<String> {
 
 /// Download the page at `url` (see [`normalize_url`]). Blocks: run it off the UI thread.
 pub fn fetch_page(url: &str, limits: Limits) -> Result<FetchedPage, FetchError> {
-    fetch_with(url, limits, true)
+    fetch_with(url, limits, true, &AtomicBool::new(false))
 }
+
+/// [`fetch_page`], stopping with [`FetchError::Cancelled`] soon after `cancel` is set
+/// (between redirects and between chunks of the page).
+pub fn fetch_page_cancellable(
+    url: &str,
+    limits: Limits,
+    cancel: &AtomicBool,
+) -> Result<FetchedPage, FetchError> {
+    fetch_with(url, limits, true, cancel)
+}
+
+/// Redirects followed at most.
+const MAX_REDIRECTS: usize = 5;
 
 fn agent(limits: Limits, use_proxy_env: bool) -> ureq::Agent {
     // `ring`, not rustls's preferred aws-lc: aws-lc is a C library built with cmake (and NASM
@@ -254,7 +295,8 @@ fn agent(limits: Limits, use_proxy_env: bool) -> ureq::Agent {
     let mut config = ureq::config::Config::builder()
         .tls_config(tls)
         .timeout_global(Some(limits.timeout))
-        .max_redirects(5)
+        // Redirects are followed here, each target checked as a typed address is.
+        .max_redirects(0)
         .user_agent(concat!(
             "Mozilla/5.0 (compatible; DocEditor/",
             env!("CARGO_PKG_VERSION"),
@@ -266,17 +308,86 @@ fn agent(limits: Limits, use_proxy_env: bool) -> ureq::Agent {
     config.build().new_agent()
 }
 
-fn fetch_with(url: &str, limits: Limits, use_proxy_env: bool) -> Result<FetchedPage, FetchError> {
-    let url = normalize_url(url)?;
-    let mut response = agent(limits, use_proxy_env)
-        .get(&url)
-        .header(
-            "Accept",
-            "text/html,application/xhtml+xml;q=0.9,text/plain;q=0.8,*/*;q=0.1",
-        )
-        .call()
-        .map_err(map_error)?;
-    let final_url = response.get_uri().to_string();
+/// `location` (a redirect's target) resolved against `base` (an absolute http(s) address).
+fn resolve(base: &str, location: &str) -> String {
+    let location = location.trim();
+    let has_scheme = location.split_once(':').is_some_and(|(word, _)| {
+        !word.is_empty()
+            && word.starts_with(|c: char| c.is_ascii_alphabetic())
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    if has_scheme {
+        return location.to_owned();
+    }
+    let (scheme, rest) = base.split_once("://").unwrap_or(("https", base));
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, path) = rest.split_at(host_end);
+    if let Some(net) = location.strip_prefix("//") {
+        return format!("{scheme}://{net}");
+    }
+    if location.starts_with('/') {
+        return format!("{scheme}://{host}{location}");
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    if location.starts_with('?') {
+        return format!("{scheme}://{host}{path}{location}");
+    }
+    let dir = match path.rfind('/') {
+        Some(i) => &path[..=i],
+        None => "/",
+    };
+    format!("{scheme}://{host}{dir}{location}")
+}
+
+fn fetch_with(
+    url: &str,
+    limits: Limits,
+    use_proxy_env: bool,
+    cancel: &AtomicBool,
+) -> Result<FetchedPage, FetchError> {
+    let mut url = normalize_url(url)?;
+    let agent = agent(limits, use_proxy_env);
+    let mut hops = 0;
+    let mut response = loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(FetchError::Cancelled);
+        }
+        let response = agent
+            .get(&url)
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml;q=0.9,text/plain;q=0.8,*/*;q=0.1",
+            )
+            .header("Accept-Encoding", "gzip")
+            .call()
+            .map_err(map_error)?;
+        let status = response.status().as_u16();
+        if !(300..400).contains(&status) || status == 304 {
+            if !(200..300).contains(&status) {
+                return Err(FetchError::Status(status));
+            }
+            break response;
+        }
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .ok_or(FetchError::BadRedirect("without saying where".into()))?;
+        hops += 1;
+        if hops > MAX_REDIRECTS {
+            return Err(FetchError::BadRedirect("too many times".into()));
+        }
+        // Checked as a typed address is: no other schemes, no user names or passwords.
+        let target = resolve(&url, location);
+        url = normalize_url(&target).map_err(|_| {
+            let shown: String = target.chars().take(80).collect();
+            FetchError::BadRedirect(format!("to “{shown}”, which can't be opened"))
+        })?;
+    };
     let content_type = response
         .headers()
         .get("content-type")
@@ -293,22 +404,98 @@ fn fetch_with(url: &str, limits: Limits, use_proxy_env: bool) -> Result<FetchedP
     if !is_html && mime != "text/plain" {
         return Err(FetchError::NotAPage(mime));
     }
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(limits.max_bytes)
-        .read_to_vec()
-        .map_err(map_error)?;
+    let encodings: Vec<String> = response
+        .headers()
+        .get_all("content-encoding")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty() && e != "identity")
+        .collect();
+    let raw = read_limited(response.body_mut().as_reader(), limits.max_bytes, cancel)?;
+    let bytes = decompress(raw, &encodings, limits.max_bytes, cancel)?;
     let body = decode(&bytes, &content_type, is_html);
     let html = if is_html {
         body
     } else {
         format!("<pre>{}</pre>", escape_html(&body))
     };
-    Ok(FetchedPage {
-        url: final_url,
-        html,
-    })
+    Ok(FetchedPage { url, html })
+}
+
+/// Read `reader` to its end: at most `max` bytes, stopping when `cancel` is set.
+fn read_limited(
+    mut reader: impl Read,
+    max: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, FetchError> {
+    let mut out = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(FetchError::Cancelled);
+        }
+        let n = match reader.read(&mut chunk) {
+            Ok(0) => return Ok(out),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(io_error(&e)),
+        };
+        if out.len() as u64 + n as u64 > max {
+            return Err(FetchError::TooLarge);
+        }
+        out.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// Undo `encodings` (as `Content-Encoding` lists them, applied in that order), each result at
+/// most `max` bytes. Only gzip is asked for; anything else is refused.
+fn decompress(
+    mut bytes: Vec<u8>,
+    encodings: &[String],
+    max: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, FetchError> {
+    for encoding in encodings.iter().rev() {
+        if encoding != "gzip" && encoding != "x-gzip" {
+            return Err(FetchError::Network(format!(
+                "the page is compressed in a way the clipper can't read ({encoding})"
+            )));
+        }
+        let decoder = flate2::read::MultiGzDecoder::new(bytes.as_slice());
+        bytes = read_limited(decoder, max, cancel).map_err(|e| match e {
+            FetchError::Network(_) | FetchError::TimedOut => {
+                FetchError::Network("the page's compressed data is damaged".into())
+            }
+            other => other,
+        })?;
+    }
+    Ok(bytes)
+}
+
+/// An I/O failure in words.
+fn io_error(e: &std::io::Error) -> FetchError {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => FetchError::TimedOut,
+        ErrorKind::ConnectionRefused => {
+            FetchError::Network("the site refused the connection".into())
+        }
+        ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::UnexpectedEof
+        | ErrorKind::BrokenPipe => {
+            FetchError::Network("the site closed the connection before the page arrived".into())
+        }
+        _ if e.to_string().contains("lookup address") => {
+            FetchError::Network("the site's address was not found".into())
+        }
+        ErrorKind::NotConnected | ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable => {
+            FetchError::Network("the site could not be reached; check the network".into())
+        }
+        _ => FetchError::Network("the page could not be downloaded".into()),
+    }
 }
 
 /// The page's text: in the charset its byte-order mark, its `Content-Type` or (for HTML) a
@@ -328,13 +515,21 @@ fn decode(bytes: &[u8], content_type: &str, is_html: bool) -> String {
 }
 
 /// The charset a `<meta charset=…>` or `<meta http-equiv … content="…; charset=…">` in the
-/// first 4 KiB names. UTF-16 there means UTF-8, as browsers read it.
+/// first 4 KiB names (only inside `<meta>` tags). UTF-16 there means UTF-8 and
+/// `x-user-defined` windows-1252, as browsers read them.
 fn meta_charset(bytes: &[u8]) -> Option<&'static Encoding> {
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
     let mut rest = head.as_str();
-    while let Some(i) = rest.find("charset=") {
-        rest = &rest[i + "charset=".len()..];
-        let label: String = rest
+    while let Some(i) = rest.find("<meta") {
+        rest = &rest[i + "<meta".len()..];
+        let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+        let Some(at) = tag.find("charset") else {
+            continue;
+        };
+        let Some(value) = tag[at + "charset".len()..].trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let label: String = value
             .trim_start_matches(['"', '\'', ' '])
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
@@ -342,6 +537,8 @@ fn meta_charset(bytes: &[u8]) -> Option<&'static Encoding> {
         if let Some(found) = Encoding::for_label(label.as_bytes()) {
             return Some(if found == UTF_16LE || found == UTF_16BE {
                 UTF_8
+            } else if found == encoding_rs::X_USER_DEFINED {
+                encoding_rs::WINDOWS_1252
             } else {
                 found
             });
@@ -361,10 +558,19 @@ fn map_error(e: ureq::Error) -> FetchError {
             FetchError::Network("the site could not be reached".into())
         }
         ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => {
-            FetchError::Network("the site redirected too many times".into())
+            FetchError::BadRedirect("too many times".into())
         }
-        ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => FetchError::TimedOut,
-        other => FetchError::Network(other.to_string()),
+        ureq::Error::Io(io) => io_error(&io),
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) | ureq::Error::Pem(_) => {
+            FetchError::Network("the site's secure connection could not be verified".into())
+        }
+        ureq::Error::Protocol(_) | ureq::Error::Http(_) | ureq::Error::LargeResponseHeader(..) => {
+            FetchError::Network("the site's answer was not valid HTTP".into())
+        }
+        ureq::Error::ConnectProxyFailed(_) | ureq::Error::InvalidProxyUrl => {
+            FetchError::Network("the proxy could not be used; check HTTPS_PROXY".into())
+        }
+        _ => FetchError::Network("the page could not be downloaded".into()),
     }
 }
 
@@ -413,7 +619,7 @@ mod tests {
     }
 
     fn local(url: &str) -> Result<FetchedPage, FetchError> {
-        fetch_with(url, Limits::default(), false)
+        fetch_with(url, Limits::default(), false, &AtomicBool::new(false))
     }
 
     #[test]
@@ -522,6 +728,211 @@ mod tests {
             max_bytes: 1024,
             ..Limits::default()
         };
-        assert_eq!(fetch_with(&base, limits, false), Err(FetchError::TooLarge));
+        assert_eq!(
+            fetch_with(&base, limits, false, &AtomicBool::new(false)),
+            Err(FetchError::TooLarge)
+        );
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    fn with_headers(headers: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 200 OK\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn redirect(to: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn redirects_are_checked_like_typed_addresses() {
+        let base = serve(vec![]);
+        let port = base.rsplit(':').next().unwrap().to_owned();
+        let creds = format!("http://user:pass@127.0.0.1:{port}/");
+        for to in [
+            creds.as_str(),
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ftp://x/",
+        ] {
+            let base = serve(vec![redirect(to)]);
+            match local(&base) {
+                Err(FetchError::BadRedirect(why)) => {
+                    assert!(why.contains("can't be opened"), "{why}")
+                }
+                other => panic!("{to}: {other:?}"),
+            }
+        }
+        let base = serve(vec![
+            b"HTTP/1.1 301 Moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        ]);
+        assert!(matches!(local(&base), Err(FetchError::BadRedirect(_))));
+        // Relative targets resolve against the page.
+        assert_eq!(
+            resolve("https://a.example/x/y?q", "z"),
+            "https://a.example/x/z"
+        );
+        assert_eq!(
+            resolve("https://a.example/x/y", "/r"),
+            "https://a.example/r"
+        );
+        assert_eq!(
+            resolve("https://a.example/x/y", "?p=1"),
+            "https://a.example/x/y?p=1"
+        );
+        assert_eq!(
+            resolve("https://a.example/x", "//b.example/s"),
+            "https://b.example/s"
+        );
+        assert_eq!(
+            resolve("https://a.example/", "HTTP://B.example"),
+            "HTTP://B.example"
+        );
+        // Six hops is one too many.
+        let mut hops: Vec<Vec<u8>> = (0..6).map(|_| redirect("/again")).collect();
+        hops.push(ok("text/html", b"<p>x</p>"));
+        let base = serve(hops);
+        assert!(matches!(local(&base), Err(FetchError::BadRedirect(_))));
+    }
+
+    #[test]
+    fn odd_statuses_and_encodings() {
+        for code in [204u16, 304, 999] {
+            let base = serve(vec![
+                format!("HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .into_bytes(),
+            ]);
+            let got = local(&base);
+            if code == 204 {
+                assert_eq!(got.unwrap().html, "");
+            } else {
+                assert_eq!(got, Err(FetchError::Status(code)));
+            }
+        }
+        let page = b"<p>zipped</p>";
+        let base = serve(vec![with_headers(
+            "Content-Type: text/html\r\nContent-Encoding: GZIP\r\n",
+            &gzip(page),
+        )]);
+        assert_eq!(local(&base).unwrap().html, "<p>zipped</p>");
+        let base = serve(vec![with_headers(
+            "Content-Type: text/html\r\nContent-Encoding: gzip, gzip\r\n",
+            &gzip(&gzip(page)),
+        )]);
+        assert_eq!(local(&base).unwrap().html, "<p>zipped</p>");
+        let base = serve(vec![with_headers(
+            "Content-Type: text/html\r\nContent-Encoding: gzip\r\n",
+            b"not gzip at all",
+        )]);
+        let err = local(&base).unwrap_err().to_string();
+        assert_eq!(err, "the page's compressed data is damaged");
+        let base = serve(vec![with_headers(
+            "Content-Type: text/html\r\nContent-Encoding: br\r\n",
+            b"xx",
+        )]);
+        assert!(local(&base).unwrap_err().to_string().contains("(br)"));
+        // A bomb is cut at the limit after decompressing.
+        let bomb = gzip(&vec![b'a'; 3 * 1024 * 1024]);
+        let base = serve(vec![with_headers(
+            "Content-Type: text/html\r\nContent-Encoding: gzip\r\n",
+            &bomb,
+        )]);
+        let limits = Limits {
+            max_bytes: 1024 * 1024,
+            ..Limits::default()
+        };
+        assert_eq!(
+            fetch_with(&base, limits, false, &AtomicBool::new(false)),
+            Err(FetchError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn meta_charsets_are_read_from_meta_tags_only() {
+        let script =
+            b"<script>var s='charset=shift_jis'</script><meta charset=windows-1252>caf\xe9";
+        assert_eq!(meta_charset(script), Some(encoding_rs::WINDOWS_1252));
+        assert_eq!(
+            meta_charset(b"<meta charset = \"windows-1252\">"),
+            Some(encoding_rs::WINDOWS_1252)
+        );
+        assert_eq!(
+            meta_charset(b"<meta charset=x-user-defined>"),
+            Some(encoding_rs::WINDOWS_1252)
+        );
+        assert_eq!(meta_charset(b"<p>charset=gbk</p>"), None);
+    }
+
+    #[test]
+    fn errors_are_in_words_and_downloads_can_be_stopped() {
+        // Nothing listens on this port any more.
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let err = local(&format!("http://127.0.0.1:{port}/"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err == "the site refused the connection" || err == "the site could not be reached",
+            "{err}"
+        );
+        let base = serve(vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort".to_vec(),
+        ]);
+        let err = local(&base).unwrap_err().to_string();
+        assert!(!err.contains("io:") && !err.contains("os error"), "{err}");
+        let base = serve(vec![b"NOT HTTP\r\n\r\n".to_vec()]);
+        assert_eq!(
+            local(&base).unwrap_err().to_string(),
+            "the site's answer was not valid HTTP"
+        );
+
+        let base = serve(vec![ok("text/html", b"<p>x</p>")]);
+        let cancel = AtomicBool::new(true);
+        assert_eq!(
+            fetch_with(&base, Limits::default(), false, &cancel),
+            Err(FetchError::Cancelled)
+        );
+    }
+
+    #[test]
+    fn hosts_and_ports_must_be_real() {
+        for bad in [
+            "example.com:+80",
+            "[::1]:+1",
+            "[zz]",
+            "http://[::1ü]:80/x",
+            "[127.0.0.1]",
+            "https://a/\0",
+            "-.com",
+            "ex\u{200b}ample.com",
+            "example.com:",
+        ] {
+            assert!(normalize_url(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            normalize_url("ＥＸＡＭＰＬＥ.com").unwrap(),
+            "https://example.com"
+        );
+        assert_eq!(
+            normalize_url("example。com/a").unwrap(),
+            "https://example.com/a"
+        );
+        assert_eq!(normalize_url("[0:0::1]:80").unwrap(), "https://[::1]:80");
     }
 }

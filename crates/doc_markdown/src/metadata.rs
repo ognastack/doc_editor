@@ -282,15 +282,16 @@ fn normalize_tag(raw: &str) -> Option<String> {
     if cleaned.is_empty() {
         return None;
     }
+    // A letter first, then letters, digits, `-`, `_` and `/` (any script: `café`, `日本`).
     let first = cleaned.chars().next()?;
-    if !first.is_ascii_alphabetic() {
+    if !first.is_alphabetic() {
         return None;
     }
     if cleaned
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/'))
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/'))
     {
-        Some(cleaned.to_ascii_lowercase())
+        Some(cleaned.to_lowercase())
     } else {
         None
     }

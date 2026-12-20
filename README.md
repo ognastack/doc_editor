@@ -65,7 +65,7 @@ author: 'Jo Smith'
 site: 'Tech News'
 published: '2026-12-18'
 clipped: '2026-12-20'
-tags: [source]
+tags: ['source']
 ---
 # Acme raises team prices by 20%
 
@@ -79,7 +79,7 @@ The article…
 - **Paste as Clipping** saves the clipboard's HTML (or plain text) as a new note marked `clip: excerpt`; the page's address is optional. Excerpts never count as the page's clipping.
 - **Cite Source…** lists source notes (tagged `source`, or in `Sources/`), newest first, and puts a `[[Sources/Note|Title]]` link at the cursor.
 - New vaults started with a welcome note have a `Sources.md` note with a live table of them.
-- Only `http` and `https` addresses are downloaded; pages over 8 MiB or slower than 20 s are refused. Certificates are checked against the operating system's store, and the `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` environment variables are honored. Only the page you ask for is downloaded: images in a clipping keep their web addresses and are not fetched.
+- Only `http` and `https` addresses are downloaded; pages over 8 MiB or slower than 20 s are refused. Redirects (up to 5) are checked like a typed address, pages nested more than 800 elements deep are refused, and closing the dialog stops its download. Certificates are checked against the operating system's store, and the `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` environment variables are honored. Only the page you ask for is downloaded: images in a clipping keep their web addresses and are not fetched.
 
 ### Note Settings
 

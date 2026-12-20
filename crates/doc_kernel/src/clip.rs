@@ -10,7 +10,7 @@ use doc_markdown::{
 };
 use doc_storage::{Result, StorageError, normalize_slash_path};
 pub use doc_web::FetchError;
-use doc_web::{Limits, fetch_page, normalize_url};
+use doc_web::{Limits, fetch_page_cancellable, normalize_url};
 
 use crate::WorkspaceKernel;
 
@@ -43,7 +43,16 @@ impl std::error::Error for ClipFailure {}
 /// Download the page at `url` and read its article. Blocks (network, then parsing): run it
 /// off the UI thread. Needs no kernel, so a thread can run it with only the address.
 pub fn download_clipping(url: &str) -> std::result::Result<DownloadedClip, ClipFailure> {
-    let page = fetch_page(url, Limits::default()).map_err(ClipFailure::Download)?;
+    download_clipping_cancellable(url, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// [`download_clipping`], stopping soon after `cancel` is set (the dialog was closed).
+pub fn download_clipping_cancellable(
+    url: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> std::result::Result<DownloadedClip, ClipFailure> {
+    let page =
+        fetch_page_cancellable(url, Limits::default(), cancel).map_err(ClipFailure::Download)?;
     let clipping = clip_page(&page.html, Some(&page.url)).map_err(ClipFailure::Read)?;
     Ok(DownloadedClip {
         url: page.url,
@@ -56,6 +65,9 @@ pub fn download_clipping(url: &str) -> std::result::Result<DownloadedClip, ClipF
 pub fn clip_address(input: &str) -> std::result::Result<String, ClipFailure> {
     normalize_url(input).map_err(ClipFailure::Download)
 }
+
+/// Notes with the same title a sources folder holds at most (`T.md`, `T 2.md` …).
+const MAX_SAME_NAME: usize = 9999;
 
 /// A saved clipping.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,9 +119,9 @@ fn same_page_key(url: &str) -> String {
     format!("{scheme}://{host}{path}{query}{fragment}")
 }
 
-/// The sources tag as notes carry it: no `#`, lowercase (see [`doc_markdown::clean_tag`]).
+/// The sources tag as notes carry it, lowercase (see [`doc_markdown::source_tag`]).
 fn sources_tag(kernel: &WorkspaceKernel) -> String {
-    doc_markdown::clean_tag(&kernel.config.notes.sources_tag).to_lowercase()
+    doc_markdown::source_tag(&kernel.config.notes.sources_tag).to_lowercase()
 }
 
 /// `tags` includes `tag` or a tag nested under it (`source/web`), as table queries match.
@@ -205,7 +217,7 @@ impl WorkspaceKernel {
         excerpt: bool,
     ) -> Result<SavedClip> {
         let clipped = now.format("%Y-%m-%d").to_string();
-        let tag = doc_markdown::clean_tag(&self.config.notes.sources_tag);
+        let tag = doc_markdown::source_tag(&self.config.notes.sources_tag);
         let text = source_note(
             clip,
             &ClipSource {
@@ -217,7 +229,8 @@ impl WorkspaceKernel {
         );
         let folder = self.sources_folder()?;
         let stem = clip_file_stem(&clip.title);
-        for n in 1..=99 {
+        // Pages often share a title ("Home", "Login"): numbered names go a long way.
+        for n in 1..=MAX_SAME_NAME {
             let name = if n == 1 {
                 format!("{stem}.md")
             } else {
@@ -234,15 +247,56 @@ impl WorkspaceKernel {
                         existed: false,
                     });
                 }
-                // On disk but not indexed yet: try the next name.
-                Err(StorageError::AlreadyExists(_)) => continue,
+                // On disk but not indexed yet (a sync, another app): the same page clipped
+                // there is that clipping; anything else, try the next name.
+                Err(StorageError::AlreadyExists(_)) => {
+                    if !excerpt
+                        && let Some(url) = url
+                        && self.unindexed_clip_of(&path, url)
+                    {
+                        return Ok(SavedClip {
+                            path,
+                            existed: true,
+                        });
+                    }
+                    continue;
+                }
+                Err(StorageError::Io(e)) => {
+                    return Err(StorageError::Io(std::io::Error::new(
+                        e.kind(),
+                        format!(
+                            "could not save in the sources folder “{}”: {e}",
+                            folder.display()
+                        ),
+                    )));
+                }
                 Err(e) => return Err(e),
             }
         }
-        Err(StorageError::InvalidName(format!(
-            "{} already has 99 notes named “{stem}”",
+        Err(StorageError::Io(std::io::Error::other(format!(
+            "{} already has {MAX_SAME_NAME} notes named “{stem}”",
             folder.display()
-        )))
+        ))))
+    }
+
+    /// Whether the note at `path`, on disk but not in the index, is a whole-page clipping of
+    /// `url`.
+    fn unindexed_clip_of(&self, path: &Path, url: &str) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        let Ok((text, _)) = store.read_note(path) else {
+            return false;
+        };
+        let meta = doc_markdown::parse_note_metadata(&text);
+        let excerpt =
+            meta.frontmatter.get(CLIP_KIND_KEY).and_then(|v| v.as_str()) == Some(CLIP_KIND_EXCERPT);
+        !excerpt
+            && meta
+                .frontmatter
+                .get(SOURCE_URL_KEY)
+                .and_then(|v| v.as_str())
+                .is_some_and(|u| same_page_key(u) == same_page_key(url))
     }
 
     /// The sources folder setting as a folder inside the vault (`""` is the vault itself).
@@ -287,11 +341,8 @@ impl WorkspaceKernel {
                 .and_then(|c| c.get(..10))
                 .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
         };
-        sources.sort_by(|a, b| {
-            date(b)
-                .cmp(&date(a))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        });
+        // Keys worked out once per note, not per comparison.
+        sources.sort_by_cached_key(|e| (std::cmp::Reverse(date(e)), e.title.to_lowercase()));
         sources
     }
 }
@@ -373,7 +424,7 @@ mod tests {
         );
         let text = store.read_note(&saved.path).unwrap().0;
         assert!(text.contains("url: 'https://TechNews.example/a/#top'"));
-        assert!(text.contains("clipped: '2026-12-20'\ntags: [source]\n"));
+        assert!(text.contains("clipped: '2026-12-20'\ntags: ['source']\n"));
 
         // The same page again (another fragment, a trailing slash): the note it already has.
         let again = k
@@ -512,5 +563,40 @@ mod tests {
         k.config.notes.sources_folder = "Research\\Sources/".into();
         let saved = k.save_clipping(&clipping("T"), None, now()).unwrap();
         assert_eq!(saved.path, PathBuf::from("Research/Sources/T.md"));
+    }
+
+    #[test]
+    fn many_pages_share_a_title_and_unindexed_copies_are_found() {
+        let (mut k, store) = kernel(&[]);
+        for i in 0..120 {
+            let url = format!("https://e.example/{i}");
+            let saved = k
+                .save_clipping(&clipping("Same"), Some(&url), now())
+                .unwrap();
+            assert!(!saved.existed);
+        }
+        assert!(
+            k.index
+                .find_note_ignoring_case(Path::new("Sources/Same 120.md"))
+                .is_some()
+        );
+
+        // Written behind the index's back (a sync): clipping that page finds it.
+        store
+            .write_note(
+                Path::new("Sources/T.md"),
+                "---\nurl: 'https://e.example/a'\ntags: [source]\n---\n",
+            )
+            .unwrap();
+        let again = k
+            .save_clipping(&clipping("T"), Some("https://e.example/a/"), now())
+            .unwrap();
+        assert_eq!(
+            again,
+            SavedClip {
+                path: "Sources/T.md".into(),
+                existed: true
+            }
+        );
     }
 }

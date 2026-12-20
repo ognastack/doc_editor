@@ -38,6 +38,8 @@ pub enum ClipError {
     Empty,
     /// The page has more elements than is safe to read.
     TooLarge,
+    /// Elements nested deeper than [`MAX_CLIP_DEPTH`] (reading time grows with its square).
+    TooDeep,
 }
 
 impl std::fmt::Display for ClipError {
@@ -45,6 +47,7 @@ impl std::fmt::Display for ClipError {
         match self {
             ClipError::Empty => write!(f, "no readable text was found on the page"),
             ClipError::TooLarge => write!(f, "the page is too large to clip"),
+            ClipError::TooDeep => write!(f, "the page is built too deeply to read"),
         }
     }
 }
@@ -64,8 +67,93 @@ pub fn clip_selection(html: &str, url: Option<&str>) -> Result<Clipping, ClipErr
     clip(&page, url, true)
 }
 
+/// Deepest element nesting read. Real pages stay far below; a page nested thousands deep
+/// would take Readability minutes.
+pub const MAX_CLIP_DEPTH: usize = 800;
+
+/// Whether `html` nests elements deeper than `limit`. Counts elements that need a closing
+/// tag (not `<p>`, `<li>`, `<br>`… which close themselves), skips comments and the text of
+/// `<script>`, `<style>` and the like; a closing tag closes up to its own element.
+fn nested_deeper_than(html: &str, limit: usize) -> bool {
+    const SELF_CLOSING: &[&str] = &[
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr", "keygen", "p", "li", "dt", "dd", "tr", "td", "th", "option",
+        "optgroup", "thead", "tbody", "tfoot", "rb", "rt", "rp", "rtc", "colgroup", "caption",
+        "head", "body", "html",
+    ];
+    const RAW_TEXT: &[&str] = &[
+        "script",
+        "style",
+        "textarea",
+        "title",
+        "xmp",
+        "noembed",
+        "noframes",
+        "iframe",
+        "noscript",
+        "plaintext",
+    ];
+    let lower_find = |hay: &[u8], from: usize, needle: &[u8]| -> Option<usize> {
+        hay.get(from..)?
+            .windows(needle.len())
+            .position(|w| w.eq_ignore_ascii_case(needle))
+            .map(|p| from + p)
+    };
+    let b = html.as_bytes();
+    let mut open: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while let Some(off) = b[i..].iter().position(|&c| c == b'<') {
+        i += off;
+        if b[i..].starts_with(b"<!--") {
+            i = lower_find(b, i + 4, b"-->").map_or(b.len(), |e| e + 3);
+            continue;
+        }
+        let closing = b.get(i + 1) == Some(&b'/');
+        let name_start = i + 1 + usize::from(closing);
+        let name_len = b[name_start..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+        if name_len == 0 || !b[name_start].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let name = html[name_start..name_start + name_len].to_ascii_lowercase();
+        let end = b[name_start..]
+            .iter()
+            .position(|&c| c == b'>')
+            .map_or(b.len(), |p| name_start + p);
+        i = (end + 1).min(b.len());
+        if closing {
+            // Close up to the nearest open element of that name (looking a little way down).
+            let top = open.len();
+            if let Some(at) = open.iter().rev().take(64).position(|n| *n == name) {
+                open.truncate(top - at - 1);
+            }
+            continue;
+        }
+        if RAW_TEXT.contains(&name.as_str()) {
+            let close = format!("</{name}");
+            i = lower_find(b, i, close.as_bytes()).unwrap_or(b.len());
+            continue;
+        }
+        let self_closed = end > 0 && b.get(end - 1) == Some(&b'/');
+        if self_closed || SELF_CLOSING.contains(&name.as_str()) {
+            continue;
+        }
+        open.push(name);
+        if open.len() > limit {
+            return true;
+        }
+    }
+    false
+}
+
 fn clip(html: &str, url: Option<&str>, whole: bool) -> Result<Clipping, ClipError> {
     let html = cut_at_char(html, MAX_CLIP_HTML);
+    if nested_deeper_than(html, MAX_CLIP_DEPTH) {
+        return Err(ClipError::TooDeep);
+    }
     // Readability needs an absolute http(s) address or none.
     let url = url.filter(|u| u.starts_with("http://") || u.starts_with("https://"));
     let cfg = Config {
@@ -331,17 +419,40 @@ fn yaml_string(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// `url` as the target of `[text](<url>)`: `<`, `>` and spaces percent-encoded.
+/// `url` as the target of `[text](<url>)`: `<`, `>`, spaces and control characters
+/// percent-encoded, and so is a `-`, `(` or `,` just before a `#` (`post-#comments`), which
+/// would otherwise make the fragment read as a tag. These encode to the same address.
 fn link_target(url: &str) -> String {
-    url.replace('<', "%3C")
-        .replace('>', "%3E")
-        .replace(' ', "%20")
+    let chars: Vec<char> = url.chars().collect();
+    let mut out = String::with_capacity(url.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let before_hash = chars.get(i + 1) == Some(&'#');
+        match c {
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            ' ' => out.push_str("%20"),
+            '-' if before_hash => out.push_str("%2D"),
+            '(' if before_hash => out.push_str("%28"),
+            ',' if before_hash => out.push_str("%2C"),
+            c if c.is_control() => {
+                let mut buf = [0u8; 4];
+                for byte in c.encode_utf8(&mut buf).bytes() {
+                    out.push_str(&format!("%{byte:02X}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Plain text as HTML for [`clip_selection`]: each blank-line-separated paragraph a `<p>`,
 /// line breaks kept, `<`, `>` and `&` escaped.
 pub fn text_to_html(text: &str) -> String {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\0', " ");
     let mut out = String::new();
     let mut para: Vec<&str> = Vec::new();
     let mut flush = |para: &mut Vec<&str>| {
@@ -381,7 +492,23 @@ pub fn clean_tag(tag: &str) -> String {
             out.push('-');
         }
     }
-    out.trim_matches(['-', '/']).to_owned()
+    let out = out.trim_matches(['-', '/']).to_owned();
+    // A tag starts with a letter (`2024` isn't one); the reader reads anything else as text.
+    if out.starts_with(char::is_alphabetic) {
+        out
+    } else {
+        String::new()
+    }
+}
+
+/// The tag source notes get for the `sources_tag` setting: [`clean_tag`]'s, else `source`.
+pub fn source_tag(setting: &str) -> String {
+    let tag = clean_tag(setting);
+    if tag.is_empty() {
+        "source".to_owned()
+    } else {
+        tag
+    }
 }
 
 /// When and where a clipping was made, for its note.
@@ -418,15 +545,13 @@ pub fn source_note(clip: &Clipping, source: &ClipSource<'_>) -> String {
     }
     let tag = clean_tag(source.tag);
     if !tag.is_empty() {
-        fm.push_str(&format!("tags: [{tag}]\n"));
+        // Quoted, so `true`, `null` or `no` stay a tag.
+        fm.push_str(&format!("tags: [{}]\n", yaml_string(&tag)));
     }
     fm.push_str("---\n");
 
     let mut out = fm;
-    out.push_str(&format!(
-        "# {}\n\n",
-        escape_label(&clip.title.replace(['\r', '\n'], " "))
-    ));
+    out.push_str(&format!("# {}\n\n", escape_label(&clip.title)));
     let from = match (source.url, clip.site.as_deref()) {
         (Some(url), Some(site)) => format!("[{}](<{}>)", escape_label(site), link_target(url)),
         (Some(url), None) => format!("<{}>", link_target(url)),
@@ -456,9 +581,18 @@ pub fn source_note(clip: &Clipping, source: &ClipSource<'_>) -> String {
     out
 }
 
+/// `s` as text on one line: control characters and line breaks are spaces, and characters
+/// Markdown would read (links, emphasis, code, HTML, tags, math, fences) are escaped.
 fn escape_label(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
+        if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{85}') {
+            out.push(' ');
+            continue;
+        }
+        if ch == '~' {
+            out.push('\\');
+        }
         if matches!(
             ch,
             '\\' | '[' | ']' | '*' | '_' | '`' | '<' | '>' | '#' | '$' | '='
@@ -504,7 +638,10 @@ pub fn clip_file_stem(title: &str) -> String {
         return "Clipping".to_owned();
     }
     if is_windows_device_name(&stem) {
-        stem.push_str(" clip");
+        // Windows reserves `CON` with any extension, so the mark goes before the first dot.
+        let dot = stem.find('.').unwrap_or(stem.len());
+        let (base, rest) = stem.split_at(dot);
+        stem = format!("{} clip{rest}", base.trim_end());
     }
     stem
 }
@@ -728,11 +865,95 @@ mod tests {
     }
 
     #[test]
+    fn deeply_nested_pages_are_refused_quickly() {
+        let deep = format!("{}x{}", "<div>".repeat(10_000), "</div>".repeat(10_000));
+        let started = std::time::Instant::now();
+        assert_eq!(clip_page(&deep, None), Err(ClipError::TooDeep));
+        assert_eq!(clip_selection(&deep, None), Err(ClipError::TooDeep));
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        // Self-closing and implied-close elements, comments and scripts don't count.
+        let flat = format!(
+            "{}{}<!--{}--><script>{}</script>",
+            "<p>a".repeat(5000),
+            "<li>b<br>".repeat(5000),
+            "<div>".repeat(2000),
+            "<div>".repeat(2000)
+        );
+        assert!(!nested_deeper_than(&flat, MAX_CLIP_DEPTH));
+        let balanced = "<div><span>x</span></div>".repeat(5000);
+        assert!(!nested_deeper_than(&balanced, MAX_CLIP_DEPTH));
+        // A stray close of another element doesn't hide the nesting.
+        let sneaky = "<div></p></span>".repeat(1000);
+        assert!(nested_deeper_than(&sneaky, MAX_CLIP_DEPTH));
+        let ok = format!("{}x{}", "<div>".repeat(300), "</div>".repeat(300));
+        assert!(clip_page(&ok, None).is_ok());
+    }
+
+    #[test]
+    fn page_addresses_and_labels_add_no_tags() {
+        let c = Clipping {
+            title: "T\u{1}x".into(),
+            author: Some("a\n~~~".into()),
+            site: Some("s\n```".into()),
+            published: None,
+            excerpt: Some("a\n~~~".into()),
+            markdown: "~~~\n#incode\n~~~\n".into(),
+        };
+        for url in [
+            "https://example.com/post-#comments",
+            "https://example.com/a(#b)",
+            "https://example.com/x,#top",
+        ] {
+            let note = note_for(&c, Some(url));
+            assert_eq!(
+                parse_note_metadata(&note).tags,
+                vec!["source".to_owned()],
+                "{note}"
+            );
+            assert!(note.contains("# T x\n"), "{note}");
+        }
+        let without_site = Clipping { site: None, ..c };
+        let note = note_for(&without_site, Some("https://example.com/post-#comments"));
+        assert_eq!(
+            parse_note_metadata(&note).tags,
+            vec!["source".to_owned()],
+            "{note}"
+        );
+    }
+
+    #[test]
     fn tag_settings_become_one_tag() {
         assert_eq!(clean_tag(" #source "), "source");
         assert_eq!(clean_tag("web clip, x"), "web-clip-x");
         assert_eq!(clean_tag("research/web"), "research/web");
         assert_eq!(clean_tag("##"), "");
+        assert_eq!(clean_tag("2024"), "");
+        assert_eq!(source_tag("2024"), "source");
+        assert_eq!(source_tag(""), "source");
+        for tag in ["café", "日本", "null", "true", "False"] {
+            let c = Clipping {
+                title: "T".into(),
+                author: None,
+                site: None,
+                published: None,
+                excerpt: None,
+                markdown: "x\n".into(),
+            };
+            let note = source_note(
+                &c,
+                &ClipSource {
+                    url: None,
+                    clipped: "2026-12-20",
+                    tag,
+                    excerpt: false,
+                },
+            );
+            assert_eq!(
+                parse_note_metadata(&note).tags,
+                vec![tag.to_lowercase()],
+                "{note}"
+            );
+        }
         let c = Clipping {
             title: "T".into(),
             author: None,
@@ -761,6 +982,9 @@ mod tests {
         assert_eq!(clip_file_stem("CON"), "CON clip");
         assert_eq!(clip_file_stem("nul"), "nul clip");
         assert_eq!(clip_file_stem("com1"), "com1 clip");
+        assert_eq!(clip_file_stem("con.txt"), "con clip.txt");
+        assert_eq!(clip_file_stem("LPT9.md"), "LPT9 clip.md");
+        assert_eq!(clip_file_stem("NUL .x"), "NUL clip.x");
         assert_eq!(clip_file_stem("Console"), "Console");
         assert_eq!(clip_file_stem("\u{200b}\u{feff}"), "Clipping");
         let long = clip_file_stem(&"😀".repeat(100));
@@ -779,6 +1003,7 @@ mod tests {
         assert!(clip.markdown.contains("Second"));
         assert!(text_to_html("  \n\n ").is_empty());
         assert_eq!(text_to_html("a\rb\n \n  c"), "<p>a<br>b</p>\n<p>c</p>\n");
+        assert_eq!(text_to_html("x\0y"), "<p>x y</p>\n");
     }
 
     #[test]

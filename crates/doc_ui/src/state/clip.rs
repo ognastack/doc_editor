@@ -3,6 +3,8 @@
 //! at the cursor). Downloading and saving are in `doc_kernel::clip`; reading the page is in
 //! `doc_markdown::clip`.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
@@ -32,7 +34,8 @@ pub enum ClipMode {
 pub type ClipResult = Result<DownloadedClip, ClipFailure>;
 
 /// What downloads and reads a page: [`download_clipping`], or a stand-in in tests.
-pub type ClipFetch = fn(&str) -> ClipResult;
+/// It should stop soon after the flag is set (the dialog closed).
+pub type ClipFetch = fn(&str, &AtomicBool) -> ClipResult;
 
 /// Calls the waker when dropped: after the answer is sent, and also if the download panics
 /// (the dropped sender then tells [`AppState::poll_clip`] it stopped).
@@ -54,6 +57,14 @@ pub struct ClipDialog {
     /// The download's answer. Dropped with the dialog: a download that finishes after the
     /// dialog closed (or the vault changed) saves nothing.
     rx: Option<Receiver<ClipResult>>,
+    /// Set when the dialog goes, so a running download stops instead of finishing unseen.
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for ClipDialog {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 impl ClipDialog {
@@ -66,6 +77,7 @@ impl ClipDialog {
             downloading: None,
             error: None,
             rx: None,
+            cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -219,7 +231,7 @@ impl AppState {
     fn start_clip_download(&mut self, url: String) {
         let fetch = self.clip_fetch;
         let Some(wake) = self.waker.clone() else {
-            let result = fetch(&url);
+            let result = fetch(&url, &AtomicBool::new(false));
             if let Some(dialog) = &mut self.clip_dialog {
                 dialog.downloading = Some(url);
             }
@@ -227,15 +239,19 @@ impl AppState {
             return;
         };
         let (send, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
         if let Some(dialog) = &mut self.clip_dialog {
             dialog.downloading = Some(url.clone());
             dialog.rx = Some(rx);
+            // An earlier download still running for this dialog stops.
+            let old = std::mem::replace(&mut dialog.cancel, Arc::clone(&cancel));
+            old.store(true, Ordering::Relaxed);
         }
         let spawned = thread::Builder::new()
             .name("web-clip".into())
             .spawn(move || {
                 let _wake = WakeOnDrop(wake);
-                let _ = send.send(fetch(&url));
+                let _ = send.send(fetch(&url, &cancel));
             });
         if let Err(e) = spawned {
             self.clip_error(format!("Could not start the download: {e}"));
@@ -308,7 +324,12 @@ impl AppState {
     /// Source notes matching the picker's query, best first.
     pub fn source_picker_items(&self) -> Vec<SourceEntry> {
         let query = self.palette_query.text.trim();
-        let sources = self.kernel.list_sources();
+        // Read the vault once while the picker is open, not on every frame and key.
+        let sources = self
+            .source_picker_cache
+            .borrow_mut()
+            .get_or_insert_with(|| self.kernel.list_sources())
+            .clone();
         if query.is_empty() {
             return sources.into_iter().take(SOURCE_ROWS).collect();
         }
@@ -343,6 +364,7 @@ impl AppState {
             return;
         }
         self.close_transient_overlays();
+        self.source_picker_cache.replace(None);
         self.open_palette(PaletteMode::SourcePicker, tx);
     }
 
@@ -354,7 +376,11 @@ impl AppState {
             return;
         }
         match cite_link(source) {
-            Some(link) => self.insert_text_in_active(&link),
+            Some(link) => {
+                self.insert_text_in_active(&link);
+                // Also seen in Preview, where the inserted link is not on screen.
+                self.set_status(format!("Cited {}", source.title));
+            }
             None => self.set_status(format!(
                 "Can't link to {}: rename it without [ ] | # ^",
                 source.path.display()
@@ -482,16 +508,16 @@ mod tests {
         assert!(dialog.error.as_deref().unwrap().starts_with("Not clipped:"));
     }
 
-    fn fake_page(url: &str) -> ClipResult {
+    fn fake_page(url: &str, _: &AtomicBool) -> ClipResult {
         Ok(page("Fetched page", url))
     }
 
-    fn slow_page(url: &str) -> ClipResult {
+    fn slow_page(url: &str, _: &AtomicBool) -> ClipResult {
         std::thread::sleep(std::time::Duration::from_millis(150));
         Ok(page("Slow page", url))
     }
 
-    fn panicking_page(_: &str) -> ClipResult {
+    fn panicking_page(_: &str, _: &AtomicBool) -> ClipResult {
         panic!("the reader crashed")
     }
 

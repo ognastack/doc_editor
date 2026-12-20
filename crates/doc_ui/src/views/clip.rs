@@ -58,7 +58,7 @@ pub fn clip_modal(s: &AppState, theme: &EditorTheme) -> El {
         .key(CLIP_URL_INPUT_KEY);
 
     let note = match (&dialog.error, &dialog.downloading) {
-        (Some(err), _) => Some(text(err.clone()).font(k.ty.small).color(c.danger.fg)),
+        (Some(err), _) => Some(text(err.clone()).wrap().font(k.ty.small).color(c.danger.fg)),
         (None, Some(url)) => Some(
             text(format!("Clipping {url}…"))
                 .font(k.ty.small)
