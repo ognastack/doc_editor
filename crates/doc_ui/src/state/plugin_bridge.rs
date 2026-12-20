@@ -170,12 +170,13 @@ impl AppState {
                                 // From another window: the note opens in the main window's
                                 // editor. Scrolling needs the main window's own Tx, so the
                                 // jump runs there once it has focus.
-                                self.open_note(Path::new(&rel_path), jump);
+                                // If the note did not open, there is nothing to scroll.
+                                let opened = self.open_note(Path::new(&rel_path), jump);
                                 match line {
-                                    Some(line) => {
+                                    Some(line) if opened => {
                                         self.run_in_main_window(PendingMain::ScrollToLine(line), tx)
                                     }
-                                    None => tx.focus_window(MAIN_WINDOW),
+                                    _ => tx.focus_window(MAIN_WINDOW),
                                 }
                             }
                         }

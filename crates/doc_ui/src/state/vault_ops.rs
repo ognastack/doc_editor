@@ -140,6 +140,12 @@ impl AppState {
         // The agent session belongs to the previous vault.
         self.agent_reset();
         self.tab_views.clear();
+        // Viewer documents are keyed by note path, which the next vault can reuse.
+        self.viewer_docs.clear();
+        // Work handed to the main window, and a pending window save, were for the old
+        // vault; its session was saved before the switch.
+        self.pending_main_command = None;
+        self.window_save_due = None;
         self.retained_images.borrow_mut().clear();
         // A search still running in the old vault must not deliver into the new one.
         if let Some(cancel) = self.vault_search_cancel.take() {
@@ -347,15 +353,17 @@ impl AppState {
         self.file_tree = model;
     }
 
-    pub fn open_note(&mut self, rel_path: &Path, heading_or_line: Option<NoteJump>) {
+    /// Open `rel_path` in a tab (or switch to its tab) and make it active. Returns whether
+    /// it is now the active note.
+    pub fn open_note(&mut self, rel_path: &Path, heading_or_line: Option<NoteJump>) -> bool {
         let Some(store) = self.kernel.store.clone() else {
-            return;
+            return false;
         };
         let Ok(clean) = store
             .resolve_safe(rel_path)
             .and_then(|_| doc_storage::vault::normalize_safe_rel_path(rel_path))
         else {
-            return;
+            return false;
         };
 
         if let Some(pos) = self.kernel.buffers.position_by_path(&clean) {
@@ -371,12 +379,12 @@ impl AppState {
                 .emit(PluginEvent::ActiveNoteChanged { rel_path: Some(id) });
             self.sync_plugins_after_change();
             self.save_current_session();
-            return;
+            return true;
         }
 
         let Ok((content, hash)) = store.read_note(&clean) else {
             self.set_status(format!("Could not read {}", clean.display()));
-            return;
+            return false;
         };
         self.kernel.sync_tracker.record_saved(clean.clone(), hash);
         self.kernel.index.upsert_note(clean.clone(), &content);
@@ -404,6 +412,7 @@ impl AppState {
             .emit(PluginEvent::ActiveNoteChanged { rel_path: Some(id) });
         self.sync_plugins_after_change();
         self.save_current_session();
+        true
     }
 
     pub fn close_tab(&mut self, id: &str) {

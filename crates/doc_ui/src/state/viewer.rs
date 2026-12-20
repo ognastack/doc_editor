@@ -448,6 +448,20 @@ mod tests {
     }
 
     #[test]
+    fn a_viewer_in_the_next_vault_shows_that_vaults_note() {
+        let a = vault(&[("Welcome.md", "# Welcome"), ("Other.md", "# From A")]);
+        let b = vault(&[("Welcome.md", "# Welcome"), ("Other.md", "# From B")]);
+        let mut s = state_in(&a);
+        s.open_note_window(Path::new("Other.md")).unwrap();
+        assert_eq!(s.viewer_docs["Other.md"].content, "# From A");
+
+        s.open_vault_path(b.path().to_path_buf());
+        assert!(s.viewer_docs.is_empty());
+        s.open_note_window(Path::new("Other.md")).unwrap();
+        assert_eq!(s.viewer_docs["Other.md"].content, "# From B");
+    }
+
+    #[test]
     fn notes_outside_the_vault_do_not_open_a_viewer() {
         let dir = vault(&[("Welcome.md", "# Welcome")]);
         let mut s = state_in(&dir);

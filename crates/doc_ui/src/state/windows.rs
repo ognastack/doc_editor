@@ -45,7 +45,7 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
     use core_commands::*;
     match command_id {
         OPEN_VAULT
-            | NEW_VAULT
+        | NEW_VAULT
         | SWITCH_VAULT
         | CLOSE_VAULT
         | SAVE_ACTIVE_NOTE
@@ -206,7 +206,9 @@ impl AppState {
         if self.windows.set_focus(&key, focused) {
             self.close_transient_overlays();
         }
-        if !focused {
+        // A late event from a window that is already gone says nothing about where the
+        // user is: it must not drop work handed to the main window.
+        if !focused || (key != MAIN_WINDOW && self.windows.get(&key).is_none()) {
             return;
         }
         // Handed-over work runs only if the main window is what took focus, soon after.
@@ -621,6 +623,19 @@ mod hook_tests {
         s.close_window(&key);
         in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
         assert!(s.shows_overlays_in(MAIN_WINDOW));
+    }
+
+    #[test]
+    fn late_focus_from_a_closed_window_keeps_handed_over_work() {
+        let mut s = state();
+        let gone = s.open_window(probe());
+        let key = s.open_window(probe());
+        s.close_window(&gone);
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
+        });
+        in_window(&mut s, &gone, |s, tx| s.window_focus_changed(true, tx));
+        assert!(s.pending_main_command.is_some());
     }
 
     #[test]
