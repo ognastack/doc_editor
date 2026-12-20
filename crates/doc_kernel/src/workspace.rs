@@ -398,6 +398,10 @@ impl WorkspaceKernel {
             self.replace_buffer_content(idx, content.to_owned());
             return Ok(());
         }
+        // Only notes the vault knows: never create a file, or write over a non-note.
+        if !self.index.contains_note(rel_path) {
+            return Err(doc_storage::StorageError::NotFound(rel_path.to_path_buf()));
+        }
         let Some(store) = self.store.clone() else {
             return Err(doc_storage::StorageError::NotFound(rel_path.to_path_buf()));
         };
@@ -679,6 +683,10 @@ mod tests {
         );
         assert_eq!(kernel.buffers.buffers.len(), 1, "no tab is opened");
         assert_eq!(kernel.index.backlinks_for(Path::new("Open.md")).len(), 1);
+
+        // Never a file the vault does not know as a note.
+        assert!(kernel.write_note_text(Path::new("New.md"), "x").is_err());
+        assert!(store.read_note(Path::new("New.md")).is_err());
     }
 
     #[test]

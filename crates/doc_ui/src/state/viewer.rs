@@ -307,6 +307,17 @@ impl AppState {
         task_map: &[Option<usize>],
         open_bracket_offset: usize,
     ) {
+        // A tab whose file changed on disk waits for reload or overwrite; a toggle from a
+        // viewer must not edit it behind the conflict banner.
+        if let Some(idx) = self.kernel.buffers.position_by_path(note)
+            && self.kernel.buffers.buffers[idx].conflict_on_disk
+        {
+            self.set_status(format!(
+                "{} changed on disk: reload or overwrite it before changing checkboxes",
+                note.display()
+            ));
+            return;
+        }
         let Some(raw) = self.shown_note_text(note) else {
             return;
         };
@@ -589,6 +600,12 @@ mod tests {
         assert!(buf.dirty);
         assert_eq!(s.tab_views["Tasks.md"].edit.text, buf.content);
         assert_eq!(s.active_buffer().unwrap().id, "Welcome.md");
+
+        // A tab in conflict with the disk is not edited from a viewer.
+        s.kernel.buffers.buffers[idx].conflict_on_disk = true;
+        toggle_first_task(&mut s, "Tasks.md");
+        let buf = &s.kernel.buffers.buffers[idx];
+        assert_eq!(buf.content, "# Tasks\n- [ ] one");
     }
 
     fn toggle_first_task(s: &mut AppState, note: &str) {
