@@ -62,6 +62,9 @@ pub struct WorkspaceKernel {
     pub vault_files: Vec<PathBuf>,
     /// Bumped whenever `vault_files` actually changes, so views can rebuild lazily.
     pub vault_files_rev: u64,
+    /// Drawn property tables (`query.rs`), valid while the index's generations stay put.
+    pub(crate) table_cache:
+        std::sync::Mutex<std::collections::HashMap<crate::query::TableCacheKey, String>>,
 }
 
 impl Default for WorkspaceKernel {
@@ -79,6 +82,7 @@ impl WorkspaceKernel {
             sync_tracker: SyncTracker::default(),
             watcher: None,
             buffers: BufferManager::default(),
+            table_cache: Default::default(),
             commands: CommandRegistry::with_core_commands(),
             events: EventBus::default(),
             slots: SlotRegistry::default(),

@@ -92,6 +92,26 @@ impl fmt::Display for QueryError {
 
 impl std::error::Error for QueryError {}
 
+impl TableQuery {
+    /// Whether the query shows, filters or sorts on `field` (ignoring case).
+    pub fn uses_field(&self, field: &str) -> bool {
+        let is = |f: &str| f.eq_ignore_ascii_case(field);
+        self.columns.iter().flatten().any(|c| is(c))
+            || self.conditions.iter().any(|c| is(&c.field))
+            || self.sort.as_ref().is_some_and(|s| is(&s.field))
+    }
+}
+
+/// Whether a ```` ```table ```` block in `source` uses `field` (see [`TableQuery::uses_field`]).
+pub fn table_blocks_use(source: &str, field: &str) -> bool {
+    has_table_block(source)
+        && crate::pipeline::parse_fenced_blocks(source)
+            .iter()
+            .filter(|b| b.lang == TABLE_BLOCK_LANG)
+            .filter_map(|b| parse_table_query(&b.body).ok())
+            .any(|q| q.uses_field(field))
+}
+
 /// Parse the body of a ```` ```table ```` block.
 pub fn parse_table_query(body: &str) -> Result<TableQuery, QueryError> {
     let mut query = TableQuery::default();
@@ -113,6 +133,9 @@ pub fn parse_table_query(body: &str) -> Result<TableQuery, QueryError> {
         };
         let key = key.trim().to_ascii_lowercase();
         let value = value.trim();
+        if value.matches('"').count() % 2 == 1 {
+            return Err(err("a quote (\") is not closed".into()));
+        }
         if seen.contains(&key) {
             return Err(err(format!("`{key}` is given twice")));
         }
@@ -147,10 +170,8 @@ pub fn parse_table_query(body: &str) -> Result<TableQuery, QueryError> {
 }
 
 fn parse_sources(value: &str) -> Result<Vec<Source>, String> {
+    // An empty `from:` (as Insert Property Table leaves it) means the whole vault.
     let items = split_list(value);
-    if items.is_empty() {
-        return Err("`from` needs a folder or a #tag".into());
-    }
     items
         .into_iter()
         .map(|item| {
@@ -159,9 +180,18 @@ fn parse_sources(value: &str) -> Result<Vec<Source>, String> {
                 if tag.is_empty() {
                     return Err("`#` needs a tag name after it".into());
                 }
+                if tag.contains(char::is_whitespace) {
+                    return Err(format!(
+                        "a tag has no spaces: `#{tag}` (separate tags with commas)"
+                    ));
+                }
                 Ok(Source::Tag(tag))
             } else {
-                Ok(Source::Folder(item.trim_matches('/').to_owned()))
+                let folder = item.replace('\\', "/");
+                let folder = folder.trim_start_matches("./").trim_matches('/');
+                Ok(Source::Folder(
+                    if folder == "." { "" } else { folder }.to_owned(),
+                ))
             }
         })
         .collect()
@@ -278,7 +308,18 @@ fn parse_condition(text: &str) -> Result<Condition, String> {
         (">", Op::Gt),
     ];
     let (op, value) = if let Some((sym, op)) = SYMBOLS.iter().find(|(s, _)| rest.starts_with(s)) {
-        (*op, rest[sym.len()..].trim())
+        let value = rest[sym.len()..].trim_start();
+        // `==`, `=>`, `<>`: not operators, rather than a value starting with `=`.
+        if value.starts_with(['=', '<', '>', '!']) {
+            let end = rest
+                .find(|c: char| !matches!(c, '=' | '<' | '>' | '!'))
+                .unwrap_or(rest.len());
+            return Err(format!(
+                "unknown operator `{}` (use =, !=, <, <=, >, >=, contains, exists or empty)",
+                &rest[..end]
+            ));
+        }
+        (*op, value.trim())
     } else {
         let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
         let word = &rest[..word_end];
@@ -353,7 +394,11 @@ fn parse_sort(value: &str) -> Result<SortKey, String> {
     };
     let raw_field = value[first_start..field_end].trim();
     // A name with spaces must be quoted, so `sort: a b` is a mistake rather than field "a b".
-    if raw_field.is_empty() || (word_spans(raw_field).len() > 1 && !raw_field.starts_with('"')) {
+    let one_quoted = raw_field.len() >= 2
+        && raw_field.starts_with('"')
+        && raw_field.ends_with('"')
+        && !raw_field[1..raw_field.len() - 1].contains('"');
+    if raw_field.is_empty() || (word_spans(raw_field).len() > 1 && !one_quoted) {
         return Err("`sort` takes one property, then `asc` or `desc`".into());
     }
     let field = unquote(raw_field).to_owned();
@@ -385,15 +430,52 @@ fn as_number(s: &str) -> Option<f64> {
 
 /// Order two values' text: as numbers when both are numbers, otherwise case-insensitively
 /// (so ISO dates like 2026-03-01 order by date).
+///
+/// A total order, as sorting needs: every number comes before every text.
 pub fn compare_text(a: &str, b: &str) -> Ordering {
     match (as_number(a), as_number(b)) {
-        (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-        _ => a.trim().to_lowercase().cmp(&b.trim().to_lowercase()),
+        (Some(x), Some(y)) => x.total_cmp(&y),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => a.trim().to_lowercase().cmp(&b.trim().to_lowercase()),
     }
 }
 
+/// `value` cut to its date when `want` is a bare `YYYY-MM-DD` and `value` a date-time, so
+/// `modified <= 2026-12-20` holds for `2026-12-20 14:32`.
+fn align_date<'a>(value: &'a str, want: &str) -> &'a str {
+    let is_date = |s: &str| {
+        let b = s.as_bytes();
+        b.len() == 10
+            && b[4] == b'-'
+            && b[7] == b'-'
+            && b.iter()
+                .enumerate()
+                .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    };
+    let value = value.trim();
+    if is_date(want.trim())
+        && value.len() > 10
+        && value.is_char_boundary(10)
+        && is_date(&value[..10])
+        && matches!(value.as_bytes()[10], b' ' | b'T')
+    {
+        &value[..10]
+    } else {
+        value
+    }
+}
+
+/// Like [`compare_text`], but a number and a text don't compare at all (`price > 5` is false
+/// for `price: TBD`).
+fn compare_same_kind(a: &str, b: &str) -> Option<Ordering> {
+    let a = align_date(a, b);
+    (as_number(a).is_some() == as_number(b).is_some()).then(|| compare_text(a, b))
+}
+
 fn scalar_eq(value: &Value, want: &str) -> bool {
-    compare_text(&value_text(value), want) == Ordering::Equal
+    let text = value_text(value);
+    compare_text(align_date(&text, want), want) == Ordering::Equal
 }
 
 fn is_blank(value: &Value) -> bool {
@@ -425,7 +507,9 @@ impl Condition {
                 if matches!(v, Value::Array(_)) || is_blank(v) {
                     return false;
                 }
-                let ord = compare_text(&value_text(v), &self.value);
+                let Some(ord) = compare_same_kind(&value_text(v), &self.value) else {
+                    return false;
+                };
                 match self.op {
                     Op::Lt => ord == Ordering::Less,
                     Op::Le => ord != Ordering::Greater,
@@ -448,7 +532,7 @@ impl Condition {
 
 /// Whether `source` has a ```` ```table ```` block (whose preview depends on other notes).
 pub fn has_table_block(source: &str) -> bool {
-    source.contains("```")
+    (source.contains("```") || source.contains("~~~"))
         && crate::pipeline::parse_fenced_blocks(source)
             .iter()
             .any(|b| b.lang == TABLE_BLOCK_LANG)
@@ -460,8 +544,9 @@ pub const TABLE_BLOCK_SNIPPET: &str = "```table\nfrom: \ncolumns: name\nsort: na
 /// Put a starter ```` ```table ```` block in place of `text[start..end]`, on lines of its own.
 /// Returns the new text and the cursor, after `from: `.
 pub fn insert_table_block(text: &str, start: usize, end: usize) -> (String, usize) {
-    let end = start.max(end).min(text.len());
-    let start = start.min(end);
+    let snap = |i: usize| crate::editor_ops::snap_char_boundary(text, i);
+    let end = snap(start.max(end));
+    let start = snap(start.min(end));
     let before = &text[..start];
     let after = &text[end..];
     let lead = if before.is_empty() || before.ends_with("\n\n") {
@@ -484,22 +569,16 @@ pub fn insert_table_block(text: &str, start: usize, end: usize) -> (String, usiz
 /// A table cell from plain text: `|` escaped (outside `[[wikilinks]]`, which the preview turns
 /// into links before the table is read) and line breaks folded into spaces.
 pub fn table_cell(text: &str) -> String {
+    // Only links the preview will rewrite keep their `|` (an unclosed `[[`, one in inline
+    // code or with a `[` in its target stays text, and its `|` would split the cell).
+    let links: Vec<std::ops::Range<usize>> = crate::bridge::parse_wikilinks(text)
+        .into_iter()
+        .map(|l| l.byte_range)
+        .collect();
     let mut out = String::with_capacity(text.len());
-    let mut in_link = false;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
+    for (i, ch) in text.char_indices() {
         match ch {
-            '[' if chars.peek() == Some(&'[') => {
-                in_link = true;
-                out.push_str("[[");
-                chars.next();
-            }
-            ']' if in_link && chars.peek() == Some(&']') => {
-                in_link = false;
-                out.push_str("]]");
-                chars.next();
-            }
-            '|' if !in_link => out.push_str("\\|"),
+            '|' if !links.iter().any(|r| r.contains(&i)) => out.push_str("\\|"),
             '\r' => {}
             '\n' => out.push(' '),
             _ => out.push(ch),
@@ -510,11 +589,16 @@ pub fn table_cell(text: &str) -> String {
 
 /// A cell linking to a vault note (`rel_slash` is its `/`-separated vault path).
 pub fn note_link_cell(rel_slash: &str, title: &str) -> String {
-    let label = title
-        .replace('\\', "\\\\")
-        .replace('[', "\\[")
-        .replace(']', "\\]")
-        .replace('|', "\\|");
+    let mut label = String::with_capacity(title.len());
+    for ch in title.chars() {
+        if matches!(
+            ch,
+            '\\' | '[' | ']' | '|' | '*' | '_' | '`' | '<' | '>' | '~'
+        ) {
+            label.push('\\');
+        }
+        label.push(ch);
+    }
     format!("[{label}](vault://note/{})", urlencoding::encode(rel_slash))
 }
 
@@ -774,5 +858,101 @@ mod tests {
             markdown.contains("| [the firm](vault://note/Acme.md) | a\\|b |"),
             "{markdown}"
         );
+    }
+
+    #[test]
+    fn sorting_mixed_numbers_and_text_is_a_total_order() {
+        let mut values: Vec<String> = (0..300)
+            .map(|i| match i % 4 {
+                0 => format!("{}", i * 7 % 101),
+                1 => format!("{}x", i % 13),
+                2 => "TBD".to_owned(),
+                _ => format!("-{}.5", i % 9),
+            })
+            .collect();
+        values.sort_by(|a, b| compare_text(a, b));
+        let first_text = values.iter().position(|v| as_number(v).is_none()).unwrap();
+        assert!(values[first_text..].iter().all(|v| as_number(v).is_none()));
+        assert!(
+            values
+                .windows(2)
+                .all(|w| compare_text(&w[0], &w[1]) != Ordering::Greater)
+        );
+        // A number and a text never pass `<` or `>`.
+        assert!(!cond("price > 5").matches(Some(&json!("TBD"))));
+        assert!(!cond("price < zzz").matches(Some(&json!(3))));
+    }
+
+    #[test]
+    fn a_date_matches_date_times_on_that_day() {
+        let at = json!("2026-12-20 14:32");
+        assert!(cond("modified <= 2026-12-20").matches(Some(&at)));
+        assert!(cond("modified = 2026-12-20").matches(Some(&at)));
+        assert!(cond("modified >= 2026-12-20").matches(Some(&at)));
+        assert!(!cond("modified < 2026-12-20").matches(Some(&at)));
+        assert!(cond("modified > 2026-12-19").matches(Some(&at)));
+        assert!(cond("modified < 2026-12-20 15:00").matches(Some(&at)));
+    }
+
+    #[test]
+    fn pipes_stay_escaped_unless_the_preview_makes_a_link() {
+        for text in ["[[oops | x", "`[[a|b]]`", "[[a[1]|b]]"] {
+            let cell = table_cell(text);
+            assert!(
+                !cell.contains(" | ") && cell.contains("\\|"),
+                "{text} -> {cell}"
+            );
+        }
+        assert_eq!(table_cell("[[a|b]] | c"), "[[a|b]] \\| c");
+        assert_eq!(
+            note_link_cell("x.md", "*draft* <b>_x_"),
+            "[\\*draft\\* \\<b\\>\\_x\\_](vault://note/x.md)"
+        );
+    }
+
+    #[test]
+    fn review_mistakes_are_caught() {
+        let err = |body: &str| parse_table_query(body).unwrap_err().to_string();
+        assert_eq!(
+            err("where: a = x\"y and b = 1"),
+            "line 1: a quote (\") is not closed"
+        );
+        assert_eq!(err("where: a = \"x"), "line 1: a quote (\") is not closed");
+        assert!(err("where: a == 1").contains("unknown operator `==`"));
+        assert!(err("where: a => 1").contains("unknown operator `=>`"));
+        assert!(err("where: a <> 1").contains("unknown operator `<>`"));
+        assert!(err("from: #a b").contains("a tag has no spaces"));
+        assert!(err("sort: \"a\" \"b\"").contains("one property"));
+        // An empty `from:` is the whole vault, so the starter block is valid at once.
+        assert_eq!(parse_table_query("from: ").unwrap().sources, vec![]);
+        assert!(
+            parse_table_query(
+                TABLE_BLOCK_SNIPPET
+                    .trim_start_matches("```table\n")
+                    .trim_end_matches("```\n")
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            parse_table_query("from: ./Competitors\\Sub/, .")
+                .unwrap()
+                .sources,
+            vec![
+                Source::Folder("Competitors/Sub".into()),
+                Source::Folder(String::new())
+            ]
+        );
+    }
+
+    #[test]
+    fn tilde_tables_are_found_and_insertion_snaps_to_characters() {
+        assert!(has_table_block("~~~table\nfrom: X\n~~~\n"));
+        let (text, at) = insert_table_block("é", 1, 1);
+        // Byte 1 is inside `é`: the block goes before it.
+        assert!(
+            text.starts_with("```table") && text.ends_with("\né"),
+            "{text}"
+        );
+        assert!(text.is_char_boundary(at));
     }
 }

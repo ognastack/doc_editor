@@ -4,20 +4,32 @@
 
 use std::path::Path;
 
-use doc_markdown::{has_table_block, insert_table_block};
+use doc_markdown::{has_table_block, insert_table_block, table_blocks_use};
 
 use super::AppState;
 
 impl AppState {
     /// Re-prepare open notes and viewer notes with a property table when any note's
-    /// properties, tags or existence changed since they were last drawn. Returns whether
+    /// properties, tags or existence changed since they were last drawn, or (for tables that
+    /// use `modified`) a note's modified time moved to another minute. Returns whether
     /// anything was redrawn.
     pub(crate) fn refresh_property_tables(&mut self) -> bool {
-        let generation = self.kernel.index.properties_generation();
-        if generation == self.tables_generation {
+        let now = (
+            self.kernel.index.properties_generation(),
+            self.kernel.index.modified_generation(),
+        );
+        if now == self.tables_generation {
             return false;
         }
-        self.tables_generation = generation;
+        let properties_moved = now.0 != self.tables_generation.0;
+        self.tables_generation = now;
+        let stale = |content: &str| {
+            if properties_moved {
+                has_table_block(content)
+            } else {
+                table_blocks_use(content, "modified")
+            }
+        };
 
         let mut changed = false;
         let open: Vec<(usize, std::path::PathBuf, String)> = self
@@ -26,7 +38,7 @@ impl AppState {
             .buffers
             .iter()
             .enumerate()
-            .filter(|(_, b)| has_table_block(&b.content))
+            .filter(|(_, b)| stale(&b.content))
             .map(|(i, b)| (i, b.rel_path.clone(), b.content.clone()))
             .collect();
         for (idx, rel, content) in open {
@@ -38,7 +50,7 @@ impl AppState {
         let viewed: Vec<(String, String)> = self
             .viewer_docs
             .iter()
-            .filter(|(_, d)| has_table_block(&d.content))
+            .filter(|(_, d)| stale(&d.content))
             .map(|(id, d)| (id.clone(), d.content.clone()))
             .collect();
         for (id, content) in viewed {
@@ -149,8 +161,8 @@ mod tests {
         assert!(buf.content.starts_with("# Board\n\n```table\nfrom: \n"));
         let edit = s.active_edit_mut().unwrap();
         assert_eq!(&edit.text[..edit.focus], "# Board\n\n```table\nfrom: ");
-        // Until a folder or tag is typed, the preview says what's missing.
+        // An empty `from:` is the whole vault, so the table shows at once.
         let md = preview(&s, "Board.md");
-        assert!(md.contains("`from` needs a folder or a #tag"), "{md}");
+        assert!(md.contains("| [Board](vault://note/Board.md) |"), "{md}");
     }
 }

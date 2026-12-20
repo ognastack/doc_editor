@@ -3,6 +3,7 @@ use doc_storage::{Result, VaultStore, normalize_slash_path, note_title};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutgoingLink {
@@ -36,6 +37,11 @@ struct NoteEntry {
     tags: HashSet<String>,
     /// Parsed YAML frontmatter properties for this note.
     frontmatter: BTreeMap<String, serde_json::Value>,
+    /// When the note last changed: its file time when the index was built, then the time of
+    /// the last upsert that changed its text.
+    modified: Option<SystemTime>,
+    /// Hash of the indexed text, to tell a real change from a re-read.
+    content_hash: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +72,9 @@ pub struct VaultIndex {
     /// Goes up whenever a note is added, removed or renamed, or its properties or tags change;
     /// see [`VaultIndex::properties_generation`].
     properties_generation: u64,
+    /// Goes up when a note's `modified` time moves to another minute; see
+    /// [`VaultIndex::modified_generation`].
+    modified_generation: u64,
 }
 
 /// What a property table can see of one indexed note.
@@ -77,6 +86,7 @@ pub struct NoteProperties<'a> {
     /// Lowercase, without `#`; from front matter and the body.
     pub tags: &'a HashSet<String>,
     pub frontmatter: &'a BTreeMap<String, serde_json::Value>,
+    pub modified: Option<SystemTime>,
 }
 
 impl VaultIndex {
@@ -85,7 +95,11 @@ impl VaultIndex {
         let files = store.list_markdown_files()?;
         for rel_path in files {
             if let Ok((content, _)) = store.read_note(&rel_path) {
-                index.insert_note_raw(rel_path, &content);
+                let modified = store.modified_time(&rel_path);
+                index.insert_note_raw(rel_path.clone(), &content);
+                if let Some(entry) = index.notes.get_mut(&rel_path) {
+                    entry.modified = modified;
+                }
             }
         }
         index.rebuild_lookup_maps();
@@ -106,6 +120,10 @@ impl VaultIndex {
             .notes
             .get(&rel_path)
             .map(|n| (n.tags.clone(), n.frontmatter.clone()));
+        let old_time = self
+            .notes
+            .get(&rel_path)
+            .map(|n| (n.content_hash, n.modified));
         if existed {
             self.remove_note_edges(&rel_path);
             self.remove_note_tags(&rel_path);
@@ -121,6 +139,23 @@ impl VaultIndex {
         let after = self.notes.get(&rel_path).map(|n| (&n.tags, &n.frontmatter));
         if before.as_ref().map(|(t, f)| (t, f)) != after {
             self.properties_generation += 1;
+        }
+        if let Some(entry) = self.notes.get_mut(&rel_path) {
+            match old_time {
+                // Read again unchanged (opening a note, a self-write): the time stays.
+                Some((hash, time)) if hash == entry.content_hash => entry.modified = time,
+                _ => {
+                    let now = SystemTime::now();
+                    let minute = |t: Option<SystemTime>| {
+                        t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() / 60)
+                    };
+                    if minute(old_time.and_then(|(_, t)| t)) != minute(Some(now)) {
+                        self.modified_generation += 1;
+                    }
+                    entry.modified = Some(now);
+                }
+            }
         }
     }
 
@@ -223,7 +258,15 @@ impl VaultIndex {
             title: &n.title,
             tags: &n.tags,
             frontmatter: &n.frontmatter,
+            modified: n.modified,
         })
+    }
+
+    /// A counter that changes when a note's `modified` time moves to a new minute (the
+    /// precision the `modified` column shows), so tables using it redraw at most once a minute
+    /// per note while it is being typed in.
+    pub fn modified_generation(&self) -> u64 {
+        self.modified_generation
     }
 
     /// A counter that changes whenever what a property table could show changes: a note added,
@@ -411,6 +454,13 @@ impl VaultIndex {
             resolved_targets: HashSet::new(),
             tags,
             frontmatter: metadata.frontmatter,
+            modified: None,
+            content_hash: {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                content.hash(&mut h);
+                h.finish()
+            },
         };
         self.notes.insert(rel_path, entry);
     }

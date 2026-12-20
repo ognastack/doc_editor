@@ -222,8 +222,9 @@ pub struct AppState {
     pub template_parent_dir: Option<PathBuf>,
     /// A fixed time for templates and daily notes, in tests and snapshot scenes.
     pub clock_override: Option<chrono::NaiveDateTime>,
-    /// The index's `properties_generation` that open property tables were last drawn from.
-    pub tables_generation: u64,
+    /// The index's `(properties_generation, modified_generation)` that open property tables
+    /// were last drawn from.
+    pub tables_generation: (u64, u64),
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
 
@@ -312,7 +313,7 @@ impl AppState {
             capture_error: None,
             template_parent_dir: None,
             clock_override: None,
-            tables_generation: 0,
+            tables_generation: (0, 0),
             viewer_docs: HashMap::new(),
             status_message: None,
             persist_enabled: true,

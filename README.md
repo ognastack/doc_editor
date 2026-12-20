@@ -44,10 +44,10 @@ Every setting is optional, and each goes on its own line:
 
 | Setting | Meaning |
 | :--- | :--- |
-| `from:` | Folders (with their subfolders) and `#tags` (with nested tags), comma-separated; a note in any of them is in. Leave it out for the whole vault. The templates folder is left out unless `from:` names it. |
-| `columns:` | Properties to show, in order. Besides properties: `name` (a link to the note), `folder`, `tags` and `modified`. Leave it out for `name` and every property the notes have. |
-| `where:` | Conditions joined with `and`: `=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `exists`, `empty`. Numbers compare as numbers and `YYYY-MM-DD` dates as dates; text ignores case. On a list (such as tags), `=` and `contains` hold when any item matches. A note without the property passes only `!=` and `empty`. |
-| `sort:` | One property, then `asc` (default) or `desc`. Notes without it go last. Otherwise notes are in path order. |
+| `from:` | Folders (with their subfolders) and `#tags` (with nested tags), comma-separated; a note in any of them is in. Leave it out (or empty) for the whole vault. The templates folder is left out unless `from:` names it. |
+| `columns:` | Properties to show, in order. Besides properties: `name` (a link to the note), `folder`, `tags` and `modified` (when the note last changed); these names always mean the built-in column, not a property of the same name. Leave it out for `name` and every property the notes have. |
+| `where:` | Conditions joined with `and`: `=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `exists`, `empty`. Numbers compare as numbers; other values compare as text, ignoring case, so dates written `YYYY-MM-DD` (zero-padded) compare in date order, and a bare date like `2026-12-20` matches date-times on that day (`modified = 2026-12-20`). A number and a text never pass `<` or `>`. On a list (such as tags), `=` and `contains` hold when any item matches. A note without the property passes only `!=` and `empty`. |
+| `sort:` | One property, then `asc` (default) or `desc`. Numbers sort before text. Notes without it go last. Otherwise notes are in path order. |
 | `limit:` | Most rows shown (default 500); the table says how many more match. |
 
 Quote names and values with spaces (`"due date" < 2026-03-01`, `stage = "in review"`). A table updates as you edit the notes it lists, and a mistake in a query shows in the preview with its line. The built-in `table` block comes before plugins' blocks of the same name.

@@ -14,6 +14,15 @@ use serde_json::Value;
 use crate::WorkspaceKernel;
 use crate::index::NoteProperties;
 
+/// What a cached table was drawn from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TableCacheKey {
+    body: String,
+    properties: u64,
+    modified: u64,
+    templates: std::path::PathBuf,
+}
+
 /// A query's result, ready for [`table_markdown`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableRows {
@@ -53,26 +62,57 @@ impl WorkspaceKernel {
 
     /// The Markdown a ```` ```table ```` block with this body shows: its table, or what is
     /// wrong with the query.
+    ///
+    /// Results are kept until the index's generations move, so typing in a note with tables
+    /// doesn't run its queries again on every keystroke.
     pub fn table_block_markdown(&self, body: &str) -> String {
-        match parse_table_query(body) {
+        let key = TableCacheKey {
+            body: body.to_owned(),
+            properties: self.index.properties_generation(),
+            modified: self.index.modified_generation(),
+            templates: self.config.notes.templates_folder.clone(),
+        };
+        if let Ok(cache) = self.table_cache.lock()
+            && let Some(md) = cache.get(&key)
+        {
+            return md.clone();
+        }
+        let md = match parse_table_query(body) {
             Ok(query) => {
                 let t = self.run_table_query(&query);
                 table_markdown(&t.columns, &t.rows, t.hidden)
             }
             Err(e) => query_error_markdown(&e),
+        };
+        if let Ok(mut cache) = self.table_cache.lock() {
+            // Only the current generations are worth keeping.
+            cache.retain(|k, _| {
+                k.properties == key.properties
+                    && k.modified == key.modified
+                    && k.templates == key.templates
+            });
+            cache.insert(key, md.clone());
         }
+        md
     }
 
     /// The notes a query picks, sorted and cut to its limit, with their cells filled in.
     ///
-    /// The templates folder is left out unless `from:` names it (or a folder inside it), so
-    /// templates' example properties don't show up as real notes.
+    /// A note in the templates folder is left out unless a `from:` folder in the templates
+    /// folder holds it, so templates' example properties don't show up as real notes (not
+    /// even through a tag they share with real ones).
     pub fn run_table_query(&self, query: &TableQuery) -> TableRows {
         let templates = normalize_slash_path(&self.config.notes.templates_folder);
-        let include_templates = templates.is_empty()
-            || query.sources.iter().any(
-                |s| matches!(s, Source::Folder(f) if !f.is_empty() && in_folder(f, &templates)),
-            );
+        let templates = templates.trim_start_matches("./").trim_matches('/');
+        let templates = if templates == "." { "" } else { templates };
+        let template_sources: Vec<&str> = query
+            .sources
+            .iter()
+            .filter_map(|s| match s {
+                Source::Folder(f) if !f.is_empty() && in_folder(f, templates) => Some(f.as_str()),
+                _ => None,
+            })
+            .collect();
         // Tags are stored without `#`, so `tags contains #ai` means `ai`.
         let conditions: Vec<Condition> = query
             .conditions
@@ -91,19 +131,20 @@ impl WorkspaceKernel {
             .note_properties()
             .map(|n| (normalize_slash_path(n.rel_path), n))
             .filter(|(slash, n)| {
-                if !include_templates && in_folder(slash, &templates) {
-                    return false;
-                }
-                let in_sources = query.sources.is_empty()
-                    || query.sources.iter().any(|s| match s {
-                        Source::Folder(f) => in_folder(slash, f),
-                        Source::Tag(t) => n.tags.iter().any(|tag| {
-                            tag == t
-                                || tag
-                                    .strip_prefix(t.as_str())
-                                    .is_some_and(|rest| rest.starts_with('/'))
-                        }),
-                    });
+                let in_sources = if !templates.is_empty() && in_folder(slash, templates) {
+                    template_sources.iter().any(|f| in_folder(slash, f))
+                } else {
+                    query.sources.is_empty()
+                        || query.sources.iter().any(|s| match s {
+                            Source::Folder(f) => in_folder(slash, f),
+                            Source::Tag(t) => n.tags.iter().any(|tag| {
+                                tag == t
+                                    || tag
+                                        .strip_prefix(t.as_str())
+                                        .is_some_and(|rest| rest.starts_with('/'))
+                            }),
+                        })
+                };
                 in_sources
                     && conditions
                         .iter()
@@ -112,6 +153,19 @@ impl WorkspaceKernel {
             .collect();
 
         notes.sort_by_cached_key(|(slash, _)| slash.to_lowercase());
+        // From the notes in path order, so headers don't change with `sort:` or the data's order.
+        let columns = query.columns.clone().unwrap_or_else(|| {
+            let mut columns = vec!["name".to_owned()];
+            for (_, n) in &notes {
+                for key in n.frontmatter.keys() {
+                    if !is_builtin(key) && !columns.iter().any(|c| c.eq_ignore_ascii_case(key)) {
+                        columns.push(key.clone());
+                    }
+                }
+            }
+            columns
+        });
+
         if let Some(sort) = &query.sort {
             let mut keyed: Vec<(Option<String>, (String, NoteProperties<'_>))> = notes
                 .into_iter()
@@ -135,18 +189,6 @@ impl WorkspaceKernel {
             });
             notes = keyed.into_iter().map(|(_, n)| n).collect();
         }
-
-        let columns = query.columns.clone().unwrap_or_else(|| {
-            let mut columns = vec!["name".to_owned()];
-            for (_, n) in &notes {
-                for key in n.frontmatter.keys() {
-                    if !is_builtin(key) && !columns.iter().any(|c| c.eq_ignore_ascii_case(key)) {
-                        columns.push(key.clone());
-                    }
-                }
-            }
-            columns
-        });
 
         let limit = query.limit.unwrap_or(DEFAULT_ROW_LIMIT);
         let hidden = notes.len().saturating_sub(limit);
@@ -194,8 +236,7 @@ impl WorkspaceKernel {
                 ))
             }
             "modified" => {
-                let at = self.store.as_ref()?.modified_time(note.rel_path)?;
-                let local: chrono::DateTime<chrono::Local> = at.into();
+                let local: chrono::DateTime<chrono::Local> = note.modified?.into();
                 Some(Value::String(local.format("%Y-%m-%d %H:%M").to_string()))
             }
             _ => note.frontmatter.get(field).cloned().or_else(|| {
@@ -380,6 +421,110 @@ mod tests {
             k.index.notes_with_tag("competitor"),
             vec![std::path::PathBuf::from("Templates/Competitor.md")]
         );
+    }
+
+    #[test]
+    fn a_templates_subfolder_doesnt_let_other_templates_in_by_tag() {
+        let mut k = competitors();
+        k.index
+            .upsert_note("Templates/Sub/Only.md".into(), "---\nx: 1\n---\n");
+        let t = run(&k, "from: Templates/Sub, #competitor\ncolumns: name");
+        let names: Vec<&str> = t.rows.iter().map(|r| r[0].as_str()).collect();
+        assert!(names.iter().any(|n| n.contains("Only")), "{names:?}");
+        assert!(
+            !names.iter().any(|n| n.contains("Templates%2FCompetitor")),
+            "{names:?}"
+        );
+        assert_eq!(names.len(), 4, "{names:?}");
+    }
+
+    #[test]
+    fn modified_follows_edits_and_compares_by_day() {
+        let mut k = competitors();
+        // In-memory notes have no file time until they change.
+        assert_eq!(run(&k, "where: modified exists").rows.len(), 0);
+        let g = k.index.modified_generation();
+        k.index
+            .upsert_note("Ideas.md".into(), "---\nstatus: open\n---\nnew text");
+        assert!(
+            k.index.modified_generation() > g,
+            "a body edit moves `modified`"
+        );
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let t = run(
+            &k,
+            &format!("columns: name, modified\nwhere: modified <= {today}"),
+        );
+        assert_eq!(t.rows.len(), 1);
+        assert!(t.rows[0][1].starts_with(&today), "{:?}", t.rows);
+        assert_eq!(run(&k, &format!("where: modified = {today}")).rows.len(), 1);
+        // Typing on within the minute redraws nothing more (unless the minute just turned).
+        let g = k.index.modified_generation();
+        k.index
+            .upsert_note("Ideas.md".into(), "---\nstatus: open\n---\nnew text!");
+        assert!(k.index.modified_generation() <= g + 1);
+        // Re-reading the same text keeps the time and the counters.
+        let (p, m) = (
+            k.index.properties_generation(),
+            k.index.modified_generation(),
+        );
+        k.index
+            .upsert_note("Ideas.md".into(), "---\nstatus: open\n---\nnew text!");
+        assert_eq!(
+            (
+                k.index.properties_generation(),
+                k.index.modified_generation()
+            ),
+            (p, m)
+        );
+    }
+
+    #[test]
+    fn mixed_numbers_and_text_sort_numbers_first_without_panicking() {
+        let notes: Vec<(String, String)> = (0..200)
+            .map(|i| {
+                let price = match i % 3 {
+                    0 => format!("{}", i % 17),
+                    1 => "TBD".to_owned(),
+                    _ => format!("{}a", i % 7),
+                };
+                (
+                    format!("P/n{i:03}.md"),
+                    format!("---\nprice: {price}\n---\n"),
+                )
+            })
+            .collect();
+        let refs: Vec<(&str, &str)> = notes
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let k = kernel(&refs);
+        let t = run(&k, "columns: price\nsort: price desc");
+        let prices: Vec<&str> = t.rows.iter().map(|r| r[0].as_str()).collect();
+        let first_number = prices
+            .iter()
+            .position(|p| p.parse::<f64>().is_ok())
+            .unwrap();
+        assert!(
+            prices[first_number..]
+                .iter()
+                .all(|p| p.parse::<f64>().is_ok())
+        );
+    }
+
+    #[test]
+    fn tables_are_cached_until_the_index_changes() {
+        let mut k = competitors();
+        let body = "from: Competitors\ncolumns: name, status";
+        let first = k.table_block_markdown(body);
+        assert_eq!(k.table_cache.lock().unwrap().len(), 1);
+        assert_eq!(k.table_block_markdown(body), first);
+        k.index
+            .upsert_note("Competitors/Acme.md".into(), "---\nstatus: won\n---\n");
+        let second = k.table_block_markdown(body);
+        assert_ne!(second, first);
+        assert!(second.contains("| won |"));
+        assert_eq!(k.table_cache.lock().unwrap().len(), 1, "old entries go");
     }
 
     #[test]
