@@ -6,6 +6,7 @@ use crate::icons;
 use crate::plugin_ui;
 use crate::state::{AppState, InspectorTab, NoteJump};
 use crate::theme::EditorTheme;
+use crate::views::agent_pane::agent_view;
 
 pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
@@ -13,38 +14,7 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
 
     let plugin_tabs = s.kernel.slots.by_location(SlotLocation::InspectorTab);
 
-    let header = if plugin_tabs.is_empty() {
-        let count = s
-            .active_buffer()
-            .map(|b| s.kernel.index.backlink_count(&b.rel_path))
-            .unwrap_or(0);
-        row()
-            .key("backlinks-header")
-            .w_full()
-            .h(36.0)
-            .px(12.0)
-            .center_y()
-            .justify_between()
-            .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
-            .child(
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(icon(&icons::LINK, 14.0).color(theme.accent))
-                    .child(
-                        text("Links & Backlinks")
-                            .font(k.ty.ui_medium)
-                            .color(c.text_base),
-                    ),
-            )
-            .child(
-                row().px(6.0).py(2.0).radius(999.0).fill(c.layer_02).child(
-                    text(format!("{count}"))
-                        .font(k.ty.small_medium)
-                        .color(c.text_muted),
-                ),
-            )
-    } else {
+    let header = {
         let mut tab_row = row()
             .key("inspector-tabs-header")
             .w_full()
@@ -55,8 +25,13 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
             .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted);
 
         let is_bl = matches!(s.inspector_tab, InspectorTab::Backlinks);
+        let count = s
+            .active_buffer()
+            .map(|b| s.kernel.index.backlink_count(&b.rel_path))
+            .unwrap_or(0);
+        let backlinks_label = format!("Backlinks {count}");
         tab_row = tab_row.child(
-            Button::new("Backlinks")
+            Button::new(backlinks_label.as_str())
                 .variant(if is_bl {
                     ButtonVariant::Neutral
                 } else {
@@ -71,6 +46,25 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
                 .on_press(|s: &mut AppState| s.inspector_tab = InspectorTab::Backlinks)
                 .build(k)
                 .key("inspector-tab-backlinks"),
+        );
+
+        let is_agent = matches!(s.inspector_tab, InspectorTab::Agent);
+        tab_row = tab_row.child(
+            Button::new("Agent")
+                .variant(if is_agent {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .control_size(ControlSize::Small)
+                .leading(icon(&icons::SPARKLE, 12.0).color(if is_agent {
+                    theme.accent
+                } else {
+                    c.icon_muted
+                }))
+                .on_press(|s: &mut AppState| s.open_agent_panel())
+                .build(k)
+                .key("inspector-tab-agent"),
         );
 
         for slot in &plugin_tabs {
@@ -110,6 +104,17 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
         tab_row
     };
 
+    if matches!(s.inspector_tab, InspectorTab::Agent) {
+        return col()
+            .key("backlinks-pane")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .fill(theme.sidebar_bg)
+            .child(header)
+            .child(agent_view(s, theme));
+    }
+
     let body_content = match &s.inspector_tab {
         InspectorTab::PluginSlot { plugin_id, slot_id } => {
             if let Some(slot) = s.kernel.slots.find(plugin_id, slot_id) {
@@ -134,7 +139,7 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
                 backlinks_content(s, theme)
             }
         }
-        InspectorTab::Backlinks => backlinks_content(s, theme),
+        InspectorTab::Backlinks | InspectorTab::Agent => backlinks_content(s, theme),
     };
 
     col()

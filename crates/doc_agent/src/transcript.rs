@@ -1,0 +1,482 @@
+//! UI-agnostic conversation model built from ACP session updates.
+
+use std::path::{Path, PathBuf};
+
+use crate::acp;
+use crate::changes::{LineStats, line_stats};
+
+/// Longest tool output kept in the transcript.
+const MAX_TOOL_TEXT: usize = 2000;
+/// Longest "thinking" text kept per bubble (the panel shows a short excerpt).
+const MAX_THOUGHT_TEXT: usize = 4000;
+/// Transcript entries kept; older ones are dropped (open permission prompts are always kept).
+const MAX_ITEMS: usize = 500;
+
+/// A file edit shown on a tool call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDiff {
+    pub path: PathBuf,
+    pub stats: LineStats,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolEntry {
+    pub id: String,
+    pub title: String,
+    pub kind: acp::ToolKind,
+    pub status: acp::ToolCallStatus,
+    pub diffs: Vec<ToolDiff>,
+    pub locations: Vec<PathBuf>,
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanItem {
+    pub content: String,
+    pub status: acp::PlanEntryStatus,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionChoice {
+    pub id: String,
+    pub name: String,
+    pub kind: acp::PermissionOptionKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionEntry {
+    pub request_id: acp::RequestId,
+    pub title: String,
+    pub choices: Vec<PermissionChoice>,
+    /// Label of the answer once given (e.g. "Allowed once", "Cancelled").
+    pub resolved: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TranscriptItem {
+    User { text: String, context: Vec<String> },
+    Agent { text: String },
+    Thought { text: String },
+    Tool(ToolEntry),
+    Plan(Vec<PlanItem>),
+    Permission(PermissionEntry),
+    Notice { text: String, is_error: bool },
+}
+
+/// The visible conversation for one agent session.
+#[derive(Debug, Clone, Default)]
+pub struct Transcript {
+    pub items: Vec<TranscriptItem>,
+}
+
+/// Render a content block as transcript text.
+fn block_text(block: &acp::ContentBlock) -> String {
+    match block {
+        acp::ContentBlock::Text(t) => t.text.clone(),
+        acp::ContentBlock::ResourceLink(link) => format!("[{}]({})", link.name, link.uri),
+        acp::ContentBlock::Image(_) => "[image]".into(),
+        acp::ContentBlock::Audio(_) => "[audio]".into(),
+        acp::ContentBlock::Resource(_) => "[resource]".into(),
+        _ => String::new(),
+    }
+}
+
+fn truncate(text: String, max: usize) -> String {
+    if text.chars().count() <= max {
+        text
+    } else {
+        let mut t: String = text.chars().take(max).collect();
+        t.push('…');
+        t
+    }
+}
+
+fn tool_content(entry: &mut ToolEntry, content: &[acp::ToolCallContent]) {
+    let mut diffs = Vec::new();
+    let mut text = String::new();
+    for c in content {
+        match c {
+            acp::ToolCallContent::Diff(d) => diffs.push(ToolDiff {
+                path: d.path.clone(),
+                stats: line_stats(d.old_text.as_deref().unwrap_or(""), &d.new_text),
+            }),
+            acp::ToolCallContent::Content(c) => {
+                let t = block_text(&c.content);
+                if !t.is_empty() {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&t);
+                }
+            }
+            _ => {}
+        }
+    }
+    entry.diffs = diffs;
+    entry.output = (!text.is_empty()).then(|| truncate(text, MAX_TOOL_TEXT));
+}
+
+impl Transcript {
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn push_user(&mut self, text: impl Into<String>, context: Vec<String>) {
+        self.items.push(TranscriptItem::User {
+            text: text.into(),
+            context,
+        });
+    }
+
+    pub fn notice(&mut self, text: impl Into<String>, is_error: bool) {
+        self.items.push(TranscriptItem::Notice {
+            text: text.into(),
+            is_error,
+        });
+    }
+
+    fn tool_mut(&mut self, id: &str) -> Option<&mut ToolEntry> {
+        self.items.iter_mut().rev().find_map(|item| match item {
+            TranscriptItem::Tool(t) if t.id == id => Some(t),
+            _ => None,
+        })
+    }
+
+    /// Fold one streamed session update into the transcript.
+    pub fn apply_update(&mut self, update: acp::SessionUpdate) {
+        match update {
+            acp::SessionUpdate::AgentMessageChunk(chunk) => {
+                let text = block_text(&chunk.content);
+                if let Some(TranscriptItem::Agent { text: last }) = self.items.last_mut() {
+                    last.push_str(&text);
+                } else if !text.is_empty() {
+                    self.items.push(TranscriptItem::Agent { text });
+                }
+            }
+            acp::SessionUpdate::AgentThoughtChunk(chunk) => {
+                let text = block_text(&chunk.content);
+                if let Some(TranscriptItem::Thought { text: last }) = self.items.last_mut() {
+                    if last.len() < MAX_THOUGHT_TEXT {
+                        last.push_str(&text);
+                    }
+                } else if !text.is_empty() {
+                    self.items.push(TranscriptItem::Thought { text });
+                }
+            }
+            acp::SessionUpdate::ToolCall(call) => {
+                let id = call.tool_call_id.to_string();
+                let mut entry = ToolEntry {
+                    id: id.clone(),
+                    title: call.title.clone(),
+                    kind: call.kind,
+                    status: call.status,
+                    diffs: Vec::new(),
+                    locations: call.locations.iter().map(|l| l.path.clone()).collect(),
+                    output: None,
+                };
+                tool_content(&mut entry, &call.content);
+                match self.tool_mut(&id) {
+                    Some(existing) => *existing = entry,
+                    None => self.items.push(TranscriptItem::Tool(entry)),
+                }
+            }
+            acp::SessionUpdate::ToolCallUpdate(update) => {
+                let id = update.tool_call_id.to_string();
+                if self.tool_mut(&id).is_none() {
+                    self.items.push(TranscriptItem::Tool(ToolEntry {
+                        id: id.clone(),
+                        title: update
+                            .fields
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| "Tool call".into()),
+                        kind: acp::ToolKind::default(),
+                        status: acp::ToolCallStatus::default(),
+                        diffs: Vec::new(),
+                        locations: Vec::new(),
+                        output: None,
+                    }));
+                }
+                let Some(entry) = self.tool_mut(&id) else {
+                    return;
+                };
+                let f = update.fields;
+                if let Some(title) = f.title {
+                    entry.title = title;
+                }
+                if let Some(kind) = f.kind {
+                    entry.kind = kind;
+                }
+                if let Some(status) = f.status {
+                    entry.status = status;
+                }
+                if let Some(locations) = f.locations {
+                    entry.locations = locations.into_iter().map(|l| l.path).collect();
+                }
+                if let Some(content) = f.content {
+                    tool_content(entry, &content);
+                }
+            }
+            acp::SessionUpdate::Plan(plan) => {
+                let items = plan
+                    .entries
+                    .into_iter()
+                    .map(|e| PlanItem {
+                        content: e.content,
+                        status: e.status,
+                    })
+                    .collect();
+                // Update this turn's plan only (stop at the user message that started the turn).
+                if let Some(TranscriptItem::Plan(existing)) = self
+                    .items
+                    .iter_mut()
+                    .rev()
+                    .take_while(|i| !matches!(i, TranscriptItem::User { .. }))
+                    .find(|i| matches!(i, TranscriptItem::Plan(_)))
+                {
+                    *existing = items;
+                } else {
+                    self.items.push(TranscriptItem::Plan(items));
+                }
+            }
+            // Echoed user messages, mode/command/usage updates: not shown.
+            _ => {}
+        }
+        self.trim();
+    }
+
+    /// Keep the transcript bounded: drop the oldest entries, never an open permission prompt.
+    fn trim(&mut self) {
+        let mut excess = self.items.len().saturating_sub(MAX_ITEMS);
+        if excess == 0 {
+            return;
+        }
+        self.items.retain(|item| {
+            let open_prompt = matches!(item, TranscriptItem::Permission(p) if p.resolved.is_none());
+            if excess > 0 && !open_prompt {
+                excess -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// Show a permission request as an actionable card.
+    pub fn push_permission(
+        &mut self,
+        request_id: acp::RequestId,
+        req: &acp::RequestPermissionRequest,
+    ) {
+        let tool_id = req.tool_call.tool_call_id.to_string();
+        let title = req
+            .tool_call
+            .fields
+            .title
+            .clone()
+            .or_else(|| self.tool_mut(&tool_id).map(|t| t.title.clone()))
+            .unwrap_or_else(|| "The agent wants to run a tool".into());
+        let choices = req
+            .options
+            .iter()
+            .map(|o| PermissionChoice {
+                id: o.option_id.to_string(),
+                name: o.name.clone(),
+                kind: o.kind,
+            })
+            .collect();
+        self.items.push(TranscriptItem::Permission(PermissionEntry {
+            request_id,
+            title,
+            choices,
+            resolved: None,
+        }));
+        self.trim();
+    }
+
+    /// Mark a permission request answered. Returns `false` if it was unknown or already answered.
+    pub fn resolve_permission(
+        &mut self,
+        request_id: &acp::RequestId,
+        label: impl Into<String>,
+    ) -> bool {
+        for item in &mut self.items {
+            if let TranscriptItem::Permission(p) = item
+                && &p.request_id == request_id
+                && p.resolved.is_none()
+            {
+                p.resolved = Some(label.into());
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Permission requests still waiting for an answer.
+    pub fn pending_permissions(&self) -> Vec<acp::RequestId> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::Permission(p) if p.resolved.is_none() => Some(p.request_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// `file://` URI for an absolute path (each component percent-encoded). Handles Unix paths,
+/// Windows drive paths (`file:///C:/…`) and UNC shares (`file://server/share/…`).
+pub fn file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let (mut uri, rest) = if let Some(unc) = raw.strip_prefix("//") {
+        (String::from("file://"), unc.to_string())
+    } else if raw.starts_with('/') {
+        (String::from("file://"), raw)
+    } else {
+        (String::from("file:///"), raw)
+    };
+    for (i, segment) in rest.split('/').enumerate() {
+        if i > 0 {
+            uri.push('/');
+        }
+        for b in segment.bytes() {
+            let keep = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b':');
+            if keep {
+                uri.push(b as char);
+            } else {
+                uri.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    uri
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_chunk(t: &str) -> acp::ContentChunk {
+        acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new(t)))
+    }
+
+    #[test]
+    fn chunks_merge_and_tool_updates_fold_into_one_entry() {
+        let mut tr = Transcript::default();
+        tr.push_user("hi", vec!["Note.md".into()]);
+        tr.apply_update(acp::SessionUpdate::AgentMessageChunk(text_chunk("Hel")));
+        tr.apply_update(acp::SessionUpdate::AgentMessageChunk(text_chunk("lo")));
+        assert_eq!(
+            tr.items[1],
+            TranscriptItem::Agent {
+                text: "Hello".into()
+            }
+        );
+
+        tr.apply_update(acp::SessionUpdate::ToolCall(
+            acp::ToolCall::new("t1", "Edit Note.md").kind(acp::ToolKind::Edit),
+        ));
+        tr.apply_update(acp::SessionUpdate::ToolCallUpdate(
+            acp::ToolCallUpdate::new(
+                "t1",
+                acp::ToolCallUpdateFields::new()
+                    .status(acp::ToolCallStatus::Completed)
+                    .content(vec![acp::ToolCallContent::Diff(
+                        acp::Diff::new("/v/Note.md", "a\nB\n").old_text("a\nb\n".to_string()),
+                    )]),
+            ),
+        ));
+        let TranscriptItem::Tool(t) = &tr.items[2] else {
+            panic!("expected tool entry");
+        };
+        assert_eq!(t.title, "Edit Note.md");
+        assert_eq!(t.status, acp::ToolCallStatus::Completed);
+        assert_eq!(
+            t.diffs[0].stats,
+            LineStats {
+                added: 1,
+                removed: 1
+            }
+        );
+
+        // A new message after a tool call starts a new agent bubble
+        tr.apply_update(acp::SessionUpdate::AgentMessageChunk(text_chunk("Done")));
+        assert_eq!(tr.items.len(), 4);
+    }
+
+    #[test]
+    fn permission_cards_resolve_once() {
+        let mut tr = Transcript::default();
+        let req = acp::RequestPermissionRequest::new(
+            "s",
+            acp::ToolCallUpdate::new(
+                "t1",
+                acp::ToolCallUpdateFields::new().title("Write Plan.md".to_string()),
+            ),
+            vec![
+                acp::PermissionOption::new("allow", "Allow", acp::PermissionOptionKind::AllowOnce),
+                acp::PermissionOption::new("deny", "Reject", acp::PermissionOptionKind::RejectOnce),
+            ],
+        );
+        let id = acp::RequestId::Number(7);
+        tr.push_permission(id.clone(), &req);
+        assert_eq!(tr.pending_permissions(), vec![id.clone()]);
+        assert!(tr.resolve_permission(&id, "Allowed"));
+        assert!(!tr.resolve_permission(&id, "Again"));
+        assert!(tr.pending_permissions().is_empty());
+    }
+
+    #[test]
+    fn file_uris_are_percent_encoded() {
+        assert_eq!(
+            file_uri(Path::new("/Users/me/My Vault/Ünïcode note.md")),
+            "file:///Users/me/My%20Vault/%C3%9Cn%C3%AFcode%20note.md"
+        );
+        assert_eq!(
+            file_uri(Path::new("C:\\Vault\\a b.md")),
+            "file:///C:/Vault/a%20b.md"
+        );
+        assert_eq!(
+            file_uri(Path::new("\\\\server\\share\\a b.md")),
+            "file://server/share/a%20b.md"
+        );
+    }
+
+    #[test]
+    fn plans_are_scoped_to_their_turn_and_the_transcript_stays_bounded() {
+        let plan = |s: &str| {
+            acp::SessionUpdate::Plan(acp::Plan::new(vec![acp::PlanEntry::new(
+                s,
+                acp::PlanEntryPriority::Medium,
+                acp::PlanEntryStatus::Pending,
+            )]))
+        };
+        let mut tr = Transcript::default();
+        tr.push_user("turn 1", vec![]);
+        tr.apply_update(plan("one"));
+        tr.apply_update(plan("one, revised"));
+        tr.push_user("turn 2", vec![]);
+        tr.apply_update(plan("two"));
+        let plans: Vec<_> = tr
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                TranscriptItem::Plan(p) => Some(p[0].content.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plans, vec!["one, revised", "two"]);
+
+        for i in 0..(MAX_ITEMS + 50) {
+            tr.notice(format!("n{i}"), false);
+            tr.apply_update(acp::SessionUpdate::AgentThoughtChunk(text_chunk(
+                &"x".repeat(100),
+            )));
+        }
+        assert!(tr.items.len() <= MAX_ITEMS);
+        for item in &tr.items {
+            if let TranscriptItem::Thought { text } = item {
+                assert!(text.len() <= MAX_THOUGHT_TEXT + 100);
+            }
+        }
+    }
+}

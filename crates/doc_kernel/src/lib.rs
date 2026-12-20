@@ -1,3 +1,4 @@
+pub mod agent_fs;
 pub mod buffers;
 pub mod commands;
 pub mod events;
@@ -7,6 +8,7 @@ pub mod search;
 pub mod slots;
 pub mod workspace;
 
+pub use agent_fs::{AgentFsError, AgentWrite, simplify_verbatim};
 pub use buffers::{AUTOSAVE_DEBOUNCE, BufferManager, DocumentBuffer};
 pub use commands::{CommandDescriptor, CommandOwner, CommandRegistry, core_commands};
 pub use events::EventBus;

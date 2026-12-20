@@ -1,0 +1,23 @@
+[package]
+name = "doc_agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Agent Client Protocol (ACP) client: runs the user's coding agent CLI over stdio"
+
+[dependencies]
+agent-client-protocol-schema = "1.26"
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Scripted ACP agent used by this crate's integration tests (never packaged).
+[[bin]]
+name = "doc-agent-fake"
+path = "src/bin/doc-agent-fake.rs"
+test = false
+doc = false

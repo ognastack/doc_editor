@@ -1,0 +1,933 @@
+//! Coding-agent panel (inspector tab): setup, transcript, permission prompts, changes, composer.
+
+use doc_agent::transcript::{PermissionEntry, ToolEntry};
+use doc_agent::{AgentCommand, PRESETS, TranscriptItem, acp};
+use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, TextArea, TextInput};
+
+use crate::state::{AgentStatus, AppState, CUSTOM_PRESET, NoteJump};
+use crate::theme::EditorTheme;
+
+const MAX_THOUGHT_CHARS: usize = 600;
+const MAX_LOG_LINES_SHOWN: usize = 80;
+
+pub fn agent_view(s: &AppState, theme: &EditorTheme) -> El {
+    let running = s.agent.handle.is_some();
+    let body = if !s.has_vault() {
+        message_body(theme, "Open a vault to use a coding agent.")
+    } else if !running && s.agent.transcript.items.is_empty() {
+        setup_body(s, theme)
+    } else {
+        transcript_body(s, theme)
+    };
+
+    let mut pane = col()
+        .key("agent-pane")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(status_bar(s, theme))
+        .child(body);
+    if !s.agent.changes.is_empty() {
+        pane = pane.child(changes_section(s, theme));
+    }
+    if running || !s.agent.transcript.items.is_empty() {
+        pane = pane.child(composer(s, theme));
+    }
+    pane
+}
+
+fn message_body(theme: &EditorTheme, message: &str) -> El {
+    let k = &theme.kit;
+    col()
+        .key("agent-message")
+        .w_full()
+        .grow(1.0)
+        .padding(16.0)
+        .child(
+            text(message)
+                .font(k.ty.text_small)
+                .color(k.c.text_faint)
+                .wrap(),
+        )
+}
+
+fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let status = &s.agent.status;
+    let dot_color = match status {
+        AgentStatus::Ready => c.success.fg,
+        AgentStatus::Working | AgentStatus::Starting => theme.accent,
+        AgentStatus::NeedsSignIn { .. } => c.warning.fg,
+        AgentStatus::Failed(_) => c.danger.fg,
+        AgentStatus::Off | AgentStatus::Exited(_) => c.icon_muted,
+    };
+    let name = s
+        .agent
+        .agent_name
+        .clone()
+        .or_else(|| selected_name(s))
+        .unwrap_or_else(|| "Coding agent".into());
+
+    let mut actions = row().gap(4.0).center_y();
+    let running = s.agent.handle.is_some();
+    if matches!(status, AgentStatus::Working) {
+        actions = actions.child(
+            Button::new("Stop")
+                .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Small)
+                .help("Stop the current turn")
+                .on_press(|s: &mut AppState| s.agent_cancel())
+                .build(k)
+                .key("agent-cancel"),
+        );
+    }
+    if running {
+        actions = actions.child(
+            Button::new("Quit")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .help("Stop the agent process")
+                .on_press(|s: &mut AppState| s.agent_stop())
+                .build(k)
+                .key("agent-stop"),
+        );
+    } else if s.has_vault() && !s.agent.transcript.items.is_empty() {
+        actions = actions
+            .child(
+                Button::new("Start")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Small)
+                    .disabled(!can_start(s))
+                    .on_press(|s: &mut AppState| s.agent_start())
+                    .build(k)
+                    .key("agent-start"),
+            )
+            .child(
+                Button::new("Setup")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .help("Clear the conversation and pick an agent")
+                    .on_press(|s: &mut AppState| s.agent_reset())
+                    .build(k)
+                    .key("agent-setup"),
+            );
+    }
+    if running || !s.agent.log.is_empty() {
+        actions = actions.child(
+            Button::new("Log")
+                .variant(if s.agent.show_log {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::GhostMuted
+                })
+                .control_size(ControlSize::Small)
+                .help("Show the agent's diagnostic output")
+                .on_press(|s: &mut AppState| s.agent.show_log = !s.agent.show_log)
+                .build(k)
+                .key("agent-log-toggle"),
+        );
+    }
+
+    row()
+        .key("agent-status-bar")
+        .w_full()
+        .h(36.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .justify_between()
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .child(
+            row()
+                .gap(7.0)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .child(row().w(7.0).h(7.0).radius(4.0).fill(dot_color))
+                .child(
+                    text(name)
+                        .font(k.ty.ui_medium)
+                        .color(c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    text(status.label().to_string())
+                        .font(k.ty.small)
+                        .color(c.text_faint),
+                ),
+        )
+        .child(actions)
+}
+
+fn selected_name(s: &AppState) -> Option<String> {
+    match s.kernel.config.agent.preset.as_deref()? {
+        CUSTOM_PRESET => Some("Custom agent".into()),
+        id => PRESETS
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name.to_string()),
+    }
+}
+
+/// Selected command is configured, installed, and allowed in this vault.
+fn can_start(s: &AppState) -> bool {
+    s.agent_enabled_for_vault() && selected_found(s) && s.agent_command().is_some()
+}
+
+fn selected_found(s: &AppState) -> bool {
+    match s.kernel.config.agent.preset.as_deref() {
+        Some(CUSTOM_PRESET) => s.agent.custom_detected.is_some(),
+        Some(id) => PRESETS
+            .iter()
+            .position(|p| p.id == id)
+            .and_then(|i| s.agent.detected.get(i))
+            .is_some_and(Option::is_some),
+        None => false,
+    }
+}
+
+fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let selected = s.kernel.config.agent.preset.clone();
+
+    let mut content = col()
+        .w_full()
+        .padding(14.0)
+        .gap(12.0)
+        .child(
+            text("Work on notes with an AI agent")
+                .font(k.ty.ui_medium)
+                .color(c.text_base),
+        )
+        .child(
+            text(
+                "Doc Editor runs an agent CLI you already use (it keeps its own sign-in and plan). \
+                 Its edits to notes go through the editor, so you can review and revert them.",
+            )
+            .font(k.ty.text_small)
+            .color(c.text_muted)
+            .wrap(),
+        )
+        .child(text("AGENT").font(k.ty.small_medium).color(c.text_faint));
+
+    for (i, preset) in PRESETS.iter().enumerate() {
+        let found = s.agent.detected.get(i).is_some_and(Option::is_some);
+        let is_selected = selected.as_deref() == Some(preset.id);
+        let id = preset.id;
+        content = content.child(choice_card(
+            theme,
+            &format!("agent-preset-{id}"),
+            preset.name,
+            &preset.command().display(),
+            found,
+            is_selected,
+            move |s: &mut AppState| s.agent_select_preset(id),
+        ));
+    }
+    let custom_selected = selected.as_deref() == Some(CUSTOM_PRESET);
+    let custom_cmd = {
+        let prefs = &s.kernel.config.agent;
+        if prefs.custom_program.is_empty() {
+            "Any ACP agent command".to_string()
+        } else {
+            AgentCommand::new(prefs.custom_program.clone(), prefs.custom_args.clone()).display()
+        }
+    };
+    content = content.child(choice_card(
+        theme,
+        "agent-preset-custom",
+        "Custom command",
+        &custom_cmd,
+        s.agent.custom_detected.is_some(),
+        custom_selected,
+        |s: &mut AppState| s.agent_select_preset(CUSTOM_PRESET),
+    ));
+    if custom_selected {
+        content = content.child(
+            TextInput::new(&s.agent.custom_command)
+                .placeholder("e.g. my-agent --acp")
+                .width(None)
+                .on_edit(|s: &mut AppState| &mut s.agent.custom_command)
+                .on_submit(|s: &mut AppState, _| s.agent_commit_custom_command())
+                .on_blur(|s: &mut AppState, _| s.agent_commit_custom_command())
+                .build(k)
+                .key("agent-custom-command"),
+        );
+    }
+
+    if let Some(id) = selected.as_deref()
+        && !selected_found(s)
+    {
+        let hint = match PRESETS.iter().find(|p| p.id == id) {
+            Some(p) => p.install_hint.to_string(),
+            None => "Enter a command and press Return. The program must be on your PATH.".into(),
+        };
+        content = content.child(text(hint).font(k.ty.text_small).color(c.warning.fg).wrap());
+    }
+
+    let vault_name = s.kernel.vault_name();
+    let enabled = s.agent_enabled_for_vault();
+    content = content.child(
+        text("THIS VAULT")
+            .font(k.ty.small_medium)
+            .color(c.text_faint),
+    );
+    if enabled {
+        content = content.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    text(format!("Allowed in “{vault_name}”"))
+                        .font(k.ty.text_small)
+                        .color(c.text_muted)
+                        .truncate(),
+                )
+                .child(
+                    Button::new("Disallow")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(|s: &mut AppState| s.agent_set_enabled_for_vault(false))
+                        .build(k)
+                        .key("agent-vault-disable"),
+                ),
+        );
+    } else {
+        content = content
+            .child(
+                text(format!(
+                    "The agent will run in “{vault_name}”. It can read and edit its notes, and use \
+                     any other tools its own permission settings allow."
+                ))
+                .font(k.ty.text_small)
+                .color(c.text_muted)
+                .wrap(),
+            )
+            .child(
+                Button::new("Allow in this vault")
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| s.agent_set_enabled_for_vault(true))
+                    .build(k)
+                    .key("agent-vault-enable"),
+            );
+    }
+
+    content = content.child(
+        Button::new("Start agent")
+            .variant(ButtonVariant::Contrast)
+            .disabled(!can_start(s))
+            .on_press(|s: &mut AppState| s.agent_start())
+            .build(k)
+            .key("agent-start-setup"),
+    );
+
+    col()
+        .key("agent-setup-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(content)
+}
+
+fn choice_card(
+    theme: &EditorTheme,
+    key: &str,
+    title: &str,
+    detail: &str,
+    found: bool,
+    selected: bool,
+    on_press: impl Fn(&mut AppState) + 'static,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let badge = if found {
+        row()
+            .px(6.0)
+            .py(2.0)
+            .radius(999.0)
+            .fill(c.success.bg)
+            .child(
+                text("Installed")
+                    .font(k.ty.small_medium)
+                    .color(c.success.fg),
+            )
+    } else {
+        row().px(6.0).py(2.0).radius(999.0).fill(c.layer_02).child(
+            text("Not found")
+                .font(k.ty.small_medium)
+                .color(c.text_faint),
+        )
+    };
+    k.interactive(
+        row()
+            .key(key.to_string())
+            .w_full()
+            .px(10.0)
+            .py(8.0)
+            .gap(8.0)
+            .radius(8.0)
+            .center_y()
+            .justify_between()
+            .fill(if selected {
+                theme.accent.alpha(0.10)
+            } else {
+                c.layer_01
+            })
+            .border(
+                1.0,
+                if selected {
+                    theme.accent.alpha(0.7)
+                } else {
+                    c.border_muted.alpha(0.6)
+                },
+            )
+            .child(
+                col()
+                    .gap(2.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(
+                        text(title.to_string())
+                            .font(k.ty.ui_medium)
+                            .color(c.text_base),
+                    )
+                    .child(
+                        text(detail.to_string())
+                            .font(k.ty.mono)
+                            .color(c.text_faint)
+                            .truncate(),
+                    ),
+            )
+            .child(badge)
+            .on_press(on_press),
+    )
+}
+
+fn transcript_body(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let mut items = col().w_full().padding(12.0).gap(10.0);
+
+    for (idx, item) in s.agent.transcript.items.iter().enumerate() {
+        items = items.child(item_view(s, theme, idx, item));
+    }
+
+    match &s.agent.status {
+        AgentStatus::NeedsSignIn { methods, message } => {
+            let mut card = card(theme, "agent-signin", c.warning.fg).child(
+                text("Sign in to the agent")
+                    .font(k.ty.ui_medium)
+                    .color(c.text_base),
+            );
+            if !message.is_empty() {
+                card = card.child(
+                    text(message.clone())
+                        .font(k.ty.text_small)
+                        .color(c.text_muted)
+                        .wrap(),
+                );
+            }
+            for (i, m) in methods.iter().enumerate() {
+                if let Some(cmd) = &m.terminal_command {
+                    card = card.child(
+                        text(format!(
+                            "{}: run `{cmd}` in a terminal, then press Start.",
+                            m.name
+                        ))
+                        .font(k.ty.text_small)
+                        .color(c.text_muted)
+                        .wrap(),
+                    );
+                } else {
+                    let id = m.id.clone();
+                    card = card.child(
+                        Button::new(m.name.as_str())
+                            .variant(ButtonVariant::Contrast)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut AppState| s.agent_authenticate(&id))
+                            .build(k)
+                            .key(format!("agent-auth-{i}")),
+                    );
+                }
+            }
+            if methods.is_empty() {
+                card = card.child(
+                    text("Sign in by running the agent once in a terminal, then press Restart.")
+                        .font(k.ty.text_small)
+                        .color(c.text_muted)
+                        .wrap(),
+                );
+            }
+            card = card.child(
+                Button::new("Restart")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .help("Restart the agent after signing in elsewhere")
+                    .on_press(|s: &mut AppState| s.agent_restart())
+                    .build(k)
+                    .key("agent-auth-restart"),
+            );
+            items = items.child(card);
+        }
+        AgentStatus::Starting => {
+            items = items.child(
+                text("Connecting…")
+                    .font(k.ty.text_small)
+                    .color(c.text_faint),
+            );
+        }
+        AgentStatus::Working => {
+            items = items.child(text("Working…").font(k.ty.text_small).color(theme.accent));
+        }
+        _ => {}
+    }
+
+    if s.agent.show_log {
+        let start = s.agent.log.len().saturating_sub(MAX_LOG_LINES_SHOWN);
+        let mut log = card(theme, "agent-log", c.border_muted).child(
+            text("AGENT LOG")
+                .font(k.ty.small_medium)
+                .color(c.text_faint),
+        );
+        if s.agent.log.is_empty() {
+            log = log.child(text("No output yet.").font(k.ty.small).color(c.text_faint));
+        }
+        for line in s.agent.log.iter().skip(start) {
+            log = log.child(
+                text(line.clone())
+                    .font(k.ty.mono)
+                    .color(c.text_muted)
+                    .wrap(),
+            );
+        }
+        items = items.child(log);
+    }
+
+    col()
+        .key("agent-transcript")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .child(items)
+}
+
+fn card(theme: &EditorTheme, key: &str, accent: rune::Color) -> El {
+    let c = &theme.kit.c;
+    col()
+        .key(key.to_string())
+        .w_full()
+        .padding(10.0)
+        .gap(6.0)
+        .radius(8.0)
+        .fill(c.layer_01)
+        .border(1.0, accent.alpha(0.6))
+}
+
+fn item_view(s: &AppState, theme: &EditorTheme, idx: usize, item: &TranscriptItem) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    match item {
+        TranscriptItem::User { text: msg, context } => {
+            let mut bubble = col()
+                .key(format!("agent-item-{idx}"))
+                .w_full()
+                .padding(10.0)
+                .gap(4.0)
+                .radius(10.0)
+                .fill(c.layer_02)
+                .child(
+                    text(msg.clone())
+                        .font(k.ty.text_small)
+                        .color(c.text_base)
+                        .wrap(),
+                );
+            if !context.is_empty() {
+                bubble = bubble.child(
+                    text(format!("Context: {}", context.join(" · ")))
+                        .font(k.ty.small)
+                        .color(c.text_faint)
+                        .wrap(),
+                );
+            }
+            bubble
+        }
+        TranscriptItem::Agent { text: md } => {
+            let style = theme.markdown_style(2.0, None).prose_center(false);
+            col().key(format!("agent-item-{idx}")).w_full().child(
+                Markdown::new(md.clone())
+                    .key(format!("agent-md-{idx}"))
+                    .style(style)
+                    .selectable(true)
+                    .on_link_tx(|s: &mut AppState, url, tx| s.agent_open_link(url, tx))
+                    .build(k),
+            )
+        }
+        TranscriptItem::Thought { text: thought } => {
+            let mut shown: String = thought.chars().take(MAX_THOUGHT_CHARS).collect();
+            if thought.chars().count() > MAX_THOUGHT_CHARS {
+                shown.push('…');
+            }
+            col()
+                .key(format!("agent-item-{idx}"))
+                .w_full()
+                .px(10.0)
+                .border_sides([2.0, 0.0, 0.0, 0.0], c.border_muted)
+                .child(text(shown).font(k.ty.small).color(c.text_faint).wrap())
+        }
+        TranscriptItem::Tool(tool) => tool_view(s, theme, idx, tool),
+        TranscriptItem::Plan(entries) => {
+            let mut plan = card(theme, &format!("agent-item-{idx}"), c.border_muted)
+                .child(text("PLAN").font(k.ty.small_medium).color(c.text_faint));
+            for (i, e) in entries.iter().enumerate() {
+                let color = match e.status {
+                    acp::PlanEntryStatus::Completed => c.success.fg,
+                    acp::PlanEntryStatus::InProgress => theme.accent,
+                    _ => c.text_muted,
+                };
+                plan = plan.child(
+                    row()
+                        .key(format!("agent-plan-{idx}-{i}"))
+                        .w_full()
+                        .gap(6.0)
+                        .child(text("•").font(k.ty.text_small).color(color))
+                        .child(
+                            text(e.content.clone())
+                                .font(k.ty.text_small)
+                                .color(c.text_base)
+                                .wrap(),
+                        ),
+                );
+            }
+            plan
+        }
+        TranscriptItem::Permission(p) => permission_view(theme, idx, p),
+        TranscriptItem::Notice {
+            text: note,
+            is_error,
+        } => col().key(format!("agent-item-{idx}")).w_full().child(
+            text(note.clone())
+                .font(k.ty.small)
+                .color(if *is_error { c.danger.fg } else { c.text_faint })
+                .wrap(),
+        ),
+    }
+}
+
+fn tool_view(s: &AppState, theme: &EditorTheme, idx: usize, tool: &ToolEntry) -> El {
+    let vault_root = s.kernel.agent_vault_root();
+    let k = &theme.kit;
+    let c = &k.c;
+    let (status, color) = match tool.status {
+        acp::ToolCallStatus::Completed => ("Done", c.success.fg),
+        acp::ToolCallStatus::Failed => ("Failed", c.danger.fg),
+        acp::ToolCallStatus::InProgress => ("Running", theme.accent),
+        _ => ("Pending", c.text_faint),
+    };
+    let kind = match tool.kind {
+        acp::ToolKind::Read => "Read",
+        acp::ToolKind::Edit => "Edit",
+        acp::ToolKind::Delete => "Delete",
+        acp::ToolKind::Move => "Move",
+        acp::ToolKind::Search => "Search",
+        acp::ToolKind::Execute => "Run",
+        acp::ToolKind::Think => "Think",
+        acp::ToolKind::Fetch => "Fetch",
+        _ => "Tool",
+    };
+    let mut entry = card(theme, &format!("agent-item-{idx}"), c.border_muted).child(
+        row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .justify_between()
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .shrink()
+                    .min_w(0.0)
+                    .child(text(kind).font(k.ty.small_medium).color(c.text_faint))
+                    .child(
+                        text(tool.title.clone())
+                            .font(k.ty.text_small)
+                            .color(c.text_base)
+                            .truncate(),
+                    ),
+            )
+            .child(text(status).font(k.ty.small_medium).color(color)),
+    );
+    for (i, diff) in tool.diffs.iter().enumerate() {
+        // Lexical only: this runs every frame, so no filesystem calls here.
+        let rel = vault_root
+            .as_ref()
+            .and_then(|root| diff.path.strip_prefix(root).ok())
+            .map(std::path::Path::to_path_buf);
+        let label = rel
+            .as_ref()
+            .map(|r| r.display().to_string())
+            .unwrap_or_else(|| diff.path.display().to_string());
+        let line = row()
+            .key(format!("agent-diff-{idx}-{i}"))
+            .w_full()
+            .gap(8.0)
+            .justify_between()
+            .child(text(label).font(k.ty.mono).color(c.text_muted).truncate())
+            .child(
+                text(format!("+{} −{}", diff.stats.added, diff.stats.removed))
+                    .font(k.ty.mono)
+                    .color(c.text_faint),
+            );
+        entry = entry.child(match rel {
+            Some(rel) => k.interactive(line.on_press(move |s: &mut AppState, tx: &mut Tx| {
+                s.open_note_and_scroll(&rel, None, tx)
+            })),
+            None => line,
+        });
+    }
+    if let Some(output) = &tool.output {
+        let shown: String = output.chars().take(600).collect();
+        entry = entry.child(text(shown).font(k.ty.mono).color(c.text_faint).wrap());
+    }
+    entry
+}
+
+fn permission_view(theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let mut entry = card(theme, &format!("agent-item-{idx}"), c.warning.fg)
+        .child(
+            text("Permission needed")
+                .font(k.ty.small_medium)
+                .color(c.warning.fg),
+        )
+        .child(
+            text(p.title.clone())
+                .font(k.ty.text_small)
+                .color(c.text_base)
+                .wrap(),
+        );
+    match &p.resolved {
+        Some(label) => {
+            entry = entry.child(text(label.clone()).font(k.ty.small).color(c.text_faint));
+        }
+        None => {
+            let mut buttons = row().w_full().gap(6.0).flex_wrap();
+            for (i, choice) in p.choices.iter().enumerate() {
+                let allow = matches!(
+                    choice.kind,
+                    acp::PermissionOptionKind::AllowOnce | acp::PermissionOptionKind::AllowAlways
+                );
+                let request_id = p.request_id.clone();
+                let option_id = choice.id.clone();
+                let label = choice.name.clone();
+                buttons = buttons.child(
+                    Button::new(choice.name.as_str())
+                        .variant(if allow {
+                            ButtonVariant::Contrast
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut AppState| {
+                            s.agent_answer_permission(&request_id, &option_id, &label)
+                        })
+                        .build(k)
+                        .key(format!("agent-perm-{idx}-{i}")),
+                );
+            }
+            entry = entry.child(buttons);
+        }
+    }
+    entry
+}
+
+fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let changes = s.agent.changes.changes();
+    let mut list = col().w_full().gap(4.0);
+    for (i, change) in changes.iter().enumerate() {
+        let stats = change.stats;
+        let summary = if change.is_new_file() {
+            format!("new · +{}", stats.added)
+        } else {
+            format!("+{} −{}", stats.added, stats.removed)
+        };
+        let rel_open = change.rel_path.clone();
+        let rel_revert = change.rel_path.clone();
+        let mut actions = row().gap(2.0).center_y();
+        if change.reverted {
+            actions = actions.child(text("Reverted").font(k.ty.small).color(c.text_faint));
+        } else {
+            actions = actions
+                .child(
+                    Button::new("Open")
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            s.open_note_and_scroll(&rel_open, None::<NoteJump>, tx)
+                        })
+                        .build(k)
+                        .key(format!("agent-change-open-{i}")),
+                )
+                .child(
+                    Button::new("Revert")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .help(if change.is_new_file() {
+                            "Move this new file to the Trash"
+                        } else {
+                            "Restore the content from before the agent's changes"
+                        })
+                        .on_press(move |s: &mut AppState| s.agent_revert_change(&rel_revert))
+                        .build(k)
+                        .key(format!("agent-change-revert-{i}")),
+                );
+        }
+        list = list.child(
+            row()
+                .key(format!("agent-change-{i}"))
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    col()
+                        .shrink()
+                        .min_w(0.0)
+                        .child(
+                            text(change.rel_path.display().to_string())
+                                .font(k.ty.text_small)
+                                .color(if change.reverted {
+                                    c.text_faint
+                                } else {
+                                    c.text_base
+                                })
+                                .truncate(),
+                        )
+                        .child(text(summary).font(k.ty.mono).color(c.text_faint)),
+                )
+                .child(actions),
+        );
+    }
+    col()
+        .key("agent-changes")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(6.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .child(
+            text(format!("CHANGES ({})", s.agent.changes.active_count()))
+                .font(k.ty.small_medium)
+                .color(c.text_faint),
+        )
+        .child(
+            col()
+                .key("agent-changes-scroll")
+                .w_full()
+                .max_h(170.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(list),
+        )
+}
+
+fn composer(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let can_send = s.agent_can_send();
+    let working = matches!(s.agent.status, AgentStatus::Working);
+    let chip = |label: &'static str, on: bool, key: &'static str, f: fn(&mut AppState)| {
+        Button::new(label)
+            .variant(if on {
+                ButtonVariant::Neutral
+            } else {
+                ButtonVariant::GhostFaint
+            })
+            .control_size(ControlSize::Small)
+            .help(if on {
+                "Included with your message (click to leave out)"
+            } else {
+                "Not included (click to include)"
+            })
+            .on_press(move |s: &mut AppState| f(s))
+            .build(k)
+            .key(key)
+    };
+    let placeholder = if s.agent.handle.is_none() {
+        "Start the agent to send a message"
+    } else if can_send || working {
+        "Ask the agent about your notes…"
+    } else {
+        "Waiting for the agent…"
+    };
+
+    let send = if working {
+        Button::new("Stop")
+            .variant(ButtonVariant::Danger)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut AppState| s.agent_cancel())
+            .build(k)
+            .key("agent-composer-stop")
+    } else {
+        Button::new("Send")
+            .variant(ButtonVariant::Contrast)
+            .control_size(ControlSize::Small)
+            .disabled(!can_send || s.agent.input.text.trim().is_empty())
+            .on_press(|s: &mut AppState| s.agent_send())
+            .build(k)
+            .key("agent-send")
+    };
+
+    col()
+        .key("agent-composer")
+        .w_full()
+        .padding(10.0)
+        .gap(6.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(text("Include").font(k.ty.small).color(c.text_faint))
+                .child(chip("Note", s.agent.include_note, "agent-chip-note", |s| {
+                    s.agent.include_note = !s.agent.include_note
+                }))
+                .child(chip(
+                    "Selection",
+                    s.agent.include_selection,
+                    "agent-chip-selection",
+                    |s| s.agent.include_selection = !s.agent.include_selection,
+                )),
+        )
+        .child(
+            TextArea::new(&s.agent.input)
+                .placeholder(placeholder)
+                .auto_grow(2, 8)
+                .width(None)
+                .on_edit(|s: &mut AppState| &mut s.agent.input)
+                .on_submit(|s: &mut AppState, _| s.agent_send())
+                .build(k)
+                .key("agent-input"),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(text("Return to send").font(k.ty.small).color(c.text_faint))
+                .child(send),
+        )
+}

@@ -450,14 +450,33 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
-    let tmp = dir.join(format!(
-        ".{name}.tmp-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, AtomicOrdering::Relaxed)
-    ));
+    // `create_new` never follows or reuses an existing entry (a symlink planted at the temp
+    // name cannot redirect the write); the name also mixes in the clock so it is not guessable.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let mut attempt = 0;
+    let (tmp, mut file) = loop {
+        let tmp = dir.join(format!(
+            ".{name}.tmp-{}-{nanos:08x}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, AtomicOrdering::Relaxed)
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
 
     let result = (|| {
-        let mut file = fs::File::create(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
@@ -472,8 +491,12 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// Hidden (`.git`, `.obsidian`, …) and bulky tool folders. Case-insensitive, because on macOS
+/// and Windows `NODE_MODULES` is the same folder as `node_modules`.
 pub fn should_ignore_entry(name: &str) -> bool {
-    name.starts_with('.') || name == "node_modules" || name == "target"
+    name.starts_with('.')
+        || name.eq_ignore_ascii_case("node_modules")
+        || name.eq_ignore_ascii_case("target")
 }
 
 pub fn is_markdown_path(path: &Path) -> bool {
@@ -666,6 +689,43 @@ mod tests {
         // Ordinary nested creation still works
         vault.write_note(Path::new("a/b/c.md"), "ok").unwrap();
         assert!(vault_dir.join("a/b/c.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_store_follows_symlinks_before_applying_the_plugin_policy() {
+        use crate::store::ScopedVaultStore;
+        use std::sync::Arc;
+
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git/config"), "[core]").unwrap();
+        fs::write(dir.path().join("script.sh"), "echo hi").unwrap();
+        std::os::unix::fs::symlink(dir.path().join(".git/config"), dir.path().join("cfg.md"))
+            .unwrap();
+        std::os::unix::fs::symlink(dir.path().join("script.sh"), dir.path().join("run.md"))
+            .unwrap();
+        std::os::unix::fs::symlink(dir.path().join(".git"), dir.path().join("g")).unwrap();
+        let scoped = ScopedVaultStore::new(Arc::new(Vault::open(dir.path()).unwrap()), true, true);
+
+        for p in ["cfg.md", "run.md", "g/x.md"] {
+            assert!(
+                matches!(
+                    scoped.write_note(Path::new(p), "x"),
+                    Err(StorageError::PermissionDenied(_))
+                ),
+                "{p}"
+            );
+            assert!(scoped.read_note(Path::new(p)).is_err(), "{p}");
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".git/config")).unwrap(),
+            "[core]"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("script.sh")).unwrap(),
+            "echo hi"
+        );
     }
 
     #[test]

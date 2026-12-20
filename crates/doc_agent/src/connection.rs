@@ -1,0 +1,868 @@
+//! Process management and JSON-RPC over stdio for one ACP agent.
+//!
+//! Threads:
+//! - **reader**: reads newline-delimited JSON-RPC from the agent's stdout, completes pending
+//!   client requests, forwards session updates and agent→client requests as [`AgentEvent`]s,
+//!   and answers unsupported agent requests itself;
+//! - **driver**: runs `initialize`, `session/new` (+ `authenticate` when asked to) and each
+//!   `session/prompt` turn, blocking on responses so the UI thread never does;
+//! - **stderr**: drains the agent's stderr into [`AgentEvent::Log`] lines.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+
+use agent_client_protocol_schema::MethodDispatchError;
+use serde_json::{Value, json};
+
+use crate::acp;
+use crate::command::{AgentCommand, find_program};
+
+/// Upper bound on one JSON-RPC message from the agent.
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+/// `initialize`, `session/new` and `authenticate` may download packages (npx) or open a browser.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(180);
+/// Longest stderr line kept in a log event.
+const MAX_LOG_LINE: usize = 4096;
+/// After stdout closes, how long the agent gets to exit before its process tree is killed.
+const EXIT_GRACE: Duration = Duration::from_secs(2);
+/// How long the exit notice waits for the last stderr lines.
+const STDERR_DRAIN: Duration = Duration::from_millis(500);
+
+type RpcResult = Result<Value, acp::Error>;
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// How to start an agent.
+pub struct SpawnOptions {
+    pub command: AgentCommand,
+    /// Session working directory (the vault root). Must be absolute.
+    pub cwd: PathBuf,
+    /// `PATH` used to locate and run the agent (e.g. [`crate::login_shell_path`]).
+    pub path_env: Option<OsString>,
+    /// Extra environment variables for the agent process.
+    pub env: Vec<(OsString, OsString)>,
+    pub client_name: String,
+    pub client_version: String,
+    /// Called after every event so the UI can repaint.
+    pub wake: Option<Wake>,
+}
+
+/// A way to sign in that the agent advertised in `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthMethodInfo {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// For terminal-based sign-in: the command the user should run in a terminal.
+    pub terminal_command: Option<String>,
+}
+
+/// Everything the agent connection reports to the host.
+#[derive(Debug)]
+pub enum AgentEvent {
+    /// `initialize` succeeded.
+    Initialized {
+        agent_name: Option<String>,
+        /// Agent accepts embedded file contents in prompts.
+        embedded_context: bool,
+    },
+    /// A session exists; prompts can be sent.
+    SessionReady,
+    /// The agent needs the user to sign in before a session can start.
+    AuthRequired {
+        methods: Vec<AuthMethodInfo>,
+        message: String,
+    },
+    /// Streaming progress for the current turn (message chunks, tool calls, plans, …).
+    Update(acp::SessionUpdate),
+    /// The agent asks the host to read/write a file or to approve a tool call. Answer with the
+    /// matching `respond_*` method on [`AgentHandle`].
+    Request {
+        id: acp::RequestId,
+        request: acp::AgentRequest,
+    },
+    /// The current prompt turn finished.
+    TurnEnded {
+        stop_reason: Option<acp::StopReason>,
+        error: Option<String>,
+    },
+    /// One line of the agent's stderr.
+    Log(String),
+    /// Setup failed; the agent is unusable until restarted.
+    Failed(String),
+    /// The agent process ended.
+    Exited { message: String },
+}
+
+enum DriverCmd {
+    Prompt(Vec<acp::ContentBlock>),
+    Authenticate(acp::AuthMethodId),
+}
+
+/// `dead` and the pending-request map live under one lock: a request is either registered
+/// before the connection dies (and then failed by [`Shared::mark_dead`]) or refused outright.
+/// Two separate locks would let a request slip in after the final drain and wait forever.
+#[derive(Default)]
+struct RpcState {
+    dead: bool,
+    pending: HashMap<i64, Sender<RpcResult>>,
+}
+
+struct Shared {
+    stdin: Mutex<Option<ChildStdin>>,
+    next_id: AtomicI64,
+    rpc: Mutex<RpcState>,
+    prompting: AtomicBool,
+    session_id: Mutex<Option<acp::SessionId>>,
+    events: Mutex<Sender<AgentEvent>>,
+    wake: Option<Wake>,
+    /// Set when a wake is outstanding; cleared when the host drains events. Coalesces wakes so a
+    /// stream of tokens triggers one repaint per drain, not one per chunk.
+    wake_pending: AtomicBool,
+    /// Last stderr line, quoted in the exit notice when the agent fails.
+    last_stderr: Mutex<Option<String>>,
+    /// The host asked to stop the agent (the exit is expected, not a failure).
+    stopped_by_user: AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn rpc_error(message: impl Into<String>) -> acp::Error {
+    acp::Error::new(-32603, message)
+}
+
+impl Shared {
+    fn emit(&self, event: AgentEvent) {
+        let _ = lock(&self.events).send(event);
+        if !self.wake_pending.swap(true, Ordering::SeqCst)
+            && let Some(wake) = &self.wake
+        {
+            wake();
+        }
+    }
+
+    fn is_dead(&self) -> bool {
+        lock(&self.rpc).dead
+    }
+
+    fn write_message(&self, message: &Value) -> io::Result<()> {
+        let mut line = serde_json::to_vec(message)?;
+        line.push(b'\n');
+        let mut stdin = lock(&self.stdin);
+        let pipe = stdin
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "agent stdin closed"))?;
+        pipe.write_all(&line)?;
+        pipe.flush()
+    }
+
+    fn request(&self, method: &str, params: Value) -> (i64, Receiver<RpcResult>) {
+        let (tx, rx) = mpsc::channel();
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut rpc = lock(&self.rpc);
+            if rpc.dead {
+                let _ = tx.send(Err(rpc_error("agent is not running")));
+                return (id, rx);
+            }
+            rpc.pending.insert(id, tx);
+        }
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        if let Err(e) = self.write_message(&message)
+            && let Some(tx) = lock(&self.rpc).pending.remove(&id)
+        {
+            let _ = tx.send(Err(rpc_error(format!("could not write to agent: {e}"))));
+        }
+        (id, rx)
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        let _ = self.write_message(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    fn respond(&self, id: acp::RequestId, result: RpcResult) {
+        let message = match result {
+            Ok(value) => json!({"jsonrpc": "2.0", "id": id, "result": value}),
+            Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
+        };
+        let _ = self.write_message(&message);
+    }
+
+    /// Call `method` and wait for its result (`timeout: None` waits for as long as it takes).
+    fn call(&self, method: &str, params: Value, timeout: Option<Duration>) -> RpcResult {
+        let (id, rx) = self.request(method, params);
+        let received = match timeout {
+            Some(t) => rx.recv_timeout(t),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => {
+                lock(&self.rpc).pending.remove(&id);
+                Err(rpc_error(format!(
+                    "agent did not answer `{method}` in time"
+                )))
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(rpc_error("agent exited")),
+        }
+    }
+
+    /// Close the connection for good: stdin is closed, every waiting call fails with `message`,
+    /// and later requests are refused immediately.
+    fn mark_dead(&self, message: &str) {
+        *lock(&self.stdin) = None;
+        let pending: Vec<_> = {
+            let mut rpc = lock(&self.rpc);
+            rpc.dead = true;
+            rpc.pending.drain().collect()
+        };
+        self.prompting.store(false, Ordering::SeqCst);
+        for (_, tx) in pending {
+            let _ = tx.send(Err(rpc_error(message)));
+        }
+    }
+}
+
+/// Kill the agent and everything it started (npm shims, language servers, MCP servers…), so no
+/// grandchild keeps the stdio pipes open after a stop.
+fn kill_tree(pid: u32) {
+    #[cfg(unix)]
+    {
+        // The agent leads its own process group (see `process_group(0)` at spawn).
+        if let Ok(pgid) = i32::try_from(pid) {
+            // SAFETY: plain FFI call; a stale or invalid group id only yields ESRCH.
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = thread::Builder::new()
+            .name("acp-taskkill".into())
+            .spawn(move || {
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            });
+    }
+}
+
+/// A running ACP agent. Dropping the handle kills the process.
+pub struct AgentHandle {
+    shared: Arc<Shared>,
+    events: Receiver<AgentEvent>,
+    commands: Sender<DriverCmd>,
+    child: Arc<Mutex<Option<Child>>>,
+    pid: u32,
+    program: PathBuf,
+}
+
+impl AgentHandle {
+    /// Start the agent process and begin `initialize` → `session/new` in the background.
+    pub fn spawn(opts: SpawnOptions) -> io::Result<Self> {
+        let program =
+            find_program(&opts.command.program, opts.path_env.as_deref()).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("`{}` was not found on PATH", opts.command.program),
+                )
+            })?;
+        let mut cmd = Command::new(&program);
+        cmd.args(&opts.command.args)
+            .current_dir(&opts.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(path) = &opts.path_env {
+            cmd.env("PATH", path);
+        }
+        cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Own process group, so stopping the agent also stops whatever it spawned.
+            cmd.process_group(0);
+        }
+        let mut child = cmd.spawn()?;
+        let pid = child.id();
+        let stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("agent stdout unavailable"))?;
+        let stderr = child.stderr.take();
+
+        let (event_tx, event_rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            stdin: Mutex::new(stdin),
+            next_id: AtomicI64::new(1),
+            rpc: Mutex::new(RpcState::default()),
+            prompting: AtomicBool::new(false),
+            session_id: Mutex::new(None),
+            events: Mutex::new(event_tx),
+            wake: opts.wake,
+            wake_pending: AtomicBool::new(false),
+            last_stderr: Mutex::new(None),
+            stopped_by_user: AtomicBool::new(false),
+        });
+        let child = Arc::new(Mutex::new(Some(child)));
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+
+        let started = (|| -> io::Result<()> {
+            let (stderr_done_tx, stderr_done_rx) = mpsc::channel::<()>();
+            if let Some(stderr) = stderr {
+                let shared = Arc::clone(&shared);
+                thread::Builder::new()
+                    .name("acp-stderr".into())
+                    .spawn(move || {
+                        stderr_loop(&shared, stderr);
+                        drop(stderr_done_tx);
+                    })?;
+            } else {
+                drop(stderr_done_tx);
+            }
+            {
+                let shared = Arc::clone(&shared);
+                let child = Arc::clone(&child);
+                thread::Builder::new()
+                    .name("acp-reader".into())
+                    .spawn(move || reader_loop(&shared, stdout, &child, pid, &stderr_done_rx))?;
+            }
+            {
+                let shared = Arc::clone(&shared);
+                let client = acp::Implementation::new(opts.client_name, opts.client_version)
+                    .title("Doc Editor".to_string());
+                let cwd = opts.cwd;
+                let program_name = opts.command.program.clone();
+                thread::Builder::new()
+                    .name("acp-driver".into())
+                    .spawn(move || driver_loop(&shared, &cmd_rx, cwd, client, &program_name))?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = started {
+            shared.mark_dead("agent could not start");
+            kill_tree(pid);
+            if let Some(c) = lock(&child).as_mut() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            return Err(e);
+        }
+
+        Ok(Self {
+            shared,
+            events: event_rx,
+            commands: cmd_tx,
+            child,
+            pid,
+            program,
+        })
+    }
+
+    /// The resolved executable that was started.
+    pub fn program(&self) -> &std::path::Path {
+        &self.program
+    }
+
+    pub fn drain_events(&self) -> Vec<AgentEvent> {
+        // Re-arm the wake before draining so an event emitted meanwhile wakes the host again.
+        self.shared.wake_pending.store(false, Ordering::SeqCst);
+        self.events.try_iter().collect()
+    }
+
+    pub fn is_alive(&self) -> bool {
+        !self.shared.is_dead()
+    }
+
+    pub fn has_session(&self) -> bool {
+        lock(&self.shared.session_id).is_some()
+    }
+
+    pub fn is_prompting(&self) -> bool {
+        self.shared.prompting.load(Ordering::SeqCst)
+    }
+
+    /// Start a prompt turn. Returns `false` (and sends nothing) while a turn is running, before
+    /// the session exists, or after the agent died.
+    pub fn prompt(&self, blocks: Vec<acp::ContentBlock>) -> bool {
+        if !self.is_alive() || !self.has_session() || self.is_prompting() {
+            return false;
+        }
+        self.shared.prompting.store(true, Ordering::SeqCst);
+        if self.commands.send(DriverCmd::Prompt(blocks)).is_err() {
+            self.shared.prompting.store(false, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    /// Sign in with one of the methods from [`AgentEvent::AuthRequired`].
+    pub fn authenticate(&self, method_id: &str) {
+        let _ = self
+            .commands
+            .send(DriverCmd::Authenticate(acp::AuthMethodId::new(
+                method_id.to_string(),
+            )));
+    }
+
+    /// Ask the agent to stop the current turn (`session/cancel`). The host must also answer any
+    /// pending permission request with [`Self::respond_permission`]`(id, None)`.
+    pub fn cancel(&self) {
+        if let Some(session_id) = lock(&self.shared.session_id).clone() {
+            let params = serde_json::to_value(acp::CancelNotification::new(session_id))
+                .unwrap_or(Value::Null);
+            self.shared.notify("session/cancel", params);
+        }
+    }
+
+    pub fn respond_read(&self, id: acp::RequestId, result: Result<String, acp::Error>) {
+        let result = result.and_then(|content| {
+            serde_json::to_value(acp::ReadTextFileResponse::new(content))
+                .map_err(|e| rpc_error(e.to_string()))
+        });
+        self.shared.respond(id, result);
+    }
+
+    pub fn respond_write(&self, id: acp::RequestId, result: Result<(), acp::Error>) {
+        let result = result.and_then(|()| {
+            serde_json::to_value(acp::WriteTextFileResponse::new())
+                .map_err(|e| rpc_error(e.to_string()))
+        });
+        self.shared.respond(id, result);
+    }
+
+    /// Answer a permission request: `Some(option)` selects that option, `None` reports the
+    /// request as cancelled.
+    pub fn respond_permission(&self, id: acp::RequestId, choice: Option<acp::PermissionOptionId>) {
+        let outcome = match choice {
+            Some(option) => {
+                acp::RequestPermissionOutcome::Selected(acp::SelectedPermissionOutcome::new(option))
+            }
+            None => acp::RequestPermissionOutcome::Cancelled,
+        };
+        let result = serde_json::to_value(acp::RequestPermissionResponse::new(outcome))
+            .map_err(|e| rpc_error(e.to_string()));
+        self.shared.respond(id, result);
+    }
+
+    /// Answer any agent request with an error.
+    pub fn respond_error(&self, id: acp::RequestId, error: acp::Error) {
+        self.shared.respond(id, Err(error));
+    }
+
+    /// Stop the agent and its process tree. Never blocks: waiting calls fail immediately and the
+    /// reader thread reaps the process.
+    pub fn kill(&self) {
+        self.shared.stopped_by_user.store(true, Ordering::SeqCst);
+        self.shared.mark_dead("agent stopped");
+        kill_tree(self.pid);
+        // The reader only holds this lock for non-blocking `try_wait` calls.
+        if let Some(child) = lock(&self.child).as_mut() {
+            let _ = child.kill();
+        }
+    }
+}
+
+impl Drop for AgentHandle {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Read one `\n`-terminated message without allocating more than `max` bytes for it.
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> io::Result<usize> {
+    let n = reader
+        .by_ref()
+        .take(max as u64 + 1)
+        .read_until(b'\n', buf)?;
+    if n > max && !buf.ends_with(b"\n") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "agent message exceeds the size limit",
+        ));
+    }
+    Ok(n)
+}
+
+fn reader_loop(
+    shared: &Shared,
+    stdout: impl Read,
+    child: &Mutex<Option<Child>>,
+    pid: u32,
+    stderr_done: &Receiver<()>,
+) {
+    let mut reader = BufReader::new(stdout);
+    let mut buf = Vec::new();
+    let mut failure = None;
+    loop {
+        buf.clear();
+        match read_bounded_line(&mut reader, &mut buf, MAX_MESSAGE_BYTES) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                failure = Some(e.to_string());
+                break;
+            }
+        }
+        let line = buf.trim_ascii();
+        if line.is_empty() {
+            continue;
+        }
+        match serde_json::from_slice::<Value>(line) {
+            Ok(message) => handle_incoming(shared, message),
+            Err(e) => shared.emit(AgentEvent::Log(format!(
+                "ignored malformed agent message: {e}"
+            ))),
+        }
+    }
+
+    shared.mark_dead("agent exited");
+    if let Some(message) = &failure {
+        kill_tree(pid);
+        shared.emit(AgentEvent::Failed(message.clone()));
+    }
+    let status = reap(child, pid);
+    // Let the last stderr lines (often the reason for a crash) arrive before the exit notice.
+    let _ = stderr_done.recv_timeout(STDERR_DRAIN);
+
+    let message = if shared.stopped_by_user.load(Ordering::SeqCst) {
+        "Agent stopped".to_string()
+    } else {
+        match status {
+            Some(s) if s.success() => "Agent exited".to_string(),
+            Some(s) => {
+                let base = match s.code() {
+                    Some(code) => format!("Agent exited with status {code}"),
+                    None => "Agent was terminated".to_string(),
+                };
+                match lock(&shared.last_stderr).clone() {
+                    Some(line) => format!("{base}: {line}"),
+                    None => base,
+                }
+            }
+            None => "Agent exited".to_string(),
+        }
+    };
+    shared.emit(AgentEvent::Exited { message });
+}
+
+/// Wait for the agent to exit without ever holding the child lock across a blocking call; after
+/// [`EXIT_GRACE`] its process tree is killed.
+fn reap(child: &Mutex<Option<Child>>, pid: u32) -> Option<std::process::ExitStatus> {
+    let start = Instant::now();
+    let mut killed = false;
+    loop {
+        {
+            let mut guard = lock(child);
+            let c = guard.as_mut()?;
+            match c.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) => {}
+                Err(_) => return None,
+            }
+            if !killed && start.elapsed() >= EXIT_GRACE {
+                kill_tree(pid);
+                let _ = c.kill();
+                killed = true;
+            }
+        }
+        if start.elapsed() >= EXIT_GRACE * 3 {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn handle_incoming(shared: &Shared, message: Value) {
+    let method = message
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    // `"id": null` is treated as absent: some serializers emit it on notifications.
+    let id = message.get("id").filter(|v| !v.is_null()).cloned();
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+
+    match (method, id) {
+        // Agent → client request.
+        (Some(method), Some(id)) => {
+            let id: acp::RequestId = serde_json::from_value(id).unwrap_or(acp::RequestId::Null);
+            match acp::AgentRequest::from_method_and_params(&method, &params) {
+                Ok(request)
+                    if matches!(
+                        request,
+                        acp::AgentRequest::ReadTextFileRequest(_)
+                            | acp::AgentRequest::WriteTextFileRequest(_)
+                            | acp::AgentRequest::RequestPermissionRequest(_)
+                    ) =>
+                {
+                    shared.emit(AgentEvent::Request { id, request });
+                }
+                // Terminals, elicitation, extensions: not advertised, not supported.
+                Ok(_) | Err(MethodDispatchError::UnknownMethod { .. }) => {
+                    shared.respond(id, Err(acp::Error::method_not_found()));
+                }
+                Err(e) => shared.respond(id, Err(acp::Error::new(-32602, e.to_string()))),
+            }
+        }
+        // Notification.
+        (Some(method), None) => {
+            if let Ok(acp::AgentNotification::SessionNotification(n)) =
+                acp::AgentNotification::from_method_and_params(&method, &params)
+            {
+                shared.emit(AgentEvent::Update(n.update));
+            }
+        }
+        // Response to one of our requests.
+        (None, Some(id)) => {
+            let Some(id) = id.as_i64() else {
+                return;
+            };
+            let Some(tx) = lock(&shared.rpc).pending.remove(&id) else {
+                return;
+            };
+            let result = match (message.get("result"), message.get("error")) {
+                (_, Some(err)) => Err(serde_json::from_value::<acp::Error>(err.clone())
+                    .unwrap_or_else(|_| rpc_error(err.to_string()))),
+                (Some(result), None) => Ok(result.clone()),
+                (None, None) => Ok(Value::Null),
+            };
+            let _ = tx.send(result);
+        }
+        (None, None) => {}
+    }
+}
+
+fn stderr_loop(shared: &Shared, stderr: impl Read) {
+    let mut reader = BufReader::new(stderr);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match read_bounded_line(&mut reader, &mut buf, 1024 * 1024) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(buf.trim_ascii());
+        if !text.is_empty() {
+            let line: String = text.chars().take(MAX_LOG_LINE).collect();
+            *lock(&shared.last_stderr) = Some(line.chars().take(300).collect());
+            shared.emit(AgentEvent::Log(line));
+        }
+    }
+}
+
+fn auth_methods_info(methods: &[acp::AuthMethod], program: &str) -> Vec<AuthMethodInfo> {
+    methods
+        .iter()
+        .map(|m| AuthMethodInfo {
+            id: m.id().to_string(),
+            name: m.name().to_string(),
+            description: m.description().map(str::to_string),
+            terminal_command: match m {
+                acp::AuthMethod::Terminal(t) => {
+                    Some(AgentCommand::new(program.to_string(), t.args.iter().cloned()).display())
+                }
+                _ => None,
+            },
+        })
+        .collect()
+}
+
+fn driver_loop(
+    shared: &Shared,
+    commands: &Receiver<DriverCmd>,
+    cwd: PathBuf,
+    client: acp::Implementation,
+    program: &str,
+) {
+    // Once the connection is dead the reader reports the exit; the driver stays quiet so the
+    // transcript shows one clear notice instead of a cascade of "agent exited" errors.
+    let emit = |event: AgentEvent| {
+        if !shared.is_dead() {
+            shared.emit(event);
+        }
+    };
+    // 1. Handshake: advertise file access through the editor; no terminals.
+    let init = acp::InitializeRequest::new(agent_client_protocol_schema::ProtocolVersion::LATEST)
+        .client_capabilities(
+            acp::ClientCapabilities::new()
+                .fs(acp::FileSystemCapabilities::new()
+                    .read_text_file(true)
+                    .write_text_file(true))
+                .terminal(false),
+        )
+        .client_info(client);
+    let init = match shared
+        .call(
+            "initialize",
+            serde_json::to_value(init).unwrap_or(Value::Null),
+            Some(SETUP_TIMEOUT),
+        )
+        .and_then(|v| {
+            serde_json::from_value::<acp::InitializeResponse>(v)
+                .map_err(|e| rpc_error(format!("invalid initialize response: {e}")))
+        }) {
+        Ok(init) => init,
+        Err(e) => {
+            emit(AgentEvent::Failed(format!(
+                "The agent did not start: {}",
+                e.message
+            )));
+            return;
+        }
+    };
+    if init.protocol_version != agent_client_protocol_schema::ProtocolVersion::V1 {
+        emit(AgentEvent::Failed(format!(
+            "The agent speaks ACP protocol version {}, but Doc Editor supports version 1",
+            init.protocol_version
+        )));
+        return;
+    }
+    let agent_name = init
+        .agent_info
+        .as_ref()
+        .map(|i| i.title.clone().unwrap_or_else(|| i.name.clone()));
+    emit(AgentEvent::Initialized {
+        agent_name,
+        embedded_context: init.agent_capabilities.prompt_capabilities.embedded_context,
+    });
+    let auth_methods = auth_methods_info(&init.auth_methods, program);
+
+    // 2. Session in the vault root, signing in first when the agent requires it.
+    let new_session = || {
+        serde_json::to_value(acp::NewSessionRequest::new(cwd.clone()).mcp_servers(Vec::new()))
+            .unwrap_or(Value::Null)
+    };
+    loop {
+        match shared.call("session/new", new_session(), Some(SETUP_TIMEOUT)) {
+            Ok(value) => match serde_json::from_value::<acp::NewSessionResponse>(value) {
+                Ok(resp) => {
+                    *lock(&shared.session_id) = Some(resp.session_id);
+                    emit(AgentEvent::SessionReady);
+                    break;
+                }
+                Err(e) => {
+                    emit(AgentEvent::Failed(format!(
+                        "invalid session/new response: {e}"
+                    )));
+                    return;
+                }
+            },
+            Err(e) if matches!(e.code, acp::ErrorCode::AuthRequired) => {
+                emit(AgentEvent::AuthRequired {
+                    methods: auth_methods.clone(),
+                    message: e.message.clone(),
+                });
+                // Wait for the user to pick a sign-in method.
+                loop {
+                    match commands.recv() {
+                        Ok(DriverCmd::Authenticate(method)) => {
+                            let params =
+                                serde_json::to_value(acp::AuthenticateRequest::new(method))
+                                    .unwrap_or(Value::Null);
+                            match shared.call("authenticate", params, Some(SETUP_TIMEOUT)) {
+                                Ok(_) => break,
+                                Err(e) => emit(AgentEvent::AuthRequired {
+                                    methods: auth_methods.clone(),
+                                    message: format!("Sign-in failed: {}", e.message),
+                                }),
+                            }
+                        }
+                        Ok(DriverCmd::Prompt(_)) => {
+                            shared.prompting.store(false, Ordering::SeqCst);
+                            emit(AgentEvent::TurnEnded {
+                                stop_reason: None,
+                                error: Some("Sign in to the agent first".into()),
+                            });
+                        }
+                        Err(_) => return,
+                    }
+                }
+            }
+            Err(e) => {
+                emit(AgentEvent::Failed(format!(
+                    "Could not start a session: {}",
+                    e.message
+                )));
+                return;
+            }
+        }
+    }
+
+    // 3. Prompt turns, one at a time.
+    while let Ok(cmd) = commands.recv() {
+        let DriverCmd::Prompt(blocks) = cmd else {
+            continue;
+        };
+        let Some(session_id) = lock(&shared.session_id).clone() else {
+            shared.prompting.store(false, Ordering::SeqCst);
+            continue;
+        };
+        let params = serde_json::to_value(acp::PromptRequest::new(session_id, blocks))
+            .unwrap_or(Value::Null);
+        let result = shared.call("session/prompt", params, None);
+        shared.prompting.store(false, Ordering::SeqCst);
+        let event = match result {
+            Ok(value) => match serde_json::from_value::<acp::PromptResponse>(value) {
+                Ok(resp) => AgentEvent::TurnEnded {
+                    stop_reason: Some(resp.stop_reason),
+                    error: None,
+                },
+                Err(e) => AgentEvent::TurnEnded {
+                    stop_reason: None,
+                    error: Some(format!("invalid session/prompt response: {e}")),
+                },
+            },
+            Err(e) => AgentEvent::TurnEnded {
+                stop_reason: None,
+                error: Some(e.message),
+            },
+        };
+        emit(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_reader_rejects_oversized_messages() {
+        let mut ok = io::Cursor::new(b"{\"a\":1}\nnext".to_vec());
+        let mut buf = Vec::new();
+        assert_eq!(read_bounded_line(&mut ok, &mut buf, 64).unwrap(), 8);
+        assert_eq!(buf, b"{\"a\":1}\n");
+
+        let mut big = io::Cursor::new(vec![b'x'; 100]);
+        let mut buf = Vec::new();
+        assert!(read_bounded_line(&mut big, &mut buf, 64).is_err());
+        assert!(buf.len() <= 65);
+    }
+}

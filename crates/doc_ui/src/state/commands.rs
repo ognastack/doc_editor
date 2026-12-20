@@ -3,7 +3,7 @@ use doc_markdown::editor_ops::Selection;
 use doc_storage::config::ViewMode;
 use rune::{TextEdit, Tx};
 
-use super::{AppState, NewItemKind, PaletteMode, SidebarMode};
+use super::{AppState, InspectorTab, NewItemKind, PaletteMode, SidebarMode};
 
 impl AppState {
     pub fn open_palette(&mut self, mode: PaletteMode, tx: &mut Tx) {
@@ -78,6 +78,20 @@ impl AppState {
             core_commands::TOGGLE_SIDEBAR => {
                 self.sidebar_open = !self.sidebar_open;
                 self.save_current_session();
+            }
+            core_commands::TOGGLE_AGENT_PANEL => {
+                if self.backlinks_open && self.inspector_tab == InspectorTab::Agent {
+                    self.backlinks_open = false;
+                    self.save_current_session();
+                } else {
+                    self.open_agent_panel();
+                    tx.focus("agent-input", false);
+                }
+            }
+            core_commands::STOP_AGENT => self.agent_stop(),
+            core_commands::NEW_AGENT_CONVERSATION => {
+                self.agent_reset();
+                self.open_agent_panel();
             }
             core_commands::TOGGLE_BACKLINKS => {
                 self.backlinks_open = !self.backlinks_open;

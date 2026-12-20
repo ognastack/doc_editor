@@ -9,6 +9,7 @@ name = "doc-editor"
 path = "src/main.rs"
 
 [dependencies]
+doc_agent = { path = "../doc_agent" }
 doc_kernel = { path = "../doc_kernel" }
 doc_plugin_api = { path = "../doc_plugin_api" }
 doc_plugin_host = { path = "../doc_plugin_host" }

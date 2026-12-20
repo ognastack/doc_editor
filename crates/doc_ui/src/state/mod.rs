@@ -1,6 +1,8 @@
+mod agent;
 mod commands;
 mod find;
 pub mod images;
+pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 mod plugin_bridge;
 mod scroll;
 mod vault_ops;
@@ -40,6 +42,7 @@ pub enum SidebarMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InspectorTab {
     Backlinks,
+    Agent,
     PluginSlot { plugin_id: String, slot_id: String },
 }
 
@@ -158,6 +161,12 @@ pub struct AppState {
     pub palette_selected: usize,
     pub plugin_manager_open: bool,
 
+    // Coding agent (ACP)
+    pub agent: AgentPanel,
+    pub agent_detection_done: bool,
+    /// Login-shell `PATH`, resolved once in the background (GUI launches get a minimal `PATH`).
+    pub login_path: agent::LoginPath,
+
     // Status message
     pub status_message: Option<(String, Instant)>,
 
@@ -215,9 +224,23 @@ impl AppState {
             palette_query: TextEdit::new(""),
             palette_selected: 0,
             plugin_manager_open: false,
+            agent: AgentPanel::default(),
+            agent_detection_done: false,
+            login_path: Arc::new(std::sync::OnceLock::new()),
             status_message: None,
             persist_enabled: true,
         };
+        {
+            let prefs = &state.kernel.config.agent;
+            if !prefs.custom_program.is_empty() {
+                let line = doc_agent::AgentCommand::new(
+                    prefs.custom_program.clone(),
+                    prefs.custom_args.clone(),
+                )
+                .display();
+                state.agent.custom_command.replace_text(&line);
+            }
+        }
 
         if let Some(last) = state.kernel.config.last_vault.clone()
             && last.is_dir()
@@ -258,6 +281,17 @@ impl AppState {
             });
         self.autosave_wake_tx = Some(tx);
         self.waker = Some(wake.clone());
+
+        // Resolve the login-shell PATH off the UI thread so installed agent CLIs are found even
+        // when the app was launched from Finder / a desktop launcher.
+        let login_path = Arc::clone(&self.login_path);
+        let path_wake = wake.clone();
+        let _ = thread::Builder::new()
+            .name("login-path".into())
+            .spawn(move || {
+                let _ = login_path.set(doc_agent::login_shell_path());
+                path_wake();
+            });
 
         if let Some(root) = self.kernel.vault_root().map(Path::to_path_buf)
             && let Ok(w) = doc_storage::watcher::VaultWatcher::start_with_wake(root, Some(wake))
@@ -394,6 +428,14 @@ impl AppState {
         }
 
         if self.plugins.poll_async_updates(&mut self.kernel) {
+            changed = true;
+        }
+        if self.poll_agent() {
+            changed = true;
+        }
+        if !self.agent_detection_done && self.login_path.get().is_some() {
+            self.agent_refresh_detection();
+            self.agent_detection_done = true;
             changed = true;
         }
         // Notes created or removed by plugin host calls change the file list without a

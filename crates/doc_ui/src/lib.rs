@@ -7,8 +7,8 @@ pub mod views;
 
 pub use shortcuts::{on_key_capture, on_open_files};
 pub use state::{
-    AppState, InspectorTab, NewItemKind, NewItemPrompt, NoteJump, PaletteMode, ScrollDriver,
-    SidebarMode, TabViewState,
+    AgentStatus, AppState, InspectorTab, NewItemKind, NewItemPrompt, NoteJump, PaletteMode,
+    ScrollDriver, SidebarMode, TabViewState,
 };
 pub use theme::EditorTheme;
 pub use views::shell::app_view;

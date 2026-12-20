@@ -12,7 +12,7 @@ use rune_kit::{
 use crate::icons;
 use crate::plugin_ui;
 use crate::shortcuts::{primary, shift_primary};
-use crate::state::AppState;
+use crate::state::{AppState, InspectorTab};
 use crate::theme::EditorTheme;
 use crate::views::backlinks_pane::backlinks_view;
 use crate::views::editor_pane::editor_pane_view;
@@ -195,6 +195,22 @@ fn top_bar_view(
     .build(k)
     .key("top-theme-toggle");
 
+    let agent_active = s.backlinks_open && s.inspector_tab == InspectorTab::Agent;
+    let agent_btn = IconButton::new(&icons::SPARKLE)
+        .variant(if agent_active {
+            IconButtonVariant::Neutral
+        } else {
+            IconButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::Regular)
+        .label("Agent")
+        .help(shift_primary!("Agent (", "A", ")"))
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
+        })
+        .build(k)
+        .key("top-agent");
+
     let backlinks_btn = IconButton::new(&icons::SIDEBAR_RIGHT)
         .variant(if s.backlinks_open {
             IconButtonVariant::Neutral
@@ -244,6 +260,7 @@ fn top_bar_view(
                 .center_y()
                 .child(quick_btn)
                 .child(cmd_btn)
+                .child(agent_btn)
                 .child(plugins_btn)
                 .child(theme_btn)
                 .child(backlinks_btn),

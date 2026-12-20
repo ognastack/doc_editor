@@ -6,6 +6,7 @@ members = [
     "crates/doc_plugin_api",
     "crates/doc_plugin_sdk",
     "crates/doc_kernel",
+    "crates/doc_agent",
     "crates/doc_plugin_host",
     "crates/doc_ui",
     "crates/doc_app",
