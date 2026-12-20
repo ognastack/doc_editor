@@ -111,6 +111,68 @@ pub struct PluginPreferences {
     pub kv_store: HashMap<String, HashMap<String, serde_json::Value>>,
 }
 
+/// Where quick captures go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureTarget {
+    /// Appended to the inbox note (`NotePreferences::inbox_note`).
+    #[default]
+    Inbox,
+    /// Appended to today's daily note.
+    DailyNote,
+}
+
+/// Templates, the daily note and quick capture. Paths are relative to the vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotePreferences {
+    /// Folder holding the vault's templates.
+    #[serde(default = "default_templates_folder")]
+    pub templates_folder: PathBuf,
+    /// Folder daily notes go in.
+    #[serde(default = "default_daily_folder")]
+    pub daily_folder: PathBuf,
+    /// Moment-style format of a daily note's name (`YYYY-MM-DD` gives `2026-12-20.md`).
+    #[serde(default = "default_daily_format")]
+    pub daily_format: String,
+    /// Template a new daily note starts from, if the vault has it.
+    #[serde(default = "default_daily_template")]
+    pub daily_template: PathBuf,
+    /// The note quick captures are added to.
+    #[serde(default = "default_inbox_note")]
+    pub inbox_note: PathBuf,
+    #[serde(default)]
+    pub capture_target: CaptureTarget,
+}
+
+fn default_templates_folder() -> PathBuf {
+    PathBuf::from("Templates")
+}
+fn default_daily_folder() -> PathBuf {
+    PathBuf::from("Daily")
+}
+fn default_daily_format() -> String {
+    "YYYY-MM-DD".into()
+}
+fn default_daily_template() -> PathBuf {
+    PathBuf::from("Templates/Daily.md")
+}
+fn default_inbox_note() -> PathBuf {
+    PathBuf::from("Inbox.md")
+}
+
+impl Default for NotePreferences {
+    fn default() -> Self {
+        Self {
+            templates_folder: default_templates_folder(),
+            daily_folder: default_daily_folder(),
+            daily_format: default_daily_format(),
+            daily_template: default_daily_template(),
+            inbox_note: default_inbox_note(),
+            capture_target: CaptureTarget::default(),
+        }
+    }
+}
+
 /// Coding-agent (ACP) settings. The command lives only in this global config, never in vault
 /// files, so opening a vault can never choose what program runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -147,6 +209,8 @@ pub struct AppConfig {
     pub plugins: PluginPreferences,
     #[serde(default)]
     pub agent: AgentPreferences,
+    #[serde(default)]
+    pub notes: NotePreferences,
 }
 
 impl Default for AppConfig {
@@ -160,6 +224,7 @@ impl Default for AppConfig {
             sessions: HashMap::new(),
             plugins: PluginPreferences::default(),
             agent: AgentPreferences::default(),
+            notes: NotePreferences::default(),
         }
     }
 }
