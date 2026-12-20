@@ -3,7 +3,9 @@ use doc_markdown::editor_ops::Selection;
 use doc_storage::config::ViewMode;
 use rune::{TextEdit, Tx};
 
+use super::windows::{CommandTarget, command_target, tx_window};
 use super::{AppState, InspectorTab, NewItemKind, PaletteMode, SidebarMode};
+use crate::windows::MAIN_WINDOW;
 
 impl AppState {
     pub fn open_palette(&mut self, mode: PaletteMode, tx: &mut Tx) {
@@ -23,7 +25,27 @@ impl AppState {
         self.kernel.quick_switch(&self.palette_query.text)
     }
 
+    /// Run a command in the window whose `Tx` this is.
+    ///
+    /// In an extra window the window's content may handle the command itself; otherwise it
+    /// runs here if it only changes app state, or is handed to the main window (which is
+    /// focused, then runs it) if it needs the main window's UI.
     pub fn execute_command(&mut self, command_id: &str, tx: &mut Tx) {
+        let window = tx_window(tx).to_owned();
+        if window != MAIN_WINDOW {
+            if self.window_command(&window, command_id, tx) {
+                return;
+            }
+            if command_target(command_id) == CommandTarget::MainWindow {
+                self.pending_main_command = Some(command_id.to_owned());
+                tx.focus_window(MAIN_WINDOW);
+                return;
+            }
+        }
+        self.run_command(command_id, tx);
+    }
+
+    fn run_command(&mut self, command_id: &str, tx: &mut Tx) {
         match command_id {
             core_commands::OPEN_VAULT => {
                 let options = rune::FileDialogOptions {

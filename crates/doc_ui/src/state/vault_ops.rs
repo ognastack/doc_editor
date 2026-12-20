@@ -14,6 +14,8 @@ use doc_storage::{LocalFsStore, VaultNode, VaultStore, normalize_slash_path, not
 use rune::{TextEdit, Tx};
 use rune_kit::{FileTree, TreeModel};
 
+use crate::windows::WindowEvent;
+
 use super::{
     AgentStatus, AppState, InspectorTab, NewItemKind, NewItemPrompt, NoteJump, SidebarMode,
     TabViewState, VaultChange,
@@ -133,6 +135,8 @@ impl AppState {
 
     /// Clear presentation state that belongs to the vault being left.
     fn reset_vault_ui(&mut self) {
+        // Windows showing the old vault close; they were saved with its session.
+        self.close_vault_windows();
         // The agent session belongs to the previous vault.
         self.agent_reset();
         self.tab_views.clear();
@@ -243,6 +247,7 @@ impl AppState {
         self.split_ratio = session.split_ratio.clamp(0.20, 0.80);
         self.backlinks_open = session.backlinks_open;
         self.backlinks_ratio = session.backlinks_ratio.clamp(0.55, 0.86);
+        let saved_windows = session.windows;
 
         // Reload plugins for this vault (global + <vault>/.doc-editor/plugins)
         self.plugins.reload_plugins(&mut self.kernel);
@@ -274,9 +279,12 @@ impl AppState {
             }
         }
 
+        // Opening the tabs above saved a session without windows; restore them and save again.
+        self.restore_vault_windows(&saved_windows);
+
         self.sync_plugins_after_change();
         self.refresh_recent_vaults();
-        self.persist_config();
+        self.save_current_session();
     }
 
     pub fn rebuild_file_tree(&mut self) {
@@ -634,6 +642,10 @@ impl AppState {
                         self.tab_views.insert(rekeyed, view);
                     }
                 }
+                self.notify_windows(WindowEvent::Renamed {
+                    from: old_rel.clone(),
+                    to: final_rel.clone(),
+                });
                 self.rebuild_file_tree();
                 self.refresh_all_previews();
                 self.save_current_session();
@@ -649,6 +661,7 @@ impl AppState {
         };
         match self.kernel.trash_entry(&rel) {
             Ok(()) => {
+                self.notify_windows(WindowEvent::Removed { path: rel.clone() });
                 let prefix = normalize_slash_path(&rel);
                 self.tab_views
                     .retain(|id, _| id != &prefix && !id.starts_with(&format!("{prefix}/")));

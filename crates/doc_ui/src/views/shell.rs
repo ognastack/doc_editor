@@ -21,6 +21,8 @@ use crate::views::preview_pane::preview_pane_view;
 use crate::views::sidebar::sidebar_view;
 use crate::views::welcome::welcome_view;
 
+use crate::windows::MAIN_WINDOW;
+
 pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let theme = EditorTheme::build(s.theme_mode());
     let mut layer = Vec::new();
@@ -31,7 +33,9 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .w_full()
             .h_full()
             .child(welcome_view(s, &theme));
-        push_overlays(s, &theme, &mut layer);
+        if s.shows_overlays_in(MAIN_WINDOW) {
+            push_overlays(s, &theme, &mut layer);
+        }
         for overlay in layer {
             root = root.child(overlay);
         }
@@ -42,7 +46,10 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let body = workspace_body_view(s, cx, &theme, &mut layer);
     let status = status_bar_view(s, &theme);
 
-    push_overlays(s, &theme, &mut layer);
+    // Overlays are drawn in the window with keyboard focus (`AppState::shows_overlays_in`).
+    if s.shows_overlays_in(MAIN_WINDOW) {
+        push_overlays(s, &theme, &mut layer);
+    }
 
     let mut root = col()
         .key("app-root")

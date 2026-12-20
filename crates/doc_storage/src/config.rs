@@ -59,6 +59,10 @@ pub struct VaultSession {
     pub backlinks_open: bool,
     #[serde(default = "default_backlinks_ratio")]
     pub backlinks_ratio: f32,
+    /// Extra windows open in this vault, saved by the UI layer as opaque JSON (storage does
+    /// not know what a window is). Entries the UI cannot read are skipped when restoring.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<serde_json::Value>,
 }
 
 fn default_true() -> bool {
@@ -84,6 +88,7 @@ impl Default for VaultSession {
             split_ratio: default_split_ratio(),
             backlinks_open: false,
             backlinks_ratio: default_backlinks_ratio(),
+            windows: Vec::new(),
         }
     }
 }

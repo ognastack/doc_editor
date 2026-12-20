@@ -1,0 +1,140 @@
+//! The view and hooks shared by every extra window.
+//!
+//! Rune takes views and hooks as `fn` pointers, so all extra windows use the functions here;
+//! each looks its window up by key (`Cx::window_key` / `Tx::window_key`) and draws or handles
+//! whatever [`WindowContent`] the registry holds for it.
+
+use rune::{CloseResponse, Cx, El, SharedWindowSpec, Tx, WindowPlacement, col, text};
+
+use crate::shortcuts;
+use crate::state::AppState;
+use crate::theme::EditorTheme;
+use crate::views::overlays::push_overlays;
+use crate::windows::{MAIN_WINDOW, WindowContent, WindowEntry};
+
+/// Smallest content size of an extra window.
+const MIN_WINDOW_SIZE: (f32, f32) = (320.0, 240.0);
+
+/// The native window spec for `entry`, with every shared hook attached.
+pub fn window_spec(entry: &WindowEntry, title: &str) -> SharedWindowSpec<AppState> {
+    let mut spec = SharedWindowSpec::new(
+        entry.key.clone(),
+        title.to_owned(),
+        entry.content.default_size(),
+        secondary_window_view,
+    )
+    .min_size(MIN_WINDOW_SIZE)
+    .poll(secondary_poll)
+    .on_key_capture(shortcuts::on_key_capture)
+    .on_focus(secondary_focus)
+    .on_close_request(secondary_close_request)
+    .on_close(secondary_close)
+    .on_open_failed(secondary_open_failed)
+    .on_placement(secondary_placement);
+    if let Some(placement) = entry.placement {
+        spec = spec.window_placement(placement.into());
+    }
+    spec
+}
+
+/// Draws an extra window: its content, plus the app's overlays while it has focus.
+pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let theme = EditorTheme::build(s.theme_mode());
+    let key = cx.window_key().unwrap_or(MAIN_WINDOW).to_owned();
+
+    let body = match s.windows.get(&key) {
+        Some(entry) => content_view(s, &entry.content, &theme),
+        // Closing: the registry forgot the window before Rune dropped it.
+        None => col(),
+    };
+
+    let mut root = col()
+        .key(format!("window-root-{key}"))
+        .w_full()
+        .h_full()
+        .fill(theme.chrome_bg)
+        .child(body);
+
+    if s.shows_overlays_in(&key) {
+        let mut layer = Vec::new();
+        push_overlays(s, &theme, &mut layer);
+        for overlay in layer {
+            root = root.child(overlay);
+        }
+    }
+    root
+}
+
+fn content_view(s: &AppState, content: &WindowContent, theme: &EditorTheme) -> El {
+    match content {
+        WindowContent::Probe { label, note } => probe_view(s, label, note.as_deref(), theme),
+    }
+}
+
+/// The probe window: its label and the note it follows (with whether the vault still has it).
+fn probe_view(
+    s: &AppState,
+    label: &str,
+    note: Option<&std::path::Path>,
+    theme: &EditorTheme,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let detail = match note {
+        Some(note) if s.kernel.index.contains_note(note) => {
+            format!("Following {}", note.display())
+        }
+        Some(note) => format!("{} is not in this vault", note.display()),
+        None => "Not following a note".to_owned(),
+    };
+    col()
+        .key("probe-window")
+        .w_full()
+        .h_full()
+        .padding(24.0)
+        .gap(8.0)
+        .child(
+            text(label.to_owned())
+                .font(k.ty.body_medium)
+                .color(c.text_base),
+        )
+        .child(text(detail).font(k.ty.text_small).color(c.text_muted))
+}
+
+fn secondary_poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
+    s.flush_window_requests(tx);
+    s.sync_window_title(tx);
+    false
+}
+
+fn secondary_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {
+    s.window_focus_changed(focused, tx);
+}
+
+fn secondary_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
+    s.window_close_requested(tx);
+    CloseResponse::Close
+}
+
+fn secondary_close(s: &mut AppState, tx: &mut Tx) {
+    s.window_closed(tx);
+}
+
+fn secondary_open_failed(s: &mut AppState, reason: &str, tx: &mut Tx) {
+    s.window_open_failed(reason, tx);
+}
+
+fn secondary_placement(s: &mut AppState, placement: WindowPlacement, tx: &mut Tx) -> bool {
+    s.window_placement_changed(placement, tx);
+    false
+}
+
+/// Main-window focus hook (`App::on_focus`).
+pub fn main_window_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {
+    s.window_focus_changed(focused, tx);
+}
+
+/// Work the main window's `poll` does for windows: open and focus the windows asked for.
+pub fn main_window_poll(s: &mut AppState, tx: &mut Tx) {
+    s.flush_window_requests(tx);
+}

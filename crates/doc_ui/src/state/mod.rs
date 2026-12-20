@@ -6,6 +6,7 @@ pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 mod plugin_bridge;
 mod scroll;
 mod vault_ops;
+mod windows;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -187,6 +188,14 @@ pub struct AppState {
     /// Login-shell `PATH`, resolved once in the background (GUI launches get a minimal `PATH`).
     pub login_path: agent::LoginPath,
 
+    // Extra native windows
+    pub windows: crate::windows::WindowRegistry,
+    /// When to save the session after a window moved (moves arrive in bursts while dragging).
+    pub window_save_due: Option<Instant>,
+    /// A command run from an extra window that needs the main window's UI; it runs there once
+    /// the main window has focus (see `state::windows`).
+    pub pending_main_command: Option<String>,
+
     // Status message
     pub status_message: Option<(String, Instant)>,
 
@@ -263,6 +272,9 @@ impl AppState {
             agent: AgentPanel::default(),
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
+            windows: crate::windows::WindowRegistry::default(),
+            window_save_due: None,
+            pending_main_command: None,
             status_message: None,
             persist_enabled: true,
         };
@@ -532,6 +544,20 @@ impl AppState {
                 self.rebuild_file_tree();
                 self.refresh_all_previews();
             }
+            // Some editors and sync clients save by removing and re-creating a file; only a
+            // note still gone after the whole batch closes its windows.
+            let gone: Vec<PathBuf> = outcome
+                .removed_paths
+                .iter()
+                .filter(|rel| !self.kernel.index.contains_note(rel))
+                .cloned()
+                .collect();
+            if !gone.is_empty() {
+                for rel in gone {
+                    self.notify_windows(crate::windows::WindowEvent::Removed { path: rel });
+                }
+                self.save_current_session();
+            }
             if let Some(msg) = outcome.status_message {
                 self.set_status(msg);
             }
@@ -552,6 +578,10 @@ impl AppState {
                 self.vault_search_in_flight = false;
                 changed = true;
             }
+        }
+
+        if self.poll_window_save() {
+            changed = true;
         }
 
         if let Some((_, ts)) = &self.status_message
@@ -583,6 +613,7 @@ impl AppState {
                 split_ratio: self.split_ratio,
                 backlinks_open: self.backlinks_open,
                 backlinks_ratio: self.backlinks_ratio,
+                windows: self.saved_windows_json(),
             };
             self.kernel.config.save_session(&root, session);
             self.persist_config();

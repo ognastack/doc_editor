@@ -2,7 +2,10 @@ use std::path::Path;
 
 use doc_plugin_host::PluginManager;
 use doc_storage::config::{ThemeMode, ViewMode};
-use doc_ui::{AppState, InspectorTab, PaletteMode, SidebarMode, VaultChange, find_demo_vault_dir};
+use doc_ui::{
+    AppState, InspectorTab, PaletteMode, SidebarMode, VaultChange, WindowContent,
+    find_demo_vault_dir,
+};
 use rune::TextEdit;
 
 fn load_demo_vault(s: &mut AppState) {
@@ -354,6 +357,23 @@ pub fn scene_vault_closed(s: &mut AppState) {
     s.close_vault();
 }
 
+/// The demo vault with a probe window on Welcome.md (capture it with `--window win-1`).
+pub fn scene_window_probe(s: &mut AppState) {
+    vault_scene_base(s);
+    s.open_window(WindowContent::Probe {
+        label: "Probe window".into(),
+        note: Some("Welcome.md".into()),
+    });
+}
+
+/// The probe window with a modal open. A newly opened window takes focus, and overlays are
+/// drawn in the focused window, so the plugin manager shows in the probe window, not the main
+/// one. (Menus and the palette would close instead: they belong to the window they opened in.)
+pub fn scene_window_probe_modal(s: &mut AppState) {
+    scene_window_probe(s);
+    s.plugin_manager_open = true;
+}
+
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("agent-setup", scene_agent_setup),
     ("agent-session", scene_agent_session),
@@ -377,4 +397,6 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("vault-switcher-filtered", scene_vault_switcher_filtered),
     ("vault-change-confirm", scene_vault_change_confirm),
     ("vault-closed", scene_vault_closed),
+    ("window-probe", scene_window_probe),
+    ("window-probe-modal", scene_window_probe_modal),
 ];

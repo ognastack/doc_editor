@@ -6,3 +6,4 @@ pub mod preview_pane;
 pub mod shell;
 pub mod sidebar;
 pub mod welcome;
+pub mod window;
