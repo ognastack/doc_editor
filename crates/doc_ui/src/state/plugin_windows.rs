@@ -119,12 +119,18 @@ impl AppState {
         let plugins = self.plugins.list_plugins();
         match self.plugin_window_state(&plugins, plugin_id, slot_id) {
             PluginWindowState::Shown => {
-                let key = self.windows.open(window.content, window.placement);
-                if let Some(entry) = self.windows.get_mut(&key) {
-                    entry.open_inactive = true;
+                self.windows
+                    .restore_inactive(window.content, window.placement);
+            }
+            PluginWindowState::Held => {
+                if !self
+                    .held_plugin_windows
+                    .iter()
+                    .any(|held| held.content.shows_same_as(&window.content))
+                {
+                    self.held_plugin_windows.push(window);
                 }
             }
-            PluginWindowState::Held => self.held_plugin_windows.push(window),
             PluginWindowState::Gone => {}
         }
     }

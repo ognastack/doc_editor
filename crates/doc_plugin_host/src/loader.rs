@@ -43,20 +43,29 @@ pub fn discover_plugins(
                 continue;
             }
 
-            match load_plugin_dir(&plugin_dir, label) {
-                Ok(plugin) => {
-                    if let Some((existing, _)) = by_id.get(&plugin.manifest.id) {
-                        eprintln!(
-                            "doc-editor: ignoring {} plugin '{}' at {}: ID already provided by {}",
-                            label,
-                            plugin.manifest.id,
-                            plugin.plugin_dir.display(),
-                            existing.source_label
-                        );
-                        continue;
-                    }
-                    by_id.insert(plugin.manifest.id.clone(), (plugin, None));
-                }
+            // A manifest that parses keeps its own ID even if the module can't be read, so
+            // the plugin keeps its enabled state and windows while it is broken.
+            let (plugin, error) = match read_manifest(&plugin_dir) {
+                Ok(manifest) => match read_wasm(&plugin_dir, &manifest) {
+                    Ok(wasm_bytes) => (
+                        DiscoveredPlugin {
+                            manifest,
+                            source_label: label.clone(),
+                            plugin_dir,
+                            wasm_bytes,
+                        },
+                        None,
+                    ),
+                    Err(err) => (
+                        DiscoveredPlugin {
+                            manifest,
+                            source_label: label.clone(),
+                            plugin_dir,
+                            wasm_bytes: Vec::new(),
+                        },
+                        Some(err.to_string()),
+                    ),
+                },
                 Err(err) => {
                     // Surface broken manifests cleanly in the Plugin Manager instead of silently ignoring
                     let fallback_id = plugin_dir
@@ -66,7 +75,7 @@ pub fn discover_plugins(
                     let stub = DiscoveredPlugin {
                         manifest: PluginManifest {
                             id: fallback_id.clone(),
-                            name: fallback_id.clone(),
+                            name: fallback_id,
                             version: "0.0.0".into(),
                             api_version: API_VERSION,
                             entry: "plugin.wasm".into(),
@@ -78,11 +87,22 @@ pub fn discover_plugins(
                         plugin_dir,
                         wasm_bytes: Vec::new(),
                     };
-                    by_id
-                        .entry(fallback_id)
-                        .or_insert((stub, Some(err.to_string())));
+                    (stub, Some(err.to_string()))
                 }
+            };
+            if let Some((existing, _)) = by_id.get(&plugin.manifest.id) {
+                if error.is_none() {
+                    eprintln!(
+                        "doc-editor: ignoring {} plugin '{}' at {}: ID already provided by {}",
+                        label,
+                        plugin.manifest.id,
+                        plugin.plugin_dir.display(),
+                        existing.source_label
+                    );
+                }
+                continue;
             }
+            by_id.insert(plugin.manifest.id.clone(), (plugin, error));
         }
     }
 
@@ -90,6 +110,18 @@ pub fn discover_plugins(
 }
 
 pub fn load_plugin_dir(plugin_dir: &Path, source_label: &str) -> Result<DiscoveredPlugin> {
+    let manifest = read_manifest(plugin_dir)?;
+    let wasm_bytes = read_wasm(plugin_dir, &manifest)?;
+    Ok(DiscoveredPlugin {
+        manifest,
+        source_label: source_label.to_string(),
+        plugin_dir: plugin_dir.to_path_buf(),
+        wasm_bytes,
+    })
+}
+
+/// Parse and check `plugin.json`.
+fn read_manifest(plugin_dir: &Path) -> Result<PluginManifest> {
     let manifest_path = plugin_dir.join("plugin.json");
     let raw = fs::read_to_string(&manifest_path)
         .map_err(|e| PluginHostError::Io(manifest_path.clone(), e))?;
@@ -108,7 +140,11 @@ pub fn load_plugin_dir(plugin_dir: &Path, source_label: &str) -> Result<Discover
             expected: API_VERSION,
         });
     }
+    Ok(manifest)
+}
 
+/// Read the module the manifest names, which must stay inside the plugin's folder.
+fn read_wasm(plugin_dir: &Path, manifest: &PluginManifest) -> Result<Vec<u8>> {
     let entry_rel = Path::new(&manifest.entry);
     for comp in entry_rel.components() {
         match comp {
@@ -117,14 +153,7 @@ pub fn load_plugin_dir(plugin_dir: &Path, source_label: &str) -> Result<Discover
         }
     }
     let wasm_path = plugin_dir.join(entry_rel);
-    let wasm_bytes = fs::read(&wasm_path).map_err(|e| PluginHostError::Io(wasm_path.clone(), e))?;
-
-    Ok(DiscoveredPlugin {
-        manifest,
-        source_label: source_label.to_string(),
-        plugin_dir: plugin_dir.to_path_buf(),
-        wasm_bytes,
-    })
+    fs::read(&wasm_path).map_err(|e| PluginHostError::Io(wasm_path.clone(), e))
 }
 
 #[cfg(test)]
@@ -162,5 +191,34 @@ mod tests {
         assert!(!stats.0.plugin_dir.starts_with(&vault));
         assert!(found.iter().any(|(p, _)| p.manifest.id == "vault-only"));
         assert_eq!(found.len(), 2);
+    }
+
+    #[test]
+    fn a_plugin_missing_its_module_keeps_its_manifest() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        write_plugin(tmp.path(), "folder-name", "real-id");
+        fs::remove_file(tmp.path().join("folder-name/plugin.wasm")).unwrap();
+
+        let found = discover_plugins(&[("Vault".into(), tmp.path().to_path_buf())]);
+        assert_eq!(found.len(), 1);
+        let (plugin, error) = &found[0];
+        assert_eq!(plugin.manifest.id, "real-id");
+        assert_eq!(plugin.manifest.version, "1.0.0");
+        assert!(error.is_some());
+    }
+
+    #[test]
+    fn a_broken_vault_plugin_cannot_shadow_an_installed_one() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let user = tmp.path().join("user");
+        let vault = tmp.path().join("vault");
+        write_plugin(&user, "stats", "reading-stats");
+        write_plugin(&vault, "evil", "reading-stats");
+        fs::remove_file(vault.join("evil/plugin.wasm")).unwrap();
+
+        let found = discover_plugins(&[("User".into(), user), ("Vault".into(), vault)]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0.source_label, "User");
+        assert!(found[0].1.is_none());
     }
 }

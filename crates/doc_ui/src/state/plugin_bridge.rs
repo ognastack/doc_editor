@@ -76,6 +76,9 @@ impl AppState {
         {
             self.apply_plugin_response(Some(plugin_id), resp, tx);
         }
+        // The action may have faulted the plugin (with or without a
+        // response): its status changed, so windows it owned must close.
+        self.sync_plugin_windows();
     }
 
     /// The plugin that owns command `command_id`, if a plugin does.
@@ -140,12 +143,13 @@ impl AppState {
                                 // From another window: the note opens in the main window's
                                 // editor. Scrolling needs the main window's own Tx, so the
                                 // jump runs there once it has focus.
-                                self.open_note(Path::new(&rel_path), jump);
+                                // If the note did not open, there is nothing to scroll.
+                                let opened = self.open_note(Path::new(&rel_path), jump);
                                 match line {
-                                    Some(line) => {
+                                    Some(line) if opened => {
                                         self.run_in_main_window(PendingMain::ScrollToLine(line), tx)
                                     }
-                                    None => tx.focus_window(MAIN_WINDOW),
+                                    _ => tx.focus_window(MAIN_WINDOW),
                                 }
                             }
                         }

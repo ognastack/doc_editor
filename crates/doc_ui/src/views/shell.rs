@@ -36,7 +36,7 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .h_full()
             .child(welcome_view(s, &theme));
         if s.shows_overlays_in(MAIN_WINDOW) {
-            push_overlays(s, &theme, cx.window_height(), &mut layer);
+            push_overlays(s, &theme, cx.window_size(), &mut layer);
         }
         for overlay in layer {
             root = root.child(overlay);
@@ -50,7 +50,7 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     // Overlays are drawn in the window with keyboard focus (`AppState::shows_overlays_in`).
     if s.shows_overlays_in(MAIN_WINDOW) {
-        push_overlays(s, &theme, cx.window_height(), &mut layer);
+        push_overlays(s, &theme, cx.window_size(), &mut layer);
     }
 
     let mut root = col()

@@ -119,6 +119,27 @@ impl LocalFsStore {
         Ok(resolved)
     }
 
+    /// Resolve a path for a note operation. Like [`Self::resolve_safe`], and also refuses
+    /// anything the file tree hides (`.git`, `.doc-editor`, `.obsidian`, `node_modules`, …),
+    /// both as asked and where symlinks really lead, so a link or a symlinked note can never
+    /// read or write the vault's own settings, plugins or repository.
+    fn resolve_visible(&self, rel_path: &Path) -> Result<PathBuf> {
+        let hidden = |p: &Path| {
+            p.components()
+                .any(|c| should_ignore_entry(&c.as_os_str().to_string_lossy()))
+        };
+        let clean = self.normalize_rel_path(rel_path)?;
+        let abs = self.resolve_safe(&clean)?;
+        let real = abs.strip_prefix(&self.root).unwrap_or(&abs);
+        if hidden(&clean) || hidden(real) {
+            return Err(StorageError::PermissionDenied(format!(
+                "hidden or ignored path: {}",
+                rel_path.display()
+            )));
+        }
+        Ok(abs)
+    }
+
     /// Convert an absolute path inside the vault into a vault-relative path.
     pub fn relativize(&self, abs_path: &Path) -> Option<PathBuf> {
         if let Ok(stripped) = abs_path.strip_prefix(&self.root) {
@@ -217,7 +238,7 @@ impl LocalFsStore {
     }
 
     pub fn read_note(&self, rel_path: &Path) -> Result<(String, [u8; 32])> {
-        let abs = self.resolve_safe(rel_path)?;
+        let abs = self.resolve_visible(rel_path)?;
         if !abs.exists() {
             return Err(StorageError::NotFound(rel_path.to_path_buf()));
         }
@@ -229,7 +250,7 @@ impl LocalFsStore {
     }
 
     pub fn write_note(&self, rel_path: &Path, content: &str) -> Result<[u8; 32]> {
-        let abs = self.resolve_safe(rel_path)?;
+        let abs = self.resolve_visible(rel_path)?;
         if let Some(parent) = abs.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -244,7 +265,7 @@ impl LocalFsStore {
             os.push(".md");
             normalized = PathBuf::from(os);
         }
-        let abs = self.resolve_safe(&normalized)?;
+        let abs = self.resolve_visible(&normalized)?;
         if abs.exists() {
             return Err(StorageError::AlreadyExists(normalized));
         }
@@ -270,7 +291,7 @@ impl LocalFsStore {
 
     pub fn create_folder(&self, rel_path: &Path) -> Result<PathBuf> {
         let normalized = self.normalize_rel_path(rel_path)?;
-        let abs = self.resolve_safe(&normalized)?;
+        let abs = self.resolve_visible(&normalized)?;
         if abs.exists() {
             return Err(StorageError::AlreadyExists(normalized));
         }
@@ -280,7 +301,7 @@ impl LocalFsStore {
 
     pub fn rename_entry(&self, old_rel: &Path, new_rel: &Path) -> Result<PathBuf> {
         let old_clean = self.normalize_rel_path(old_rel)?;
-        let old_abs = self.resolve_safe(&old_clean)?;
+        let old_abs = self.resolve_visible(&old_clean)?;
         if !old_abs.exists() {
             return Err(StorageError::NotFound(old_clean));
         }
@@ -294,7 +315,7 @@ impl LocalFsStore {
         if old_clean == new_clean {
             return Ok(new_clean);
         }
-        let new_abs = self.resolve_safe(&new_clean)?;
+        let new_abs = self.resolve_visible(&new_clean)?;
         if new_abs.exists() {
             return Err(StorageError::AlreadyExists(new_clean));
         }
@@ -306,7 +327,7 @@ impl LocalFsStore {
     }
 
     pub fn trash_entry(&self, rel_path: &Path) -> Result<()> {
-        let abs = self.resolve_safe(rel_path)?;
+        let abs = self.resolve_visible(rel_path)?;
         if !abs.exists() {
             return Err(StorageError::NotFound(rel_path.to_path_buf()));
         }
@@ -694,6 +715,66 @@ mod tests {
         // Ordinary nested creation still works
         vault.write_note(Path::new("a/b/c.md"), "ok").unwrap();
         assert!(vault_dir.join("a/b/c.md").exists());
+    }
+
+    #[test]
+    fn note_operations_never_reach_hidden_folders() {
+        let base = TempDir::new().unwrap();
+        fs::create_dir_all(base.path().join(".doc-editor/plugins/p")).unwrap();
+        fs::write(base.path().join(".doc-editor/plugins/p/notes.md"), "x").unwrap();
+        fs::write(base.path().join("Visible.md"), "ok").unwrap();
+        let vault = Vault::open(base.path()).unwrap();
+        let denied = |r: Result<()>| matches!(r, Err(StorageError::PermissionDenied(_)));
+
+        assert!(denied(
+            vault
+                .read_note(Path::new(".doc-editor/plugins/p/notes.md"))
+                .map(drop)
+        ));
+        assert!(denied(
+            vault.write_note(Path::new(".git/config.md"), "x").map(drop)
+        ));
+        assert!(denied(
+            vault
+                .create_note(Path::new("node_modules/x"), "x")
+                .map(drop)
+        ));
+        assert!(denied(
+            vault.create_folder(Path::new(".obsidian/new")).map(drop)
+        ));
+        assert!(denied(
+            vault
+                .rename_entry(Path::new("Visible.md"), Path::new(".hidden/Visible.md"))
+                .map(drop)
+        ));
+        assert!(denied(vault.trash_entry(Path::new(".doc-editor"))));
+        assert!(!base.path().join(".git").exists());
+        assert_eq!(vault.read_note(Path::new("Visible.md")).unwrap().0, "ok");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_into_hidden_folders_are_refused() {
+        let base = TempDir::new().unwrap();
+        fs::create_dir_all(base.path().join(".git")).unwrap();
+        fs::write(base.path().join(".git/config"), "[core]").unwrap();
+        std::os::unix::fs::symlink(base.path().join(".git/config"), base.path().join("cfg.md"))
+            .unwrap();
+        std::os::unix::fs::symlink(base.path().join(".git"), base.path().join("g")).unwrap();
+        let vault = Vault::open(base.path()).unwrap();
+
+        assert!(matches!(
+            vault.read_note(Path::new("cfg.md")),
+            Err(StorageError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            vault.write_note(Path::new("g/new.md"), "x"),
+            Err(StorageError::PermissionDenied(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(base.path().join(".git/config")).unwrap(),
+            "[core]"
+        );
     }
 
     #[cfg(unix)]
