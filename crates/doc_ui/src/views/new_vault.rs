@@ -1,18 +1,19 @@
 //! The "New Vault…" dialog (state in `state::new_vault`).
 
 use doc_storage::VaultTemplate;
-use rune::{El, Key, KeyEvent, Tx, col, icon, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, SegmentedControl, TextInput};
 
 use crate::icons;
 use crate::state::AppState;
 use crate::theme::EditorTheme;
+use crate::views::overlays::{backdrop_padding, fit_height};
 use crate::views::welcome::vault_display_path;
 
 /// Key of the name field, focused when the dialog opens.
 pub const NAME_INPUT_KEY: &str = "new-vault-name";
 
-pub fn new_vault_modal(s: &AppState, theme: &EditorTheme) -> El {
+pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
     let k = &theme.kit;
     let c = &k.c;
     let Some(dialog) = &s.new_vault_dialog else {
@@ -117,15 +118,11 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme) -> El {
         name_section = name_section.child(preview);
     }
 
-    let card = col()
-        .key("new-vault-card")
-        .w(460.0)
-        .max_w_full()
+    let pad = backdrop_padding(window_h);
+    let body = col()
+        .w_full()
         .padding(20.0)
         .gap(16.0)
-        .radius(12.0)
-        .fill(c.surface_raised)
-        .border(1.0, c.border_base)
         .child(
             col()
                 .gap(2.0)
@@ -172,7 +169,21 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme) -> El {
                         .build(k)
                         .key("new-vault-submit"),
                 ),
-        )
+        );
+    // In a window too short for the whole dialog (a small extra window), it scrolls.
+    let card = col()
+        .key("new-vault-card")
+        .w(460.0)
+        .max_w_full()
+        .max_h(fit_height(f32::MAX, window_h, 2.0 * pad, 120.0))
+        .min_h(0.0)
+        .radius(12.0)
+        .fill(c.surface_raised)
+        .border(1.0, c.border_base)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(body)
         .on_press(|_: &mut AppState| {});
 
     let card = k.elevate(card, &k.elevation.overlay);
@@ -183,7 +194,7 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme) -> El {
         .w_full()
         .h_full()
         .center()
-        .padding(24.0)
+        .padding(pad)
         .fill(c.scrim)
         .modal_trap()
         .on_press(|s: &mut AppState| s.new_vault_dialog = None)

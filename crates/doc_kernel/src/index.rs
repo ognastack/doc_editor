@@ -36,6 +36,8 @@ struct NoteEntry {
     tags: HashSet<String>,
     /// Parsed YAML frontmatter properties for this note.
     frontmatter: BTreeMap<String, serde_json::Value>,
+    /// Hash of the indexed text, to recognise the note under a new name.
+    content_hash: [u8; 32],
 }
 
 #[derive(Debug, Clone)]
@@ -188,6 +190,23 @@ impl VaultIndex {
 
     pub fn contains_note(&self, rel_path: &Path) -> bool {
         self.notes.contains_key(rel_path)
+    }
+
+    /// Hash of the text last indexed for `rel_path`.
+    pub fn note_hash(&self, rel_path: &Path) -> Option<[u8; 32]> {
+        self.notes.get(rel_path).map(|n| n.content_hash)
+    }
+
+    /// Hashes of the note at `rel_path`, or of every note below it if it is a folder.
+    pub fn note_hashes_under(&self, rel_path: &Path) -> Vec<[u8; 32]> {
+        if let Some(hash) = self.note_hash(rel_path) {
+            return vec![hash];
+        }
+        self.notes
+            .values()
+            .filter(|n| n.rel_path.starts_with(rel_path))
+            .map(|n| n.content_hash)
+            .collect()
     }
 
     pub fn note_count(&self) -> usize {
@@ -364,6 +383,7 @@ impl VaultIndex {
             resolved_targets: HashSet::new(),
             tags,
             frontmatter: metadata.frontmatter,
+            content_hash: doc_storage::content_hash(content),
         };
         self.notes.insert(rel_path, entry);
     }

@@ -103,6 +103,13 @@ struct AsyncSyncResult {
     generation: u64,
     slot_updates: Vec<(String, String, Option<UiNode>)>,
     mutations: DetachedMutations,
+}
+
+/// The worker's current plugin list, republished after every job that changed it (a load, a
+/// toggle, a fault in any call). `revision` only grows, so the UI thread can tell a newer list
+/// from one it has seen, whatever order replies and background results arrive in.
+struct StatusBoard {
+    revision: u64,
     plugins: Vec<PluginInfo>,
 }
 
@@ -115,6 +122,26 @@ struct SharedState {
     /// Set once the worker thread has exited (normally or by panic). Jobs enqueued afterwards are
     /// dropped immediately so their reply channels disconnect instead of blocking the UI forever.
     worker_dead: bool,
+    status: StatusBoard,
+}
+
+/// Publish the manager's plugin list if it changed. Called before every reply, so a UI call
+/// that returns always sees the list as that job left it. `wake` asks the UI to look even
+/// though no reply may be awaited (a call the UI already gave up on after its timeout).
+fn publish_status(manager: &PluginManager, lock: &Mutex<SharedState>, wake: bool) {
+    let plugins = manager.list_plugins();
+    let wake = {
+        let mut guard = lock_shared(lock);
+        if guard.status.plugins == plugins {
+            return;
+        }
+        guard.status.revision += 1;
+        guard.status.plugins = plugins;
+        guard.wake.clone().filter(|_| wake)
+    };
+    if let Some(wake_fn) = wake {
+        wake_fn();
+    }
 }
 
 fn lock_shared(lock: &Mutex<SharedState>) -> MutexGuard<'_, SharedState> {
@@ -138,7 +165,8 @@ pub struct ThreadedPluginRuntime {
     /// Generation of the newest snapshot whose slot renders were applied. Older results never
     /// overwrite newer UI state; their side effects (KV/vault writes) are still applied.
     applied_generation: u64,
-    cached_plugins: Vec<PluginInfo>,
+    /// The last [`StatusBoard::revision`] `poll_async_updates` reported.
+    seen_status_revision: u64,
     cached_block_langs: HashSet<String>,
     has_markdown_transformers: bool,
 }
@@ -149,7 +177,7 @@ impl ThreadedPluginRuntime {
     }
 
     pub fn with_debounce(manager: PluginManager, debounce: Duration) -> Self {
-        let cached_plugins = manager.list_plugins();
+        let initial_plugins = manager.list_plugins();
         let shared = Arc::new((
             Mutex::new(SharedState {
                 sync_queue: VecDeque::new(),
@@ -158,6 +186,10 @@ impl ThreadedPluginRuntime {
                 wake: None,
                 shutdown: false,
                 worker_dead: false,
+                status: StatusBoard {
+                    revision: 0,
+                    plugins: initial_plugins,
+                },
             }),
             Condvar::new(),
         ));
@@ -174,16 +206,22 @@ impl ThreadedPluginRuntime {
             debounce,
             generation: 0,
             applied_generation: 0,
-            cached_plugins,
+            seen_status_revision: 0,
             cached_block_langs: HashSet::new(),
             has_markdown_transformers: false,
         }
     }
 
     fn apply_registration_cache(&mut self, reg: &RegistrationSnapshot) {
-        self.cached_plugins = reg.plugins.clone();
         self.cached_block_langs = reg.block_langs.clone();
         self.has_markdown_transformers = reg.has_markdown_transformers;
+    }
+
+    /// A call that waited for its reply has seen the plugin list as the worker left it; only
+    /// changes nobody waited for are reported by `poll_async_updates`.
+    fn mark_status_seen(&mut self) {
+        let (lock, _) = &*self.shared;
+        self.seen_status_revision = lock_shared(lock).status.revision;
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -219,7 +257,8 @@ impl Drop for ThreadedPluginRuntime {
 
 impl PluginRuntime for ThreadedPluginRuntime {
     fn list_plugins(&self) -> Vec<PluginInfo> {
-        self.cached_plugins.clone()
+        let (lock, _) = &*self.shared;
+        lock_shared(lock).status.plugins.clone()
     }
 
     fn attach_wake(&mut self, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
@@ -247,6 +286,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
             self.applied_generation = self.applied_generation.max(generation);
             muts.apply_to_kernel(kernel);
         }
+        self.mark_status_seen();
     }
 
     fn reload_plugins(&mut self, kernel: &mut WorkspaceKernel) {
@@ -268,6 +308,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
             self.applied_generation = self.applied_generation.max(generation);
             muts.apply_to_kernel(kernel);
         }
+        self.mark_status_seen();
     }
 
     fn execute_command(
@@ -281,7 +322,9 @@ impl PluginRuntime for ThreadedPluginRuntime {
             snap: KernelSnapshot::from_kernel(kernel),
             reply: tx,
         });
-        let (resp, muts, updated_reg) = rx.recv().ok()??;
+        let reply = rx.recv().ok();
+        self.mark_status_seen();
+        let (resp, muts, updated_reg) = reply??;
         muts.apply_to_kernel(kernel);
         if let Some(reg) = updated_reg {
             self.apply_registration_cache(&reg);
@@ -356,6 +399,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
             self.applied_generation = self.applied_generation.max(generation);
             muts.apply_to_kernel(kernel);
         }
+        self.mark_status_seen();
     }
 
     fn handle_ui_action(
@@ -383,7 +427,9 @@ impl PluginRuntime for ThreadedPluginRuntime {
             snap: KernelSnapshot::from_kernel(kernel),
             reply: tx,
         });
-        let (resp, updates, muts) = rx.recv().ok()??;
+        let reply = rx.recv().ok();
+        self.mark_status_seen();
+        let (resp, updates, muts) = reply??;
         for (pid, sid, node) in updates {
             kernel.slots.set_rendered(&pid, &sid, node);
         }
@@ -406,6 +452,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
         if let Ok(muts) = rx.recv() {
             muts.apply_to_kernel(kernel);
         }
+        self.mark_status_seen();
     }
 
     fn schedule_background_sync(&mut self, kernel: &mut WorkspaceKernel) -> bool {
@@ -447,16 +494,18 @@ impl PluginRuntime for ThreadedPluginRuntime {
     }
 
     fn poll_async_updates(&mut self, kernel: &mut WorkspaceKernel) -> bool {
-        let results = {
+        let (results, status_revision) = {
             let (lock, _) = &*self.shared;
             let mut guard = lock_shared(lock);
-            if guard.completed_bg.is_empty() {
-                return false;
-            }
-            std::mem::take(&mut guard.completed_bg)
+            (
+                std::mem::take(&mut guard.completed_bg),
+                guard.status.revision,
+            )
         };
 
-        let mut changed = false;
+        // A plugin's status changed on the worker (a fault in any call): callers must look.
+        let mut changed = status_revision != self.seen_status_revision;
+        self.seen_status_revision = status_revision;
         for res in results {
             // Plugin side effects already happened on the worker: always reflect them.
             if res.mutations.apply_to_kernel(kernel) {
@@ -468,7 +517,6 @@ impl PluginRuntime for ThreadedPluginRuntime {
                 continue;
             }
             self.applied_generation = res.generation;
-            self.cached_plugins = res.plugins;
             for (pid, sid, node) in res.slot_updates {
                 if let Some(existing) = kernel.slots.find(&pid, &sid)
                     && existing.rendered == node
@@ -511,12 +559,13 @@ impl Drop for WorkerExitGuard {
     }
 }
 
-fn run_sync_job(manager: &mut PluginManager, job: SyncJob) {
+fn run_sync_job(manager: &mut PluginManager, lock: &Mutex<SharedState>, job: SyncJob) {
     // A panicking plugin (or host bug) must not kill the worker. The job's reply sender is
     // dropped during unwinding, so the waiting UI call returns its fallback.
     let result = catch_unwind(AssertUnwindSafe(|| match job {
         SyncJob::Reload { snap, reply } => {
             let out = manager.reload_plugins_detached(&snap);
+            publish_status(manager, lock, false);
             let _ = reply.send(out);
         }
         SyncJob::SetEnabled {
@@ -526,6 +575,7 @@ fn run_sync_job(manager: &mut PluginManager, job: SyncJob) {
             reply,
         } => {
             let out = manager.set_plugin_enabled_detached(&plugin_id, enabled, &snap);
+            publish_status(manager, lock, false);
             let _ = reply.send(out);
         }
         SyncJob::ExecuteCommand {
@@ -534,6 +584,7 @@ fn run_sync_job(manager: &mut PluginManager, job: SyncJob) {
             reply,
         } => {
             let out = manager.execute_command_detached(&command_id, &snap);
+            publish_status(manager, lock, false);
             let _ = reply.send(out);
         }
         SyncJob::RenderBlock {
@@ -543,6 +594,7 @@ fn run_sync_job(manager: &mut PluginManager, job: SyncJob) {
             reply,
         } => {
             let out = manager.render_block_detached(&block, &note_path, &snap);
+            publish_status(manager, lock, true);
             let _ = reply.send(out);
         }
         SyncJob::TransformMarkdown {
@@ -552,6 +604,7 @@ fn run_sync_job(manager: &mut PluginManager, job: SyncJob) {
             reply,
         } => {
             let out = manager.transform_markdown_detached(&note_path, &content, &snap);
+            publish_status(manager, lock, true);
             let _ = reply.send(out);
         }
         SyncJob::RefreshSlots {
@@ -560,6 +613,7 @@ fn run_sync_job(manager: &mut PluginManager, job: SyncJob) {
             reply,
         } => {
             let out = manager.refresh_slots_detached(&slot_keys, &snap);
+            publish_status(manager, lock, false);
             let _ = reply.send(out);
         }
         SyncJob::HandleUiAction {
@@ -574,6 +628,7 @@ fn run_sync_job(manager: &mut PluginManager, job: SyncJob) {
             let out = manager.handle_ui_action_detached(
                 &plugin_id, &slot_id, &action_id, payload, &slot_keys, &snap,
             );
+            publish_status(manager, lock, false);
             let _ = reply.send(out);
         }
         SyncJob::DispatchEvents {
@@ -582,6 +637,7 @@ fn run_sync_job(manager: &mut PluginManager, job: SyncJob) {
             reply,
         } => {
             let out = manager.dispatch_events_detached(events, &snap);
+            publish_status(manager, lock, false);
             let _ = reply.send(out);
         }
     }));
@@ -596,7 +652,7 @@ fn service_sync_jobs(manager: &mut PluginManager, lock: &Mutex<SharedState>) {
     loop {
         let job = lock_shared(lock).sync_queue.pop_front();
         match job {
-            Some(job) => run_sync_job(manager, job),
+            Some(job) => run_sync_job(manager, lock, job),
             None => return,
         }
     }
@@ -660,7 +716,7 @@ fn worker_loop(mut manager: PluginManager, shared: Arc<(Mutex<SharedState>, Cond
 
         match action {
             Action::Exit => break,
-            Action::Sync(job) => run_sync_job(&mut manager, job),
+            Action::Sync(job) => run_sync_job(&mut manager, lock, job),
             Action::Bg(bg) => {
                 let generation = bg.generation;
                 let batch = catch_unwind(AssertUnwindSafe(|| {
@@ -672,7 +728,7 @@ fn worker_loop(mut manager: PluginManager, shared: Arc<(Mutex<SharedState>, Cond
                     );
                     continue;
                 };
-                let plugins = manager.list_plugins();
+                publish_status(&manager, lock, false);
 
                 let wake = {
                     let mut guard = lock_shared(lock);
@@ -680,7 +736,6 @@ fn worker_loop(mut manager: PluginManager, shared: Arc<(Mutex<SharedState>, Cond
                         generation,
                         slot_updates,
                         mutations,
-                        plugins,
                     });
                     guard.wake.clone()
                 };
@@ -699,7 +754,7 @@ mod tests {
     use crate::native::NativePlugin;
     use doc_plugin_api::{
         Capability, PluginContributions, PluginEventKind, PluginManifest, PluginRequest,
-        PluginSlotContribution, SlotLocation,
+        PluginSlotContribution, PluginStatus, SlotLocation,
     };
     use doc_storage::{MemoryStore, VaultStore};
     use std::collections::HashMap;
@@ -999,7 +1054,6 @@ mod tests {
                     Some(UiNode::kv("count", "STALE")),
                 )],
                 mutations: stale_muts,
-                plugins: Vec::new(),
             });
 
         assert!(runtime.poll_async_updates(&mut kernel));
@@ -1115,5 +1169,55 @@ mod tests {
             pill.rendered,
             Some(UiNode::Badge { ref label, .. }) if label.contains("3 min read")
         ));
+    }
+
+    #[test]
+    fn a_wasm_fault_during_a_ui_action_reaches_the_plugin_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join(".doc-editor/plugins/trap-ui");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(dir.path().join("Note.md"), "# Note\n").unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.json"),
+            r#"{"id":"trap-ui","name":"Trap UI","version":"0.1.0","api_version":1,
+                "entry":"plugin.wasm","description":"Traps on ui actions",
+                "capabilities":["ui:slot"],
+                "contributes":{"ui_slots":[{"id":"panel","location":"window","title":"Panel"}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.wasm"),
+            crate::wasm_runtime::tests::wasm_ui_action_trap_module(),
+        )
+        .unwrap();
+
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_local_vault(dir.path(), None).unwrap();
+        let root = kernel.vault_root().unwrap().to_path_buf();
+        kernel.config.set_vault_trusted(&root, true);
+
+        let mut runtime = ThreadedPluginRuntime::new(PluginManager::new());
+        runtime.reload_plugins(&mut kernel);
+        let status = |rt: &ThreadedPluginRuntime| {
+            rt.list_plugins()
+                .into_iter()
+                .find(|p| p.manifest.id == "trap-ui")
+                .map(|p| p.status)
+        };
+        assert_eq!(status(&runtime), Some(PluginStatus::Active));
+
+        let resp = runtime.handle_ui_action("trap-ui", "panel", "click", None, &mut kernel);
+        assert!(matches!(resp, Some(PluginResponse::Error { .. })));
+        assert!(matches!(status(&runtime), Some(PluginStatus::Faulted(_))));
+
+        // A later background batch must not report the plugin as active again.
+        kernel.open_note(Path::new("Note.md")).unwrap();
+        runtime.schedule_background_sync(&mut kernel);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            runtime.poll_async_updates(&mut kernel);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(status(&runtime), Some(PluginStatus::Faulted(_))));
     }
 }

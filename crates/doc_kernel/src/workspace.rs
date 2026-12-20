@@ -26,6 +26,9 @@ pub struct DiskSyncOutcome {
     pub reloaded_paths: Vec<PathBuf>,
     pub conflict_paths: Vec<PathBuf>,
     pub removed_paths: Vec<PathBuf>,
+    /// Content hashes of the indexed notes that were removed, one per note (duplicates kept),
+    /// so a rename outside the app can be told apart from two notes with the same text.
+    pub removed_hashes: Vec<[u8; 32]>,
     /// Notes that are not open in a buffer and whose content changed on disk (created or
     /// modified), so views showing them outside the buffers can refresh.
     pub changed_paths: Vec<PathBuf>,
@@ -398,6 +401,10 @@ impl WorkspaceKernel {
             self.replace_buffer_content(idx, content.to_owned());
             return Ok(());
         }
+        // Only notes the vault knows: never create a file, or write over a non-note.
+        if !self.index.contains_note(rel_path) {
+            return Err(doc_storage::StorageError::NotFound(rel_path.to_path_buf()));
+        }
         let Some(store) = self.store.clone() else {
             return Err(doc_storage::StorageError::NotFound(rel_path.to_path_buf()));
         };
@@ -528,6 +535,10 @@ impl WorkspaceKernel {
                     outcome.tree_changed = true;
                 }
                 DiskEvent::Removed(rel) => {
+                    // The note itself, or every indexed note below a removed folder.
+                    outcome
+                        .removed_hashes
+                        .extend(self.index.note_hashes_under(&rel));
                     self.index.remove_note(&rel);
                     self.sync_tracker.forget(&rel);
                     outcome.removed_paths.push(rel.clone());
@@ -679,6 +690,10 @@ mod tests {
         );
         assert_eq!(kernel.buffers.buffers.len(), 1, "no tab is opened");
         assert_eq!(kernel.index.backlinks_for(Path::new("Open.md")).len(), 1);
+
+        // Never a file the vault does not know as a note.
+        assert!(kernel.write_note_text(Path::new("New.md"), "x").is_err());
+        assert!(store.read_note(Path::new("New.md")).is_err());
     }
 
     #[test]

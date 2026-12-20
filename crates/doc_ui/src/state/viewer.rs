@@ -197,24 +197,34 @@ impl AppState {
     pub(crate) fn follow_outside_renames(
         &mut self,
         removed: &[PathBuf],
+        removed_hashes: &[[u8; 32]],
         created: &[(PathBuf, [u8; 32])],
     ) {
         if removed.is_empty() || created.is_empty() {
             return;
         }
-        let vanished: Vec<(PathBuf, [u8; 32])> = self
+        let mut viewed: Vec<PathBuf> = self
             .windows
             .entries()
             .iter()
             .filter_map(|e| e.content.note().map(Path::to_path_buf))
             .filter(|n| removed.iter().any(|r| n.starts_with(r)))
+            .collect();
+        viewed.sort();
+        viewed.dedup();
+        let vanished: Vec<(PathBuf, [u8; 32])> = viewed
+            .into_iter()
             .filter_map(|n| {
                 let text = self.shown_note_text(&n)?;
                 (!text.trim().is_empty()).then(|| (n, doc_storage::content_hash(&text)))
             })
             .collect();
         for (note, hash) in &vanished {
-            if vanished.iter().filter(|(_, h)| h == hash).count() > 1 {
+            // Another removed note with the same text (shown in a window or not) could be
+            // the one that was renamed: following either would be a guess.
+            let same_text_removed = removed_hashes.iter().filter(|h| *h == hash).count();
+            let same_text_viewed = vanished.iter().filter(|(_, h)| h == hash).count();
+            if same_text_removed.max(same_text_viewed) > 1 {
                 continue;
             }
             let mut matches = created.iter().filter(|(_, h)| h == hash);
@@ -307,6 +317,17 @@ impl AppState {
         task_map: &[Option<usize>],
         open_bracket_offset: usize,
     ) {
+        // A tab whose file changed on disk waits for reload or overwrite; a toggle from a
+        // viewer must not edit it behind the conflict banner.
+        if let Some(idx) = self.kernel.buffers.position_by_path(note)
+            && self.kernel.buffers.buffers[idx].conflict_on_disk
+        {
+            self.set_status(format!(
+                "{} changed on disk: reload or overwrite it before changing checkboxes",
+                note.display()
+            ));
+            return;
+        }
         let Some(raw) = self.shown_note_text(note) else {
             return;
         };
@@ -448,6 +469,47 @@ mod tests {
     }
 
     #[test]
+    fn a_viewer_in_the_next_vault_shows_that_vaults_note() {
+        let a = vault(&[("Welcome.md", "# Welcome"), ("Other.md", "# From A")]);
+        let b = vault(&[("Welcome.md", "# Welcome"), ("Other.md", "# From B")]);
+        let mut s = state_in(&a);
+        s.open_note_window(Path::new("Other.md")).unwrap();
+        assert_eq!(s.viewer_docs["Other.md"].content, "# From A");
+
+        s.open_vault_path(b.path().to_path_buf());
+        assert!(s.viewer_docs.is_empty());
+        s.open_note_window(Path::new("Other.md")).unwrap();
+        assert_eq!(s.viewer_docs["Other.md"].content, "# From B");
+    }
+
+    #[test]
+    fn reverting_an_agent_change_updates_or_closes_viewers() {
+        let dir = vault(&[
+            ("Welcome.md", "# Welcome"),
+            ("Edited.md", "# After"),
+            ("Created.md", "# New"),
+        ]);
+        let mut s = state_in(&dir);
+        s.agent.changes.record(
+            Path::new("Edited.md"),
+            Some("# Before".into()),
+            "# After".into(),
+        );
+        s.agent
+            .changes
+            .record(Path::new("Created.md"), None, "# New".into());
+        s.open_note_window(Path::new("Edited.md")).unwrap();
+        let created = s.open_note_window(Path::new("Created.md")).unwrap();
+
+        s.agent_revert_change(Path::new("Edited.md"));
+        assert_eq!(s.viewer_docs["Edited.md"].content, "# Before");
+
+        s.agent_revert_change(Path::new("Created.md"));
+        assert!(s.windows.get(&created).is_none());
+        assert!(!s.viewer_docs.contains_key("Created.md"));
+    }
+
+    #[test]
     fn notes_outside_the_vault_do_not_open_a_viewer() {
         let dir = vault(&[("Welcome.md", "# Welcome")]);
         let mut s = state_in(&dir);
@@ -548,6 +610,12 @@ mod tests {
         assert!(buf.dirty);
         assert_eq!(s.tab_views["Tasks.md"].edit.text, buf.content);
         assert_eq!(s.active_buffer().unwrap().id, "Welcome.md");
+
+        // A tab in conflict with the disk is not edited from a viewer.
+        s.kernel.buffers.buffers[idx].conflict_on_disk = true;
+        toggle_first_task(&mut s, "Tasks.md");
+        let buf = &s.kernel.buffers.buffers[idx];
+        assert_eq!(buf.content, "# Tasks\n- [ ] one");
     }
 
     fn toggle_first_task(s: &mut AppState, note: &str) {
@@ -634,6 +702,30 @@ mod tests {
             s.windows.get(&key).is_none(),
             "an ambiguous match closes the window"
         );
+
+        // Two notes with the same text go, only one of them shown, and one reappears:
+        // the shown one may be the note that was deleted, so it is not followed.
+        std::fs::write(dir.path().join("Thu.md"), "# Same").unwrap();
+        std::fs::write(dir.path().join("Fri.md"), "# Same").unwrap();
+        disk_events(
+            &mut s,
+            vec![
+                DiskEvent::Created(PathBuf::from("Thu.md")),
+                DiskEvent::Created(PathBuf::from("Fri.md")),
+            ],
+        );
+        let key = s.open_note_window(Path::new("Thu.md")).unwrap();
+        std::fs::remove_file(dir.path().join("Thu.md")).unwrap();
+        std::fs::rename(dir.path().join("Fri.md"), dir.path().join("Sat.md")).unwrap();
+        disk_events(
+            &mut s,
+            vec![
+                DiskEvent::Removed(PathBuf::from("Thu.md")),
+                DiskEvent::Removed(PathBuf::from("Fri.md")),
+                DiskEvent::Modified(PathBuf::from("Sat.md")),
+            ],
+        );
+        assert!(s.windows.get(&key).is_none());
 
         // A blank note is never matched either.
         std::fs::write(dir.path().join("Empty.md"), "").unwrap();

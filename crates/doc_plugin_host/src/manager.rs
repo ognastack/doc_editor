@@ -43,7 +43,6 @@ impl KernelSnapshot {
 /// Snapshot of active plugin registrations returned after reloading or toggling plugins.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RegistrationSnapshot {
-    pub plugins: Vec<PluginInfo>,
     pub commands: Vec<(String, PluginCommandContribution)>,
     pub slots: Vec<(String, PluginSlotContribution)>,
     pub block_langs: HashSet<String>,
@@ -237,7 +236,6 @@ impl PluginManager {
         self.block_owners.clear();
 
         let mut snap = RegistrationSnapshot {
-            plugins: self.list_plugins(),
             ..Default::default()
         };
 

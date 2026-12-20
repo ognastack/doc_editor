@@ -8,7 +8,7 @@ Every note is a plain `.md` file stored directly in any local folder ("vault") w
 
 - **Plain `.md` Vaults:** Open any local folder as a vault via native OS sheets (`tx.open_folder`). Settings & session state are stored cleanly in OS Application Support without polluting your notes folder.
 - **New Vaults:** A vault is a plain folder of Markdown notes, one for each project. Start one with **New Vault…** (the welcome screen, the vault menu at the top of the sidebar, **File ▸ New Vault…**, the vault switcher, or the command palette): name it, pick where it goes (by default `Documents/Doc Editor`, then wherever you put the last one), and start with a welcome note or an empty folder. It never writes into a folder that already exists, and won't create a vault inside a vault it knows about (the open one, a recent one, or any folder holding a `.doc-editor` or `.obsidian` folder, which every new vault gets); to use an existing folder, choose **Open Folder as Vault…**.
-- **Vault Switching:** Click the vault name at the top of the sidebar for recent vaults, **Open Folder as Vault…** and **Close Vault**; press `Cmd/Ctrl+Shift+O` for a searchable vault switcher; or use **File ▸ Open Vault… / Switch Vault… / Open Recent / Close Vault** in the native menu. Each vault reopens with its own tabs and layout, edits are saved before leaving, and a running coding agent asks before it is stopped.
+- **Vault Switching:** Click the vault name at the top of the sidebar for recent vaults, **Open Folder as Vault…** and **Close Vault**; press `Cmd/Ctrl+Shift+O` for a searchable vault switcher; or use **File ▸ New Vault… / Open Vault… / Switch Vault… / Open Recent / Close Vault** in the native menu. Each vault reopens with its own tabs and layout, edits are saved before leaving, and a running coding agent asks before it is stopped.
 - **Vault File Tree & CRUD:** Virtualized folder tree with live filtering, inline rename, create note/folder, and safe deletion to the OS Trash.
 - **Multi-Tab Split Workspace:** Reorderable document tabs, draggable split panes, instant **Editor / Split / Preview** switcher, and **Dark / Light** theme toggle.
 - **Markdown Source Editor:** Rope-backed `rune_kit::CodeEditor` with Markdown + nested fenced code highlighting, distinct `[[wikilink]]` tinting, formatting shortcuts (`Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+Shift+C`), smart list continuation on `Enter`, `Tab`/`Shift+Tab` indenting, and in-document **Find & Replace** (`Cmd+F` / `Cmd+H`).
@@ -34,7 +34,7 @@ On macOS use `Cmd`; on Linux and Windows use `Ctrl`.
 | `Cmd/Ctrl+Shift+F` | Global Full-Text Vault Search |
 | `Cmd/Ctrl+F` / `Cmd/Ctrl+H` | Find / Find & Replace in active note |
 | `Cmd/Ctrl+N` | New Markdown note |
-| `Cmd/Ctrl+W` | Close active tab |
+| `Cmd/Ctrl+W` | Close active tab (in an extra window: close that window) |
 | `Cmd/Ctrl+S` | Force immediate save |
 | `Cmd/Ctrl+E` | Cycle Editor / Split / Preview |
 | `Cmd/Ctrl+1` / `2` / `3` | Switch to Editor / Split / Preview |
