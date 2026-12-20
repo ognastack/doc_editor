@@ -435,6 +435,8 @@ impl AppState {
         if let Some(removed) = self.kernel.buffers.close_index(idx) {
             self.tab_views.remove(&removed.id);
         }
+        // A viewer that followed the tab now needs the disk copy.
+        self.sync_viewer_docs();
         self.recompute_find_matches();
         self.kernel.events.emit(PluginEvent::ActiveNoteChanged {
             rel_path: self.active_buffer().map(|b| b.id.clone()),
@@ -664,6 +666,7 @@ impl AppState {
                     from: old_rel.clone(),
                     to: final_rel.clone(),
                 });
+                self.sync_viewer_docs();
                 self.rebuild_file_tree();
                 self.refresh_all_previews();
                 self.save_current_session();
@@ -680,6 +683,7 @@ impl AppState {
         match self.kernel.trash_entry(&rel) {
             Ok(()) => {
                 self.notify_windows(WindowEvent::Removed { path: rel.clone() });
+                self.sync_viewer_docs();
                 let prefix = normalize_slash_path(&rel);
                 self.tab_views
                     .retain(|id, _| id != &prefix && !id.starts_with(&format!("{prefix}/")));

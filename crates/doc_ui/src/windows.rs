@@ -336,6 +336,27 @@ impl WindowRegistry {
         key
     }
 
+    /// Reopen a saved window without taking focus. Returns `None`, and changes nothing,
+    /// if a window already shows the same thing (a session saved with a duplicate).
+    pub fn restore_inactive(
+        &mut self,
+        content: WindowContent,
+        placement: Option<SavedPlacement>,
+    ) -> Option<String> {
+        if self
+            .entries
+            .iter()
+            .any(|e| e.content.shows_same_as(&content))
+        {
+            return None;
+        }
+        let key = self.open(content, placement);
+        if let Some(entry) = self.get_mut(&key) {
+            entry.open_inactive = true;
+        }
+        Some(key)
+    }
+
     /// Forget a window (closed by the user or the app). Returns its entry so the caller can
     /// close the native window if it is still open.
     pub fn remove(&mut self, key: &str) -> Option<WindowEntry> {

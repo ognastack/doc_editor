@@ -135,6 +135,7 @@ impl AppState {
         let focused = self.windows.focused().to_owned();
         let removed = self.windows.remove_scope(WindowScope::Vault);
         self.held_plugin_windows.clear();
+        self.failed_windows.clear();
         self.close_removed(&focused, removed);
     }
 
@@ -255,16 +256,33 @@ impl AppState {
     /// so quitting keeps the windows in the session and they reopen next time.
     pub fn window_closed(&mut self, tx: &mut Tx) {
         let key = tx_window(tx).to_owned();
+        // A move still waiting to be saved is saved now, while this window is still
+        // registered: when quitting, no poll comes after the windows close.
+        if self.windows.get(&key).is_some() && self.window_save_due.take().is_some() {
+            self.save_current_session();
+        }
         self.forget_window(&key);
     }
 
-    /// An extra window could not be opened. The session is not saved, so a passing failure
-    /// (at launch, say) does not drop the window from the vault for good.
+    /// An extra window could not be opened. It stays in the vault's session (see
+    /// `failed_windows`), so a passing failure (at launch, say) does not drop it for good.
     pub fn window_open_failed(&mut self, reason: &str, tx: &mut Tx) {
         let key = tx_window(tx).to_owned();
-        if self.forget_window(&key).is_some() {
-            self.set_status(format!("Could not open window: {reason}"));
+        let Some(entry) = self.forget_window(&key) else {
+            return;
+        };
+        if entry.content.scope() == WindowScope::Vault
+            && !self
+                .failed_windows
+                .iter()
+                .any(|w| w.content.shows_same_as(&entry.content))
+        {
+            self.failed_windows.push(SavedWindow {
+                content: entry.content,
+                placement: entry.placement,
+            });
         }
+        self.set_status(format!("Could not open window: {reason}"));
     }
 
     /// An extra window moved or resized: remember where, and save soon after it settles.
@@ -293,10 +311,15 @@ impl AppState {
 
     /// The vault's windows for its saved session.
     pub(crate) fn saved_windows_json(&self) -> Vec<serde_json::Value> {
-        self.windows
-            .saved_vault_windows()
+        let open = self.windows.saved_vault_windows();
+        // A failed window opened again since is already in `open`.
+        let failed = self
+            .failed_windows
             .iter()
+            .filter(|f| !open.iter().any(|w| w.content.shows_same_as(&f.content)));
+        open.iter()
             .chain(&self.held_plugin_windows)
+            .chain(failed)
             .filter_map(|w| serde_json::to_value(w).ok())
             .collect()
     }
@@ -321,11 +344,10 @@ impl AppState {
                 self.restore_plugin_window(window);
                 continue;
             }
-            let key = self.windows.open(window.content, window.placement);
-            if let Some(entry) = self.windows.get_mut(&key) {
-                entry.open_inactive = true;
-            }
+            self.windows
+                .restore_inactive(window.content, window.placement);
         }
+        self.sync_viewer_docs();
     }
 
     fn note_exists(&self, rel: &Path) -> bool {
@@ -713,6 +735,61 @@ mod hook_tests {
         in_window(&mut s, &key, |s, tx| s.window_open_failed("no display", tx));
         assert!(s.windows.is_empty());
         assert_eq!(s.kernel.config.session_for(&root).windows.len(), 1);
+        // A later save (switching tabs, say) keeps it too.
+        s.save_current_session();
+        assert_eq!(s.kernel.config.session_for(&root).windows.len(), 1);
+        // Opening it again does not save it twice.
+        s.open_window(probe());
+        s.save_current_session();
+        assert_eq!(s.kernel.config.session_for(&root).windows.len(), 1);
+    }
+
+    #[test]
+    fn a_session_saved_with_duplicate_windows_restores_one_without_focus() {
+        let mut s = state();
+        let saved = serde_json::to_value(SavedWindow {
+            content: probe(),
+            placement: None,
+        })
+        .unwrap();
+        s.restore_vault_windows(&[saved.clone(), saved]);
+        assert_eq!(s.windows.entries().len(), 1);
+        let requests = s.windows.take_requests();
+        assert!(
+            !requests
+                .iter()
+                .any(|r| matches!(r, crate::windows::WindowRequest::Focus(_)))
+        );
+    }
+
+    #[test]
+    fn quitting_right_after_a_move_saves_the_new_placement() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("A.md"), "# A").unwrap();
+        let mut s = state();
+        s.open_vault_path(dir.path().to_path_buf());
+        let key = s.open_window(probe());
+        let root = s.kernel.vault_root().unwrap().to_path_buf();
+        let mut placement = s.windows.get(&key).unwrap().placement;
+        placement.get_or_insert(crate::windows::SavedPlacement {
+            position: (10, 20),
+            content_position: (10, 48),
+            content_size: (640, 480),
+            scale: 1.0,
+            maximized: false,
+            full_screen: false,
+            restore: None,
+            display: None,
+            work_area: None,
+        });
+        s.windows.get_mut(&key).unwrap().placement = placement;
+        // The move has not settled yet when the app quits and the window closes.
+        s.window_save_due = Some(Instant::now() + Duration::from_secs(60));
+        in_window(&mut s, &key, |s, tx| s.window_closed(tx));
+        let saved = s.kernel.config.session_for(&root).windows;
+        assert_eq!(saved.len(), 1);
+        let window: SavedWindow = serde_json::from_value(saved[0].clone()).unwrap();
+        assert_eq!(window.placement.map(|p| p.position), Some((10, 20)));
     }
 
     #[test]
