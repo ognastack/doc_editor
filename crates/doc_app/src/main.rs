@@ -9,7 +9,11 @@ use std::path::PathBuf;
 
 use doc_plugin_host::{PluginManager, ThreadedPluginRuntime};
 use doc_ui::{AppState, app_view, on_key_capture, on_open_files};
-use rune::{App, AppSpec, Tx, Waker};
+use rune::{App, AppSpec, Chrome, Tx, Waker};
+
+/// Close button's top-left in window points: vertically centred in the 42 pt top bar
+/// ((42 − 14) / 2 = 14) with a matching left margin.
+const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 14.0);
 
 fn init() -> AppState {
     let runtime = ThreadedPluginRuntime::new(PluginManager::new());
@@ -46,6 +50,13 @@ fn main() {
     };
 
     App::new(spec)
+        // macOS: content runs under a transparent titlebar; centre the window buttons in the
+        // 42 pt top bar (the bar leaves `Cx::titlebar_inset` points free for them).
+        .chrome(Chrome {
+            full_size_content: true,
+            traffic_lights: Some(TRAFFIC_LIGHTS),
+            drag_regions: false,
+        })
         .on_key_capture(on_key_capture)
         .on_open_files(on_open_files)
         .run();

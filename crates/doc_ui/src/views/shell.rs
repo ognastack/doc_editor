@@ -219,6 +219,14 @@ fn top_bar_view(
         .center_y()
         .fill(theme.chrome_bg)
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        // Keep clear of the macOS window buttons drawn over this bar (0 in full screen and on
+        // other platforms, where nothing is drawn there).
+        .child(
+            row()
+                .key("top-bar-window-controls")
+                .w((cx.titlebar_inset() - 10.0).max(0.0))
+                .h_full(),
+        )
         .child(toggle_sidebar)
         .child(
             row()
