@@ -103,6 +103,9 @@ impl AppState {
         {
             self.apply_plugin_response(Some(plugin_id), resp, tx);
         }
+        // The action may have faulted the plugin (with or without a
+        // response): its status changed, so windows it owned must close.
+        self.sync_plugin_windows();
     }
 
     /// The plugin that owns command `command_id`, if a plugin does.
