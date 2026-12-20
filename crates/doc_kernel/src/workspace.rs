@@ -212,7 +212,7 @@ impl WorkspaceKernel {
         &self,
         rel_path: &Path,
         content: &str,
-        block_renderer: B,
+        mut block_renderer: B,
     ) -> PreparedDocument
     where
         B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
@@ -231,7 +231,7 @@ impl WorkspaceKernel {
             &note_dir,
             &root_buf,
             |target| self.index.resolve_wikilink(target),
-            block_renderer,
+            |block| self.builtin_block(block).or_else(|| block_renderer(block)),
         )
     }
 

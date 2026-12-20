@@ -43,6 +43,11 @@ pub trait VaultStore: Send + Sync {
 
     /// Safely delete an entry (moves to OS Trash on local disk backends).
     fn trash_entry(&self, rel_path: &Path) -> Result<()>;
+
+    /// When a note last changed on disk, where the store knows (in-memory stores don't).
+    fn modified_time(&self, _rel_path: &Path) -> Option<std::time::SystemTime> {
+        None
+    }
 }
 
 /// Capability-scoped wrapper around any [`VaultStore`] used when plugins access vault files.

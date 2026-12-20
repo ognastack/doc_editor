@@ -63,6 +63,20 @@ pub struct VaultIndex {
     backlinks: HashMap<PathBuf, Vec<BacklinkEntry>>,
     /// Reverse tag index: lowercase tag -> set of notes containing that tag.
     by_tag: HashMap<String, HashSet<PathBuf>>,
+    /// Goes up whenever a note is added, removed or renamed, or its properties or tags change;
+    /// see [`VaultIndex::properties_generation`].
+    properties_generation: u64,
+}
+
+/// What a property table can see of one indexed note.
+#[derive(Debug, Clone, Copy)]
+pub struct NoteProperties<'a> {
+    pub rel_path: &'a Path,
+    /// File stem.
+    pub title: &'a str,
+    /// Lowercase, without `#`; from front matter and the body.
+    pub tags: &'a HashSet<String>,
+    pub frontmatter: &'a BTreeMap<String, serde_json::Value>,
 }
 
 impl VaultIndex {
@@ -76,6 +90,7 @@ impl VaultIndex {
         }
         index.rebuild_lookup_maps();
         index.rebuild_all_backlinks();
+        index.properties_generation = 1;
         Ok(index)
     }
 
@@ -87,6 +102,10 @@ impl VaultIndex {
     ///   unresolved links pointing to this new note become live immediately.
     pub fn upsert_note(&mut self, rel_path: PathBuf, content: &str) {
         let existed = self.notes.contains_key(&rel_path);
+        let before = self
+            .notes
+            .get(&rel_path)
+            .map(|n| (n.tags.clone(), n.frontmatter.clone()));
         if existed {
             self.remove_note_edges(&rel_path);
             self.remove_note_tags(&rel_path);
@@ -99,6 +118,10 @@ impl VaultIndex {
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
         }
+        let after = self.notes.get(&rel_path).map(|n| (&n.tags, &n.frontmatter));
+        if before.as_ref().map(|(t, f)| (t, f)) != after {
+            self.properties_generation += 1;
+        }
     }
 
     pub fn remove_note(&mut self, rel_path: &Path) {
@@ -107,6 +130,7 @@ impl VaultIndex {
             self.notes.remove(rel_path);
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
+            self.properties_generation += 1;
         }
     }
 
@@ -121,6 +145,7 @@ impl VaultIndex {
             self.apply_note_tags(&new_path);
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
+            self.properties_generation += 1;
         }
     }
 
@@ -144,6 +169,7 @@ impl VaultIndex {
             return moved;
         }
         for (old, new) in &moved {
+            self.remove_note_tags(old);
             if let Some(mut entry) = self.notes.remove(old) {
                 entry.slash_lower = normalize_slash_path(new).to_lowercase();
                 entry.title = note_title(new);
@@ -151,9 +177,11 @@ impl VaultIndex {
                 entry.rel_path = new.clone();
                 self.notes.insert(new.clone(), entry);
             }
+            self.apply_note_tags(new);
         }
         self.rebuild_lookup_maps();
         self.rebuild_all_backlinks();
+        self.properties_generation += 1;
         moved
     }
 
@@ -169,10 +197,12 @@ impl VaultIndex {
             return removed;
         }
         for p in &removed {
+            self.remove_note_tags(p);
             self.notes.remove(p);
         }
         self.rebuild_lookup_maps();
         self.rebuild_all_backlinks();
+        self.properties_generation += 1;
         removed
     }
 
@@ -184,6 +214,23 @@ impl VaultIndex {
                 .cmp(&normalize_slash_path(b).to_lowercase())
         });
         paths
+    }
+
+    /// Every indexed note's properties, in no particular order.
+    pub fn note_properties(&self) -> impl Iterator<Item = NoteProperties<'_>> {
+        self.notes.values().map(|n| NoteProperties {
+            rel_path: &n.rel_path,
+            title: &n.title,
+            tags: &n.tags,
+            frontmatter: &n.frontmatter,
+        })
+    }
+
+    /// A counter that changes whenever what a property table could show changes: a note added,
+    /// removed or renamed, or a note's properties or tags edited. Editing only a note's text
+    /// leaves it alone, so typing doesn't re-run every table.
+    pub fn properties_generation(&self) -> u64 {
+        self.properties_generation
     }
 
     pub fn contains_note(&self, rel_path: &Path) -> bool {

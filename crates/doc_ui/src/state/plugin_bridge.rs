@@ -48,7 +48,12 @@ impl AppState {
             &note_dir,
             &root_buf,
             |target| kernel_ref.index.resolve_wikilink(target),
-            |block| plugins_mut.render_block(block, &slash, kernel_ref),
+            // Built-in blocks (property tables) first; the kernel runs them.
+            |block| {
+                kernel_ref
+                    .builtin_block(block)
+                    .or_else(|| plugins_mut.render_block(block, &slash, kernel_ref))
+            },
         )
     }
 

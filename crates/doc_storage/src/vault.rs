@@ -323,6 +323,11 @@ impl VaultStore for LocalFsStore {
         Some(self.root())
     }
 
+    fn modified_time(&self, rel_path: &Path) -> Option<std::time::SystemTime> {
+        let abs = LocalFsStore::resolve_safe(self, rel_path).ok()?;
+        fs::metadata(abs).ok()?.modified().ok()
+    }
+
     fn resolve_safe(&self, rel_path: &Path) -> Result<PathBuf> {
         LocalFsStore::resolve_safe(self, rel_path)
     }
