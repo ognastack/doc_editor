@@ -39,6 +39,16 @@ impl WorkspaceKernel {
             .collect()
     }
 
+    /// The folder `template` puts its notes in (its `template-folder:`), if it names one.
+    pub fn template_folder(&self, template: &Path) -> Option<String> {
+        let source = self.current_text(template).ok()?;
+        let cx = TemplateContext {
+            title: String::new(),
+            now: NaiveDateTime::default(),
+        };
+        render_template(&source, &cx).folder
+    }
+
     /// The text of `rel_path`: its open buffer, else the file.
     fn current_text(&self, rel_path: &Path) -> Result<String> {
         if let Some(idx) = self.buffers.position_by_path(rel_path) {

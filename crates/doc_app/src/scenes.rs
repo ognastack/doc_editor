@@ -400,6 +400,28 @@ pub fn scene_plugin_window(s: &mut AppState) {
     s.open_plugin_window("reading-stats", "stats-window");
 }
 
+/// The template picker in a vault with no templates: it offers the examples.
+pub fn scene_template_picker(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.open_note(Path::new("Welcome.md"), None);
+    s.palette = Some(PaletteMode::TemplatePicker);
+    s.palette_query = TextEdit::new("");
+    s.palette_selected = 0;
+}
+
+/// The name prompt for a note from a template.
+pub fn scene_note_from_template(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.open_note(Path::new("Welcome.md"), None);
+    s.open_new_item_dialog(doc_ui::NewItemKind::Note, Some("Research".into()));
+    if let Some(prompt) = &mut s.new_item_dialog {
+        prompt.template = Some("Templates/Competitor.md".into());
+        prompt.input = TextEdit::new("Acme Corp");
+    }
+}
+
 /// The "New Vault…" dialog over the welcome screen, with a name typed in. The location is
 /// fixed so the scene looks the same on every machine.
 pub fn scene_new_vault(s: &mut AppState) {
@@ -448,6 +470,8 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("note-viewer", scene_note_viewer),
     ("note-viewer-light", scene_note_viewer_light),
     ("plugin-window", scene_plugin_window),
+    ("template-picker", scene_template_picker),
+    ("note-from-template", scene_note_from_template),
     ("new-vault", scene_new_vault),
     ("new-vault-error", scene_new_vault_error),
 ];

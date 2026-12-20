@@ -7,6 +7,7 @@ mod new_vault;
 mod plugin_bridge;
 mod plugin_windows;
 mod scroll;
+mod templates;
 mod vault_ops;
 pub use new_vault::NewVaultDialog;
 mod viewer;
@@ -59,6 +60,8 @@ pub enum PaletteMode {
     CommandPalette,
     /// Recent vaults plus "Open folder…" (`Cmd/Ctrl+Shift+O`).
     VaultSwitcher,
+    /// The vault's templates, for "New Note from Template…" (`Cmd/Ctrl+Shift+N`).
+    TemplatePicker,
 }
 
 /// A vault change waiting for the user to confirm stopping the running agent.
@@ -95,6 +98,8 @@ pub struct NewItemPrompt {
     pub parent_dir: Option<PathBuf>,
     pub input: TextEdit,
     pub error: Option<String>,
+    /// The template a new note starts from ("New Note from Template…").
+    pub template: Option<PathBuf>,
 }
 
 /// Pure Rune presentation state attached to an open [`DocumentBuffer`] in `WorkspaceKernel`.
@@ -208,6 +213,10 @@ pub struct AppState {
     /// is active again (see `state::plugin_windows`).
     pub held_plugin_windows: Vec<crate::windows::SavedWindow>,
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
+    /// Folder a note from the template picker goes in, if the template names none.
+    pub template_parent_dir: Option<PathBuf>,
+    /// A fixed time for templates and daily notes, in tests and snapshot scenes.
+    pub clock_override: Option<chrono::NaiveDateTime>,
     pub viewer_docs: viewer::ViewerDocs,
 
     // Status message
@@ -291,6 +300,8 @@ impl AppState {
             window_save_due: None,
             pending_main_command: None,
             held_plugin_windows: Vec::new(),
+            template_parent_dir: None,
+            clock_override: None,
             viewer_docs: HashMap::new(),
             status_message: None,
             persist_enabled: true,

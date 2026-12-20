@@ -129,6 +129,14 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.execute_command(core_commands::NEW_NOTE, tx);
             true
         }
+        Key::Command('n') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::NEW_NOTE_FROM_TEMPLATE, tx);
+            true
+        }
+        Key::Command('d') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::OPEN_DAILY_NOTE, tx);
+            true
+        }
         Key::Command('w') if !ev.mods.shift && !ev.mods.alt => {
             // In an extra window Cmd/Ctrl+W closes the window.
             let extra_window = tx.window_key().is_some_and(|k| k != MAIN_WINDOW);

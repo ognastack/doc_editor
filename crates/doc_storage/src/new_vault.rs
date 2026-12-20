@@ -212,6 +212,10 @@ pub fn starter_note(name: &str) -> String {
          - [ ] Create a note with `Cmd/Ctrl+N`, or a folder with **New Folder in Vault**\n\
          - [ ] Link notes with `[[wikilinks]]`, like [[{STARTER_STEM}]]\n\
          - [ ] Find any note with the quick switcher (`Cmd/Ctrl+O`)\n\
+         - [ ] Start a note from a template with `Cmd/Ctrl+Shift+N` (they are in \
+         `Templates/`, and you can edit them or add your own)\n\
+         - [ ] Open today's note with `Cmd/Ctrl+Shift+D`, and capture a thought from \
+         anywhere with `Cmd/Ctrl+Shift+Space`\n\
          - [ ] Run any command from the command palette (`Cmd/Ctrl+P`)\n\
          \n\
          Switch between vaults with `Cmd/Ctrl+Shift+O`. You can rename or delete this note \
@@ -226,6 +230,30 @@ pub fn starter_note(name: &str) -> String {
 /// folder must not exist: an existing folder is refused with [`StorageError::AlreadyExists`]
 /// whatever it holds, so nothing is ever written into it. If writing the starter note fails,
 /// the new folder is removed again.
+/// Example note templates, as (file name, text): put in the templates folder of a new starter
+/// vault, or of any vault on request. Placeholders are those of `doc_markdown::template`.
+pub const EXAMPLE_TEMPLATES: &[(&str, &str)] = &[
+    (
+        "Meeting.md",
+        "---\ntemplate-folder: Meetings\ntags: [meeting]\n---\n# {{title}}\n\n**Date:** {{date}}\n**Attendees:** \n\n## Agenda\n- {{cursor}}\n\n## Notes\n\n## Action items\n- [ ] \n",
+    ),
+    (
+        "Competitor.md",
+        "---\ntemplate-folder: Competitors\ntags: [competitor]\nwebsite: \nsegment: \npricing: \n---\n# {{title}}\n\n> Added {{date}}\n\n## Summary\n{{cursor}}\n\n## Product\n\n## Pricing\n\n## Strengths\n\n## Weaknesses\n\n## Sources\n- \n",
+    ),
+    (
+        "Research Question.md",
+        "---\ntemplate-folder: Research\ntags: [research]\nstatus: open\n---\n# {{title}}\n\n## Question\n{{cursor}}\n\n## What I know\n\n## Findings\n\n## Sources\n- \n\n## Conclusion\n",
+    ),
+    (
+        "Daily.md",
+        "# {{date:dddd, MMMM D, YYYY}}\n\n## Focus\n- {{cursor}}\n\n## Log\n\n## Notes\n",
+    ),
+];
+
+/// Folder the example templates go in when a vault is created (the default templates folder).
+pub const STARTER_TEMPLATES_FOLDER: &str = "Templates";
+
 pub fn create_vault(parent: &Path, name: &str, template: VaultTemplate) -> Result<PathBuf> {
     let name = validate_vault_name(name).map_err(|e| StorageError::InvalidName(e.to_string()))?;
     fs::create_dir_all(parent)?;
@@ -243,6 +271,11 @@ pub fn create_vault(parent: &Path, name: &str, template: VaultTemplate) -> Resul
     let filled = fs::create_dir(root.join(NEW_VAULT_MARKER)).and_then(|()| {
         if template == VaultTemplate::Starter {
             atomic_write(&root.join(STARTER_NOTE), starter_note(name).as_bytes())?;
+            let templates = root.join(STARTER_TEMPLATES_FOLDER);
+            fs::create_dir(&templates)?;
+            for (file, text) in EXAMPLE_TEMPLATES {
+                atomic_write(&templates.join(file), text.as_bytes())?;
+            }
         }
         Ok(())
     });
@@ -370,7 +403,14 @@ mod tests {
         let note = fs::read_to_string(root.join(STARTER_NOTE)).unwrap();
         assert!(note.starts_with("# Thesis\n"));
         assert!(root.join(NEW_VAULT_MARKER).is_dir());
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        // The welcome note, the marker and the example templates.
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        assert_eq!(
+            fs::read_dir(root.join(STARTER_TEMPLATES_FOLDER))
+                .unwrap()
+                .count(),
+            EXAMPLE_TEMPLATES.len()
+        );
     }
 
     #[test]

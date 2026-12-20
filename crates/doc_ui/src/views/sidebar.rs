@@ -247,6 +247,7 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     };
 
     let new_note_parent = parent_for_new.clone();
+    let template_parent = parent_for_new.clone();
     let new_folder_parent = parent_for_new;
     let rename_id = target_id.clone();
     let copy_id = target_id.clone();
@@ -276,6 +277,12 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
                 tx.focus("new-item-input", false);
             }),
         )
+        .item(MenuItem::new("New Note from Template…").on_select_tx(
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.tree_menu = None;
+                s.open_template_picker(template_parent.clone(), tx);
+            },
+        ))
         .item(MenuItem::new("New Folder Here").on_select_tx(
             move |s: &mut AppState, tx: &mut Tx| {
                 s.tree_menu = None;
@@ -324,6 +331,12 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
                 tx.focus("new-item-input", false);
             }),
         )
+        .item(MenuItem::new("New Note from Template…").on_select_tx(
+            |s: &mut AppState, tx: &mut Tx| {
+                s.tree_bg_menu = None;
+                s.open_template_picker(None, tx);
+            },
+        ))
         .item(
             MenuItem::new("New Folder").on_select_tx(|s: &mut AppState, tx: &mut Tx| {
                 s.tree_bg_menu = None;
