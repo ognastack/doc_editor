@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+mod menus;
 mod scenes;
 
 use std::path::PathBuf;
@@ -32,10 +33,13 @@ fn init() -> AppState {
 
 fn setup(s: &mut AppState, wake: Waker) {
     s.attach_waker(wake);
+    menus::sync(s);
 }
 
 fn poll(s: &mut AppState, _t: f64, _tx: &mut Tx) -> bool {
-    s.poll()
+    let changed = s.poll();
+    menus::sync(s);
+    changed
 }
 
 fn main() {
@@ -49,7 +53,9 @@ fn main() {
         ..AppSpec::new("Doc Editor", (1340.0, 860.0), init, app_view)
     };
 
-    App::new(spec)
+    let app = App::new(spec);
+    menus::install(app.handle());
+    app
         // macOS: content runs under a transparent titlebar; centre the window buttons in the
         // 42 pt top bar (the bar leaves `Cx::titlebar_inset` points free for them).
         .chrome(Chrome {

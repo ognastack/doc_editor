@@ -15,11 +15,157 @@ use rune::{TextEdit, Tx};
 use rune_kit::{FileTree, TreeModel};
 
 use super::{
-    AppState, InspectorTab, NewItemKind, NewItemPrompt, NoteJump, SidebarMode, TabViewState,
+    AgentStatus, AppState, InspectorTab, NewItemKind, NewItemPrompt, NoteJump, SidebarMode,
+    TabViewState, VaultChange,
 };
 
 impl AppState {
+    /// Open `root` from a user action (switcher, menu, folder dialog). Asks first while an agent
+    /// is running, because switching vaults stops it.
+    pub fn request_open_vault(&mut self, root: PathBuf) {
+        self.request_open_vault_with_note(root, None);
+    }
+
+    /// Like [`Self::request_open_vault`], then open `note` (an absolute path inside `root`).
+    fn request_open_vault_with_note(&mut self, root: PathBuf, note: Option<PathBuf>) {
+        self.vault_menu_open = false;
+        if self.kernel.is_open_vault(&root) {
+            match note {
+                Some(note) => self.open_note_at(&note),
+                None => self.set_status(format!("{} is already open", self.kernel.vault_name())),
+            }
+            return;
+        }
+        if self.agent_is_running() {
+            self.vault_change_confirm = Some(VaultChange::Open { root, note });
+            return;
+        }
+        self.open_vault_then_note(root, note);
+    }
+
+    fn open_vault_then_note(&mut self, root: PathBuf, note: Option<PathBuf>) {
+        self.open_vault_path(root.clone());
+        if let Some(note) = note
+            && self.kernel.is_open_vault(&root)
+        {
+            self.open_note_at(&note);
+        }
+    }
+
+    /// Open an absolute note path if it lies in the open vault.
+    fn open_note_at(&mut self, note: &Path) {
+        if let Some(rel) = self
+            .kernel
+            .store
+            .as_ref()
+            .and_then(|st| st.relativize(note))
+        {
+            self.open_note(&rel, None);
+        }
+    }
+
+    /// Close the open vault from a user action, asking first while an agent is running.
+    pub fn request_close_vault(&mut self) {
+        self.vault_menu_open = false;
+        if !self.has_vault() {
+            return;
+        }
+        if self.agent_is_running() {
+            self.vault_change_confirm = Some(VaultChange::Close);
+            return;
+        }
+        self.close_vault();
+    }
+
+    /// Whether leaving the vault would stop a live agent process.
+    fn agent_is_running(&self) -> bool {
+        self.agent.handle.is_some()
+            && !matches!(
+                self.agent.status,
+                AgentStatus::Off | AgentStatus::Failed(_) | AgentStatus::Exited(_)
+            )
+    }
+
+    /// Carry out the vault change the user confirmed in the "stop agent" prompt.
+    pub fn confirm_vault_change(&mut self) {
+        match self.vault_change_confirm.take() {
+            Some(VaultChange::Open { root, note }) => self.open_vault_then_note(root, note),
+            Some(VaultChange::Close) => self.close_vault(),
+            None => {}
+        }
+    }
+
+    /// Save everything, then detach the vault and show the welcome screen. Refuses while a
+    /// note has edits that are not on disk, like switching vaults does.
+    pub fn close_vault(&mut self) {
+        if !self.has_vault() {
+            return;
+        }
+        let name = self.kernel.vault_name();
+        self.flush_all_dirty();
+        self.save_current_session();
+        match self.kernel.close_store() {
+            Ok(()) => {}
+            Err(doc_storage::StorageError::UnsavedChanges(paths)) => {
+                let first = paths
+                    .first()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                self.set_status(format!(
+                    "Vault not closed: {first} has unsaved changes (save failed or changed on disk). Save, reload, or overwrite it first."
+                ));
+                return;
+            }
+            Err(e) => {
+                self.set_status(format!("Could not close vault: {e}"));
+                return;
+            }
+        }
+        self.reset_vault_ui();
+        // Drop the closed vault's local plugins; global ones stay.
+        self.plugins.reload_plugins(&mut self.kernel);
+        self.rebuild_file_tree();
+        self.sync_plugins_after_change();
+        self.refresh_recent_vaults();
+        self.persist_config();
+        self.set_status(format!("Closed {name}"));
+    }
+
+    /// Clear presentation state that belongs to the vault being left.
+    fn reset_vault_ui(&mut self) {
+        // The agent session belongs to the previous vault.
+        self.agent_reset();
+        self.tab_views.clear();
+        self.retained_images.borrow_mut().clear();
+        // A search still running in the old vault must not deliver into the new one.
+        if let Some(cancel) = self.vault_search_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.vault_search_gen = self.vault_search_gen.wrapping_add(1);
+        self.vault_search_rx = None;
+        self.vault_search_in_flight = false;
+        self.vault_search_results.clear();
+        self.vault_search_query = TextEdit::new("");
+        self.tree_filter = TextEdit::new("");
+        self.find_open = false;
+        self.find_replace_open = false;
+        self.tree_menu = None;
+        self.tree_bg_menu = None;
+        self.new_item_dialog = None;
+        self.delete_confirm = None;
+        self.vault_menu_open = false;
+        self.vault_change_confirm = None;
+        self.palette = None;
+        self.find_matches.clear();
+        self.sidebar_mode = SidebarMode::Files;
+        self.inspector_tab = InspectorTab::Backlinks;
+    }
+
     pub fn open_vault_path(&mut self, root: PathBuf) {
+        // Re-opening the current vault would only drop scroll positions and undo history.
+        if self.kernel.is_open_vault(&root) {
+            return;
+        }
         let Ok(store) = LocalFsStore::open(&root) else {
             self.set_status(format!("Could not open folder: {}", root.display()));
             return;
@@ -32,10 +178,13 @@ impl AppState {
     /// A folder opens as a vault. A file opens in the current vault when it lives there;
     /// otherwise its vault is chosen by [`doc_storage::implicit_vault_root_for_file`], which
     /// refuses the home folder, filesystem roots and very large unmarked folders.
+    ///
+    /// Leaving the open vault goes through [`Self::request_open_vault`], so a running agent asks
+    /// first, as it does for the in-app switcher.
     pub fn open_paths(&mut self, paths: &[PathBuf]) {
         for path in paths {
             if path.is_dir() {
-                self.open_vault_path(path.clone());
+                self.request_open_vault(path.clone());
                 return;
             }
             if !path.is_file() {
@@ -53,14 +202,10 @@ impl AppState {
             let home = doc_storage::user_home_dir();
             match doc_storage::implicit_vault_root_for_file(path, home.as_deref()) {
                 Ok(root) => {
-                    self.open_vault_path(root);
-                    if let Some(rel) = self
-                        .kernel
-                        .store
-                        .as_ref()
-                        .and_then(|st| st.relativize(path))
-                    {
-                        self.open_note(&rel, None);
+                    self.request_open_vault_with_note(root, Some(path.clone()));
+                    // While the agent prompt waits, later files must not replace its target.
+                    if self.vault_change_confirm.is_some() {
+                        return;
                     }
                 }
                 Err(e) => self.set_status(format!("Could not open {}: {e}", path.display())),
@@ -91,18 +236,7 @@ impl AppState {
             }
         };
 
-        // The agent session belongs to the previous vault.
-        self.agent_reset();
-        self.tab_views.clear();
-        self.retained_images.borrow_mut().clear();
-        self.vault_search_results.clear();
-        self.tree_menu = None;
-        self.tree_bg_menu = None;
-        self.new_item_dialog = None;
-        self.delete_confirm = None;
-        self.find_matches.clear();
-        self.sidebar_mode = SidebarMode::Files;
-        self.inspector_tab = InspectorTab::Backlinks;
+        self.reset_vault_ui();
 
         self.sidebar_open = session.sidebar_open;
         self.sidebar_ratio = session.sidebar_ratio.clamp(0.14, 0.42);
@@ -141,6 +275,7 @@ impl AppState {
         }
 
         self.sync_plugins_after_change();
+        self.refresh_recent_vaults();
         self.persist_config();
     }
 
@@ -616,5 +751,192 @@ fn collect_dir_paths(nodes: &[VaultNode], out: &mut Vec<String>) {
             out.push(normalize_slash_path(rel_path));
             collect_dir_paths(children, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doc_storage::config::AppConfig;
+    use tempfile::TempDir;
+
+    fn vault(notes: &[&str]) -> TempDir {
+        let dir = TempDir::new().unwrap();
+        for note in notes {
+            std::fs::write(dir.path().join(note), format!("# {note}")).unwrap();
+        }
+        dir
+    }
+
+    /// A state that never reads or writes the user's real config.
+    fn state() -> AppState {
+        let mut s = AppState::with_config(
+            AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s
+    }
+
+    #[test]
+    fn reopening_the_open_vault_keeps_tabs() {
+        let a = vault(&["Welcome.md", "Other.md"]);
+        let mut s = state();
+        s.open_vault_path(a.path().to_path_buf());
+        s.open_note(Path::new("Other.md"), None);
+        let tabs = s.kernel.buffers.buffers.len();
+        assert_eq!(tabs, 2);
+
+        s.vault_menu_open = true;
+        s.request_open_vault(a.path().to_path_buf());
+        assert_eq!(s.kernel.buffers.buffers.len(), tabs);
+        assert_eq!(s.tab_views.len(), tabs);
+        assert!(!s.vault_menu_open);
+        assert!(
+            s.status_message
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("already open"))
+        );
+    }
+
+    #[test]
+    fn switching_without_an_agent_needs_no_confirmation() {
+        let a = vault(&["A.md"]);
+        let b = vault(&["B.md"]);
+        let mut s = state();
+        s.open_vault_path(a.path().to_path_buf());
+        s.request_open_vault(b.path().to_path_buf());
+        assert_eq!(s.vault_change_confirm, None);
+        assert!(s.kernel.is_open_vault(b.path()));
+        assert_eq!(s.kernel.config.existing_recent_vaults().len(), 2);
+    }
+
+    #[test]
+    fn confirmed_changes_open_or_close() {
+        let a = vault(&["A.md"]);
+        let b = vault(&["B.md"]);
+        let mut s = state();
+        s.open_vault_path(a.path().to_path_buf());
+
+        s.vault_change_confirm = Some(VaultChange::Open {
+            root: b.path().to_path_buf(),
+            note: Some(b.path().join("B.md")),
+        });
+        s.confirm_vault_change();
+        assert!(s.kernel.is_open_vault(b.path()));
+        assert_eq!(s.vault_change_confirm, None);
+        assert_eq!(
+            s.active_buffer().map(|b| b.rel_path.clone()),
+            Some(PathBuf::from("B.md"))
+        );
+
+        s.vault_change_confirm = Some(VaultChange::Close);
+        s.confirm_vault_change();
+        assert!(!s.has_vault());
+    }
+
+    #[test]
+    fn close_vault_returns_to_welcome_and_keeps_it_recent() {
+        let a = vault(&["A.md"]);
+        let mut s = state();
+        s.open_vault_path(a.path().to_path_buf());
+        let root = s.kernel.vault_root().unwrap().to_path_buf();
+        s.vault_menu_open = true;
+
+        s.request_close_vault();
+        assert!(!s.has_vault());
+        assert!(s.kernel.buffers.buffers.is_empty());
+        assert!(s.tab_views.is_empty());
+        assert!(!s.vault_menu_open);
+        assert_eq!(s.kernel.config.last_vault, None);
+        assert_eq!(s.kernel.config.existing_recent_vaults(), vec![root]);
+
+        // Nothing to close any more
+        s.request_close_vault();
+        assert!(!s.has_vault());
+    }
+
+    #[test]
+    fn close_vault_refuses_while_a_note_conflicts_with_disk() {
+        let a = vault(&["A.md"]);
+        let mut s = state();
+        s.open_vault_path(a.path().to_path_buf());
+        s.kernel.buffers.buffers[0].conflict_on_disk = true;
+
+        s.close_vault();
+        assert!(s.has_vault());
+        assert_eq!(s.kernel.buffers.buffers.len(), 1);
+        assert!(
+            s.status_message
+                .as_ref()
+                .is_some_and(|(m, _)| m.starts_with("Vault not closed"))
+        );
+    }
+
+    #[test]
+    fn a_search_running_in_the_old_vault_cannot_deliver_into_the_new_one() {
+        let a = vault(&["A.md"]);
+        let b = vault(&["B.md"]);
+        let mut s = state();
+        s.open_vault_path(a.path().to_path_buf());
+        // Stand-in for a search started in A whose results arrive after the switch.
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        s.vault_search_rx = Some(rx);
+        s.vault_search_cancel = Some(Arc::clone(&cancel));
+        s.vault_search_in_flight = true;
+        s.vault_search_query = TextEdit::new("needle");
+        let old_gen = s.vault_search_gen;
+
+        s.request_open_vault(b.path().to_path_buf());
+        assert!(
+            cancel.load(Ordering::Relaxed),
+            "the old search is cancelled"
+        );
+        assert!(s.vault_search_rx.is_none());
+        assert!(!s.vault_search_in_flight);
+        assert!(s.vault_search_query.text.is_empty());
+        assert_ne!(s.vault_search_gen, old_gen);
+        let _ = tx.send((old_gen, Vec::new()));
+        s.poll();
+        assert!(s.vault_search_results.is_empty());
+    }
+
+    #[test]
+    fn the_recent_vault_cache_follows_opens_and_closes() {
+        let a = vault(&["A.md"]);
+        let b = vault(&["B.md"]);
+        let mut s = state();
+        assert!(s.recent_vaults.is_empty());
+        s.open_vault_path(a.path().to_path_buf());
+        s.open_vault_path(b.path().to_path_buf());
+        let b_root = s.kernel.vault_root().unwrap().to_path_buf();
+        assert_eq!(s.recent_vaults.len(), 2);
+        assert_eq!(s.recent_vaults[0], b_root);
+        assert!(s.is_current_vault(&b_root));
+        assert!(!s.is_current_vault(&s.recent_vaults[1].clone()));
+
+        // A deleted folder drops out at the next refresh, not mid-frame.
+        drop(a);
+        s.close_vault();
+        assert_eq!(s.recent_vaults, vec![b_root]);
+    }
+
+    #[test]
+    fn os_handed_folders_and_files_respect_the_open_vault() {
+        let a = vault(&["A.md", "Second.md"]);
+        let mut s = state();
+        s.open_paths(&[a.path().to_path_buf()]);
+        assert!(s.kernel.is_open_vault(a.path()));
+        let tabs = s.kernel.buffers.buffers.len();
+
+        // The same folder again keeps the open tabs; a file in it opens as a tab.
+        s.open_paths(&[a.path().to_path_buf()]);
+        assert_eq!(s.kernel.buffers.buffers.len(), tabs);
+        s.open_paths(&[a.path().join("Second.md")]);
+        assert_eq!(
+            s.active_buffer().map(|b| b.rel_path.clone()),
+            Some(PathBuf::from("Second.md"))
+        );
     }
 }

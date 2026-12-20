@@ -240,6 +240,28 @@ impl AppConfig {
         self.recent_vaults.truncate(10);
     }
 
+    /// Recent vault roots that still exist as folders, newest first.
+    pub fn existing_recent_vaults(&self) -> Vec<PathBuf> {
+        self.recent_vaults
+            .iter()
+            .filter(|p| p.is_dir())
+            .cloned()
+            .collect()
+    }
+
+    /// Drop a vault from the recent list (and from `last_vault`), keeping its session.
+    pub fn forget_recent_vault(&mut self, vault_root: &Path) {
+        self.recent_vaults.retain(|p| p != vault_root);
+        if self.last_vault.as_deref() == Some(vault_root) {
+            self.last_vault = None;
+        }
+    }
+
+    /// Forget which vault was open last, so the next launch starts on the welcome screen.
+    pub fn clear_last_vault(&mut self) {
+        self.last_vault = None;
+    }
+
     pub fn session_for(&self, vault_root: &Path) -> VaultSession {
         let key = vault_root.to_string_lossy().to_string();
         self.sessions.get(&key).cloned().unwrap_or_default()
@@ -437,6 +459,32 @@ mod tests {
             fs::read_to_string(backups[0].path()).unwrap(),
             "{ truncated"
         );
+    }
+
+    #[test]
+    fn recent_vaults_skip_missing_folders_and_can_be_forgotten() {
+        let dir = TempDir::new().unwrap();
+        let a = dir.path().join("vault_a");
+        let b = dir.path().join("vault_b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let gone = dir.path().join("deleted_vault");
+
+        let mut cfg = AppConfig::default();
+        cfg.record_recent_vault(a.clone());
+        cfg.record_recent_vault(gone.clone());
+        cfg.record_recent_vault(b.clone());
+        assert_eq!(cfg.existing_recent_vaults(), vec![b.clone(), a.clone()]);
+
+        cfg.forget_recent_vault(&b);
+        assert_eq!(cfg.recent_vaults, vec![gone, a.clone()]);
+        assert_eq!(cfg.last_vault, None);
+
+        cfg.record_recent_vault(a.clone());
+        assert_eq!(cfg.last_vault, Some(a.clone()));
+        cfg.clear_last_vault();
+        assert_eq!(cfg.last_vault, None);
+        assert_eq!(cfg.recent_vaults[0], a);
     }
 
     #[test]

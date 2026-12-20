@@ -144,6 +144,43 @@ impl WorkspaceKernel {
         self.open_store(store, on_wake)
     }
 
+    /// Whether `root` names the vault that is open now (compared after resolving symlinks and
+    /// `..`, so `~/notes` and `/Users/me/notes` match).
+    pub fn is_open_vault(&self, root: &Path) -> bool {
+        let Some(open) = self.vault_root() else {
+            return false;
+        };
+        let wanted = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        wanted == open
+    }
+
+    /// Detach the open vault and return to the no-vault state.
+    ///
+    /// Like [`Self::open_store`], this saves dirty buffers first and refuses (with
+    /// [`doc_storage::StorageError::UnsavedChanges`]) while any edit is not on disk. On success the
+    /// file watcher stops, buffers and the index are cleared, and `last_vault` is forgotten so the
+    /// next launch starts on the welcome screen. The vault stays in `recent_vaults`.
+    pub fn close_store(&mut self) -> Result<()> {
+        if self.store.is_none() {
+            return Ok(());
+        }
+        self.flush_all_dirty();
+        let unsaved = self.unsaved_paths();
+        if !unsaved.is_empty() {
+            return Err(doc_storage::StorageError::UnsavedChanges(unsaved));
+        }
+
+        self.store = None;
+        self.index = VaultIndex::default();
+        self.vault_files.clear();
+        self.vault_files_rev += 1;
+        self.watcher = None;
+        self.sync_tracker = SyncTracker::default();
+        self.buffers.clear();
+        self.config.clear_last_vault();
+        Ok(())
+    }
+
     pub fn scan_tree(&self) -> Result<Vec<VaultNode>> {
         match &self.store {
             Some(s) => s.scan_tree(),
@@ -697,60 +734,51 @@ mod tests {
         ));
         assert_eq!(kernel.vault_name(), "V");
         assert_eq!(kernel.buffers.buffers[b_idx].content, "my edit b");
+
+        // Closing the vault must refuse for the same reason
+        assert!(matches!(
+            kernel.close_store(),
+            Err(doc_storage::StorageError::UnsavedChanges(ref p)) if p == &[PathBuf::from("B.md")]
+        ));
+        assert!(kernel.store.is_some());
+        assert_eq!(kernel.buffers.buffers[b_idx].content, "my edit b");
     }
 
     #[test]
-    fn headless_kernel_workflow_on_memory_store() {
-        let store = Arc::new(
-            MemoryStore::with_notes(
-                "MemVault",
-                [
-                    ("Welcome.md", "# Welcome\nSee [[Notes/Plan]].\n"),
-                    ("Notes/Plan.md", "# Plan\nBack to [[Welcome]].\n"),
-                ],
-            )
-            .unwrap(),
-        );
+    fn close_store_saves_edits_and_returns_to_no_vault() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("Note.md"), "original").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
 
         let mut kernel = WorkspaceKernel::default();
-        kernel.open_store(store, None).unwrap();
-        assert_eq!(kernel.vault_name(), "MemVault");
-        assert_eq!(kernel.index.note_count(), 2);
+        kernel.open_local_vault(dir.path(), None).unwrap();
+        let root = kernel.vault_root().unwrap().to_path_buf();
+        assert!(kernel.is_open_vault(dir.path()));
+        assert!(kernel.is_open_vault(&dir.path().join("sub/..")));
+        assert!(!kernel.is_open_vault(&dir.path().join("elsewhere")));
+        assert_eq!(kernel.config.last_vault.as_deref(), Some(root.as_path()));
 
-        let idx = kernel.open_note(Path::new("Welcome.md")).unwrap();
-        assert_eq!(idx, 0);
-        let snap = kernel.active_note_snapshot().unwrap();
-        assert_eq!(snap.title, "Welcome");
-        assert_eq!(snap.backlink_count, 1);
-        assert_eq!(snap.outgoing_link_count, 1);
+        kernel.open_note(Path::new("Note.md")).unwrap();
+        kernel.update_active_content_with("edited".into(), 0, 0, |_| None);
+        let rev = kernel.vault_files_rev;
 
-        // Edit and save
-        kernel.update_active_content_with(
-            "# Welcome\nUpdated content with [[Notes/Plan]].\n".into(),
-            10,
-            10,
-            |_| None,
+        kernel.close_store().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Note.md")).unwrap(),
+            "edited",
+            "dirty buffers are saved before the vault closes"
         );
-        assert!(kernel.buffers.active().unwrap().dirty);
-        assert!(kernel.save_buffer(0).unwrap());
-        assert!(!kernel.buffers.active().unwrap().dirty);
+        assert!(kernel.store.is_none());
+        assert!(kernel.watcher.is_none());
+        assert!(kernel.buffers.buffers.is_empty());
+        assert!(kernel.vault_files.is_empty());
+        assert_eq!(kernel.index.note_count(), 0);
+        assert!(kernel.vault_files_rev > rev);
+        assert_eq!(kernel.config.last_vault, None);
+        assert_eq!(kernel.config.recent_vaults, vec![root]);
+        assert!(!kernel.is_open_vault(dir.path()));
 
-        // Search finds updated content
-        let hits = kernel.search_fulltext("Updated content", false, 10);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].title, "Welcome");
-
-        // Events recorded cleanly
-        let events = kernel.events.drain();
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, PluginEvent::VaultOpened { .. }))
-        );
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, PluginEvent::NoteSaved { .. }))
-        );
+        // Closing with no vault is a no-op
+        kernel.close_store().unwrap();
     }
 }

@@ -30,12 +30,28 @@ impl AppState {
                     title: "Open Vault Folder".into(),
                     ..Default::default()
                 };
+                self.vault_menu_open = false;
                 tx.open_folder(options, |s: &mut AppState, result, _| match result {
-                    Ok(Some(path)) => s.open_vault_path(path),
+                    Ok(Some(path)) => s.request_open_vault(path),
                     Ok(None) => {}
                     Err(e) => s.set_status(format!("Folder dialog error: {e}")),
                 });
             }
+            core_commands::SWITCH_VAULT => {
+                self.vault_menu_open = false;
+                self.refresh_recent_vaults();
+                self.open_palette(PaletteMode::VaultSwitcher, tx);
+                // The open vault is listed first; start on the next one so Enter switches.
+                if self.recent_vaults.len() > 1
+                    && self
+                        .recent_vaults
+                        .first()
+                        .is_some_and(|r| self.is_current_vault(r))
+                {
+                    self.palette_selected = 1;
+                }
+            }
+            core_commands::CLOSE_VAULT => self.request_close_vault(),
             core_commands::NEW_NOTE => {
                 if self.has_vault() {
                     self.open_new_item_dialog(NewItemKind::Note, None);

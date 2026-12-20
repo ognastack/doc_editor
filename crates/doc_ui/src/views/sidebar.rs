@@ -4,13 +4,13 @@ use doc_kernel::core_commands;
 use doc_plugin_api::SlotLocation;
 use rune::{El, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, FileNode, IconButton, IconButtonVariant, MenuItem,
-    SegmentedControl, TextInput, Tree, TreeItem, context_menu,
+    Button, ButtonVariant, ControlSize, FileNode, IconButton, IconButtonVariant, Menu, MenuItem,
+    SegmentedControl, TextInput, Tree, TreeItem, context_menu, glyphs,
 };
 
 use crate::icons;
 use crate::plugin_ui;
-use crate::shortcuts::primary;
+use crate::shortcuts::{primary, shift_primary};
 use crate::state::{AppState, NewItemKind, NoteJump, SidebarMode};
 use crate::theme::EditorTheme;
 
@@ -63,14 +63,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
         .build(k)
         .key("sidebar-new-folder");
 
-    let open_vault_btn = IconButton::new(&icons::FOLDER_OPEN)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small)
-        .label("Switch Vault")
-        .help("Open Folder as Vault…")
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.execute_command(core_commands::OPEN_VAULT, tx))
-        .build(k)
-        .key("sidebar-open-vault");
+    let vault_switcher = vault_switcher_menu(s, theme, vault_name, layer);
 
     let vault_header = row()
         .key("sidebar-vault-header")
@@ -81,19 +74,13 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
         .center_y()
         .justify_between()
         .gap(6.0)
-        .child(
-            text(vault_name)
-                .font(k.ty.ui_medium)
-                .color(c.text_base)
-                .truncate(),
-        )
+        .child(vault_switcher)
         .child(
             row()
                 .gap(2.0)
                 .center_y()
                 .child(new_note_btn)
-                .child(new_folder_btn)
-                .child(open_vault_btn),
+                .child(new_folder_btn),
         );
 
     let body = match &s.sidebar_mode {
@@ -468,4 +455,109 @@ fn search_panel(s: &AppState, theme: &EditorTheme) -> El {
                 })
                 .child(list),
         )
+}
+
+/// Most recent vaults listed in the sidebar switcher menu.
+const MENU_RECENT_VAULTS: usize = 8;
+
+/// The vault name in the sidebar header: pressing it opens a menu of recent vaults, "Open
+/// Folder as Vault…" and "Close Vault".
+fn vault_switcher_menu(
+    s: &AppState,
+    theme: &EditorTheme,
+    vault_name: String,
+    layer: &mut Vec<El>,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let trigger = k.interactive(
+        row()
+            .key("sidebar-vault-switcher")
+            .shrink()
+            .min_w(0.0)
+            .px(6.0)
+            .py(4.0)
+            .ml(-6.0)
+            .radius(6.0)
+            .gap(4.0)
+            .center_y()
+            .fill(if s.vault_menu_open {
+                c.layer_02
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .help(shift_primary!("Switch Vault (", "O", ")"))
+            .child(
+                text(vault_name)
+                    .font(k.ty.ui_medium)
+                    .color(c.text_base)
+                    .truncate(),
+            )
+            .child(icon(&glyphs::CHEVRON_DOWN, 12.0).color(c.icon_muted))
+            .on_press(|s: &mut AppState| {
+                s.vault_menu_open = !s.vault_menu_open;
+                if s.vault_menu_open {
+                    s.refresh_recent_vaults();
+                }
+            }),
+    );
+
+    let mut menu = Menu::new("vault-switcher")
+        .label("Switch vault")
+        .trigger(trigger)
+        .open(s.vault_menu_open)
+        .min_width(240.0)
+        .max_width(360.0)
+        .on_close(|s: &mut AppState| s.vault_menu_open = false);
+    if !s.vault_menu_open {
+        // Closed: only the trigger is built, so the sidebar never walks the recent list.
+        return menu.build(k, layer);
+    }
+
+    let recent = &s.recent_vaults[..s.recent_vaults.len().min(MENU_RECENT_VAULTS)];
+    if !recent.is_empty() {
+        menu = menu.group_label("Recent Vaults");
+        for (idx, root) in recent.iter().enumerate() {
+            let name = root
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| root.display().to_string());
+            let target = root.clone();
+            let mut item = MenuItem::new(name)
+                .key(format!("vault-switcher-recent-{idx}"))
+                .description(crate::views::welcome::vault_display_path(root))
+                .on_select(move |s: &mut AppState| s.request_open_vault(target.clone()));
+            if s.is_current_vault(root) {
+                item = item.checked(true);
+            }
+            menu = menu.item(item);
+        }
+        menu = menu.separator();
+    }
+
+    menu.item(
+        MenuItem::new("Open Folder as Vault…")
+            .key("vault-switcher-open-folder")
+            .icon(&icons::FOLDER_OPEN)
+            .on_select_tx(|s: &mut AppState, tx: &mut Tx| {
+                s.execute_command(core_commands::OPEN_VAULT, tx)
+            }),
+    )
+    .item(
+        MenuItem::new("Switch Vault…")
+            .key("vault-switcher-palette")
+            .icon(&icons::SEARCH)
+            .shortcut(shift_primary!("O"))
+            .on_select_tx(|s: &mut AppState, tx: &mut Tx| {
+                s.execute_command(core_commands::SWITCH_VAULT, tx)
+            }),
+    )
+    .separator()
+    .item(
+        MenuItem::new("Close Vault")
+            .key("vault-switcher-close")
+            .on_select(|s: &mut AppState| s.request_close_vault()),
+    )
+    .build(k, layer)
 }

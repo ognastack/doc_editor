@@ -63,6 +63,14 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.delete_confirm = None;
             return true;
         }
+        if s.vault_change_confirm.is_some() {
+            s.vault_change_confirm = None;
+            return true;
+        }
+        if s.vault_menu_open {
+            s.vault_menu_open = false;
+            return true;
+        }
         if s.find_open {
             s.find_open = false;
             return true;
@@ -73,6 +81,10 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Command('o') if !ev.mods.shift && !ev.mods.alt => {
             s.execute_command(core_commands::OPEN_QUICK_SWITCHER, tx);
+            true
+        }
+        Key::Command('o') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::SWITCH_VAULT, tx);
             true
         }
         Key::Command('p') if !ev.mods.alt => {

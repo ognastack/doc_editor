@@ -1,13 +1,17 @@
 use std::path::Path;
 
-use doc_kernel::{CommandOwner, core_commands};
+use doc_kernel::{CommandOwner, core_commands, rank_vault_roots};
 use doc_plugin_api::PluginStatus;
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 
 use crate::icons;
-use crate::state::{AppState, NewItemKind, PaletteMode};
+use crate::state::{AppState, NewItemKind, PaletteMode, VaultChange};
 use crate::theme::EditorTheme;
+use crate::views::welcome::vault_display_path;
+
+/// Most rows a palette list shows.
+const PALETTE_ROWS: usize = 18;
 
 pub fn push_overlays(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) {
     if let Some(mode) = s.palette {
@@ -22,6 +26,9 @@ pub fn push_overlays(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) {
     if s.delete_confirm.is_some() {
         layer.push(delete_confirm_modal(s, theme));
     }
+    if s.vault_change_confirm.is_some() {
+        layer.push(vault_change_confirm_modal(s, theme));
+    }
 }
 
 fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme) -> El {
@@ -31,6 +38,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme) -> El {
     let placeholder = match mode {
         PaletteMode::QuickSwitcher => "Jump to note or type a new note name…",
         PaletteMode::CommandPalette => "Run a command…",
+        PaletteMode::VaultSwitcher => "Switch to a recent vault…",
     };
 
     let input = TextInput::new(&s.palette_query)
@@ -38,6 +46,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme) -> El {
         .leading_icon(match mode {
             PaletteMode::QuickSwitcher => &icons::SEARCH,
             PaletteMode::CommandPalette => &icons::COMMAND,
+            PaletteMode::VaultSwitcher => &icons::FOLDER_OPEN,
         })
         .clear_button()
         .on_edit(|s: &mut AppState| &mut s.palette_query)
@@ -217,6 +226,98 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme) -> El {
                 )));
             }
         }
+        PaletteMode::VaultSwitcher => {
+            let vaults = rank_vault_roots(&s.recent_vaults, &s.palette_query.text);
+            for (idx, root) in vaults.iter().take(PALETTE_ROWS).enumerate() {
+                let selected = idx == s.palette_selected;
+                let is_open = s.is_current_vault(root);
+                let name = root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| root.display().to_string());
+                let open_path = root.clone();
+                let mut r = row()
+                    .key(format!("vs-item-{idx}"))
+                    .w_full()
+                    .px(10.0)
+                    .py(8.0)
+                    .radius(7.0)
+                    .fill(if selected {
+                        theme.accent.alpha(0.18)
+                    } else {
+                        rune::Color::TRANSPARENT
+                    })
+                    .center_y()
+                    .gap(10.0)
+                    .child(icon(&icons::FOLDER_OPEN, 14.0).color(if selected {
+                        theme.accent
+                    } else {
+                        c.icon_muted
+                    }))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(
+                                text(name)
+                                    .font(k.ty.ui_medium)
+                                    .color(c.text_base)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(vault_display_path(root))
+                                    .font(k.ty.small)
+                                    .color(c.text_faint)
+                                    .truncate(),
+                            ),
+                    );
+                if is_open {
+                    r = r.child(
+                        row()
+                            .px(6.0)
+                            .py(2.0)
+                            .radius(4.0)
+                            .fill(c.layer_02)
+                            .child(text("Open").font(k.ty.small).color(c.text_muted)),
+                    );
+                }
+                items_col = items_col.child(k.interactive(r.on_press(move |s: &mut AppState| {
+                    s.close_palette();
+                    s.request_open_vault(open_path.clone());
+                })));
+            }
+
+            let pick_idx = vaults.len().min(PALETTE_ROWS);
+            let selected = pick_idx == s.palette_selected;
+            let pick_row = k.interactive(
+                row()
+                    .key("vs-open-folder")
+                    .w_full()
+                    .px(10.0)
+                    .py(8.0)
+                    .radius(7.0)
+                    .fill(if selected {
+                        theme.accent.alpha(0.18)
+                    } else {
+                        rune::Color::TRANSPARENT
+                    })
+                    .gap(10.0)
+                    .center_y()
+                    .child(icon(&icons::FOLDER_PLUS, 14.0).color(theme.accent))
+                    .child(
+                        text("Open folder as vault…")
+                            .font(k.ty.ui_medium)
+                            .color(theme.accent)
+                            .truncate(),
+                    )
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        s.close_palette();
+                        s.execute_command(core_commands::OPEN_VAULT, tx);
+                    }),
+            );
+            items_col = items_col.child(pick_row);
+        }
     }
 
     let modal_card = k.elevate(
@@ -280,6 +381,13 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
             .filter(&s.palette_query.text)
             .len()
             .min(18),
+        // Recent vaults, then "Open folder as vault…".
+        PaletteMode::VaultSwitcher => {
+            rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
+                .len()
+                .min(PALETTE_ROWS)
+                + 1
+        }
     };
 
     match ev.key {
@@ -327,6 +435,17 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                     if let Some(id) = cmd_id {
                         s.close_palette();
                         s.execute_command(&id, tx);
+                    }
+                }
+                PaletteMode::VaultSwitcher => {
+                    let picked = rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
+                        .into_iter()
+                        .take(PALETTE_ROWS)
+                        .nth(s.palette_selected);
+                    s.close_palette();
+                    match picked {
+                        Some(root) => s.request_open_vault(root),
+                        None => s.execute_command(core_commands::OPEN_VAULT, tx),
                     }
                 }
             }
@@ -505,6 +624,90 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
         .fill(c.scrim)
         .modal_trap()
         .on_press(|s: &mut AppState| s.delete_confirm = None)
+        .child(card)
+}
+
+/// "Stop the agent?" prompt shown before a vault switch or close while an agent is running.
+fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let Some(change) = &s.vault_change_confirm else {
+        return col();
+    };
+    let (title, action) = match change {
+        VaultChange::Open { root, .. } => {
+            let name = root
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| root.display().to_string());
+            (format!("Switch to {name}?"), "Stop Agent and Switch")
+        }
+        VaultChange::Close => (
+            format!("Close {}?", s.kernel.vault_name()),
+            "Stop Agent and Close",
+        ),
+    };
+
+    let card = k.elevate(
+        col()
+            .key("vault-change-card")
+            .w(420.0)
+            .max_w_full()
+            .padding(20.0)
+            .gap(14.0)
+            .radius(12.0)
+            .fill(c.surface_raised)
+            .border(1.0, c.border_base)
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(icon(&icons::SPARKLE, 16.0).color(theme.accent))
+                    .child(text(title).font(k.ty.body_medium).color(c.text_base)),
+            )
+            .child(
+                text(
+                    "The coding agent is running in this vault. Leaving the vault stops it and clears its conversation. Your notes are saved first.",
+                )
+                .font(k.ty.text_small)
+                .color(c.text_muted)
+                .wrap(),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .gap(8.0)
+                    .child(
+                        Button::new("Cancel")
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Regular)
+                            .on_press(|s: &mut AppState| s.vault_change_confirm = None)
+                            .build(k)
+                            .key("vault-change-cancel"),
+                    )
+                    .child(
+                        Button::new(action)
+                            .variant(ButtonVariant::Contrast)
+                            .control_size(ControlSize::Regular)
+                            .on_press(|s: &mut AppState| s.confirm_vault_change())
+                            .build(k)
+                            .key("vault-change-confirm"),
+                    ),
+            )
+            .on_press(|_: &mut AppState| {}),
+        &k.elevation.overlay,
+    );
+
+    col()
+        .key("vault-change-backdrop")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(c.scrim)
+        .modal_trap()
+        .on_press(|s: &mut AppState| s.vault_change_confirm = None)
         .child(card)
 }
 

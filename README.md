@@ -7,6 +7,7 @@ Every note is a plain `.md` file stored directly in any local folder ("vault") w
 ## Features
 
 - **Plain `.md` Vaults:** Open any local folder as a vault via native OS sheets (`tx.open_folder`). Settings & session state are stored cleanly in OS Application Support without polluting your notes folder.
+- **Vault Switching:** Click the vault name at the top of the sidebar for recent vaults, **Open Folder as Vault…** and **Close Vault**; press `Cmd/Ctrl+Shift+O` for a searchable vault switcher; or use **File ▸ Open Vault… / Switch Vault… / Open Recent / Close Vault** in the native menu. Each vault reopens with its own tabs and layout, edits are saved before leaving, and a running coding agent asks before it is stopped.
 - **Vault File Tree & CRUD:** Virtualized folder tree with live filtering, inline rename, create note/folder, and safe deletion to the OS Trash.
 - **Multi-Tab Split Workspace:** Reorderable document tabs, draggable split panes, instant **Editor / Split / Preview** switcher, and **Dark / Light** theme toggle.
 - **Markdown Source Editor:** Rope-backed `rune_kit::CodeEditor` with Markdown + nested fenced code highlighting, distinct `[[wikilink]]` tinting, formatting shortcuts (`Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+Shift+C`), smart list continuation on `Enter`, `Tab`/`Shift+Tab` indenting, and in-document **Find & Replace** (`Cmd+F` / `Cmd+H`).
@@ -25,6 +26,7 @@ On macOS use `Cmd`; on Linux and Windows use `Ctrl`.
 | Shortcut | Action |
 | :--- | :--- |
 | `Cmd/Ctrl+O` | Quick Switcher (open or create note) |
+| `Cmd/Ctrl+Shift+O` | Switch Vault (recent vaults or open a folder) |
 | `Cmd/Ctrl+P` / `Cmd/Ctrl+Shift+P` | Command Palette |
 | `Cmd/Ctrl+Shift+F` | Global Full-Text Vault Search |
 | `Cmd/Ctrl+F` / `Cmd/Ctrl+H` | Find / Find & Replace in active note |
@@ -85,7 +87,7 @@ cargo test --workspace
 cargo run -p doc_app -- --snap target/split.png --scene split-dark --size 1360x860 --scale 2
 ```
 
-Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`.
+Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`, `vault-menu`, `vault-switcher`, `vault-switcher-filtered`, `vault-change-confirm`, `vault-closed`.
 
 ## Multi-Platform CI & Releases (GitHub Actions)
 

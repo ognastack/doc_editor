@@ -50,6 +50,19 @@ pub enum InspectorTab {
 pub enum PaletteMode {
     QuickSwitcher,
     CommandPalette,
+    /// Recent vaults plus "Open folder…" (`Cmd/Ctrl+Shift+O`).
+    VaultSwitcher,
+}
+
+/// A vault change waiting for the user to confirm stopping the running agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VaultChange {
+    /// Open `root`, then `note` (an absolute path inside it) if one was handed over by the OS.
+    Open {
+        root: PathBuf,
+        note: Option<PathBuf>,
+    },
+    Close,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +173,13 @@ pub struct AppState {
     pub palette_query: TextEdit,
     pub palette_selected: usize,
     pub plugin_manager_open: bool,
+    /// The vault switcher menu under the vault name in the sidebar.
+    pub vault_menu_open: bool,
+    pub vault_change_confirm: Option<VaultChange>,
+    /// Recent vaults whose folders existed at the last [`AppState::refresh_recent_vaults`].
+    /// Views read this instead of touching the disk on every frame (a recent vault on an
+    /// offline network share can block a `stat` for seconds).
+    pub recent_vaults: Vec<PathBuf>,
 
     // Coding agent (ACP)
     pub agent: AgentPanel,
@@ -179,8 +199,21 @@ impl AppState {
         Self::with_plugin_runtime(Box::new(NoopPluginRuntime))
     }
 
+    /// The app's state: the user's saved config, reopening the vault that was open last.
     pub fn with_plugin_runtime(plugins: Box<dyn PluginRuntime>) -> Self {
-        let config = AppConfig::load_default();
+        let mut state = Self::with_config(AppConfig::load_default(), plugins);
+        if let Some(last) = state.kernel.config.last_vault.clone()
+            && last.is_dir()
+        {
+            state.open_vault_path(last);
+        }
+        state
+    }
+
+    /// State built from `config` alone: no vault opened and nothing read from or written to
+    /// the user's config dir, so tests and tools can use it safely (writes still follow
+    /// `persist_enabled`).
+    pub fn with_config(config: AppConfig, plugins: Box<dyn PluginRuntime>) -> Self {
         let mut state = Self {
             kernel: WorkspaceKernel::new(config),
             plugins,
@@ -224,6 +257,9 @@ impl AppState {
             palette_query: TextEdit::new(""),
             palette_selected: 0,
             plugin_manager_open: false,
+            vault_menu_open: false,
+            vault_change_confirm: None,
+            recent_vaults: Vec::new(),
             agent: AgentPanel::default(),
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
@@ -241,13 +277,21 @@ impl AppState {
                 state.agent.custom_command.replace_text(&line);
             }
         }
-
-        if let Some(last) = state.kernel.config.last_vault.clone()
-            && last.is_dir()
-        {
-            state.open_vault_path(last);
-        }
+        state.refresh_recent_vaults();
         state
+    }
+
+    /// Re-check which recent vaults still exist. Called when the recent list can have
+    /// changed (vault opened or closed) and when a vault list is about to be shown.
+    pub fn refresh_recent_vaults(&mut self) {
+        self.recent_vaults = self.kernel.config.existing_recent_vaults();
+    }
+
+    /// Whether `root` (a canonical path, as recent vaults are stored) is the open vault.
+    /// Cheap enough for views; user actions use `WorkspaceKernel::is_open_vault`, which also
+    /// resolves symlinks and `..`.
+    pub fn is_current_vault(&self, root: &Path) -> bool {
+        self.kernel.vault_root() == Some(root)
     }
 
     pub fn attach_waker(&mut self, wake: Waker) {

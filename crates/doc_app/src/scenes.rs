@@ -2,7 +2,7 @@ use std::path::Path;
 
 use doc_plugin_host::PluginManager;
 use doc_storage::config::{ThemeMode, ViewMode};
-use doc_ui::{AppState, InspectorTab, PaletteMode, SidebarMode, find_demo_vault_dir};
+use doc_ui::{AppState, InspectorTab, PaletteMode, SidebarMode, VaultChange, find_demo_vault_dir};
 use rune::TextEdit;
 
 fn load_demo_vault(s: &mut AppState) {
@@ -295,6 +295,65 @@ pub fn scene_agent_session(s: &mut AppState) {
         .record(Path::new("Ideas/Roadmap.md"), None, "x\ny\n".into());
 }
 
+/// Demo vault first, then other existing folders of this repository as stand-in vaults.
+fn seed_recent_vaults(s: &mut AppState) {
+    let Some(demo) = find_demo_vault_dir().and_then(|d| std::fs::canonicalize(d).ok()) else {
+        return;
+    };
+    let mut recent = vec![demo.clone()];
+    if let Some(repo) = demo.parent().and_then(Path::parent) {
+        for name in ["docs", "examples", "packaging"] {
+            let dir = repo.join(name);
+            if dir.is_dir() {
+                recent.push(dir);
+            }
+        }
+    }
+    s.kernel.config.recent_vaults = recent;
+    s.refresh_recent_vaults();
+}
+
+fn vault_scene_base(s: &mut AppState) {
+    load_demo_vault(s);
+    seed_recent_vaults(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.view_mode = ViewMode::Split;
+    s.sidebar_open = true;
+    s.sidebar_mode = SidebarMode::Files;
+    s.backlinks_open = false;
+    s.open_note(Path::new("Welcome.md"), None);
+}
+
+pub fn scene_vault_menu(s: &mut AppState) {
+    vault_scene_base(s);
+    s.vault_menu_open = true;
+}
+
+pub fn scene_vault_switcher(s: &mut AppState) {
+    vault_scene_base(s);
+    s.palette = Some(PaletteMode::VaultSwitcher);
+    s.palette_query = TextEdit::new("");
+    s.palette_selected = 1;
+}
+
+pub fn scene_vault_switcher_filtered(s: &mut AppState) {
+    vault_scene_base(s);
+    s.palette = Some(PaletteMode::VaultSwitcher);
+    s.palette_query = TextEdit::new("ex");
+    s.palette_selected = 0;
+}
+
+pub fn scene_vault_change_confirm(s: &mut AppState) {
+    vault_scene_base(s);
+    let target = s.kernel.config.recent_vaults.get(1).cloned();
+    s.vault_change_confirm = target.map(|root| VaultChange::Open { root, note: None });
+}
+
+pub fn scene_vault_closed(s: &mut AppState) {
+    vault_scene_base(s);
+    s.close_vault();
+}
+
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("agent-setup", scene_agent_setup),
     ("agent-session", scene_agent_session),
@@ -313,4 +372,9 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("plugin-blocks", scene_plugin_blocks),
     ("plugin-manager", scene_plugin_manager),
     ("plugin-untrusted", scene_plugin_untrusted),
+    ("vault-menu", scene_vault_menu),
+    ("vault-switcher", scene_vault_switcher),
+    ("vault-switcher-filtered", scene_vault_switcher_filtered),
+    ("vault-change-confirm", scene_vault_change_confirm),
+    ("vault-closed", scene_vault_closed),
 ];
