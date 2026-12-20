@@ -152,7 +152,17 @@ impl AppState {
     pub fn window_title(&self, key: &str) -> String {
         let vault = self.has_vault().then(|| self.kernel.vault_name());
         match self.windows.get(key) {
-            Some(entry) => entry.content.title(vault.as_deref()),
+            Some(entry) => {
+                let slot_title = match &entry.content {
+                    WindowContent::PluginSlot { plugin_id, slot_id } => self
+                        .kernel
+                        .slots
+                        .find(plugin_id, slot_id)
+                        .map(|slot| slot.title.as_str()),
+                    _ => None,
+                };
+                entry.content.title(vault.as_deref(), slot_title)
+            }
             None => "Doc Editor".into(),
         }
     }
@@ -282,6 +292,13 @@ impl AppState {
             {
                 continue;
             }
+            // Plugins are loaded before windows are restored: a plugin that is gone (or no
+            // longer trusted) does not get its window back.
+            if let WindowContent::PluginSlot { plugin_id, slot_id } = &window.content
+                && !self.plugin_window_slot_exists(plugin_id, slot_id)
+            {
+                continue;
+            }
             let key = self.windows.open(window.content, window.placement);
             if let Some(entry) = self.windows.get_mut(&key) {
                 entry.open_inactive = true;
@@ -305,7 +322,9 @@ impl AppState {
             return true;
         }
         match &entry.content {
-            WindowContent::NoteViewer { .. } | WindowContent::Probe { .. } => false,
+            WindowContent::NoteViewer { .. }
+            | WindowContent::Probe { .. }
+            | WindowContent::PluginSlot { .. } => false,
         }
     }
 }

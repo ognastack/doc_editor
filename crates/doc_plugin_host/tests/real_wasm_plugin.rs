@@ -178,6 +178,37 @@ title: Velocity
         .expect("ui action handled");
     assert!(matches!(ui_resp, PluginResponse::CommandResult { .. }));
 
+    // 5b. The window slot is registered and rendered, and both the command and the
+    //     inspector's "Open in Window" button ask for it
+    let window_slots = kernel.slots.by_location(SlotLocation::Window);
+    assert_eq!(window_slots.len(), 1);
+    assert_eq!(window_slots[0].slot_id, "stats-window");
+    assert_eq!(window_slots[0].title, "Reading Stats");
+    assert!(window_slots[0].rendered.is_some());
+    let open_window = PluginEffect::OpenWindow {
+        slot_id: "stats-window".into(),
+    };
+    let cmd_resp = mgr
+        .execute_command("reading-stats.open-window", &mut kernel)
+        .expect("open-window command executed");
+    assert!(matches!(
+        cmd_resp,
+        PluginResponse::CommandResult { ref effects, .. } if effects == &[open_window.clone()]
+    ));
+    let ui_resp = mgr
+        .handle_ui_action(
+            "reading-stats",
+            "stats-inspector",
+            "open_window",
+            None,
+            &mut kernel,
+        )
+        .expect("ui action handled");
+    assert!(matches!(
+        ui_resp,
+        PluginResponse::CommandResult { ref effects, .. } if effects == &[open_window]
+    ));
+
     // 6. Revoking vault trust immediately unregisters commands & slots and drops the Wasm instance
     kernel.config.set_vault_trusted(&root, false);
     mgr.reload_plugins(&mut kernel);

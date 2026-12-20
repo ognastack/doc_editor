@@ -46,6 +46,8 @@ pub enum SlotLocation {
     InspectorTab,
     StatusBarLeft,
     StatusBarRight,
+    /// A separate window, opened with [`crate::PluginEffect::OpenWindow`].
+    Window,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

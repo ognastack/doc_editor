@@ -198,8 +198,9 @@ impl AppState {
                 self.set_current_vault_trusted(false);
             }
             other => {
+                let owner = self.command_plugin(other);
                 if let Some(resp) = self.plugins.execute_command(other, &mut self.kernel) {
-                    self.apply_plugin_response(resp, tx);
+                    self.apply_plugin_response(owner.as_deref(), resp, tx);
                 }
             }
         }

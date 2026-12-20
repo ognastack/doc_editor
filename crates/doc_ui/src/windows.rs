@@ -37,6 +37,10 @@ pub enum WindowContent {
     /// A note's rendered preview in its own window. It follows the note's open tab while you
     /// edit, follows renames, and closes when the note goes to the Trash.
     NoteViewer { note: PathBuf },
+    /// A plugin's `window` slot (`SlotLocation::Window`), drawn from the UI tree the plugin
+    /// renders for it. It closes when the plugin stops providing the slot (disabled,
+    /// removed, reloaded without it, or its vault loses trust).
+    PluginSlot { plugin_id: String, slot_id: String },
     /// A minimal content kind that exercises the window machinery (tests and the
     /// `window-probe` headless scene). It optionally follows a note: renames retitle it and
     /// moving the note to the Trash closes it, as real note-based windows will.
@@ -78,10 +82,15 @@ pub enum WindowReaction {
 }
 
 impl WindowContent {
-    /// The native window title.
-    pub fn title(&self, vault_name: Option<&str>) -> String {
+    /// The native window title. `slot_title` is the title a plugin gave a
+    /// [`WindowContent::PluginSlot`] window's slot (the slot id is used without it).
+    pub fn title(&self, vault_name: Option<&str>, slot_title: Option<&str>) -> String {
         let base = match self {
             WindowContent::NoteViewer { note } => doc_storage::note_title(note),
+            WindowContent::PluginSlot { slot_id, .. } => slot_title
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or(slot_id)
+                .to_owned(),
             WindowContent::Probe { label, note } => match note {
                 Some(note) => format!("{label}: {}", doc_storage::note_title(note)),
                 None => label.clone(),
@@ -99,12 +108,16 @@ impl WindowContent {
         match self {
             WindowContent::NoteViewer { note } => Some(note),
             WindowContent::Probe { note, .. } => note.as_deref(),
+            WindowContent::PluginSlot { .. } => None,
         }
     }
 
     pub fn scope(&self) -> WindowScope {
         match self {
-            WindowContent::NoteViewer { .. } | WindowContent::Probe { .. } => WindowScope::Vault,
+            // Plugins (and which ones are trusted) depend on the vault.
+            WindowContent::NoteViewer { .. }
+            | WindowContent::Probe { .. }
+            | WindowContent::PluginSlot { .. } => WindowScope::Vault,
         }
     }
 
@@ -112,6 +125,7 @@ impl WindowContent {
     pub fn default_size(&self) -> (f32, f32) {
         match self {
             WindowContent::NoteViewer { .. } => (720.0, 820.0),
+            WindowContent::PluginSlot { .. } => (440.0, 560.0),
             // Room for the largest overlay (the plugin manager, 640×520) at full size.
             WindowContent::Probe { .. } => (720.0, 580.0),
         }
@@ -146,6 +160,8 @@ impl WindowContent {
                 label: label.clone(),
                 note: Some(note),
             },
+            // Follows no note; `react` never asks for this.
+            WindowContent::PluginSlot { .. } => self.clone(),
         }
     }
 }
@@ -525,7 +541,7 @@ mod tests {
         let v = WindowContent::NoteViewer {
             note: "Notes/Plan.md".into(),
         };
-        assert_eq!(v.title(Some("Work")), "Plan — Work");
+        assert_eq!(v.title(Some("Work"), None), "Plan — Work");
         assert_eq!(
             v.react(&WindowEvent::Renamed {
                 from: "Notes".into(),
@@ -546,10 +562,33 @@ mod tests {
     }
 
     #[test]
+    fn plugin_windows_are_titled_by_their_slot_and_follow_no_note() {
+        let w = WindowContent::PluginSlot {
+            plugin_id: "stats".into(),
+            slot_id: "stats-window".into(),
+        };
+        assert_eq!(
+            w.title(Some("Work"), Some("Reading Stats")),
+            "Reading Stats — Work"
+        );
+        assert_eq!(w.title(None, Some("  ")), "stats-window");
+        assert_eq!(w.note(), None);
+        let renamed = WindowEvent::Renamed {
+            from: "a.md".into(),
+            to: "b.md".into(),
+        };
+        assert_eq!(w.react(&renamed), WindowReaction::Keep);
+        assert_eq!(
+            w.react(&WindowEvent::Removed { path: "".into() }),
+            WindowReaction::Keep
+        );
+    }
+
+    #[test]
     fn titles_name_the_vault_for_vault_windows() {
         let c = probe("Viewer", Some("Notes/Plan.md"));
-        assert_eq!(c.title(Some("Work")), "Viewer: Plan — Work");
-        assert_eq!(c.title(None), "Viewer: Plan");
+        assert_eq!(c.title(Some("Work"), None), "Viewer: Plan — Work");
+        assert_eq!(c.title(None, None), "Viewer: Plan");
     }
 
     #[test]

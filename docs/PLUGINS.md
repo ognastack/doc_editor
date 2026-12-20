@@ -47,12 +47,18 @@ my-plugin/
         "id": "reading-stats.insert-summary",
         "title": "Insert Reading Time Summary",
         "category": "Reading Stats"
+      },
+      {
+        "id": "reading-stats.open-window",
+        "title": "Open Reading Stats Window",
+        "category": "Reading Stats"
       }
     ],
     "markdown_blocks": ["callout", "doc-stats", "sparkline"],
     "ui_slots": [
       { "id": "stats-inspector", "location": "inspector_tab", "title": "Stats" },
-      { "id": "reading-pill", "location": "status_bar_right", "title": "Reading Time" }
+      { "id": "reading-pill", "location": "status_bar_right", "title": "Reading Time" },
+      { "id": "stats-window", "location": "window", "title": "Reading Stats" }
     ],
     "events": ["note_opened", "note_changed", "note_saved"]
   }
@@ -72,8 +78,25 @@ Every host call and extension point is gated by `capabilities`:
 | `commands:register` | Register commands in the Command Palette (`Cmd/Ctrl+P`). Command ids must be namespaced as `<plugin-id>.<name>`; ids outside your namespace (including `core.*`) are ignored |
 | `markdown:block` | Intercept declared fenced code blocks (` ```lang `) as Markdown, `UiNode` cards, or GPU-rasterized SVG (`BlockRenderOutput::Svg`) |
 | `markdown:transform` | Run pre-render Markdown transforms |
-| `ui:slot` | Contribute declarative `UiNode` widgets to sidebar, inspector, or status bar |
+| `ui:slot` | Contribute declarative `UiNode` widgets to sidebar, inspector, status bar, or a window of their own |
 | `storage:kv` | Read/write isolated per-plugin JSON settings via `KvGet` / `KvSet` |
+
+### Slot locations & plugin windows
+
+A `ui_slots` entry's `location` is one of `sidebar_tab`, `inspector_tab`, `status_bar_left`, `status_bar_right` or `window`. The host asks for every slot's content with `RenderSlot` and draws the returned `UiNode` tree; buttons and list items send `UiAction` back with the slot's id.
+
+A `window` slot is not shown until the plugin asks for it: a command or UI action returns the `OpenWindow` effect with the slot's id, and the editor opens a window titled with the slot's `title` (or focuses it if it is already open).
+
+```rust
+PluginResponse::CommandResult {
+    message: None,
+    effects: vec![PluginEffect::OpenWindow { slot_id: "stats-window".into() }],
+}
+```
+
+- A plugin can only open its own slots whose location is `window`; requests for anything else are ignored with a status message. No capability beyond `ui:slot` is needed.
+- Plugin windows reopen with their vault. They close (and are not reopened) when the plugin is disabled or removed, is reloaded without that slot, or the vault's plugins lose trust.
+- `OpenNote` from a plugin window opens the note in the main window's editor and brings that window forward.
 
 ### Host call rules & limits
 

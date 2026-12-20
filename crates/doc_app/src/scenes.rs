@@ -391,6 +391,15 @@ pub fn scene_note_viewer_light(s: &mut AppState) {
     s.open_note_window(Path::new("Welcome.md"));
 }
 
+/// The sample plugin's window slot, following the active note; capture with `--window win-1`.
+pub fn scene_plugin_window(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.open_note(Path::new("Welcome.md"), None);
+    s.windows = WindowRegistry::default();
+    s.open_plugin_window("reading-stats", "stats-window");
+}
+
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("agent-setup", scene_agent_setup),
     ("agent-session", scene_agent_session),
@@ -418,4 +427,5 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("window-probe-modal", scene_window_probe_modal),
     ("note-viewer", scene_note_viewer),
     ("note-viewer-light", scene_note_viewer_light),
+    ("plugin-window", scene_plugin_window),
 ];

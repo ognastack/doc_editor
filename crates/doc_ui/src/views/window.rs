@@ -6,8 +6,9 @@
 
 use std::path::Path;
 
-use rune::{CloseResponse, Cx, El, SharedWindowSpec, Tx, WindowPlacement, col, text};
+use rune::{CloseResponse, Cx, El, ScrollSpec, SharedWindowSpec, Tx, WindowPlacement, col, text};
 
+use crate::plugin_ui;
 use crate::shortcuts;
 use crate::state::AppState;
 use crate::theme::EditorTheme;
@@ -81,7 +82,55 @@ fn content_view(
     match content {
         WindowContent::NoteViewer { note } => note_viewer_view(s, cx, key, note, theme),
         WindowContent::Probe { label, note } => probe_view(s, label, note.as_deref(), theme),
+        WindowContent::PluginSlot { plugin_id, slot_id } => {
+            plugin_window_view(s, key, plugin_id, slot_id, theme)
+        }
     }
+}
+
+/// A plugin's window slot, drawn with the same renderer as sidebar and inspector slots.
+fn plugin_window_view(
+    s: &AppState,
+    key: &str,
+    plugin_id: &str,
+    slot_id: &str,
+    theme: &EditorTheme,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let mut inner = col().w_full().padding(16.0).gap(12.0);
+    inner = match s.kernel.slots.find(plugin_id, slot_id) {
+        Some(slot) => match &slot.rendered {
+            Some(node) => inner.child(plugin_ui::render_ui_node(
+                node,
+                plugin_id,
+                slot_id,
+                &format!("win-{key}-{plugin_id}-{slot_id}"),
+                theme,
+            )),
+            None => inner.child(
+                text("No content from the plugin yet.")
+                    .font(k.ty.text_small)
+                    .color(c.text_faint),
+            ),
+        },
+        // Closed on the next plugin sync; shown for at most a frame.
+        None => inner.child(
+            text("This plugin window is no longer available.")
+                .font(k.ty.text_small)
+                .color(c.text_faint),
+        ),
+    };
+    col()
+        .key(format!("plugin-window-{key}"))
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(theme.sidebar_bg)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(inner)
 }
 
 /// A viewer window: the note's preview, or a notice while it can't be read.

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "api_version": 1,
   "entry": "plugin.wasm",
-  "description": "Adds live reading-time metrics in the inspector & status bar, an Insert Summary command, and custom ```callout, ```doc-stats, and ```sparkline SVG preview blocks.",
+  "description": "Adds live reading-time metrics in the inspector, status bar & its own window, an Insert Summary command, and custom ```callout, ```doc-stats, and ```sparkline SVG preview blocks.",
   "capabilities": [
     "editor:read",
     "editor:write",
@@ -19,6 +19,11 @@
         "id": "reading-stats.insert-summary",
         "title": "Insert Reading Time Summary",
         "category": "Reading Stats"
+      },
+      {
+        "id": "reading-stats.open-window",
+        "title": "Open Reading Stats Window",
+        "category": "Reading Stats"
       }
     ],
     "markdown_blocks": ["callout", "doc-stats", "sparkline"],
@@ -32,6 +37,11 @@
         "id": "reading-pill",
         "location": "status_bar_right",
         "title": "Reading Time"
+      },
+      {
+        "id": "stats-window",
+        "location": "window",
+        "title": "Reading Stats"
       }
     ],
     "events": ["note_opened", "note_changed", "note_saved"]
