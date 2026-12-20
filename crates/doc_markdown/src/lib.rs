@@ -20,8 +20,9 @@ pub use pipeline::{
 };
 pub use query::{
     BUILTIN_COLUMNS, Condition, DEFAULT_ROW_LIMIT, Op, QueryError, SortKey, Source,
-    TABLE_BLOCK_LANG, TableQuery, compare_text, note_link_cell, parse_table_query,
-    query_error_markdown, table_cell, table_markdown, value_text,
+    TABLE_BLOCK_LANG, TABLE_BLOCK_SNIPPET, TableQuery, compare_text, has_table_block,
+    insert_table_block, note_link_cell, parse_table_query, query_error_markdown, table_cell,
+    table_markdown, value_text,
 };
 pub use template::{
     RenderedTemplate, TEMPLATE_FOLDER_KEY, TemplateContext, format_moment, render_template,

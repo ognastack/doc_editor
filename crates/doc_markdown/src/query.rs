@@ -446,6 +446,41 @@ impl Condition {
 
 // ---- Markdown ----
 
+/// Whether `source` has a ```` ```table ```` block (whose preview depends on other notes).
+pub fn has_table_block(source: &str) -> bool {
+    source.contains("```")
+        && crate::pipeline::parse_fenced_blocks(source)
+            .iter()
+            .any(|b| b.lang == TABLE_BLOCK_LANG)
+}
+
+/// What Insert Property Table puts in a note.
+pub const TABLE_BLOCK_SNIPPET: &str = "```table\nfrom: \ncolumns: name\nsort: name\n```\n";
+
+/// Put a starter ```` ```table ```` block in place of `text[start..end]`, on lines of its own.
+/// Returns the new text and the cursor, after `from: `.
+pub fn insert_table_block(text: &str, start: usize, end: usize) -> (String, usize) {
+    let end = start.max(end).min(text.len());
+    let start = start.min(end);
+    let before = &text[..start];
+    let after = &text[end..];
+    let lead = if before.is_empty() || before.ends_with("\n\n") {
+        ""
+    } else if before.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let trail = if after.is_empty() || after.starts_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let out = format!("{before}{lead}{TABLE_BLOCK_SNIPPET}{trail}{after}");
+    let cursor = start + lead.len() + "```table\nfrom: ".len();
+    (out, cursor)
+}
+
 /// A table cell from plain text: `|` escaped (outside `[[wikilinks]]`, which the preview turns
 /// into links before the table is read) and line breaks folded into spaces.
 pub fn table_cell(text: &str) -> String {
@@ -700,6 +735,23 @@ mod tests {
             query_error_markdown(&e),
             "> **Table query, line 3:** unknown operator `~`\n"
         );
+    }
+
+    #[test]
+    fn the_starter_block_goes_on_its_own_lines() {
+        let (text, at) = insert_table_block("# Board\nintro", 13, 13);
+        assert_eq!(
+            text,
+            "# Board\nintro\n\n```table\nfrom: \ncolumns: name\nsort: name\n```\n"
+        );
+        assert_eq!(&text[at - 6..at], "from: ");
+        let (text, _) = insert_table_block("a\n\nb", 3, 3);
+        assert_eq!(
+            text,
+            "a\n\n```table\nfrom: \ncolumns: name\nsort: name\n```\n\nb"
+        );
+        assert!(has_table_block(&text));
+        assert!(!has_table_block("```rust\nfn x() {}\n```\n"));
     }
 
     #[test]

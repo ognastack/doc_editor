@@ -5,7 +5,9 @@ use crate::index::VaultIndex;
 use crate::search::{FileSearchResult, QuickSwitchItem, fuzzy_match_notes, search_vault_fulltext};
 use crate::slots::SlotRegistry;
 use doc_markdown::editor_ops::snap_char_boundary;
-use doc_markdown::{BlockReplacement, FencedCodeBlock, PreparedDocument, prepare_document};
+use doc_markdown::{
+    BlockReplacement, FencedCodeBlock, PreparedDocument, prepare_document_transformed,
+};
 use doc_plugin_api::{NoteSnapshot, PluginEvent};
 use doc_storage::config::{AppConfig, VaultSession};
 use doc_storage::watcher::{DiskChangeAction, DiskEvent, SyncTracker, VaultWatcher};
@@ -212,6 +214,22 @@ impl WorkspaceKernel {
         &self,
         rel_path: &Path,
         content: &str,
+        block_renderer: B,
+    ) -> PreparedDocument
+    where
+        B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+    {
+        self.prepare_transformed_with(rel_path, content, content, block_renderer)
+    }
+
+    /// The one preview pipeline: `transformed` (the note after markdown-transform plugins) is
+    /// drawn, with `raw` as the source of tasks, headings and links; wikilinks resolve against
+    /// the index; built-in blocks (property tables) run first, then `block_renderer`.
+    pub fn prepare_transformed_with<B>(
+        &self,
+        rel_path: &Path,
+        raw: &str,
+        transformed: &str,
         mut block_renderer: B,
     ) -> PreparedDocument
     where
@@ -226,8 +244,9 @@ impl WorkspaceKernel {
             .map(|p| root_buf.join(p))
             .unwrap_or_else(|| root_buf.clone());
 
-        prepare_document(
-            content,
+        prepare_document_transformed(
+            raw,
+            transformed,
             &note_dir,
             &root_buf,
             |target| self.index.resolve_wikilink(target),

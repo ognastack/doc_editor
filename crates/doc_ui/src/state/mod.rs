@@ -8,6 +8,7 @@ mod new_vault;
 mod plugin_bridge;
 mod plugin_windows;
 mod scroll;
+mod tables;
 mod templates;
 mod vault_ops;
 pub use new_vault::NewVaultDialog;
@@ -213,7 +214,6 @@ pub struct AppState {
     /// plugin failed to load or faulted). They stay in the session and reopen once the plugin
     /// is active again (see `state::plugin_windows`).
     pub held_plugin_windows: Vec<crate::windows::SavedWindow>,
-    /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     /// The quick-capture draft, kept while its window is closed unsent.
     pub capture_text: TextEdit,
     /// Why the last capture could not be added, shown in the capture window.
@@ -222,6 +222,9 @@ pub struct AppState {
     pub template_parent_dir: Option<PathBuf>,
     /// A fixed time for templates and daily notes, in tests and snapshot scenes.
     pub clock_override: Option<chrono::NaiveDateTime>,
+    /// The index's `properties_generation` that open property tables were last drawn from.
+    pub tables_generation: u64,
+    /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
 
     // Status message
@@ -309,6 +312,7 @@ impl AppState {
             capture_error: None,
             template_parent_dir: None,
             clock_override: None,
+            tables_generation: 0,
             viewer_docs: HashMap::new(),
             status_message: None,
             persist_enabled: true,
@@ -579,6 +583,9 @@ impl AppState {
             changed = true;
         }
         if self.sync_viewer_docs() {
+            changed = true;
+        }
+        if self.refresh_property_tables() {
             changed = true;
         }
 

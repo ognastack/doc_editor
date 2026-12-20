@@ -422,6 +422,65 @@ pub fn scene_note_from_template(s: &mut AppState) {
     }
 }
 
+/// A research board: a property table over competitor notes (indexed only, never written).
+pub fn scene_property_table(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.view_mode = ViewMode::Split;
+    s.sidebar_open = false;
+    s.backlinks_open = false;
+    for (name, body) in [
+        (
+            "Acme",
+            "website: acme.example\nsegment: Enterprise\npricing: 49\nstatus: open",
+        ),
+        (
+            "Globex",
+            "website: globex.example\nsegment: Mid-market\npricing: 120\nstatus: closed",
+        ),
+        (
+            "Initech",
+            "website: initech.example\nsegment: SMB\npricing: 9\nstatus: open",
+        ),
+        (
+            "Umbrella",
+            "website: umbrella.example\nsegment: Enterprise\npricing: 75\nstatus: open",
+        ),
+        ("Hooli", "segment: Enterprise\nstatus: watching"),
+    ] {
+        s.kernel.index.upsert_note(
+            format!("Competitors/{name}.md").into(),
+            &format!("---\n{body}\ntags: [competitor]\n---\n# {name}\n"),
+        );
+    }
+    s.open_note(Path::new("Welcome.md"), None);
+    let board = "\
+# Competitor Board
+
+Open competitors with a known price, most expensive first.
+
+```table
+from: #competitor
+columns: name, segment, pricing, website
+where: status = open and pricing exists
+sort: pricing desc
+```
+
+Everything in the folder, with every property:
+
+```table
+from: Competitors
+```
+";
+    if let Some(edit) = s.active_edit_mut() {
+        edit.replace_text(board);
+    }
+    s.on_active_buffer_changed();
+    if let Some(buf) = s.kernel.buffers.active_mut() {
+        buf.dirty = false;
+    }
+}
+
 /// The quick-capture window with a draft typed in; capture with `--window win-1`.
 pub fn scene_quick_capture(s: &mut AppState) {
     load_demo_vault(s);
@@ -484,6 +543,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("template-picker", scene_template_picker),
     ("note-from-template", scene_note_from_template),
     ("quick-capture", scene_quick_capture),
+    ("property-table", scene_property_table),
     ("new-vault", scene_new_vault),
     ("new-vault-error", scene_new_vault_error),
 ];

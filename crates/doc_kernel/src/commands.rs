@@ -32,6 +32,7 @@ pub mod core_commands {
     pub const FORMAT_ITALIC: &str = "core.edit.format_italic";
     pub const FORMAT_INLINE_CODE: &str = "core.edit.format_inline_code";
     pub const FORMAT_LINK: &str = "core.edit.format_link";
+    pub const INSERT_PROPERTY_TABLE: &str = "core.edit.insert_table";
     pub const OPEN_PLUGIN_MANAGER: &str = "core.plugins.manage";
     pub const RELOAD_PLUGINS: &str = "core.plugins.reload";
     pub const TRUST_VAULT_PLUGINS: &str = "core.plugins.trust_vault";
@@ -260,6 +261,12 @@ impl CommandRegistry {
                 "Format: Insert Markdown Link",
                 "Edit",
                 primary!("K"),
+            ),
+            (
+                core_commands::INSERT_PROPERTY_TABLE,
+                "Insert Property Table",
+                "Edit",
+                "",
             ),
             (
                 core_commands::RELOAD_ACTIVE_FROM_DISK,
