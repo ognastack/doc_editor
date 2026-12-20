@@ -90,6 +90,7 @@ impl AppState {
             }
             core_commands::NEW_NOTE_FROM_TEMPLATE => self.open_template_picker(None, tx),
             core_commands::OPEN_DAILY_NOTE => self.open_daily_note(),
+            core_commands::QUICK_CAPTURE => self.open_quick_capture(),
             core_commands::NEW_FOLDER => {
                 if self.has_vault() {
                     self.open_new_item_dialog(NewItemKind::Folder, None);

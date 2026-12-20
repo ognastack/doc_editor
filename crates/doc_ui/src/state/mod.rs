@@ -1,4 +1,5 @@
 mod agent;
+mod capture;
 mod commands;
 mod find;
 pub mod images;
@@ -213,6 +214,10 @@ pub struct AppState {
     /// is active again (see `state::plugin_windows`).
     pub held_plugin_windows: Vec<crate::windows::SavedWindow>,
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
+    /// The quick-capture draft, kept while its window is closed unsent.
+    pub capture_text: TextEdit,
+    /// Why the last capture could not be added, shown in the capture window.
+    pub capture_error: Option<String>,
     /// Folder a note from the template picker goes in, if the template names none.
     pub template_parent_dir: Option<PathBuf>,
     /// A fixed time for templates and daily notes, in tests and snapshot scenes.
@@ -300,6 +305,8 @@ impl AppState {
             window_save_due: None,
             pending_main_command: None,
             held_plugin_windows: Vec::new(),
+            capture_text: TextEdit::new(""),
+            capture_error: None,
             template_parent_dir: None,
             clock_override: None,
             viewer_docs: HashMap::new(),

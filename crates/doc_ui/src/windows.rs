@@ -41,6 +41,9 @@ pub enum WindowContent {
     /// renders for it. It closes when the plugin stops providing the slot (disabled,
     /// removed, reloaded without it, or its vault loses trust).
     PluginSlot { plugin_id: String, slot_id: String },
+    /// The quick-capture window: a draft that goes to the inbox (or today's note). It belongs
+    /// to the app, not a vault, so it is never saved with a session.
+    QuickCapture,
     /// A minimal content kind that exercises the window machinery (tests and the
     /// `window-probe` headless scene). It optionally follows a note: renames retitle it and
     /// moving the note to the Trash closes it, as real note-based windows will.
@@ -95,6 +98,7 @@ impl WindowContent {
                 Some(note) => format!("{label}: {}", doc_storage::note_title(note)),
                 None => label.clone(),
             },
+            WindowContent::QuickCapture => "Quick Capture".to_owned(),
         };
         match vault_name {
             Some(vault) if self.scope() == WindowScope::Vault => format!("{base} — {vault}"),
@@ -108,7 +112,7 @@ impl WindowContent {
         match self {
             WindowContent::NoteViewer { note } => Some(note),
             WindowContent::Probe { note, .. } => note.as_deref(),
-            WindowContent::PluginSlot { .. } => None,
+            WindowContent::PluginSlot { .. } | WindowContent::QuickCapture => None,
         }
     }
 
@@ -118,6 +122,7 @@ impl WindowContent {
             WindowContent::NoteViewer { .. }
             | WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. } => WindowScope::Vault,
+            WindowContent::QuickCapture => WindowScope::App,
         }
     }
 
@@ -128,6 +133,7 @@ impl WindowContent {
             WindowContent::PluginSlot { .. } => (440.0, 560.0),
             // Room for the largest overlay (the plugin manager, 640×520) at full size.
             WindowContent::Probe { .. } => (720.0, 580.0),
+            WindowContent::QuickCapture => (480.0, 240.0),
         }
     }
 
@@ -161,7 +167,7 @@ impl WindowContent {
                 note: Some(note),
             },
             // Follows no note; `react` never asks for this.
-            WindowContent::PluginSlot { .. } => self.clone(),
+            WindowContent::PluginSlot { .. } | WindowContent::QuickCapture => self.clone(),
         }
     }
 }

@@ -422,6 +422,17 @@ pub fn scene_note_from_template(s: &mut AppState) {
     }
 }
 
+/// The quick-capture window with a draft typed in; capture with `--window win-1`.
+pub fn scene_quick_capture(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.open_note(Path::new("Welcome.md"), None);
+    s.windows = WindowRegistry::default();
+    s.open_quick_capture();
+    s.capture_text =
+        TextEdit::new("Acme raised prices 20% on the team plan\nhttps://acme.example/pricing");
+}
+
 /// The "New Vault…" dialog over the welcome screen, with a name typed in. The location is
 /// fixed so the scene looks the same on every machine.
 pub fn scene_new_vault(s: &mut AppState) {
@@ -472,6 +483,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("plugin-window", scene_plugin_window),
     ("template-picker", scene_template_picker),
     ("note-from-template", scene_note_from_template),
+    ("quick-capture", scene_quick_capture),
     ("new-vault", scene_new_vault),
     ("new-vault-error", scene_new_vault_error),
 ];

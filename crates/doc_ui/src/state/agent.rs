@@ -468,7 +468,7 @@ impl AppState {
     }
 
     /// Push a buffer's (kernel-side) content into its editor view and preview.
-    fn sync_buffer_view(&mut self, idx: usize) {
+    pub(super) fn sync_buffer_view(&mut self, idx: usize) {
         let Some(buf) = self.kernel.buffers.buffers.get(idx) else {
             return;
         };
