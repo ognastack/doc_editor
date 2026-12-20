@@ -104,6 +104,40 @@ pub fn fuzzy_match_notes(notes: &[PathBuf], query: &str) -> Vec<QuickSwitchItem>
     results
 }
 
+/// Rank vault roots for the vault switcher.
+///
+/// An empty `query` keeps the given (recency) order. Otherwise a root matches on a fuzzy hit on
+/// its folder name (ranked first) or a case-insensitive substring of its full path; roots
+/// matching neither are dropped. Pure: callers pass roots already known to exist, so ranking
+/// never touches the filesystem.
+pub fn rank_vault_roots(roots: &[PathBuf], query: &str) -> Vec<PathBuf> {
+    let query = query.trim();
+    if query.is_empty() {
+        return roots.to_vec();
+    }
+    let query_lower = query.to_lowercase();
+    let mut scored: Vec<(i64, &PathBuf)> = roots
+        .iter()
+        .filter_map(|root| {
+            let name = root
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let by_name = fuzzy_score(&name, query).map(|(s, _)| s + 1_000);
+            // Paths are long, so a fuzzy subsequence would match almost anything there.
+            let by_path = root
+                .to_string_lossy()
+                .to_lowercase()
+                .contains(&query_lower)
+                .then_some(0);
+            by_name.or(by_path).map(|score| (score, root))
+        })
+        .collect();
+    // Stable: equal scores keep recency order.
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored.into_iter().map(|(_, root)| root.clone()).collect()
+}
+
 /// Fast case-insensitive subsequence fuzzy scorer rewarding consecutive runs and word boundaries.
 pub fn fuzzy_score(haystack: &str, needle: &str) -> Option<(i64, Vec<usize>)> {
     let h_chars: Vec<char> = haystack.chars().collect();
@@ -268,6 +302,34 @@ fn find_line_matches(line: &str, needle: &str, case_sensitive: bool) -> Vec<Rang
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vault_roots_rank_by_name_then_path() {
+        let roots: Vec<PathBuf> = [
+            "/Users/me/work-notes",
+            "/Users/me/journal",
+            "/Users/me/archive/old-work",
+            "/Users/me/Ünïcode Vault",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+
+        // Empty or blank query keeps recency order.
+        assert_eq!(rank_vault_roots(&roots, ""), roots);
+        assert_eq!(rank_vault_roots(&roots, "   "), roots);
+        // Folder-name hits only; "journal" has no "work" in its path.
+        assert_eq!(
+            rank_vault_roots(&roots, "work"),
+            vec![roots[0].clone(), roots[2].clone()]
+        );
+        // Path-only hit.
+        assert_eq!(rank_vault_roots(&roots, "archive"), vec![roots[2].clone()]);
+        // Name hits outrank path-only hits.
+        assert_eq!(rank_vault_roots(&roots, "me/j"), vec![roots[1].clone()]);
+        assert_eq!(rank_vault_roots(&roots, "ÜNÏ"), vec![roots[3].clone()]);
+        assert!(rank_vault_roots(&roots, "zzz").is_empty());
+    }
     use doc_storage::MemoryStore;
 
     #[test]

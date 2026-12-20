@@ -39,7 +39,17 @@ impl AppState {
             }
             core_commands::SWITCH_VAULT => {
                 self.vault_menu_open = false;
+                self.refresh_recent_vaults();
                 self.open_palette(PaletteMode::VaultSwitcher, tx);
+                // The open vault is listed first; start on the next one so Enter switches.
+                if self.recent_vaults.len() > 1
+                    && self
+                        .recent_vaults
+                        .first()
+                        .is_some_and(|r| self.is_current_vault(r))
+                {
+                    self.palette_selected = 1;
+                }
             }
             core_commands::CLOSE_VAULT => self.request_close_vault(),
             core_commands::NEW_NOTE => {

@@ -16,7 +16,7 @@ pub use index::{BacklinkEntry, OutgoingLink, VaultIndex};
 pub use runtime::{NoopPluginRuntime, PluginRuntime};
 pub use search::{
     FileSearchResult, QuickSwitchItem, SearchMatchLine, fuzzy_match_notes, fuzzy_score,
-    search_vault_fulltext, search_vault_fulltext_with,
+    rank_vault_roots, search_vault_fulltext, search_vault_fulltext_with,
 };
 pub use slots::{RegisteredSlot, SlotRegistry};
 pub use workspace::{AutosaveOutcome, DiskSyncOutcome, WorkspaceKernel};

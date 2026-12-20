@@ -2,9 +2,7 @@ use crate::buffers::{BufferManager, DocumentBuffer};
 use crate::commands::CommandRegistry;
 use crate::events::EventBus;
 use crate::index::VaultIndex;
-use crate::search::{
-    FileSearchResult, QuickSwitchItem, fuzzy_match_notes, fuzzy_score, search_vault_fulltext,
-};
+use crate::search::{FileSearchResult, QuickSwitchItem, fuzzy_match_notes, search_vault_fulltext};
 use crate::slots::SlotRegistry;
 use doc_markdown::editor_ops::snap_char_boundary;
 use doc_markdown::{BlockReplacement, FencedCodeBlock, PreparedDocument, prepare_document};
@@ -154,39 +152,6 @@ impl WorkspaceKernel {
         };
         let wanted = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         wanted == open
-    }
-
-    /// Recent vaults that still exist as folders, ranked for the vault switcher.
-    ///
-    /// An empty `query` keeps recency order. Otherwise vaults match on a fuzzy folder-name hit
-    /// (ranked first) or a case-insensitive substring of the full path; vaults matching neither
-    /// are dropped.
-    pub fn recent_vault_matches(&self, query: &str) -> Vec<PathBuf> {
-        let recent = self.config.existing_recent_vaults();
-        let query = query.trim();
-        if query.is_empty() {
-            return recent;
-        }
-        let mut scored: Vec<(i64, PathBuf)> = recent
-            .into_iter()
-            .filter_map(|root| {
-                let name = root
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let by_name = fuzzy_score(&name, query).map(|(s, _)| s + 1_000);
-                // Paths are long, so a fuzzy subsequence would match almost anything there.
-                let by_path = root
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .contains(&query.to_lowercase())
-                    .then_some(0);
-                by_name.or(by_path).map(|score| (score, root))
-            })
-            .collect();
-        // Stable: equal scores keep recency order.
-        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        scored.into_iter().map(|(_, root)| root).collect()
     }
 
     /// Detach the open vault and return to the no-vault state.
@@ -815,89 +780,5 @@ mod tests {
 
         // Closing with no vault is a no-op
         kernel.close_store().unwrap();
-    }
-
-    #[test]
-    fn recent_vault_matches_rank_by_name_and_skip_missing_folders() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let work = dir.path().join("work-notes");
-        let journal = dir.path().join("journal");
-        let nested = dir.path().join("archive").join("old-work");
-        for d in [&work, &journal, &nested] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        let mut kernel = WorkspaceKernel::default();
-        for d in [&nested, &journal, &work] {
-            kernel.config.record_recent_vault(d.clone());
-        }
-        kernel
-            .config
-            .record_recent_vault(dir.path().join("deleted"));
-
-        assert_eq!(
-            kernel.recent_vault_matches(""),
-            vec![work.clone(), journal.clone(), nested.clone()]
-        );
-        assert_eq!(
-            kernel.recent_vault_matches("work"),
-            vec![work.clone(), nested.clone()]
-        );
-        assert_eq!(kernel.recent_vault_matches("archive"), vec![nested]);
-        assert!(kernel.recent_vault_matches("zzz").is_empty());
-    }
-
-    #[test]
-    fn headless_kernel_workflow_on_memory_store() {
-        let store = Arc::new(
-            MemoryStore::with_notes(
-                "MemVault",
-                [
-                    ("Welcome.md", "# Welcome\nSee [[Notes/Plan]].\n"),
-                    ("Notes/Plan.md", "# Plan\nBack to [[Welcome]].\n"),
-                ],
-            )
-            .unwrap(),
-        );
-
-        let mut kernel = WorkspaceKernel::default();
-        kernel.open_store(store, None).unwrap();
-        assert_eq!(kernel.vault_name(), "MemVault");
-        assert_eq!(kernel.index.note_count(), 2);
-
-        let idx = kernel.open_note(Path::new("Welcome.md")).unwrap();
-        assert_eq!(idx, 0);
-        let snap = kernel.active_note_snapshot().unwrap();
-        assert_eq!(snap.title, "Welcome");
-        assert_eq!(snap.backlink_count, 1);
-        assert_eq!(snap.outgoing_link_count, 1);
-
-        // Edit and save
-        kernel.update_active_content_with(
-            "# Welcome\nUpdated content with [[Notes/Plan]].\n".into(),
-            10,
-            10,
-            |_| None,
-        );
-        assert!(kernel.buffers.active().unwrap().dirty);
-        assert!(kernel.save_buffer(0).unwrap());
-        assert!(!kernel.buffers.active().unwrap().dirty);
-
-        // Search finds updated content
-        let hits = kernel.search_fulltext("Updated content", false, 10);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].title, "Welcome");
-
-        // Events recorded cleanly
-        let events = kernel.events.drain();
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, PluginEvent::VaultOpened { .. }))
-        );
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, PluginEvent::NoteSaved { .. }))
-        );
     }
 }

@@ -69,7 +69,7 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
         )
         .child(actions);
 
-    let recent = s.kernel.config.existing_recent_vaults();
+    let recent = &s.recent_vaults;
     if !recent.is_empty() {
         let mut recent_list = col().w_full().gap(6.0).child(
             text("Recent Vaults")

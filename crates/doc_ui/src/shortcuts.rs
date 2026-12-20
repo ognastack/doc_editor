@@ -67,6 +67,10 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.vault_change_confirm = None;
             return true;
         }
+        if s.vault_menu_open {
+            s.vault_menu_open = false;
+            return true;
+        }
         if s.find_open {
             s.find_open = false;
             return true;

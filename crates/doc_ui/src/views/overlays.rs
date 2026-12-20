@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use doc_kernel::{CommandOwner, core_commands};
+use doc_kernel::{CommandOwner, core_commands, rank_vault_roots};
 use doc_plugin_api::PluginStatus;
 use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
@@ -227,10 +227,10 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme) -> El {
             }
         }
         PaletteMode::VaultSwitcher => {
-            let vaults = s.kernel.recent_vault_matches(&s.palette_query.text);
+            let vaults = rank_vault_roots(&s.recent_vaults, &s.palette_query.text);
             for (idx, root) in vaults.iter().take(PALETTE_ROWS).enumerate() {
                 let selected = idx == s.palette_selected;
-                let is_open = s.kernel.is_open_vault(root);
+                let is_open = s.is_current_vault(root);
                 let name = root
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
@@ -383,8 +383,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
             .min(18),
         // Recent vaults, then "Open folder as vault…".
         PaletteMode::VaultSwitcher => {
-            s.kernel
-                .recent_vault_matches(&s.palette_query.text)
+            rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
                 .len()
                 .min(PALETTE_ROWS)
                 + 1
@@ -439,9 +438,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                     }
                 }
                 PaletteMode::VaultSwitcher => {
-                    let picked = s
-                        .kernel
-                        .recent_vault_matches(&s.palette_query.text)
+                    let picked = rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
                         .into_iter()
                         .take(PALETTE_ROWS)
                         .nth(s.palette_selected);
@@ -638,7 +635,7 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
         return col();
     };
     let (title, action) = match change {
-        VaultChange::Open(root) => {
+        VaultChange::Open { root, .. } => {
             let name = root
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())

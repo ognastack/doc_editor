@@ -495,7 +495,12 @@ fn vault_switcher_menu(
                     .truncate(),
             )
             .child(icon(&glyphs::CHEVRON_DOWN, 12.0).color(c.icon_muted))
-            .on_press(|s: &mut AppState| s.vault_menu_open = !s.vault_menu_open),
+            .on_press(|s: &mut AppState| {
+                s.vault_menu_open = !s.vault_menu_open;
+                if s.vault_menu_open {
+                    s.refresh_recent_vaults();
+                }
+            }),
     );
 
     let mut menu = Menu::new("vault-switcher")
@@ -505,29 +510,28 @@ fn vault_switcher_menu(
         .min_width(240.0)
         .max_width(360.0)
         .on_close(|s: &mut AppState| s.vault_menu_open = false);
+    if !s.vault_menu_open {
+        // Closed: only the trigger is built, so the sidebar never walks the recent list.
+        return menu.build(k, layer);
+    }
 
-    let recent: Vec<PathBuf> = s
-        .kernel
-        .config
-        .existing_recent_vaults()
-        .into_iter()
-        .take(MENU_RECENT_VAULTS)
-        .collect();
+    let recent = &s.recent_vaults[..s.recent_vaults.len().min(MENU_RECENT_VAULTS)];
     if !recent.is_empty() {
         menu = menu.group_label("Recent Vaults");
-        for (idx, root) in recent.into_iter().enumerate() {
+        for (idx, root) in recent.iter().enumerate() {
             let name = root
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| root.display().to_string());
-            let is_open = s.kernel.is_open_vault(&root);
-            menu = menu.item(
-                MenuItem::new(name)
-                    .key(format!("vault-switcher-recent-{idx}"))
-                    .description(crate::views::welcome::vault_display_path(&root))
-                    .checked(is_open)
-                    .on_select(move |s: &mut AppState| s.request_open_vault(root.clone())),
-            );
+            let target = root.clone();
+            let mut item = MenuItem::new(name)
+                .key(format!("vault-switcher-recent-{idx}"))
+                .description(crate::views::welcome::vault_display_path(root))
+                .on_select(move |s: &mut AppState| s.request_open_vault(target.clone()));
+            if s.is_current_vault(root) {
+                item = item.checked(true);
+            }
+            menu = menu.item(item);
         }
         menu = menu.separator();
     }

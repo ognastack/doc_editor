@@ -310,6 +310,7 @@ fn seed_recent_vaults(s: &mut AppState) {
         }
     }
     s.kernel.config.recent_vaults = recent;
+    s.refresh_recent_vaults();
 }
 
 fn vault_scene_base(s: &mut AppState) {
@@ -345,7 +346,7 @@ pub fn scene_vault_switcher_filtered(s: &mut AppState) {
 pub fn scene_vault_change_confirm(s: &mut AppState) {
     vault_scene_base(s);
     let target = s.kernel.config.recent_vaults.get(1).cloned();
-    s.vault_change_confirm = target.map(VaultChange::Open);
+    s.vault_change_confirm = target.map(|root| VaultChange::Open { root, note: None });
 }
 
 pub fn scene_vault_closed(s: &mut AppState) {
