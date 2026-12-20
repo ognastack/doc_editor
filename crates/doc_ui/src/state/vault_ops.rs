@@ -148,6 +148,8 @@ impl AppState {
         self.vault_search_gen = self.vault_search_gen.wrapping_add(1);
         self.vault_search_rx = None;
         self.vault_search_in_flight = false;
+        // A clip downloading for the old vault must not land in the new one.
+        self.clip_dialog = None;
         self.vault_search_results.clear();
         self.vault_search_query = TextEdit::new("");
         self.tree_filter = TextEdit::new("");

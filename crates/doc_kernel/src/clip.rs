@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 
 use chrono::NaiveDateTime;
 use doc_markdown::{
-    ClipError, ClipSource, Clipping, SOURCE_URL_KEY, clip_file_stem, clip_page, source_note,
+    CLIP_KIND_EXCERPT, CLIP_KIND_KEY, ClipError, ClipSource, Clipping, SOURCE_URL_KEY,
+    clip_file_stem, clip_page, source_note,
 };
 use doc_storage::{Result, StorageError, normalize_slash_path};
-use doc_web::{FetchError, Limits, fetch_page};
+pub use doc_web::FetchError;
+use doc_web::{Limits, fetch_page, normalize_url};
 
 use crate::WorkspaceKernel;
 
@@ -49,6 +51,12 @@ pub fn download_clipping(url: &str) -> std::result::Result<DownloadedClip, ClipF
     })
 }
 
+/// The address `input` names, as it would be downloaded (`https://` added when missing), or
+/// why it can't be.
+pub fn clip_address(input: &str) -> std::result::Result<String, ClipFailure> {
+    normalize_url(input).map_err(ClipFailure::Download)
+}
+
 /// A saved clipping.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedClip {
@@ -83,12 +91,16 @@ fn same_page_key(url: &str) -> String {
 }
 
 impl WorkspaceKernel {
-    /// The source note already clipped from `url` (its `url:` property), if any.
+    /// The source note already clipped from `url` (its `url:` property), if any. Excerpts
+    /// (`clip: excerpt`) hold only part of a page, so they don't count.
     pub fn find_source(&self, url: &str) -> Option<PathBuf> {
         let key = same_page_key(url);
         let mut found: Vec<PathBuf> = self
             .index
             .note_properties()
+            .filter(|n| {
+                n.frontmatter.get(CLIP_KIND_KEY).and_then(|v| v.as_str()) != Some(CLIP_KIND_EXCERPT)
+            })
             .filter(|n| {
                 n.frontmatter
                     .get(SOURCE_URL_KEY)
@@ -116,6 +128,27 @@ impl WorkspaceKernel {
                 existed: true,
             });
         }
+        self.write_clipping(clip, url, now, false)
+    }
+
+    /// Save part of a page (a pasted selection) as a new source note, marked
+    /// `clip: excerpt`. Never deduplicated: each selection is its own note.
+    pub fn save_excerpt(
+        &mut self,
+        clip: &Clipping,
+        url: Option<&str>,
+        now: NaiveDateTime,
+    ) -> Result<SavedClip> {
+        self.write_clipping(clip, url, now, true)
+    }
+
+    fn write_clipping(
+        &mut self,
+        clip: &Clipping,
+        url: Option<&str>,
+        now: NaiveDateTime,
+        excerpt: bool,
+    ) -> Result<SavedClip> {
         let clipped = now.format("%Y-%m-%d").to_string();
         let tag = self.config.notes.sources_tag.clone();
         let text = source_note(
@@ -124,6 +157,7 @@ impl WorkspaceKernel {
                 url,
                 clipped: &clipped,
                 tag: &tag,
+                excerpt,
             },
         );
         let folder = self.config.notes.sources_folder.clone();
@@ -276,6 +310,25 @@ mod tests {
             pasted.path,
             PathBuf::from("Sources/Acme raises prices 3.md")
         );
+
+        // A selection from a page is its own note, and doesn't stand in for the whole page.
+        let page = "https://technews.example/other";
+        let excerpt = k
+            .save_excerpt(&clipping("Other"), Some(page), now())
+            .unwrap();
+        assert!(!excerpt.existed);
+        let text = store.read_note(&excerpt.path).unwrap().0;
+        assert!(text.contains("clip: \"excerpt\"\n"));
+        let second = k
+            .save_excerpt(&clipping("Other"), Some(page), now())
+            .unwrap();
+        assert_ne!(second.path, excerpt.path);
+        assert_eq!(k.find_source(page), None);
+        let whole = k
+            .save_clipping(&clipping("Other"), Some(page), now())
+            .unwrap();
+        assert!(!whole.existed);
+        assert_eq!(k.find_source(page), Some(whole.path));
     }
 
     #[test]

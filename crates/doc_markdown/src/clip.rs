@@ -8,6 +8,12 @@ use dom_smoothie::{Config, ParsePolicy, Readability, ReadabilityError, TextMode}
 /// Front-matter key holding a source's address.
 pub const SOURCE_URL_KEY: &str = "url";
 
+/// Property marking a source note that holds only part of a page (a pasted selection):
+/// `clip: excerpt`. Clipping the whole page later still makes a note of its own.
+pub const CLIP_KIND_KEY: &str = "clip";
+/// The [`CLIP_KIND_KEY`] value of an excerpt.
+pub const CLIP_KIND_EXCERPT: &str = "excerpt";
+
 /// Largest HTML read, in bytes; larger pages are cut (Readability's cost grows with size).
 pub const MAX_CLIP_HTML: usize = 8 * 1024 * 1024;
 
@@ -228,6 +234,22 @@ fn yaml_string(s: &str) -> String {
     }
 }
 
+/// Plain text as HTML for [`clip_selection`]: each blank-line-separated paragraph a `<p>`,
+/// line breaks kept, `<`, `>` and `&` escaped.
+pub fn text_to_html(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let mut out = String::new();
+    for para in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        let escaped = para
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('\n', "<br>");
+        out.push_str(&format!("<p>{escaped}</p>\n"));
+    }
+    out
+}
+
 /// When and where a clipping was made, for its note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipSource<'a> {
@@ -237,6 +259,8 @@ pub struct ClipSource<'a> {
     pub clipped: &'a str,
     /// Tag every source note gets (without `#`).
     pub tag: &'a str,
+    /// Only part of the page (a selection), marked `clip: excerpt`.
+    pub excerpt: bool,
 }
 
 /// The text of a source note for `clip`: front matter (`url`, `title`, `author`, `site`,
@@ -255,6 +279,9 @@ pub fn source_note(clip: &Clipping, source: &ClipSource<'_>) -> String {
     field("site", clip.site.as_deref());
     field("published", clip.published.as_deref());
     field("clipped", Some(source.clipped));
+    if source.excerpt {
+        field(CLIP_KIND_KEY, Some(CLIP_KIND_EXCERPT));
+    }
     let tag = source.tag.trim().trim_start_matches('#');
     if !tag.is_empty() {
         fm.push_str(&format!("tags: [{tag}]\n"));
@@ -395,6 +422,7 @@ mod tests {
                 url: Some("https://technews.example/2026/acme"),
                 clipped: "2026-12-20",
                 tag: "source",
+                excerpt: false,
             },
         );
         assert!(note.starts_with("---\nurl: \"https://technews.example/2026/acme\"\n"));
@@ -428,6 +456,7 @@ mod tests {
                 url: None,
                 clipped: "2026-12-20",
                 tag: "",
+                excerpt: true,
             },
         );
         let meta = parse_note_metadata(&note);
@@ -437,6 +466,20 @@ mod tests {
             Some("O'Brien \u{201D}Bo\u{201D}")
         );
         assert!(meta.tags.is_empty());
+        assert_eq!(meta.frontmatter["clip"].as_str(), Some("excerpt"));
+    }
+
+    #[test]
+    fn plain_text_becomes_paragraphs() {
+        let html = text_to_html("a < b & c\r\nnext line\r\n\r\n\r\nSecond");
+        assert_eq!(
+            html,
+            "<p>a &lt; b &amp; c<br>next line</p>\n<p>Second</p>\n"
+        );
+        let clip = clip_selection(&html, None).unwrap();
+        assert!(clip.markdown.contains("a \\< b & c"), "{}", clip.markdown);
+        assert!(clip.markdown.contains("Second"));
+        assert!(text_to_html("  \n\n ").is_empty());
     }
 
     #[test]

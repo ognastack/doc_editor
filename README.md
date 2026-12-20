@@ -13,6 +13,7 @@ Every note is a plain `.md` file stored directly in any local folder ("vault") w
 - **Today's Note:** **Open Today's Note** (`Cmd/Ctrl+Shift+D`, **File ▸ Open Today's Note**) opens the note for today’s date in `Daily/` (for example `Daily/2026-12-20.md`), made the first time from `Templates/Daily.md` if there is one.
 - **Quick Capture:** `Cmd/Ctrl+Shift+Space` — from any app, while Doc Editor is running — opens a small capture window. Type a thought, a quote or a link and press `Cmd/Ctrl+Return`: it is added to `Inbox.md` as a timestamped list item (`- 14:32 …`), and the window closes. `Esc` closes it and keeps the draft. With no vault open it captures into the last one. Where the desktop doesn't allow a system-wide shortcut (or another app holds it), the shortcut still works inside the app, and **Quick Capture…** is in the command palette.
 - **Property Tables:** A ```` ```table ```` block shows a live table of notes and their front-matter properties (see [Property Tables](#property-tables)). Run **Insert Property Table** from the command palette for a starter block.
+- **Web Clipping & Sources:** **Clip Web Page…** (`Cmd/Ctrl+Shift+L`, **File ▸ Clip Web Page…**) downloads a page and saves its article as Markdown in a source note in `Sources/`, with its address, author, site and dates as properties; **Paste as Clipping** does the same for text copied from a browser; **Cite Source…** links a source from the note you are writing (see [Web Clipping](#web-clipping)).
 - **Vault File Tree & CRUD:** Virtualized folder tree with live filtering, inline rename, create note/folder, and safe deletion to the OS Trash.
 - **Multi-Tab Split Workspace:** Reorderable document tabs, draggable split panes, instant **Editor / Split / Preview** switcher, and **Dark / Light** theme toggle.
 - **Markdown Source Editor:** Rope-backed `rune_kit::CodeEditor` with Markdown + nested fenced code highlighting, distinct `[[wikilink]]` tinting, formatting shortcuts (`Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+Shift+C`), smart list continuation on `Enter`, `Tab`/`Shift+Tab` indenting, and in-document **Find & Replace** (`Cmd+F` / `Cmd+H`).
@@ -52,6 +53,33 @@ Every setting is optional, and each goes on its own line:
 
 Quote names and values with spaces (`"due date" < 2026-03-01`, `stage = "in review"`). A table updates as you edit the notes it lists, and a mistake in a query shows in the preview with its line. The built-in `table` block comes before plugins' blocks of the same name.
 
+### Web Clipping
+
+**Clip Web Page…** asks for an address (filled in when the clipboard holds one) and downloads the page in the background. The article is found the way browsers' reader modes find it (Readability), turned into Markdown with its headings, lists, links, tables and code, and saved as a note like this:
+
+```markdown
+---
+url: "https://technews.example/2026/acme-prices"
+title: "Acme raises team prices by 20%"
+author: "Jo Smith"
+site: "Tech News"
+published: "2026-12-18"
+clipped: "2026-12-20"
+tags: [source]
+---
+# Acme raises team prices by 20%
+
+> Clipped from [Tech News](<https://technews.example/2026/acme-prices>) by Jo Smith on 2026-12-20.
+
+The article…
+```
+
+- A page is clipped once: asking for the same address again (ignoring `#fragments`, a trailing `/` and the host's case) opens the note it already has.
+- **Paste as Clipping** saves the clipboard's HTML (or plain text) as a new note marked `clip: excerpt`; the page's address is optional. Excerpts never count as the page's clipping.
+- **Cite Source…** lists source notes (tagged `source`, or in `Sources/`), newest first, and puts a `[[Sources/Note|Title]]` link at the cursor.
+- New vaults started with a welcome note have a `Sources.md` note with a live table of them.
+- Only `http` and `https` addresses are downloaded; pages over 8 MiB or slower than 20 s are refused. Certificates are checked against the operating system's store, and the `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` environment variables are honored. Only the page you ask for is downloaded: images in a clipping keep their web addresses and are not fetched.
+
 ### Note Settings
 
 The `notes` section of the app's `config.json` (in the OS application-support folder) sets where these go; paths are relative to the vault:
@@ -64,6 +92,8 @@ The `notes` section of the app's `config.json` (in the OS application-support fo
 | `daily_template` | `"Templates/Daily.md"` | Template for a new daily note |
 | `inbox_note` | `"Inbox.md"` | Note that Quick Capture adds to |
 | `capture_target` | `"inbox"` | `"inbox"`, or `"daily_note"` to capture into today's note |
+| `sources_folder` | `"Sources"` | Folder web clippings are saved in |
+| `sources_tag` | `"source"` | Tag every clipping gets (Cite Source lists notes with it) |
 
 ## Keyboard Shortcuts
 
@@ -80,6 +110,7 @@ On macOS use `Cmd`; on Linux and Windows use `Ctrl`.
 | `Cmd/Ctrl+Shift+N` | New Note from Template |
 | `Cmd/Ctrl+Shift+D` | Open Today's Note |
 | `Cmd/Ctrl+Shift+Space` | Quick Capture (also system-wide) |
+| `Cmd/Ctrl+Shift+L` | Clip Web Page |
 | `Cmd/Ctrl+W` | Close active tab |
 | `Cmd/Ctrl+S` | Force immediate save |
 | `Cmd/Ctrl+E` | Cycle Editor / Split / Preview |
@@ -112,8 +143,8 @@ Doc Editor can host the AI coding agent you already use, through the [Agent Clie
 
 Doc Editor is structured into **5 strict, acyclic layers** so the storage backend, Markdown pipeline, headless kernel, sandboxed Wasm plugins, and Rune GPU renderer stay cleanly separated:
 
-- **Layer 1 — File & Storage (`crates/doc_storage/`):** `VaultStore` VFS trait (`LocalFsStore`, `MemoryStore`, capability-scoped `ScopedVaultStore`), path-traversal guards, OS Trash, BLAKE3 `SyncTracker`, debounced `VaultWatcher`, and `AppConfig` + plugin KV storage.
-- **Layer 2 — Document & Markdown (`crates/doc_markdown/`):** Code-aware `[[wikilinks]]`, headings, checkboxes, pure editor operations, and an extensible fenced code-block pipeline (`PreviewSegment` + custom block hooks).
+- **Layer 1 — File & Storage (`crates/doc_storage/`):** `VaultStore` VFS trait (`LocalFsStore`, `MemoryStore`, capability-scoped `ScopedVaultStore`), path-traversal guards, OS Trash, BLAKE3 `SyncTracker`, debounced `VaultWatcher`, and `AppConfig` + plugin KV storage. Next to it, `crates/doc_web/` downloads web pages for clipping (`ureq` with `rustls`/`ring`, no other I/O).
+- **Layer 2 — Document & Markdown (`crates/doc_markdown/`):** Code-aware `[[wikilinks]]`, headings, checkboxes, pure editor operations, web clipping (`dom_smoothie` Readability → Markdown source notes, no I/O), and an extensible fenced code-block pipeline (`PreviewSegment` + custom block hooks).
 - **Layer 3 — Headless Backend Kernel (`crates/doc_kernel/`):** UI-free `WorkspaceKernel`, `BufferManager`, incremental `VaultIndex`, `SearchService`, dynamic string-ID `CommandRegistry`, `EventBus`, `SlotRegistry`, and the `PluginRuntime` trait.
 - **Layer 4 — Sandboxed Wasm Plugin System (`crates/doc_plugin_api/`, `crates/doc_plugin_host/`, `crates/doc_plugin_sdk/`):** Versioned `plugin.json` manifest & capability enforcer, declarative `UiNode` schema, fuel-metered & memory-capped `wasmi` runtime, fault isolation, and guest Rust SDK. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Agent client (`crates/doc_agent/`):** ACP client for external coding-agent CLIs: process + JSON-RPC over stdio (reader/driver threads, never blocking the UI), presets, transcript and change-log models. The kernel serves its vault-confined file access (`doc_kernel::agent_fs`).
