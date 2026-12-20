@@ -13,20 +13,21 @@ use crate::views::welcome::vault_display_path;
 /// Most rows a palette list shows.
 const PALETTE_ROWS: usize = 18;
 
-/// Push the open overlays. `window_h` is the height of the window they are drawn in (in
-/// points), so tall overlays fit small extra windows.
-pub fn push_overlays(s: &AppState, theme: &EditorTheme, window_h: f32, layer: &mut Vec<El>) {
+/// Push the open overlays. `window` is the size of the window they are drawn in (in
+/// points), so overlays fit small extra windows.
+pub fn push_overlays(s: &AppState, theme: &EditorTheme, window: (f32, f32), layer: &mut Vec<El>) {
+    let (window_w, window_h) = window;
     if let Some(mode) = s.palette {
         layer.push(palette_overlay(s, mode, theme, window_h));
     }
     if s.plugin_manager_open {
-        layer.push(plugin_manager_modal(s, theme, window_h));
+        layer.push(plugin_manager_modal(s, theme, window_w, window_h));
     }
     if s.new_item_dialog.is_some() {
         layer.push(new_item_modal(s, theme));
     }
     if s.new_vault_dialog.is_some() {
-        layer.push(crate::views::new_vault::new_vault_modal(s, theme));
+        layer.push(crate::views::new_vault::new_vault_modal(s, theme, window_h));
     }
     if s.delete_confirm.is_some() {
         layer.push(delete_confirm_modal(s, theme));
@@ -39,13 +40,21 @@ pub fn push_overlays(s: &AppState, theme: &EditorTheme, window_h: f32, layer: &m
 /// The tallest an overlay part may be in a window `window_h` points tall: `preferred`, or
 /// less so it keeps `margin` points free (for the backdrop's padding, and for a card's
 /// header when sizing its list), never below `floor`.
-fn fit_height(preferred: f32, window_h: f32, margin: f32, floor: f32) -> f32 {
+pub(crate) fn fit_height(preferred: f32, window_h: f32, margin: f32, floor: f32) -> f32 {
     preferred.min(window_h - margin).max(floor)
+}
+
+/// Padding around a centred modal: less in short windows (small extra windows), so the card
+/// keeps most of the height.
+pub(crate) fn backdrop_padding(window_h: f32) -> f32 {
+    if window_h < 420.0 { 8.0 } else { 24.0 }
 }
 
 fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_h: f32) -> El {
     let k = &theme.kit;
     let c = &k.c;
+    // Room above the palette: generous in the main window, little in a small extra one.
+    let palette_top = (window_h * 0.12).clamp(8.0, 76.0);
 
     let placeholder = match mode {
         PaletteMode::QuickSwitcher => "Jump to note or type a new note name…",
@@ -382,7 +391,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 col()
                     .key("palette-list-scroll")
                     .w_full()
-                    .max_h(fit_height(340.0, window_h, 120.0, 48.0))
+                    .max_h(fit_height(340.0, window_h, palette_top + 80.0, 48.0))
                     .min_h(0.0)
                     .scroll(ScrollSpec {
                         stick_bottom: false,
@@ -399,7 +408,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         .w_full()
         .h_full()
         .items_center()
-        .pt(76.0)
+        .pt(palette_top)
         .px(24.0)
         .fill(c.scrim)
         .modal_trap()
@@ -757,9 +766,10 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
         .child(card)
 }
 
-fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
+fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window_h: f32) -> El {
     let k = &theme.kit;
     let c = &k.c;
+    let pad = backdrop_padding(window_h);
     let plugins = s.plugins.list_plugins();
     let active_count = plugins
         .iter()
@@ -818,17 +828,20 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El 
                 .key("pm-close"),
         );
 
-    let header = row()
+    // In a narrow window the buttons go below the title, which would otherwise shrink to
+    // nothing; wider, the title gives way (and truncates) so the buttons stay on screen.
+    let header = if window_w < 480.0 {
+        col()
+    } else {
+        row().justify_between().center_y()
+    };
+    let header = header
         .w_full()
         .px(18.0)
         .py(14.0)
-        .justify_between()
-        .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
         .gap(10.0)
         .child(
-            // The title gives way (and truncates) so the buttons stay on screen in a narrow
-            // window.
             row()
                 .gap(8.0)
                 .center_y()
@@ -1022,7 +1035,12 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El 
                 col()
                     .key("plugin-manager-scroll")
                     .w_full()
-                    .max_h(fit_height(420.0, window_h, 148.0, 48.0))
+                    .max_h(fit_height(
+                        420.0,
+                        window_h,
+                        2.0 * pad + if window_w < 480.0 { 140.0 } else { 100.0 },
+                        48.0,
+                    ))
                     .min_h(0.0)
                     .scroll(ScrollSpec {
                         stick_bottom: false,
@@ -1039,7 +1057,7 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El 
         .w_full()
         .h_full()
         .center()
-        .padding(24.0)
+        .padding(pad)
         .fill(c.scrim)
         .modal_trap()
         .on_press(|s: &mut AppState| s.plugin_manager_open = false)
