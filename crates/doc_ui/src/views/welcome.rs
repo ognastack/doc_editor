@@ -12,26 +12,37 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
 
-    let open_btn = Button::new("Open Folder as Vault…")
+    let new_btn = Button::new("New Vault…")
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Large)
-        .leading(icon(&icons::FOLDER_OPEN, 15.0).color(c.icon_contrast))
+        .leading(icon(&icons::FOLDER_PLUS, 15.0).color(c.icon_contrast))
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.execute_command(core_commands::NEW_VAULT, tx))
+        .build(k)
+        .key("welcome-new-vault");
+
+    let open_btn = Button::new("Open Folder as Vault…")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Large)
+        .leading(icon(&icons::FOLDER_OPEN, 15.0).color(c.icon_base))
         .on_press(|s: &mut AppState, tx: &mut Tx| s.execute_command(core_commands::OPEN_VAULT, tx))
         .build(k)
         .key("welcome-open-vault");
 
-    let mut actions = row().gap(10.0).center_y().child(open_btn);
+    let mut actions = col()
+        .w_full()
+        .gap(10.0)
+        .child(row().gap(10.0).center_y().child(new_btn).child(open_btn));
 
     if let Some(demo_dir) = find_demo_vault_dir() {
         let demo_path = demo_dir.clone();
         let demo_btn = Button::new("Open Demo Vault")
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Large)
-            .leading(icon(&icons::FILE_TEXT, 15.0).color(c.icon_base))
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .leading(icon(&icons::FILE_TEXT, 14.0).color(c.icon_muted))
             .on_press(move |s: &mut AppState| s.open_vault_path(demo_path.clone()))
             .build(k)
             .key("welcome-open-demo");
-        actions = actions.child(demo_btn);
+        actions = actions.child(row().child(demo_btn));
     }
 
     let mut card = col()

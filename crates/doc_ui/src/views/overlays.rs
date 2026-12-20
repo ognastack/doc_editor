@@ -25,6 +25,9 @@ pub fn push_overlays(s: &AppState, theme: &EditorTheme, window_h: f32, layer: &m
     if s.new_item_dialog.is_some() {
         layer.push(new_item_modal(s, theme));
     }
+    if s.new_vault_dialog.is_some() {
+        layer.push(crate::views::new_vault::new_vault_modal(s, theme));
+    }
     if s.delete_confirm.is_some() {
         layer.push(delete_confirm_modal(s, theme));
     }
@@ -297,7 +300,37 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 })));
             }
 
-            let pick_idx = vaults.len().min(PALETTE_ROWS);
+            let new_idx = vaults.len().min(PALETTE_ROWS);
+            let selected = new_idx == s.palette_selected;
+            let new_row = k.interactive(
+                row()
+                    .key("vs-new-vault")
+                    .w_full()
+                    .px(10.0)
+                    .py(8.0)
+                    .radius(7.0)
+                    .fill(if selected {
+                        theme.accent.alpha(0.18)
+                    } else {
+                        rune::Color::TRANSPARENT
+                    })
+                    .gap(10.0)
+                    .center_y()
+                    .child(icon(&icons::FOLDER_PLUS, 14.0).color(theme.accent))
+                    .child(
+                        text("New vault…")
+                            .font(k.ty.ui_medium)
+                            .color(theme.accent)
+                            .truncate(),
+                    )
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        s.close_palette();
+                        s.execute_command(core_commands::NEW_VAULT, tx);
+                    }),
+            );
+            items_col = items_col.child(new_row);
+
+            let pick_idx = vaults.len().min(PALETTE_ROWS) + 1;
             let selected = pick_idx == s.palette_selected;
             let pick_row = k.interactive(
                 row()
@@ -313,7 +346,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                     })
                     .gap(10.0)
                     .center_y()
-                    .child(icon(&icons::FOLDER_PLUS, 14.0).color(theme.accent))
+                    .child(icon(&icons::FOLDER_OPEN, 14.0).color(theme.accent))
                     .child(
                         text("Open folder as vault…")
                             .font(k.ty.ui_medium)
@@ -390,12 +423,12 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
             .filter(&s.palette_query.text)
             .len()
             .min(18),
-        // Recent vaults, then "Open folder as vault…".
+        // Recent vaults, then "New vault…" and "Open folder as vault…".
         PaletteMode::VaultSwitcher => {
             rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
                 .len()
                 .min(PALETTE_ROWS)
-                + 1
+                + 2
         }
     };
 
@@ -447,13 +480,17 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                     }
                 }
                 PaletteMode::VaultSwitcher => {
-                    let picked = rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
+                    let vaults: Vec<_> = rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
                         .into_iter()
                         .take(PALETTE_ROWS)
-                        .nth(s.palette_selected);
+                        .collect();
+                    let selected = s.palette_selected;
                     s.close_palette();
-                    match picked {
-                        Some(root) => s.request_open_vault(root),
+                    match vaults.get(selected) {
+                        Some(root) => s.request_open_vault(root.clone()),
+                        None if selected == vaults.len() => {
+                            s.execute_command(core_commands::NEW_VAULT, tx)
+                        }
                         None => s.execute_command(core_commands::OPEN_VAULT, tx),
                     }
                 }
@@ -1007,4 +1044,55 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El 
         .modal_trap()
         .on_press(|s: &mut AppState| s.plugin_manager_open = false)
         .child(modal_card)
+}
+
+#[cfg(test)]
+mod tests {
+    use doc_storage::config::AppConfig;
+    use rune::{Env, Mods, Runtime, el};
+
+    use super::*;
+
+    fn state() -> AppState {
+        let mut s = AppState::with_config(
+            AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s
+    }
+
+    fn press(s: AppState, key: Key) -> AppState {
+        let mut rt = Runtime::new(s, |_, _| el(), (200.0, 100.0), Env::default());
+        rt.update(|s, tx| {
+            let ev = KeyEvent {
+                key,
+                mods: Mods::default(),
+            };
+            handle_palette_key(s, PaletteMode::VaultSwitcher, &ev, tx);
+        });
+        rt.state
+    }
+
+    #[test]
+    fn the_vault_switcher_offers_a_new_vault_after_the_recent_ones() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut s = state();
+        s.recent_vaults = vec![dir.path().to_path_buf()];
+        s.palette = Some(PaletteMode::VaultSwitcher);
+        // Down from the one recent vault lands on "New vault…".
+        s = press(s, Key::Down);
+        assert_eq!(s.palette_selected, 1);
+        s = press(s, Key::Enter);
+        assert!(s.palette.is_none());
+        assert!(s.new_vault_dialog.is_some());
+        // Then "Open folder as vault…", then back to the top.
+        s.new_vault_dialog = None;
+        s.palette = Some(PaletteMode::VaultSwitcher);
+        s.palette_selected = 1;
+        s = press(s, Key::Down);
+        assert_eq!(s.palette_selected, 2);
+        s = press(s, Key::Down);
+        assert_eq!(s.palette_selected, 0);
+    }
 }

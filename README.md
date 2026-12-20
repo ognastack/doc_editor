@@ -7,6 +7,7 @@ Every note is a plain `.md` file stored directly in any local folder ("vault") w
 ## Features
 
 - **Plain `.md` Vaults:** Open any local folder as a vault via native OS sheets (`tx.open_folder`). Settings & session state are stored cleanly in OS Application Support without polluting your notes folder.
+- **New Vaults:** A vault is a plain folder of Markdown notes, one for each project. Start one with **New Vault…** (the welcome screen, the vault menu at the top of the sidebar, **File ▸ New Vault…**, the vault switcher, or the command palette): name it, pick where it goes (by default `Documents/Doc Editor`, then wherever you put the last one), and start with a welcome note or an empty folder. It never writes into a folder that already exists, and won't create a vault inside a vault it knows about (the open one, a recent one, or any folder holding a `.doc-editor` or `.obsidian` folder, which every new vault gets); to use an existing folder, choose **Open Folder as Vault…**.
 - **Vault Switching:** Click the vault name at the top of the sidebar for recent vaults, **Open Folder as Vault…** and **Close Vault**; press `Cmd/Ctrl+Shift+O` for a searchable vault switcher; or use **File ▸ Open Vault… / Switch Vault… / Open Recent / Close Vault** in the native menu. Each vault reopens with its own tabs and layout, edits are saved before leaving, and a running coding agent asks before it is stopped.
 - **Vault File Tree & CRUD:** Virtualized folder tree with live filtering, inline rename, create note/folder, and safe deletion to the OS Trash.
 - **Multi-Tab Split Workspace:** Reorderable document tabs, draggable split panes, instant **Editor / Split / Preview** switcher, and **Dark / Light** theme toggle.
@@ -89,7 +90,7 @@ cargo test --workspace
 cargo run -p doc_app -- --snap target/split.png --scene split-dark --size 1360x860 --scale 2
 ```
 
-Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`, `vault-menu`, `vault-switcher`, `vault-switcher-filtered`, `vault-change-confirm`, `vault-closed`, `window-probe`, `window-probe-modal`, `note-viewer`, `note-viewer-light`, `plugin-window`.
+Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`, `vault-menu`, `vault-switcher`, `vault-switcher-filtered`, `vault-change-confirm`, `vault-closed`, `window-probe`, `window-probe-modal`, `note-viewer`, `note-viewer-light`, `plugin-window`, `new-vault`, `new-vault-error`.
 
 Scenes that open an extra window can capture it with `--window win-1` (the first extra window's key).
 

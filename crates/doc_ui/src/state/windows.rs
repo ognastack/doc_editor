@@ -45,6 +45,7 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
     use core_commands::*;
     match command_id {
         OPEN_VAULT
+            | NEW_VAULT
         | SWITCH_VAULT
         | CLOSE_VAULT
         | SAVE_ACTIVE_NOTE

@@ -62,6 +62,10 @@ impl AppState {
                     Err(e) => s.set_status(format!("Folder dialog error: {e}")),
                 });
             }
+            core_commands::NEW_VAULT => {
+                self.open_new_vault_dialog();
+                tx.focus(crate::views::new_vault::NAME_INPUT_KEY, false);
+            }
             core_commands::SWITCH_VAULT => {
                 self.vault_menu_open = false;
                 self.refresh_recent_vaults();

@@ -3,10 +3,12 @@ mod commands;
 mod find;
 pub mod images;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
+mod new_vault;
 mod plugin_bridge;
 mod plugin_windows;
 mod scroll;
 mod vault_ops;
+pub use new_vault::NewVaultDialog;
 mod viewer;
 pub use viewer::{ViewerDoc, ViewerSource};
 mod windows;
@@ -142,6 +144,8 @@ pub struct AppState {
     pub tree_menu: Option<(String, PointerPress)>,
     pub tree_bg_menu: Option<PointerPress>,
     pub new_item_dialog: Option<NewItemPrompt>,
+    /// The "New Vault…" dialog, while open (`state::new_vault`).
+    pub new_vault_dialog: Option<NewVaultDialog>,
     pub delete_confirm: Option<PathBuf>,
 
     // Rune per-tab UI adapters keyed by buffer ID (`normalize_slash_path`)
@@ -251,6 +255,7 @@ impl AppState {
             tree_menu: None,
             tree_bg_menu: None,
             new_item_dialog: None,
+            new_vault_dialog: None,
             delete_confirm: None,
             tab_views: HashMap::new(),
             tab_drag: TabDragState::new(),
