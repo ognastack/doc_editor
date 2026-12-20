@@ -1,5 +1,6 @@
-//! Native menu entries: vaults in the File menu (Open Vault…, Switch Vault…, Open Recent ▸,
-//! Close Vault) and the open windows in the Window menu.
+//! Native menu entries: notes from templates, today's note and vaults in the File menu (New
+//! Vault…, Open Vault…, Switch Vault…, Open Recent ▸, Close Vault) and the open windows in
+//! the Window menu.
 //!
 //! The menu is rebuilt from `poll` whenever the recent-vault list, the open vault or the
 //! open windows change.
@@ -146,6 +147,21 @@ fn menu_items(inputs: &MenuInputs) -> Vec<MenuItem<AppState>> {
     }
 
     let mut items = vec![
+        MenuItem::new("New Note from Template…", |s: &mut AppState, tx| {
+            tx.focus_window(MAIN_WINDOW);
+            s.execute_command(core_commands::NEW_NOTE_FROM_TEMPLATE, tx)
+        })
+        .id("note-from-template")
+        .enabled(inputs.open_vault.is_some())
+        .menu("File"),
+        MenuItem::new("Open Today's Note", |s: &mut AppState, tx| {
+            tx.focus_window(MAIN_WINDOW);
+            s.execute_command(core_commands::OPEN_DAILY_NOTE, tx)
+        })
+        .id("daily-note")
+        .enabled(inputs.open_vault.is_some())
+        .menu("File"),
+        MenuItem::separator().menu("File"),
         MenuItem::new("New Vault…", |s: &mut AppState, tx| {
             s.execute_command(core_commands::NEW_VAULT, tx)
         })

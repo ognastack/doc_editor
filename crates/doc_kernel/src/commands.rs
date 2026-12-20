@@ -9,6 +9,9 @@ pub mod core_commands {
     pub const CLOSE_VAULT: &str = "core.vault.close";
     pub const NEW_NOTE: &str = "core.file.new_note";
     pub const NEW_FOLDER: &str = "core.file.new_folder";
+    pub const NEW_NOTE_FROM_TEMPLATE: &str = "core.file.new_from_template";
+    pub const OPEN_DAILY_NOTE: &str = "core.file.daily_note";
+    pub const QUICK_CAPTURE: &str = "core.capture.quick";
     pub const CLOSE_ACTIVE_TAB: &str = "core.file.close_tab";
     pub const SAVE_ACTIVE_NOTE: &str = "core.file.save";
     pub const RELOAD_ACTIVE_FROM_DISK: &str = "core.file.reload_from_disk";
@@ -111,6 +114,24 @@ impl CommandRegistry {
                 primary!("N"),
             ),
             (core_commands::NEW_FOLDER, "New Folder in Vault", "File", ""),
+            (
+                core_commands::NEW_NOTE_FROM_TEMPLATE,
+                "New Note from Template…",
+                "File",
+                shift_primary!("N"),
+            ),
+            (
+                core_commands::OPEN_DAILY_NOTE,
+                "Open Today's Note",
+                "File",
+                shift_primary!("D"),
+            ),
+            (
+                core_commands::QUICK_CAPTURE,
+                "Quick Capture…",
+                "File",
+                shift_primary!("Space"),
+            ),
             (
                 core_commands::SWITCH_VAULT,
                 "Switch Vault…",

@@ -100,6 +100,12 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
 
+    // Cmd+Space can arrive as `Key::Text(" ")`; `is_command` matches either form.
+    if ev.is_command(' ') && ev.mods.shift && !ev.mods.alt {
+        s.execute_command(core_commands::QUICK_CAPTURE, tx);
+        return true;
+    }
+
     match &ev.key {
         Key::Command('o') if !ev.mods.shift && !ev.mods.alt => {
             s.execute_command(core_commands::OPEN_QUICK_SWITCHER, tx);
@@ -127,6 +133,14 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('n') if !ev.mods.shift && !ev.mods.alt => {
             s.execute_command(core_commands::NEW_NOTE, tx);
+            true
+        }
+        Key::Command('n') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::NEW_NOTE_FROM_TEMPLATE, tx);
+            true
+        }
+        Key::Command('d') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::OPEN_DAILY_NOTE, tx);
             true
         }
         Key::Command('w') if !ev.mods.shift && !ev.mods.alt => {

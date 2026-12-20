@@ -3,6 +3,7 @@ pub mod editor_ops;
 pub mod fence;
 pub mod metadata;
 pub mod pipeline;
+pub mod template;
 
 pub use bridge::{
     CheckboxSpan, HeadingAnchor, ParsedWikilink, PreparedMarkdown, VaultLinkAction,
@@ -15,4 +16,7 @@ pub use metadata::{NoteMetadata, frontmatter_end_offset, parse_note_metadata, pa
 pub use pipeline::{
     BlockReplacement, FencedCodeBlock, PreparedDocument, PreviewSegment, parse_fenced_blocks,
     prepare_document, prepare_document_transformed, toggle_checkbox_in_segment,
+};
+pub use template::{
+    RenderedTemplate, TEMPLATE_FOLDER_KEY, TemplateContext, format_moment, render_template,
 };

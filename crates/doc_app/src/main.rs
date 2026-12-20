@@ -8,6 +8,7 @@ mod scenes;
 
 use std::path::PathBuf;
 
+use doc_kernel::core_commands;
 use doc_plugin_host::{PluginManager, ThreadedPluginRuntime};
 use doc_ui::{
     AppState, app_view, main_window_focus, main_window_poll, on_key_capture, on_open_files,
@@ -45,6 +46,10 @@ fn poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+fn quick_capture(s: &mut AppState, tx: &mut Tx) {
+    s.execute_command(core_commands::QUICK_CAPTURE, tx);
+}
+
 fn main() {
     rune::prewarm_gpu();
 
@@ -66,6 +71,15 @@ fn main() {
             traffic_lights: Some(TRAFFIC_LIGHTS),
             drag_regions: false,
         })
+        // System-wide quick capture, so a thought can be noted from any app. Where the desktop
+        // refuses it (taken by another app, or no global shortcuts), rune reports the error to
+        // stderr and the in-app shortcut still works.
+        .global_shortcut_named(
+            "mod+shift+space",
+            "quick-capture",
+            "Quick capture to Doc Editor",
+            quick_capture,
+        )
         .on_key_capture(on_key_capture)
         .on_focus(main_window_focus)
         .on_open_files(on_open_files)

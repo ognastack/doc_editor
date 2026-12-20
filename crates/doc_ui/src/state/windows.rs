@@ -66,7 +66,9 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         | REVOKE_VAULT_TRUST
         // Opens the main window's active note; run from a viewer it still means that note
         // (the viewer's own note is already in a window).
-        | OPEN_NOTE_WINDOW => CommandTarget::Anywhere,
+        | OPEN_NOTE_WINDOW
+        // Opens (or focuses) its own window; it never touches the active note.
+        | QUICK_CAPTURE => CommandTarget::Anywhere,
         // The quick switcher, find, new note/folder, formatting, the agent and search panes,
         // closing a tab, and any ID not listed. Plugin commands land here too, but
         // `execute_command` runs them in the window that asked: their effects already reach
@@ -370,7 +372,8 @@ impl AppState {
         match &entry.content {
             WindowContent::NoteViewer { .. }
             | WindowContent::Probe { .. }
-            | WindowContent::PluginSlot { .. } => false,
+            | WindowContent::PluginSlot { .. }
+            | WindowContent::QuickCapture => false,
         }
     }
 }

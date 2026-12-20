@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 doc_markdown = { path = "../doc_markdown" }
 doc_plugin_api = { path = "../doc_plugin_api" }
 doc_storage = { path = "../doc_storage" }

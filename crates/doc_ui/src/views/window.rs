@@ -6,10 +6,14 @@
 
 use std::path::Path;
 
-use rune::{CloseResponse, Cx, El, ScrollSpec, SharedWindowSpec, Tx, WindowPlacement, col, text};
+use rune::{
+    CloseResponse, Cx, El, Key, KeyEvent, ScrollSpec, SharedWindowSpec, Tx, WindowPlacement, col,
+    row, text,
+};
+use rune_kit::{Button, ButtonVariant, ControlSize, TextArea};
 
 use crate::plugin_ui;
-use crate::shortcuts;
+use crate::shortcuts::{self, primary};
 use crate::state::AppState;
 use crate::theme::EditorTheme;
 use crate::views::overlays::push_overlays;
@@ -85,7 +89,102 @@ fn content_view(
         WindowContent::PluginSlot { plugin_id, slot_id } => {
             plugin_window_view(s, key, plugin_id, slot_id, theme)
         }
+        WindowContent::QuickCapture => quick_capture_view(s, key, theme),
     }
+}
+
+/// Key of the capture window's text field.
+pub const CAPTURE_INPUT_KEY: &str = "capture-input";
+
+/// The quick-capture window: a draft, where it will go, and Capture.
+fn quick_capture_view(s: &AppState, key: &str, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let prefs = &s.kernel.config.notes;
+    let target = match prefs.capture_target {
+        doc_storage::config::CaptureTarget::Inbox => prefs.inbox_note.display().to_string(),
+        doc_storage::config::CaptureTarget::DailyNote => "today's note".to_owned(),
+    };
+    let vault = if s.has_vault() {
+        Some(s.kernel.vault_name())
+    } else {
+        s.capture_fallback_vault()
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+    };
+    let destination = match vault {
+        Some(vault) => format!("Adds to {target} in {vault}"),
+        None => "Open or create a vault to capture into".to_owned(),
+    };
+
+    let input = TextArea::new(&s.capture_text)
+        .placeholder("A thought, a quote, a link…")
+        .auto_grow(3, 8)
+        .width(None)
+        .return_inserts_newline(true)
+        .on_edit(|s: &mut AppState| &mut s.capture_text)
+        .on_key_preview(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.key == Key::Enter && ev.mods.cmd {
+                s.submit_capture(tx);
+                return true;
+            }
+            if ev.key == Key::Escape && ev.mods.is_empty() {
+                let key = tx.window_key().unwrap_or_default().to_owned();
+                s.close_window(&key);
+                return true;
+            }
+            false
+        })
+        .build(k)
+        .key(CAPTURE_INPUT_KEY);
+
+    let mut body = col()
+        .w_full()
+        .padding(16.0)
+        .gap(10.0)
+        .child(
+            text(destination)
+                .font(k.ty.small)
+                .color(c.text_muted)
+                .truncate(),
+        )
+        .child(input);
+    if let Some(error) = &s.capture_error {
+        body = body.child(text(error.clone()).font(k.ty.small).color(c.danger.fg));
+    }
+    body = body.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .gap(8.0)
+            .child(
+                text(primary!("", "Return", " to capture, Esc to close"))
+                    .font(k.ty.small)
+                    .color(c.text_faint)
+                    .truncate(),
+            )
+            .child(
+                Button::new("Capture")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Regular)
+                    .disabled(s.capture_text.text.trim().is_empty())
+                    .on_press(|s: &mut AppState, tx: &mut Tx| s.submit_capture(tx))
+                    .build(k)
+                    .key("capture-submit"),
+            ),
+    );
+    col()
+        .key(format!("capture-{key}"))
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(theme.sidebar_bg)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(body)
 }
 
 /// A plugin's window slot, drawn with the same renderer as sidebar and inspector slots.

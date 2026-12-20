@@ -60,6 +60,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         PaletteMode::QuickSwitcher => "Jump to note or type a new note name…",
         PaletteMode::CommandPalette => "Run a command…",
         PaletteMode::VaultSwitcher => "Switch to a recent vault…",
+        PaletteMode::TemplatePicker => "New note from template…",
     };
 
     let input = TextInput::new(&s.palette_query)
@@ -68,6 +69,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             PaletteMode::QuickSwitcher => &icons::SEARCH,
             PaletteMode::CommandPalette => &icons::COMMAND,
             PaletteMode::VaultSwitcher => &icons::FOLDER_OPEN,
+            PaletteMode::TemplatePicker => &icons::FILE_PLUS,
         })
         .clear_button()
         .on_edit(|s: &mut AppState| &mut s.palette_query)
@@ -247,6 +249,9 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 )));
             }
         }
+        PaletteMode::TemplatePicker => {
+            items_col = template_picker_rows(s, theme, items_col);
+        }
         PaletteMode::VaultSwitcher => {
             let vaults = rank_vault_roots(&s.recent_vaults, &s.palette_query.text);
             for (idx, root) in vaults.iter().take(PALETTE_ROWS).enumerate() {
@@ -416,6 +421,122 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         .child(modal_card)
 }
 
+/// The vault has no templates yet: the picker offers to add the examples.
+fn show_example_templates_row(s: &AppState) -> bool {
+    s.kernel.list_templates().is_empty()
+}
+
+fn template_picker_row_count(s: &AppState) -> usize {
+    if show_example_templates_row(s) {
+        1
+    } else {
+        s.template_picker_items().len()
+    }
+}
+
+fn template_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let row_fill = |selected: bool| {
+        if selected {
+            theme.accent.alpha(0.18)
+        } else {
+            rune::Color::TRANSPARENT
+        }
+    };
+    if show_example_templates_row(s) {
+        let folder = s.kernel.config.notes.templates_folder.display().to_string();
+        let r = row()
+            .key("tp-examples")
+            .w_full()
+            .px(10.0)
+            .py(8.0)
+            .radius(7.0)
+            .fill(row_fill(s.palette_selected == 0))
+            .center_y()
+            .gap(10.0)
+            .child(icon(&icons::PLUS, 14.0).color(theme.accent))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(
+                        text("Add example templates")
+                            .font(k.ty.ui_medium)
+                            .color(theme.accent)
+                            .truncate(),
+                    )
+                    .child(
+                        text(format!(
+                            "Meeting, Competitor, Research Question and Daily, in {folder}/"
+                        ))
+                        .font(k.ty.small)
+                        .color(c.text_faint)
+                        .truncate(),
+                    ),
+            )
+            .on_press(|s: &mut AppState, tx: &mut Tx| s.create_example_templates(tx));
+        return items_col.child(k.interactive(r));
+    }
+    let templates = s.template_picker_items();
+    if templates.is_empty() {
+        return items_col.child(
+            row().px(10.0).py(8.0).child(
+                text("No template matches")
+                    .font(k.ty.small)
+                    .color(c.text_faint),
+            ),
+        );
+    }
+    for (idx, template) in templates.iter().enumerate() {
+        let selected = idx == s.palette_selected;
+        let destination = s
+            .kernel
+            .template_folder(template)
+            .map(|f| format!("into {f}/"))
+            .unwrap_or_default();
+        let picked = template.clone();
+        let r = row()
+            .key(format!("tp-item-{idx}"))
+            .w_full()
+            .px(10.0)
+            .py(8.0)
+            .radius(7.0)
+            .fill(row_fill(selected))
+            .justify_between()
+            .center_y()
+            .gap(10.0)
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .shrink()
+                    .min_w(0.0)
+                    .child(icon(&icons::FILE_TEXT, 14.0).color(if selected {
+                        theme.accent
+                    } else {
+                        c.icon_muted
+                    }))
+                    .child(
+                        text(doc_storage::note_title(template))
+                            .font(k.ty.ui_medium)
+                            .color(c.text_base)
+                            .truncate(),
+                    ),
+            )
+            .child(
+                text(destination)
+                    .font(k.ty.small)
+                    .color(c.text_faint)
+                    .truncate(),
+            )
+            .on_press(move |s: &mut AppState, tx: &mut Tx| s.pick_template(&picked, tx));
+        items_col = items_col.child(k.interactive(r));
+    }
+    items_col
+}
+
 fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let total = match mode {
         PaletteMode::QuickSwitcher => {
@@ -432,6 +553,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
             .filter(&s.palette_query.text)
             .len()
             .min(18),
+        PaletteMode::TemplatePicker => template_picker_row_count(s),
         // Recent vaults, then "New vault…" and "Open folder as vault…".
         PaletteMode::VaultSwitcher => {
             rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
@@ -488,6 +610,17 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                         s.execute_command(&id, tx);
                     }
                 }
+                PaletteMode::TemplatePicker => {
+                    let templates = s.template_picker_items();
+                    match templates.get(s.palette_selected) {
+                        Some(template) => {
+                            let template = template.clone();
+                            s.pick_template(&template, tx);
+                        }
+                        None if show_example_templates_row(s) => s.create_example_templates(tx),
+                        None => {}
+                    }
+                }
                 PaletteMode::VaultSwitcher => {
                     let vaults: Vec<_> = rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
                         .into_iter()
@@ -517,15 +650,24 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
         return col();
     };
 
-    let (title, placeholder) = match prompt.kind {
-        NewItemKind::Note => (
-            "New Markdown Note",
+    let (title, placeholder) = match (prompt.kind, &prompt.template) {
+        (NewItemKind::Note, Some(template)) => (
+            format!("New {}", doc_storage::note_title(template)),
+            "Name of the new note",
+        ),
+        (NewItemKind::Note, None) => (
+            "New Markdown Note".to_owned(),
             "e.g. Meeting Notes or Projects/Roadmap",
         ),
-        NewItemKind::Folder => ("New Folder", "e.g. Design/Specs"),
+        (NewItemKind::Folder, _) => ("New Folder".to_owned(), "e.g. Design/Specs"),
     };
 
-    let subtitle = match &prompt.parent_dir {
+    let destination = if prompt.template.is_some() {
+        s.template_destination(prompt)
+    } else {
+        prompt.parent_dir.clone()
+    };
+    let subtitle = match &destination {
         Some(dir) if !dir.as_os_str().is_empty() => format!("Inside {}/", dir.display()),
         _ => "At vault root".to_string(),
     };

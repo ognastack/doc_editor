@@ -48,8 +48,9 @@ pub type Result<T> = std::result::Result<T, StorageError>;
 
 pub use memory::MemoryStore;
 pub use new_vault::{
-    NEW_VAULT_MARKER, STARTER_NOTE, VaultNameError, VaultTemplate, canonical_or_nearest,
-    create_vault, default_vault_parent, marked_vault_root, validate_vault_name,
+    EXAMPLE_TEMPLATES, NEW_VAULT_MARKER, STARTER_NOTE, STARTER_TEMPLATES_FOLDER, VaultNameError,
+    VaultTemplate, canonical_or_nearest, create_vault, default_vault_parent, marked_vault_root,
+    validate_vault_name,
 };
 pub use store::{ScopedVaultStore, VaultStore};
 pub use vault::{

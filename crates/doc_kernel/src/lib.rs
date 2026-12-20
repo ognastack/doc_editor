@@ -3,6 +3,7 @@ pub mod buffers;
 pub mod commands;
 pub mod events;
 pub mod index;
+pub mod notes;
 pub mod runtime;
 pub mod search;
 pub mod slots;
@@ -13,6 +14,7 @@ pub use buffers::{AUTOSAVE_DEBOUNCE, BufferManager, DocumentBuffer};
 pub use commands::{CommandDescriptor, CommandOwner, CommandRegistry, core_commands};
 pub use events::EventBus;
 pub use index::{BacklinkEntry, OutgoingLink, VaultIndex};
+pub use notes::{CaptureOutcome, CreatedFromTemplate};
 pub use runtime::{NoopPluginRuntime, PluginRuntime};
 pub use search::{
     FileSearchResult, QuickSwitchItem, SearchMatchLine, fuzzy_match_notes, fuzzy_score,

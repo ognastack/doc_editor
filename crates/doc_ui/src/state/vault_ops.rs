@@ -575,6 +575,7 @@ impl AppState {
             parent_dir,
             input,
             error: None,
+            template: None,
         });
     }
 
@@ -585,6 +586,10 @@ impl AppState {
         let raw_name = prompt.input.text.trim().to_string();
         if raw_name.is_empty() {
             prompt.error = Some("Please enter a name.".into());
+            return;
+        }
+        if let Some(template) = prompt.template.clone() {
+            self.submit_note_from_template(&template, &raw_name);
             return;
         }
         let kind = prompt.kind;

@@ -9,6 +9,9 @@ Every note is a plain `.md` file stored directly in any local folder ("vault") w
 - **Plain `.md` Vaults:** Open any local folder as a vault via native OS sheets (`tx.open_folder`). Settings & session state are stored cleanly in OS Application Support without polluting your notes folder.
 - **New Vaults:** A vault is a plain folder of Markdown notes, one for each project. Start one with **New Vault…** (the welcome screen, the vault menu at the top of the sidebar, **File ▸ New Vault…**, the vault switcher, or the command palette): name it, pick where it goes (by default `Documents/Doc Editor`, then wherever you put the last one), and start with a welcome note or an empty folder. It never writes into a folder that already exists, and won't create a vault inside a vault it knows about (the open one, a recent one, or any folder holding a `.doc-editor` or `.obsidian` folder, which every new vault gets); to use an existing folder, choose **Open Folder as Vault…**.
 - **Vault Switching:** Click the vault name at the top of the sidebar for recent vaults, **Open Folder as Vault…** and **Close Vault**; press `Cmd/Ctrl+Shift+O` for a searchable vault switcher; or use **File ▸ New Vault… / Open Vault… / Switch Vault… / Open Recent / Close Vault** in the native menu. Each vault reopens with its own tabs and layout, edits are saved before leaving, and a running coding agent asks before it is stopped.
+- **Templates:** **New Note from Template…** (`Cmd/Ctrl+Shift+N`, **File ▸ New Note from Template…**, or right-click in the file tree) lists the notes in `Templates/`, asks for a name, and fills the template in. Placeholders follow Obsidian's: `{{title}}`, `{{date}}`, `{{time}}`, `{{date:dddd, MMMM D, YYYY}}` (Moment.js format tokens) and `{{cursor}}` (where the cursor lands). A `template-folder: Meetings` line in a template's front matter files new notes there (and is left out of them). New vaults started with a welcome note come with Meeting, Competitor, Research Question and Daily templates; any vault can add them from the empty picker. A note is never overwritten.
+- **Today's Note:** **Open Today's Note** (`Cmd/Ctrl+Shift+D`, **File ▸ Open Today's Note**) opens the note for today’s date in `Daily/` (for example `Daily/2026-12-20.md`), made the first time from `Templates/Daily.md` if there is one.
+- **Quick Capture:** `Cmd/Ctrl+Shift+Space` — from any app, while Doc Editor is running — opens a small capture window. Type a thought, a quote or a link and press `Cmd/Ctrl+Return`: it is added to `Inbox.md` as a timestamped list item (`- 14:32 …`), and the window closes. `Esc` closes it and keeps the draft. With no vault open it captures into the last one. Where the desktop doesn't allow a system-wide shortcut (or another app holds it), the shortcut still works inside the app, and **Quick Capture…** is in the command palette.
 - **Vault File Tree & CRUD:** Virtualized folder tree with live filtering, inline rename, create note/folder, and safe deletion to the OS Trash.
 - **Multi-Tab Split Workspace:** Reorderable document tabs, draggable split panes, instant **Editor / Split / Preview** switcher, and **Dark / Light** theme toggle.
 - **Markdown Source Editor:** Rope-backed `rune_kit::CodeEditor` with Markdown + nested fenced code highlighting, distinct `[[wikilink]]` tinting, formatting shortcuts (`Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+Shift+C`), smart list continuation on `Enter`, `Tab`/`Shift+Tab` indenting, and in-document **Find & Replace** (`Cmd+F` / `Cmd+H`).
@@ -22,6 +25,19 @@ Every note is a plain `.md` file stored directly in any local folder ("vault") w
   - **Backlinks Inspector (`Cmd+Shift+B`)**: Collapsible right panel displaying Linked Mentions (with line snippets) and Outgoing Links.
 - **Safe Auto-Save & Disk Sync:** 500ms debounced auto-save with BLAKE3 hash deduplication so self-writes never trigger reload loops, automatic reloading of external edits, and a non-intrusive conflict banner if a file changes on disk while you have unsaved edits.
 
+### Note Settings
+
+The `notes` section of the app's `config.json` (in the OS application-support folder) sets where these go; paths are relative to the vault:
+
+| Key | Default | Meaning |
+| :--- | :--- | :--- |
+| `templates_folder` | `"Templates"` | Folder listed by New Note from Template |
+| `daily_folder` | `"Daily"` | Folder for today's note |
+| `daily_format` | `"YYYY-MM-DD"` | Today's note's file name (Moment.js tokens) |
+| `daily_template` | `"Templates/Daily.md"` | Template for a new daily note |
+| `inbox_note` | `"Inbox.md"` | Note that Quick Capture adds to |
+| `capture_target` | `"inbox"` | `"inbox"`, or `"daily_note"` to capture into today's note |
+
 ## Keyboard Shortcuts
 
 On macOS use `Cmd`; on Linux and Windows use `Ctrl`.
@@ -34,6 +50,9 @@ On macOS use `Cmd`; on Linux and Windows use `Ctrl`.
 | `Cmd/Ctrl+Shift+F` | Global Full-Text Vault Search |
 | `Cmd/Ctrl+F` / `Cmd/Ctrl+H` | Find / Find & Replace in active note |
 | `Cmd/Ctrl+N` | New Markdown note |
+| `Cmd/Ctrl+Shift+N` | New Note from Template |
+| `Cmd/Ctrl+Shift+D` | Open Today's Note |
+| `Cmd/Ctrl+Shift+Space` | Quick Capture (also system-wide) |
 | `Cmd/Ctrl+W` | Close active tab (in an extra window: close that window) |
 | `Cmd/Ctrl+S` | Force immediate save |
 | `Cmd/Ctrl+E` | Cycle Editor / Split / Preview |
@@ -90,7 +109,7 @@ cargo test --workspace
 cargo run -p doc_app -- --snap target/split.png --scene split-dark --size 1360x860 --scale 2
 ```
 
-Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`, `vault-menu`, `vault-switcher`, `vault-switcher-filtered`, `vault-change-confirm`, `vault-closed`, `window-probe`, `window-probe-modal`, `note-viewer`, `note-viewer-light`, `plugin-window`, `new-vault`, `new-vault-error`.
+Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`, `vault-menu`, `vault-switcher`, `vault-switcher-filtered`, `vault-change-confirm`, `vault-closed`, `window-probe`, `window-probe-modal`, `note-viewer`, `note-viewer-light`, `plugin-window`, `template-picker`, `note-from-template`, `quick-capture`, `new-vault`, `new-vault-error`.
 
 Scenes that open an extra window can capture it with `--window win-1` (the first extra window's key).
 
