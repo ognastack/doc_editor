@@ -589,7 +589,11 @@ impl AppState {
         {
             // A tree change re-prepares every preview below; only refresh the text here then.
             self.reload_viewer_docs(&outcome.changed_paths, !outcome.tree_changed);
-            self.follow_outside_renames(&outcome.removed_paths, &outcome.created_paths);
+            self.follow_outside_renames(
+                &outcome.removed_paths,
+                &outcome.removed_hashes,
+                &outcome.created_paths,
+            );
             for rel in &outcome.reloaded_paths {
                 let id = normalize_slash_path(rel);
                 if let Some(idx) = self.kernel.buffers.position_by_id(&id) {

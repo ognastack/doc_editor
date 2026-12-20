@@ -197,24 +197,34 @@ impl AppState {
     pub(crate) fn follow_outside_renames(
         &mut self,
         removed: &[PathBuf],
+        removed_hashes: &[[u8; 32]],
         created: &[(PathBuf, [u8; 32])],
     ) {
         if removed.is_empty() || created.is_empty() {
             return;
         }
-        let vanished: Vec<(PathBuf, [u8; 32])> = self
+        let mut viewed: Vec<PathBuf> = self
             .windows
             .entries()
             .iter()
             .filter_map(|e| e.content.note().map(Path::to_path_buf))
             .filter(|n| removed.iter().any(|r| n.starts_with(r)))
+            .collect();
+        viewed.sort();
+        viewed.dedup();
+        let vanished: Vec<(PathBuf, [u8; 32])> = viewed
+            .into_iter()
             .filter_map(|n| {
                 let text = self.shown_note_text(&n)?;
                 (!text.trim().is_empty()).then(|| (n, doc_storage::content_hash(&text)))
             })
             .collect();
         for (note, hash) in &vanished {
-            if vanished.iter().filter(|(_, h)| h == hash).count() > 1 {
+            // Another removed note with the same text (shown in a window or not) could be
+            // the one that was renamed: following either would be a guess.
+            let same_text_removed = removed_hashes.iter().filter(|h| *h == hash).count();
+            let same_text_viewed = vanished.iter().filter(|(_, h)| h == hash).count();
+            if same_text_removed.max(same_text_viewed) > 1 {
                 continue;
             }
             let mut matches = created.iter().filter(|(_, h)| h == hash);
@@ -692,6 +702,30 @@ mod tests {
             s.windows.get(&key).is_none(),
             "an ambiguous match closes the window"
         );
+
+        // Two notes with the same text go, only one of them shown, and one reappears:
+        // the shown one may be the note that was deleted, so it is not followed.
+        std::fs::write(dir.path().join("Thu.md"), "# Same").unwrap();
+        std::fs::write(dir.path().join("Fri.md"), "# Same").unwrap();
+        disk_events(
+            &mut s,
+            vec![
+                DiskEvent::Created(PathBuf::from("Thu.md")),
+                DiskEvent::Created(PathBuf::from("Fri.md")),
+            ],
+        );
+        let key = s.open_note_window(Path::new("Thu.md")).unwrap();
+        std::fs::remove_file(dir.path().join("Thu.md")).unwrap();
+        std::fs::rename(dir.path().join("Fri.md"), dir.path().join("Sat.md")).unwrap();
+        disk_events(
+            &mut s,
+            vec![
+                DiskEvent::Removed(PathBuf::from("Thu.md")),
+                DiskEvent::Removed(PathBuf::from("Fri.md")),
+                DiskEvent::Modified(PathBuf::from("Sat.md")),
+            ],
+        );
+        assert!(s.windows.get(&key).is_none());
 
         // A blank note is never matched either.
         std::fs::write(dir.path().join("Empty.md"), "").unwrap();
