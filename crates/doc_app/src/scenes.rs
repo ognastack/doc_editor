@@ -211,7 +211,93 @@ pub fn scene_plugin_untrusted(s: &mut AppState) {
     s.open_note(Path::new("Welcome.md"), None);
 }
 
+fn agent_scene_base(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.view_mode = ViewMode::Split;
+    s.sidebar_open = false;
+    s.backlinks_open = true;
+    s.backlinks_ratio = 0.64;
+    s.inspector_tab = InspectorTab::Agent;
+    s.open_note(Path::new("Welcome.md"), None);
+}
+
+pub fn scene_agent_setup(s: &mut AppState) {
+    agent_scene_base(s);
+    s.kernel.config.agent.preset = Some("gemini".into());
+    s.agent.detected = vec![None, Some("/usr/local/bin/gemini".into()), None];
+}
+
+pub fn scene_agent_session(s: &mut AppState) {
+    use doc_agent::acp;
+    agent_scene_base(s);
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.agent.status = doc_ui::AgentStatus::Working;
+    let chunk = |t: &str| {
+        acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk::new(acp::ContentBlock::Text(
+            acp::TextContent::new(t),
+        )))
+    };
+    let tr = &mut s.agent.transcript;
+    tr.notice("Gemini CLI is ready", false);
+    tr.push_user(
+        "Summarize this note and add a short TODO section at the end",
+        vec!["Welcome.md".into()],
+    );
+    tr.apply_update(acp::SessionUpdate::Plan(acp::Plan::new(vec![
+        acp::PlanEntry::new(
+            "Read Welcome.md",
+            acp::PlanEntryPriority::Medium,
+            acp::PlanEntryStatus::Completed,
+        ),
+        acp::PlanEntry::new(
+            "Draft the TODO section",
+            acp::PlanEntryPriority::Medium,
+            acp::PlanEntryStatus::InProgress,
+        ),
+    ])));
+    tr.apply_update(chunk(
+        "**Summary:** the note introduces the vault, its *wikilinks*, and the plugin system.\n\nI'll append a `## TODO` section with three items.",
+    ));
+    let root = s.kernel.agent_vault_root().unwrap_or_default();
+    tr.apply_update(acp::SessionUpdate::ToolCall(
+        acp::ToolCall::new("t1", "Edit Welcome.md")
+            .kind(acp::ToolKind::Edit)
+            .status(acp::ToolCallStatus::Completed)
+            .content(vec![acp::ToolCallContent::Diff(
+                acp::Diff::new(root.join("Welcome.md"), "a\nb\nc\nd\n").old_text("a\n".to_string()),
+            )]),
+    ));
+    let perm = acp::RequestPermissionRequest::new(
+        "s",
+        acp::ToolCallUpdate::new(
+            "t2",
+            acp::ToolCallUpdateFields::new().title("Run `git status` in the vault".to_string()),
+        ),
+        vec![
+            acp::PermissionOption::new("once", "Allow once", acp::PermissionOptionKind::AllowOnce),
+            acp::PermissionOption::new(
+                "always",
+                "Always allow",
+                acp::PermissionOptionKind::AllowAlways,
+            ),
+            acp::PermissionOption::new("no", "Reject", acp::PermissionOptionKind::RejectOnce),
+        ],
+    );
+    tr.push_permission(acp::RequestId::Number(1), &perm);
+    s.agent.changes.record(
+        Path::new("Welcome.md"),
+        Some("a\n".into()),
+        "a\nb\nc\nd\n".into(),
+    );
+    s.agent
+        .changes
+        .record(Path::new("Ideas/Roadmap.md"), None, "x\ny\n".into());
+}
+
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
+    ("agent-setup", scene_agent_setup),
+    ("agent-session", scene_agent_session),
     ("welcome", scene_welcome),
     ("split-dark", scene_split_dark),
     ("split-light", scene_split_light),

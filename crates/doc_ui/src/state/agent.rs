@@ -1,0 +1,700 @@
+//! Coding-agent panel: runs the user's ACP agent CLI and bridges it to the editor.
+//!
+//! The agent keeps its own sign-in and billing. Its file reads/writes are served by the kernel
+//! (vault-confined; open notes are edited in their buffer), every edit is recorded in a
+//! [`ChangeLog`] for review/revert, and tool permissions are asked inline in the transcript.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use doc_agent::{
+    AgentCommand, AgentEvent, AgentHandle, AuthMethodInfo, ChangeLog, PRESETS, SpawnOptions,
+    Transcript, acp, file_uri, find_program, preset_by_id,
+};
+use doc_kernel::{AUTOSAVE_DEBOUNCE, AgentFsError};
+use doc_markdown::editor_ops::{byte_offset_to_line_col, snap_char_boundary};
+use rune::TextEdit;
+
+use super::AppState;
+
+/// Id of the user-defined command preset.
+pub const CUSTOM_PRESET: &str = "custom";
+const MAX_LOG_LINES: usize = 400;
+/// Notes larger than this are sent as a link the agent can read, not embedded in every prompt.
+const MAX_EMBEDDED_NOTE_BYTES: usize = 256 * 1024;
+/// Longest selection sent with a prompt.
+const MAX_SELECTION_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentStatus {
+    Off,
+    Starting,
+    NeedsSignIn {
+        methods: Vec<AuthMethodInfo>,
+        message: String,
+    },
+    Ready,
+    Working,
+    Failed(String),
+    Exited(String),
+}
+
+impl AgentStatus {
+    pub fn label(&self) -> &str {
+        match self {
+            AgentStatus::Off => "Off",
+            AgentStatus::Starting => "Starting…",
+            AgentStatus::NeedsSignIn { .. } => "Sign-in required",
+            AgentStatus::Ready => "Ready",
+            AgentStatus::Working => "Working…",
+            AgentStatus::Failed(_) => "Failed",
+            AgentStatus::Exited(_) => "Stopped",
+        }
+    }
+}
+
+/// Presentation and session state of the agent panel.
+pub struct AgentPanel {
+    pub handle: Option<AgentHandle>,
+    pub status: AgentStatus,
+    pub agent_name: Option<String>,
+    pub embedded_context: bool,
+    pub transcript: Transcript,
+    pub changes: ChangeLog,
+    pub input: TextEdit,
+    pub include_note: bool,
+    pub include_selection: bool,
+    pub log: VecDeque<String>,
+    pub show_log: bool,
+    pub custom_command: TextEdit,
+    /// Resolved executable for each entry of [`PRESETS`] (then the custom command), on the
+    /// login-shell `PATH`. Recomputed by [`AppState::agent_refresh_detection`].
+    pub detected: Vec<Option<PathBuf>>,
+    pub custom_detected: Option<PathBuf>,
+    /// The user pressed Stop; permission requests that arrive before the turn ends are answered
+    /// "cancelled" automatically (they may already be queued when Stop is pressed).
+    pub cancel_requested: bool,
+}
+
+impl Default for AgentPanel {
+    fn default() -> Self {
+        Self {
+            handle: None,
+            status: AgentStatus::Off,
+            agent_name: None,
+            embedded_context: false,
+            transcript: Transcript::default(),
+            changes: ChangeLog::default(),
+            input: TextEdit::new(""),
+            include_note: true,
+            include_selection: true,
+            log: VecDeque::new(),
+            show_log: false,
+            custom_command: TextEdit::new(""),
+            detected: vec![None; PRESETS.len()],
+            custom_detected: None,
+            cancel_requested: false,
+        }
+    }
+}
+
+/// Split a command line into program + arguments, honouring single and double quotes.
+pub fn split_command_line(line: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut has_token = false;
+    for ch in line.chars() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => current.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(ch);
+                has_token = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if has_token {
+                    parts.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            (None, c) => {
+                current.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        parts.push(current);
+    }
+    parts
+}
+
+fn fs_error(err: AgentFsError, path: &Path) -> acp::Error {
+    match err {
+        AgentFsError::NotFound(_) => acp::Error::resource_not_found(Some(file_uri(path))),
+        AgentFsError::Io(_)
+        | AgentFsError::NotText(_)
+        | AgentFsError::Conflict(_)
+        | AgentFsError::Changed(_)
+        | AgentFsError::Gone(_) => acp::Error::new(-32603, err.to_string()),
+        _ => acp::Error::new(-32602, err.to_string()),
+    }
+}
+
+impl AppState {
+    /// Show the agent tab in the inspector.
+    pub fn open_agent_panel(&mut self) {
+        self.inspector_tab = super::InspectorTab::Agent;
+        if !self.backlinks_open {
+            self.backlinks_open = true;
+            self.save_current_session();
+        }
+        self.agent_refresh_detection();
+    }
+
+    /// Login-shell `PATH` if it has been resolved yet (see `attach_waker`).
+    fn agent_path_env(&self) -> Option<OsString> {
+        self.login_path.get().cloned().flatten()
+    }
+
+    /// The command for the selected preset, if any.
+    pub fn agent_command(&self) -> Option<AgentCommand> {
+        let prefs = &self.kernel.config.agent;
+        match prefs.preset.as_deref()? {
+            CUSTOM_PRESET => (!prefs.custom_program.trim().is_empty()).then(|| {
+                AgentCommand::new(prefs.custom_program.clone(), prefs.custom_args.clone())
+            }),
+            id => preset_by_id(id).map(|p| p.command()),
+        }
+    }
+
+    pub fn agent_enabled_for_vault(&self) -> bool {
+        self.kernel
+            .vault_root()
+            .is_some_and(|root| self.kernel.config.is_agent_enabled_for(root))
+    }
+
+    /// Re-check which agent CLIs are installed (cheap file checks on the login `PATH`).
+    pub fn agent_refresh_detection(&mut self) {
+        let path = self.agent_path_env();
+        self.agent.detected = PRESETS
+            .iter()
+            .map(|p| find_program(p.program, path.as_deref()))
+            .collect();
+        let custom = &self.kernel.config.agent.custom_program;
+        self.agent.custom_detected = find_program(custom.trim(), path.as_deref());
+    }
+
+    pub fn agent_select_preset(&mut self, id: &str) {
+        self.kernel.config.agent.preset = Some(id.to_string());
+        if id == CUSTOM_PRESET {
+            let prefs = &self.kernel.config.agent;
+            let line = AgentCommand::new(prefs.custom_program.clone(), prefs.custom_args.clone())
+                .display();
+            if self.agent.custom_command.text.trim().is_empty() && !prefs.custom_program.is_empty()
+            {
+                self.agent.custom_command.replace_text(&line);
+            }
+        }
+        self.persist_config();
+    }
+
+    /// Store the custom command typed in the panel.
+    pub fn agent_commit_custom_command(&mut self) {
+        let mut parts = split_command_line(&self.agent.custom_command.text);
+        let program = if parts.is_empty() {
+            String::new()
+        } else {
+            parts.remove(0)
+        };
+        let prefs = &mut self.kernel.config.agent;
+        prefs.custom_program = program;
+        prefs.custom_args = parts;
+        self.agent_refresh_detection();
+        self.persist_config();
+    }
+
+    pub fn agent_set_enabled_for_vault(&mut self, enabled: bool) {
+        let Some(root) = self.kernel.vault_root().map(Path::to_path_buf) else {
+            return;
+        };
+        self.kernel.config.set_agent_enabled_for(&root, enabled);
+        if !enabled {
+            self.agent_stop();
+        }
+        self.persist_config();
+    }
+
+    /// Start the selected agent in the current vault.
+    pub fn agent_start(&mut self) {
+        if self.agent.handle.is_some() {
+            return;
+        }
+        let Some(root) = self.kernel.agent_vault_root() else {
+            self.set_status("Open a vault to use an agent");
+            return;
+        };
+        if !self.agent_enabled_for_vault() {
+            self.set_status("Enable the agent for this vault first");
+            return;
+        }
+        let Some(command) = self.agent_command() else {
+            self.set_status("Choose an agent first");
+            return;
+        };
+        // The agent's own tools may read files from disk: save pending edits first.
+        self.flush_all_dirty();
+
+        let wake = self.waker.clone();
+        let spawned = AgentHandle::spawn(SpawnOptions {
+            command: command.clone(),
+            cwd: root,
+            path_env: self.agent_path_env(),
+            env: Vec::new(),
+            client_name: "doc-editor".into(),
+            client_version: env!("CARGO_PKG_VERSION").into(),
+            wake,
+        });
+        match spawned {
+            Ok(handle) => {
+                self.agent
+                    .transcript
+                    .notice(format!("Starting `{}`…", command.display()), false);
+                self.agent.handle = Some(handle);
+                self.agent.status = AgentStatus::Starting;
+                self.agent.agent_name = None;
+            }
+            Err(e) => {
+                let msg = format!("Could not start `{}`: {e}", command.display());
+                self.agent.transcript.notice(msg.clone(), true);
+                self.agent.status = AgentStatus::Failed(msg);
+            }
+        }
+    }
+
+    /// Stop the agent process (pending permission cards are closed).
+    pub fn agent_stop(&mut self) {
+        if let Some(handle) = self.agent.handle.take() {
+            handle.kill();
+            for id in self.agent.transcript.pending_permissions() {
+                self.agent
+                    .transcript
+                    .resolve_permission(&id, "Agent stopped");
+            }
+            self.agent.transcript.notice("Agent stopped", false);
+        }
+        self.agent.status = AgentStatus::Off;
+    }
+
+    pub fn agent_restart(&mut self) {
+        self.agent_stop();
+        self.agent_start();
+    }
+
+    /// New conversation: stop the agent and clear transcript and change list.
+    pub fn agent_reset(&mut self) {
+        self.agent_stop();
+        self.agent.transcript.clear();
+        self.agent.changes.clear();
+        self.agent.log.clear();
+        self.agent.agent_name = None;
+        self.agent.embedded_context = false;
+        self.agent.cancel_requested = false;
+    }
+
+    pub fn agent_authenticate(&mut self, method_id: &str) {
+        if let Some(handle) = &self.agent.handle {
+            handle.authenticate(method_id);
+            self.agent.status = AgentStatus::Starting;
+        }
+    }
+
+    pub fn agent_can_send(&self) -> bool {
+        // `Working` stays set until this side has processed the previous `TurnEnded`, so a late
+        // end-of-turn can never be mistaken for the end of the next turn.
+        !matches!(self.agent.status, AgentStatus::Working)
+            && self
+                .agent
+                .handle
+                .as_ref()
+                .is_some_and(|h| h.has_session() && !h.is_prompting() && h.is_alive())
+    }
+
+    /// Send the composer text (plus the active note / selection when enabled).
+    pub fn agent_send(&mut self) {
+        let text = self.agent.input.text.trim().to_string();
+        if text.is_empty() || !self.agent_can_send() {
+            return;
+        }
+        let root = self.kernel.agent_vault_root();
+        let mut blocks = vec![acp::ContentBlock::Text(acp::TextContent::new(text.clone()))];
+        let mut context = Vec::new();
+
+        if let (Some(buf), Some(root)) = (self.active_buffer(), root.as_ref()) {
+            if self.agent.include_note {
+                let uri = file_uri(&root.join(&buf.rel_path));
+                let block = if self.agent.embedded_context
+                    && buf.content.len() <= MAX_EMBEDDED_NOTE_BYTES
+                {
+                    acp::ContentBlock::Resource(acp::EmbeddedResource::new(
+                        acp::EmbeddedResourceResource::TextResourceContents(
+                            acp::TextResourceContents::new(buf.content.clone(), uri)
+                                .mime_type("text/markdown".to_string()),
+                        ),
+                    ))
+                } else {
+                    acp::ContentBlock::ResourceLink(
+                        acp::ResourceLink::new(buf.title.clone(), uri)
+                            .mime_type("text/markdown".to_string()),
+                    )
+                };
+                blocks.push(block);
+                context.push(buf.id.clone());
+            }
+            if self.agent.include_selection
+                && let Some(view) = self.tab_views.get(&buf.id)
+            {
+                let content = &buf.content;
+                let (a, b) = (
+                    view.edit.anchor.min(view.edit.focus),
+                    view.edit.anchor.max(view.edit.focus),
+                );
+                let (a, b) = (
+                    snap_char_boundary(content, a),
+                    snap_char_boundary(content, b),
+                );
+                if a < b {
+                    let (l1, _) = byte_offset_to_line_col(content, a);
+                    let (l2, _) = byte_offset_to_line_col(content, b);
+                    let end = snap_char_boundary(content, b.min(a + MAX_SELECTION_BYTES));
+                    let truncated = if end < b {
+                        "\n[selection truncated]"
+                    } else {
+                        ""
+                    };
+                    blocks.push(acp::ContentBlock::Text(acp::TextContent::new(format!(
+                        "Selected text in {} (lines {l1}-{l2}):\n\n{}{truncated}",
+                        buf.id,
+                        &content[a..end]
+                    ))));
+                    context.push(format!("Selection, lines {l1}-{l2}"));
+                }
+            }
+        }
+
+        // Agents that read through their own tools see the current text on disk.
+        self.flush_all_dirty();
+        let sent = self.agent.handle.as_ref().is_some_and(|h| h.prompt(blocks));
+        if sent {
+            self.agent.transcript.push_user(text, context);
+            self.agent.input.replace_text("");
+            self.agent.status = AgentStatus::Working;
+            self.agent.cancel_requested = false;
+        }
+    }
+
+    /// Ask the agent to stop the current turn and close open permission prompts.
+    pub fn agent_cancel(&mut self) {
+        if self.agent.handle.is_none() {
+            return;
+        }
+        self.agent.cancel_requested = true;
+        // A permission request may already be queued but not yet shown: pull it in first.
+        self.poll_agent();
+        let Some(handle) = &self.agent.handle else {
+            return;
+        };
+        handle.cancel();
+        for id in self.agent.transcript.pending_permissions() {
+            handle.respond_permission(id.clone(), None);
+            self.agent.transcript.resolve_permission(&id, "Cancelled");
+        }
+    }
+
+    pub fn agent_answer_permission(
+        &mut self,
+        request_id: &acp::RequestId,
+        option_id: &str,
+        label: &str,
+    ) {
+        let Some(handle) = &self.agent.handle else {
+            return;
+        };
+        if self.agent.transcript.resolve_permission(request_id, label) {
+            handle.respond_permission(
+                request_id.clone(),
+                Some(acp::PermissionOptionId::new(option_id.to_string())),
+            );
+        }
+    }
+
+    /// Restore a file to its content from before the agent's first change in this session.
+    /// Refused (with a status message) if the file changed since, was renamed/deleted, or has an
+    /// unresolved disk conflict.
+    pub fn agent_revert_change(&mut self, rel: &Path) {
+        let Some(change) = self.agent.changes.get(rel).cloned() else {
+            return;
+        };
+        if change.reverted {
+            return;
+        }
+        match self
+            .kernel
+            .agent_revert(rel, change.before.as_deref(), &change.after)
+        {
+            Ok(buffer_idx) => {
+                if let Some(idx) = buffer_idx {
+                    self.sync_buffer_view(idx);
+                }
+                if change.before.is_none() {
+                    // Created by the agent and now in the Trash: same cleanup as a manual delete.
+                    let id = doc_storage::normalize_slash_path(rel);
+                    self.tab_views.remove(&id);
+                    self.recompute_find_matches();
+                    self.sync_plugins_after_change();
+                    self.save_current_session();
+                }
+                self.agent.changes.mark_reverted(rel);
+                self.rebuild_file_tree();
+                self.refresh_all_previews();
+                self.set_status(format!("Reverted {}", rel.display()));
+            }
+            Err(e) => self.set_status(format!("Not reverted: {e}")),
+        }
+    }
+
+    /// Push a buffer's (kernel-side) content into its editor view and preview.
+    fn sync_buffer_view(&mut self, idx: usize) {
+        let Some(buf) = self.kernel.buffers.buffers.get(idx) else {
+            return;
+        };
+        let (id, content) = (buf.id.clone(), buf.content.clone());
+        if let Some(view) = self.tab_views.get_mut(&id)
+            && view.edit.text != content
+        {
+            view.edit.replace_text_recorded(&content);
+        }
+        self.prepare_buffer_at(idx);
+        if let Some(tx) = &self.autosave_wake_tx {
+            let _ = tx.send(Instant::now() + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
+        }
+        if self.find_open {
+            self.recompute_find_matches();
+        }
+        self.schedule_plugins_after_edit();
+    }
+
+    /// Drain agent events into the panel and answer file requests. Returns `true` if the UI
+    /// changed.
+    pub fn poll_agent(&mut self) -> bool {
+        let Some(handle) = &self.agent.handle else {
+            return false;
+        };
+        let events = handle.drain_events();
+        if events.is_empty() {
+            return false;
+        }
+        for event in events {
+            self.apply_agent_event(event);
+        }
+        true
+    }
+
+    fn apply_agent_event(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::Initialized {
+                agent_name,
+                embedded_context,
+            } => {
+                self.agent.agent_name = agent_name;
+                self.agent.embedded_context = embedded_context;
+            }
+            AgentEvent::SessionReady => {
+                self.agent.status = AgentStatus::Ready;
+                let name = self
+                    .agent
+                    .agent_name
+                    .clone()
+                    .unwrap_or_else(|| "Agent".into());
+                self.agent
+                    .transcript
+                    .notice(format!("{name} is ready"), false);
+            }
+            AgentEvent::AuthRequired { methods, message } => {
+                self.agent.status = AgentStatus::NeedsSignIn { methods, message };
+            }
+            AgentEvent::Update(update) => self.agent.transcript.apply_update(update),
+            AgentEvent::Request { id, request } => self.answer_agent_request(id, request),
+            AgentEvent::TurnEnded { stop_reason, error } => {
+                self.agent.cancel_requested = false;
+                if self.agent.handle.as_ref().is_some_and(|h| h.is_alive()) {
+                    self.agent.status = AgentStatus::Ready;
+                }
+                // Any prompt still open belongs to a turn that is over.
+                if let Some(handle) = &self.agent.handle {
+                    for id in self.agent.transcript.pending_permissions() {
+                        handle.respond_permission(id.clone(), None);
+                        self.agent.transcript.resolve_permission(&id, "Turn ended");
+                    }
+                }
+                let note = match (stop_reason, error) {
+                    (_, Some(error)) => Some((format!("The turn failed: {error}"), true)),
+                    (Some(acp::StopReason::Cancelled), _) => Some(("Cancelled".into(), false)),
+                    (Some(acp::StopReason::Refusal), _) => {
+                        Some(("The agent declined this request".into(), true))
+                    }
+                    (Some(acp::StopReason::MaxTokens), _) => {
+                        Some(("The agent hit its output limit".into(), true))
+                    }
+                    (Some(acp::StopReason::MaxTurnRequests), _) => {
+                        Some(("The agent hit its step limit for one turn".into(), true))
+                    }
+                    _ => None,
+                };
+                if let Some((text, is_error)) = note {
+                    self.agent.transcript.notice(text, is_error);
+                }
+            }
+            AgentEvent::Log(line) => {
+                if self.agent.log.len() >= MAX_LOG_LINES {
+                    self.agent.log.pop_front();
+                }
+                self.agent.log.push_back(line);
+            }
+            AgentEvent::Failed(message) => {
+                self.agent.transcript.notice(message.clone(), true);
+                // Setup failed (or timed out): don't leave the process running.
+                if let Some(handle) = self.agent.handle.take() {
+                    handle.kill();
+                }
+                self.agent.status = AgentStatus::Failed(message);
+            }
+            AgentEvent::Exited { message } => {
+                for id in self.agent.transcript.pending_permissions() {
+                    self.agent
+                        .transcript
+                        .resolve_permission(&id, "Agent exited");
+                }
+                if !matches!(self.agent.status, AgentStatus::Failed(_)) {
+                    self.agent.transcript.notice(message.clone(), false);
+                    self.agent.status = AgentStatus::Exited(message);
+                }
+                self.agent.handle = None;
+            }
+        }
+    }
+
+    fn answer_agent_request(&mut self, id: acp::RequestId, request: acp::AgentRequest) {
+        match request {
+            acp::AgentRequest::ReadTextFileRequest(req) => {
+                let result = self
+                    .kernel
+                    .agent_read(&req.path, req.line, req.limit)
+                    .map_err(|e| fs_error(e, &req.path));
+                if let Some(h) = &self.agent.handle {
+                    h.respond_read(id, result);
+                }
+            }
+            acp::AgentRequest::WriteTextFileRequest(req) => {
+                let result = match self.kernel.agent_write(&req.path, &req.content) {
+                    Ok(write) => {
+                        let created = write.before.is_none();
+                        if write.before.as_deref() != Some(req.content.as_str()) {
+                            self.agent.changes.record(
+                                &write.rel_path,
+                                write.before,
+                                req.content.clone(),
+                            );
+                        }
+                        if let Some(idx) = write.buffer_index {
+                            self.sync_buffer_view(idx);
+                        }
+                        if created {
+                            // Links to the new note resolve now.
+                            self.refresh_all_previews();
+                        }
+                        Ok(())
+                    }
+                    Err(e) => Err(fs_error(e, &req.path)),
+                };
+                if let Some(h) = &self.agent.handle {
+                    h.respond_write(id, result);
+                }
+            }
+            acp::AgentRequest::RequestPermissionRequest(req) => {
+                self.agent.transcript.push_permission(id.clone(), &req);
+                if self.agent.cancel_requested {
+                    self.agent.transcript.resolve_permission(&id, "Cancelled");
+                    if let Some(h) = &self.agent.handle {
+                        h.respond_permission(id, None);
+                    }
+                }
+            }
+            _ => {
+                if let Some(h) = &self.agent.handle {
+                    h.respond_error(id, acp::Error::method_not_found());
+                }
+            }
+        }
+    }
+}
+
+impl AppState {
+    /// Open a link from an agent reply: `file://` links into the vault open the note; everything
+    /// else follows the same rules as links in notes.
+    pub fn agent_open_link(&mut self, url: &str, tx: &mut rune::Tx) {
+        if let Some(path) = path_from_file_uri(url)
+            && let Ok(rel) = self.kernel.agent_rel_path(&path)
+        {
+            self.open_note_and_scroll(&rel, None, tx);
+            return;
+        }
+        self.handle_preview_link(url, tx);
+    }
+}
+
+/// Decode a `file://` URI (as produced by [`doc_agent::file_uri`]) back into a local path.
+fn path_from_file_uri(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let decoded = urlencoding::decode(rest).ok()?.into_owned();
+    if cfg!(windows) {
+        // file:///C:/x → C:/x ; file://server/share/x → \\server\share\x
+        match decoded.strip_prefix('/') {
+            Some(drive) if drive.as_bytes().get(1) == Some(&b':') => Some(PathBuf::from(drive)),
+            Some(_) => None,
+            None => Some(PathBuf::from(format!(r"\\{}", decoded.replace('/', "\\")))),
+        }
+    } else {
+        decoded.starts_with('/').then(|| PathBuf::from(decoded))
+    }
+}
+
+/// Lazily resolved login-shell `PATH`, shared with the background resolver thread.
+pub type LoginPath = Arc<OnceLock<Option<OsString>>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_lines_split_with_quotes() {
+        assert_eq!(split_command_line("gemini --acp"), vec!["gemini", "--acp"]);
+        assert_eq!(
+            split_command_line(r#""/opt/My Agent/bin/agent" --flag 'two words' """#),
+            vec!["/opt/My Agent/bin/agent", "--flag", "two words", ""]
+        );
+        assert!(split_command_line("   ").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_uris_round_trip_to_paths() {
+        let p = Path::new("/Users/me/My Vault/Café note.md");
+        assert_eq!(path_from_file_uri(&file_uri(p)).as_deref(), Some(p));
+        assert_eq!(path_from_file_uri("https://example.com"), None);
+    }
+}

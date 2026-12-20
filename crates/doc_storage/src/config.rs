@@ -106,6 +106,23 @@ pub struct PluginPreferences {
     pub kv_store: HashMap<String, HashMap<String, serde_json::Value>>,
 }
 
+/// Coding-agent (ACP) settings. The command lives only in this global config, never in vault
+/// files, so opening a vault can never choose what program runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AgentPreferences {
+    /// Built-in preset id (`antigravity`, `gemini`, `claude`) or `custom`.
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Program for the `custom` preset.
+    #[serde(default)]
+    pub custom_program: String,
+    #[serde(default)]
+    pub custom_args: Vec<String>,
+    /// Canonical vault roots where the user allowed the agent to run.
+    #[serde(default)]
+    pub enabled_vaults: HashSet<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -120,6 +137,8 @@ pub struct AppConfig {
     pub sessions: HashMap<String, VaultSession>,
     #[serde(default)]
     pub plugins: PluginPreferences,
+    #[serde(default)]
+    pub agent: AgentPreferences,
 }
 
 impl Default for AppConfig {
@@ -131,6 +150,7 @@ impl Default for AppConfig {
             recent_vaults: Vec::new(),
             sessions: HashMap::new(),
             plugins: PluginPreferences::default(),
+            agent: AgentPreferences::default(),
         }
     }
 }
@@ -273,6 +293,20 @@ impl AppConfig {
             return false;
         };
         plugin_dir_fingerprint(plugin_dir).as_deref() == Some(approved.as_str())
+    }
+
+    pub fn is_agent_enabled_for(&self, vault_root: &Path) -> bool {
+        let key = vault_root.to_string_lossy().to_string();
+        self.agent.enabled_vaults.contains(&key)
+    }
+
+    pub fn set_agent_enabled_for(&mut self, vault_root: &Path, enabled: bool) {
+        let key = vault_root.to_string_lossy().to_string();
+        if enabled {
+            self.agent.enabled_vaults.insert(key);
+        } else {
+            self.agent.enabled_vaults.remove(&key);
+        }
     }
 
     pub fn is_plugin_enabled(&self, plugin_id: &str) -> bool {

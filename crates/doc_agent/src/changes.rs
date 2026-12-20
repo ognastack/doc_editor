@@ -1,0 +1,187 @@
+//! Per-session record of files the agent changed through the editor, with revert data.
+
+use std::path::{Path, PathBuf};
+
+/// Lines added/removed between two texts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LineStats {
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// Cheap change size: strips the common leading and trailing lines and counts the rest.
+/// Exact for the common single-region edit; an upper bound when edits are scattered.
+pub fn line_stats(before: &str, after: &str) -> LineStats {
+    let old: Vec<&str> = before.lines().collect();
+    let new: Vec<&str> = after.lines().collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let max_suffix = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(max_suffix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    LineStats {
+        added: new.len() - prefix - suffix,
+        removed: old.len() - prefix - suffix,
+    }
+}
+
+/// One file the agent changed during the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentChange {
+    /// Vault-relative path.
+    pub rel_path: PathBuf,
+    /// Content before the agent's first change in this session; `None` if the agent created it.
+    pub before: Option<String>,
+    /// Content after the agent's latest change.
+    pub after: String,
+    pub reverted: bool,
+    /// Lines added/removed versus `before` (computed once per change, not per frame).
+    pub stats: LineStats,
+}
+
+impl AgentChange {
+    fn new(rel_path: &Path, before: Option<String>, after: String) -> Self {
+        let stats = line_stats(before.as_deref().unwrap_or(""), &after);
+        Self {
+            rel_path: rel_path.to_path_buf(),
+            before,
+            after,
+            reverted: false,
+            stats,
+        }
+    }
+
+    pub fn is_new_file(&self) -> bool {
+        self.before.is_none()
+    }
+}
+
+/// Files changed by the agent, in first-change order. Revert restores the content from before
+/// the *first* change in the session, however many times the agent edited the file since.
+#[derive(Debug, Clone, Default)]
+pub struct ChangeLog {
+    changes: Vec<AgentChange>,
+}
+
+impl ChangeLog {
+    pub fn record(&mut self, rel_path: &Path, before: Option<String>, after: String) {
+        match self.changes.iter_mut().find(|c| c.rel_path == rel_path) {
+            Some(existing) if !existing.reverted => {
+                existing.stats = line_stats(existing.before.as_deref().unwrap_or(""), &after);
+                existing.after = after;
+            }
+            Some(existing) => *existing = AgentChange::new(rel_path, before, after),
+            None => self.changes.push(AgentChange::new(rel_path, before, after)),
+        }
+    }
+
+    /// Follow a rename or move (of the file itself or of a folder containing it), so Revert
+    /// acts on the file's new location.
+    pub fn rename_prefix(&mut self, old: &Path, new: &Path) {
+        for c in &mut self.changes {
+            if c.rel_path == old {
+                c.rel_path = new.to_path_buf();
+            } else if let Ok(rest) = c.rel_path.strip_prefix(old) {
+                c.rel_path = new.join(rest);
+            }
+        }
+    }
+
+    pub fn changes(&self) -> &[AgentChange] {
+        &self.changes
+    }
+
+    pub fn get(&self, rel_path: &Path) -> Option<&AgentChange> {
+        self.changes.iter().find(|c| c.rel_path == rel_path)
+    }
+
+    pub fn mark_reverted(&mut self, rel_path: &Path) {
+        if let Some(c) = self.changes.iter_mut().find(|c| c.rel_path == rel_path) {
+            c.reverted = true;
+        }
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.changes.iter().filter(|c| !c.reverted).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.changes.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_stats_count_the_changed_region() {
+        assert_eq!(line_stats("a\nb\nc", "a\nb\nc"), LineStats::default());
+        assert_eq!(
+            line_stats("a\nb\nc", "a\nB\nB2\nc"),
+            LineStats {
+                added: 2,
+                removed: 1
+            }
+        );
+        assert_eq!(
+            line_stats("", "x\ny"),
+            LineStats {
+                added: 2,
+                removed: 0
+            }
+        );
+        assert_eq!(
+            line_stats("x\ny", ""),
+            LineStats {
+                added: 0,
+                removed: 2
+            }
+        );
+        // Repeated lines must not be counted twice as prefix and suffix
+        assert_eq!(
+            line_stats("a\na", "a"),
+            LineStats {
+                added: 0,
+                removed: 1
+            }
+        );
+    }
+
+    #[test]
+    fn change_log_keeps_the_first_before_image() {
+        let mut log = ChangeLog::default();
+        let p = Path::new("Note.md");
+        log.record(p, Some("v0".into()), "v1".into());
+        log.record(p, Some("v1".into()), "v2".into());
+        let c = log.get(p).unwrap();
+        assert_eq!((c.before.as_deref(), c.after.as_str()), (Some("v0"), "v2"));
+
+        log.mark_reverted(p);
+        assert_eq!(log.active_count(), 0);
+        // A new change after a revert starts a fresh record
+        log.record(p, Some("v0".into()), "v3".into());
+        let c = log.get(p).unwrap();
+        assert!(!c.reverted);
+        assert_eq!(c.after, "v3");
+
+        log.rename_prefix(Path::new("Note.md"), Path::new("Archive/Note.md"));
+        assert!(log.get(Path::new("Archive/Note.md")).is_some());
+        assert_eq!(
+            log.get(Path::new("Archive/Note.md")).unwrap().stats.added,
+            1
+        );
+
+        log.record(Path::new("New.md"), None, "fresh".into());
+        assert!(log.get(Path::new("New.md")).unwrap().is_new_file());
+        assert_eq!(log.changes().len(), 2);
+    }
+}

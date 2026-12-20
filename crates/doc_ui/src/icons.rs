@@ -107,3 +107,9 @@ pub static PLUG: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2.75a3.5 3.5 0 0 1-7 0V5.5ZM8 11.75V14" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+
+pub static SPARKLE: Icon = Icon {
+    name: "doc-sparkle",
+    view: 16.0,
+    body: r#"<path d="M8 2.25l1.35 3.4 3.4 1.35-3.4 1.35L8 11.75 6.65 8.35 3.25 7l3.4-1.35L8 2.25Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/><path d="M12.5 10.5l.55 1.45 1.45.55-1.45.55-.55 1.45-.55-1.45-1.45-.55 1.45-.55.55-1.45Z" fill="currentColor"/>"#,
+};

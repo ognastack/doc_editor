@@ -1,3 +1,4 @@
+pub mod agent_pane;
 pub mod backlinks_pane;
 pub mod editor_pane;
 pub mod overlays;

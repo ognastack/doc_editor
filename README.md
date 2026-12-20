@@ -36,7 +36,26 @@ On macOS use `Cmd`; on Linux and Windows use `Ctrl`.
 | `Cmd/Ctrl+\` | Toggle Left Sidebar |
 | `Cmd/Ctrl+Shift+B` | Toggle Backlinks Inspector |
 | `Cmd/Ctrl+Shift+T` | Toggle Dark / Light Theme |
+| `Cmd/Ctrl+Shift+A` | Toggle Coding Agent panel |
 | `Cmd/Ctrl+B` / `I` / `K` / `Shift+C` | Bold / Italic / Link / Inline Code |
+
+## Coding Agent (ACP)
+
+Doc Editor can host the AI coding agent you already use, through the [Agent Client Protocol](https://agentclientprotocol.com). Open the **Agent** tab in the inspector (`Cmd/Ctrl+Shift+A`), pick an agent, allow it in the current vault, and press **Start agent**.
+
+| Agent | Command | Notes |
+| :--- | :--- | :--- |
+| Antigravity | `agy acp` | Sign in once by running `agy` |
+| Gemini CLI | `gemini --acp` | Sign in once by running `gemini` |
+| Claude Code | `claude-agent-acp` | `npm install -g @agentclientprotocol/claude-agent-acp`; sign in once with `claude` |
+| Custom | any ACP agent command | |
+
+- The agent keeps its own sign-in and plan; Doc Editor never sees credentials.
+- The agent is off by default, and must be allowed per vault. The command is stored only in the global config, never read from vault files.
+- File reads and writes requested by the agent are confined to the vault (no hidden folders such as `.git`). Reads of open notes see unsaved text; writes to open notes become normal edits (undoable, autosaved).
+- Every file the agent changes is listed under **Changes** with **Revert** (restores the content from before the agent's first change in the session; a new file goes to the Trash).
+- Tool permissions the agent asks for appear inline as **Allow / Reject** cards.
+- The agent runs as your own process with your permissions (unlike sandboxed Wasm plugins); its own permission settings decide what else it may run.
 
 ## Architecture & Workspace Layout
 
@@ -46,6 +65,7 @@ Doc Editor is structured into **5 strict, acyclic layers** so the storage backen
 - **Layer 2 — Document & Markdown (`crates/doc_markdown/`):** Code-aware `[[wikilinks]]`, headings, checkboxes, pure editor operations, and an extensible fenced code-block pipeline (`PreviewSegment` + custom block hooks).
 - **Layer 3 — Headless Backend Kernel (`crates/doc_kernel/`):** UI-free `WorkspaceKernel`, `BufferManager`, incremental `VaultIndex`, `SearchService`, dynamic string-ID `CommandRegistry`, `EventBus`, `SlotRegistry`, and the `PluginRuntime` trait.
 - **Layer 4 — Sandboxed Wasm Plugin System (`crates/doc_plugin_api/`, `crates/doc_plugin_host/`, `crates/doc_plugin_sdk/`):** Versioned `plugin.json` manifest & capability enforcer, declarative `UiNode` schema, fuel-metered & memory-capped `wasmi` runtime, fault isolation, and guest Rust SDK. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Agent client (`crates/doc_agent/`):** ACP client for external coding-agent CLIs: process + JSON-RPC over stdio (reader/driver threads, never blocking the UI), presets, transcript and change-log models. The kernel serves its vault-confined file access (`doc_kernel::agent_fs`).
 - **Layer 5 — Rune GPU Renderer & App Shell (`crates/doc_ui/`, `crates/doc_app/`):** Native Rune views, Dark/Light `EditorTheme`, declarative `UiNode` → Rune widget renderer, Plugin Manager modal, and thin `doc-editor` native binary entrypoint.
 - **Examples & Fixtures:** `examples/plugins/reading_stats/` (reference Wasm plugin) and `fixtures/demo_vault/` (sample vault with bundled `reading-stats` Wasm plugin, tables, syntax highlighting, math, Mermaid diagrams, local images, checkboxes, and `[[wikilinks]]`).
 

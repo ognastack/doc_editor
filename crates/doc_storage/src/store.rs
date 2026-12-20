@@ -82,6 +82,21 @@ impl ScopedVaultStore {
         }
     }
 
+    /// Plugin path policy on the requested path **and** on where it really points: a symlink
+    /// inside the vault (`notes/g -> ../.git`, `cfg.md -> .git/config`) must not reach hidden
+    /// folders or non-note files.
+    fn check_path(&self, rel_path: &Path, require_markdown: bool) -> Result<()> {
+        check_plugin_path(rel_path, require_markdown)?;
+        let resolved = self.inner.resolve_safe(rel_path)?;
+        if let Some(root) = self.inner.root_path() {
+            let real = resolved
+                .strip_prefix(root)
+                .map_err(|_| StorageError::PathTraversal(rel_path.to_path_buf()))?;
+            check_plugin_path(real, require_markdown)?;
+        }
+        Ok(())
+    }
+
     pub fn list_markdown_files(&self) -> Result<Vec<PathBuf>> {
         self.require_read()?;
         self.inner.list_markdown_files()
@@ -89,39 +104,39 @@ impl ScopedVaultStore {
 
     pub fn read_note(&self, rel_path: &Path) -> Result<(String, [u8; 32])> {
         self.require_read()?;
-        check_plugin_path(rel_path, true)?;
+        self.check_path(rel_path, true)?;
         self.inner.read_note(rel_path)
     }
 
     pub fn write_note(&self, rel_path: &Path, content: &str) -> Result<[u8; 32]> {
         self.require_write()?;
-        check_plugin_path(rel_path, true)?;
+        self.check_path(rel_path, true)?;
         self.inner.write_note(rel_path, content)
     }
 
     pub fn create_note(&self, rel_path: &Path, initial_content: &str) -> Result<PathBuf> {
         self.require_write()?;
         // `create_note` appends `.md` when missing, so only hidden/ignored components are checked.
-        check_plugin_path(rel_path, false)?;
+        self.check_path(rel_path, false)?;
         self.inner.create_note(rel_path, initial_content)
     }
 
     pub fn create_folder(&self, rel_path: &Path) -> Result<PathBuf> {
         self.require_write()?;
-        check_plugin_path(rel_path, false)?;
+        self.check_path(rel_path, false)?;
         self.inner.create_folder(rel_path)
     }
 
     pub fn rename_entry(&self, old_rel: &Path, new_rel: &Path) -> Result<PathBuf> {
         self.require_write()?;
-        check_plugin_path(old_rel, true)?;
-        check_plugin_path(new_rel, false)?;
+        self.check_path(old_rel, true)?;
+        self.check_path(new_rel, false)?;
         self.inner.rename_entry(old_rel, new_rel)
     }
 
     pub fn trash_entry(&self, rel_path: &Path) -> Result<()> {
         self.require_write()?;
-        check_plugin_path(rel_path, true)?;
+        self.check_path(rel_path, true)?;
         self.inner.trash_entry(rel_path)
     }
 }

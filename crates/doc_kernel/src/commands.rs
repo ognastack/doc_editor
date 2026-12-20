@@ -30,6 +30,9 @@ pub mod core_commands {
     pub const RELOAD_PLUGINS: &str = "core.plugins.reload";
     pub const TRUST_VAULT_PLUGINS: &str = "core.plugins.trust_vault";
     pub const REVOKE_VAULT_TRUST: &str = "core.plugins.revoke_trust";
+    pub const TOGGLE_AGENT_PANEL: &str = "core.agent.toggle_panel";
+    pub const STOP_AGENT: &str = "core.agent.stop";
+    pub const NEW_AGENT_CONVERSATION: &str = "core.agent.new_conversation";
 }
 
 #[cfg(target_os = "macos")]
@@ -175,6 +178,19 @@ impl CommandRegistry {
                 "Toggle Inspector (Backlinks & Plugins)",
                 "View",
                 shift_primary!("B"),
+            ),
+            (
+                core_commands::TOGGLE_AGENT_PANEL,
+                "Agent: Toggle Panel",
+                "Agent",
+                shift_primary!("A"),
+            ),
+            (core_commands::STOP_AGENT, "Agent: Stop Agent", "Agent", ""),
+            (
+                core_commands::NEW_AGENT_CONVERSATION,
+                "Agent: New Conversation",
+                "Agent",
+                "",
             ),
             (
                 core_commands::TOGGLE_THEME,

@@ -91,6 +91,8 @@ impl AppState {
             }
         };
 
+        // The agent session belongs to the previous vault.
+        self.agent_reset();
         self.tab_views.clear();
         self.retained_images.borrow_mut().clear();
         self.vault_search_results.clear();
@@ -474,6 +476,10 @@ impl AppState {
         };
         match self.kernel.rename_entry(&old_rel, &new_rel) {
             Ok(final_rel) => {
+                // Agent change records follow the file, so Revert acts on its new location.
+                self.agent
+                    .changes
+                    .rename_prefix(Path::new(old_id), &final_rel);
                 // Re-key view state for the renamed note or every open note inside a renamed folder.
                 let new_id = normalize_slash_path(&final_rel);
                 let child_prefix = format!("{old_id}/");

@@ -131,6 +131,10 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.execute_command(core_commands::TOGGLE_BACKLINKS, tx);
             true
         }
+        Key::Command('a') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx);
+            true
+        }
         Key::Command('t') if ev.mods.shift && !ev.mods.alt => {
             s.execute_command(core_commands::TOGGLE_THEME, tx);
             true
