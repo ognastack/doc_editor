@@ -276,6 +276,17 @@ impl VaultIndex {
         self.properties_generation
     }
 
+    /// The indexed note at `rel_path` ignoring case (`inbox.md` for `Inbox.md`), the exact
+    /// path first.
+    pub fn find_note_ignoring_case(&self, rel_path: &Path) -> Option<PathBuf> {
+        if self.notes.contains_key(rel_path) {
+            return Some(rel_path.to_path_buf());
+        }
+        self.by_slash_lower
+            .get(&normalize_slash_path(rel_path).to_lowercase())
+            .cloned()
+    }
+
     pub fn contains_note(&self, rel_path: &Path) -> bool {
         self.notes.contains_key(rel_path)
     }

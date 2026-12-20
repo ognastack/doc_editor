@@ -102,6 +102,8 @@ pub struct NewItemPrompt {
     pub error: Option<String>,
     /// The template a new note starts from ("New Note from Template…").
     pub template: Option<PathBuf>,
+    /// That template's `template-folder:`, read once when it was picked.
+    pub template_folder: Option<PathBuf>,
 }
 
 /// Pure Rune presentation state attached to an open [`DocumentBuffer`] in `WorkspaceKernel`.

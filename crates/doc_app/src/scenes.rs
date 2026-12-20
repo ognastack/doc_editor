@@ -418,6 +418,7 @@ pub fn scene_note_from_template(s: &mut AppState) {
     s.open_new_item_dialog(doc_ui::NewItemKind::Note, Some("Research".into()));
     if let Some(prompt) = &mut s.new_item_dialog {
         prompt.template = Some("Templates/Competitor.md".into());
+        prompt.template_folder = Some("Competitors".into());
         prompt.input = TextEdit::new("Acme Corp");
     }
 }

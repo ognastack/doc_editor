@@ -565,6 +565,7 @@ impl AppState {
             input,
             error: None,
             template: None,
+            template_folder: None,
         });
     }
 
