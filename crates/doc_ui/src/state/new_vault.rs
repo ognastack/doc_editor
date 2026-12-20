@@ -6,7 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use doc_storage::{StorageError, VaultTemplate, create_vault, default_vault_parent};
+use doc_storage::{
+    StorageError, VaultTemplate, canonical_or_nearest, create_vault, default_vault_parent,
+    marked_vault_root,
+};
 use rune::{TextEdit, Tx};
 
 use super::AppState;
@@ -15,47 +18,99 @@ pub struct NewVaultDialog {
     pub name: TextEdit,
     /// The folder the vault is created in.
     pub parent: PathBuf,
+    /// Why `parent` can't hold a new vault, worked out when it is set (it reads the disk,
+    /// so it isn't redone on every frame).
+    pub location_problem: Option<String>,
     pub template: VaultTemplate,
     /// Why the last Create failed (shown until the name or location changes).
     pub error: Option<String>,
 }
 
 impl AppState {
+    /// Open the dialog, or keep the one already open (with what was typed in it).
     pub fn open_new_vault_dialog(&mut self) {
         self.close_transient_overlays();
+        if let Some(dialog) = &mut self.new_vault_dialog {
+            dialog.name.focused = true;
+            return;
+        }
         let mut name = TextEdit::new("");
         name.focused = true;
+        let parent = self.default_new_vault_parent();
+        let location_problem = self.new_vault_location_problem(&parent);
         self.new_vault_dialog = Some(NewVaultDialog {
             name,
-            parent: self.default_new_vault_parent(),
+            parent,
+            location_problem,
             template: VaultTemplate::Starter,
             error: None,
         });
     }
 
-    /// Where the last new vault went, else `Documents/Doc Editor` in the home folder.
+    /// Where the last new vault went, else `Documents/Doc Editor` (or `Doc Editor`) in the
+    /// home folder: the first of these that can hold a new vault, so a user who once opened
+    /// their Documents folder as a vault isn't offered a location inside it.
     fn default_new_vault_parent(&self) -> PathBuf {
-        if let Some(last) = &self.kernel.config.new_vault_parent
-            && last.is_dir()
-        {
-            return last.clone();
+        let home = doc_storage::user_home_dir();
+        let mut candidates: Vec<PathBuf> = self
+            .kernel
+            .config
+            .new_vault_parent
+            .iter()
+            .filter(|p| p.is_dir())
+            .cloned()
+            .collect();
+        match &home {
+            Some(home) => {
+                candidates.push(default_vault_parent(home));
+                candidates.push(home.join("Doc Editor"));
+            }
+            None => candidates.push(std::env::current_dir().unwrap_or_default()),
         }
-        match doc_storage::user_home_dir() {
-            Some(home) => default_vault_parent(&home),
-            None => std::env::current_dir().unwrap_or_default(),
+        candidates
+            .iter()
+            .find(|p| self.new_vault_location_problem(p).is_none())
+            .or(candidates.first())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Why `parent` can't hold a new vault: it is a file, or it is inside a vault (the open
+    /// one, a recent one, or any folder marked as a vault on disk).
+    fn new_vault_location_problem(&self, parent: &Path) -> Option<String> {
+        if parent.exists() && !parent.is_dir() {
+            return Some("The location is a file, not a folder".into());
         }
+        let inside = canonical_or_nearest(parent);
+        let known = self
+            .kernel
+            .vault_root()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(self.kernel.config.recent_vaults.iter().cloned())
+            .filter_map(|root| std::fs::canonicalize(root).ok())
+            .find(|root| inside.starts_with(root));
+        let home = doc_storage::user_home_dir();
+        let vault = known.or_else(|| marked_vault_root(parent, home.as_deref()))?;
+        let name = vault
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| vault.display().to_string());
+        Some(format!(
+            "That location is inside the vault “{name}”. Choose a location outside it."
+        ))
     }
 
     /// The folder Create would make, or why it can't. Checked on every frame while the
-    /// dialog is open, so it only looks at the disk, never writes.
+    /// dialog is open, so it does no more than one look at the disk.
     pub fn new_vault_target(&self) -> Result<PathBuf, String> {
         let Some(dialog) = &self.new_vault_dialog else {
             return Err(String::new());
         };
         let name =
             doc_storage::validate_vault_name(&dialog.name.text).map_err(|e| e.to_string())?;
-        if dialog.parent.exists() && !dialog.parent.is_dir() {
-            return Err("The location is a file, not a folder".into());
+        if let Some(problem) = &dialog.location_problem {
+            return Err(problem.clone());
         }
         let target = dialog.parent.join(name);
         if target.exists() {
@@ -63,29 +118,7 @@ impl AppState {
                 "A folder named “{name}” already exists here. Use Open Folder as Vault… to open it."
             ));
         }
-        if let Some(vault) = self.vault_containing(&dialog.parent) {
-            return Err(format!(
-                "That location is inside the vault “{vault}”. Choose a location outside it."
-            ));
-        }
         Ok(target)
-    }
-
-    /// The name of a known vault (the open one or a recent one) that `path` is inside.
-    fn vault_containing(&self, path: &Path) -> Option<String> {
-        let path = canonical_or_nearest(path);
-        self.kernel
-            .vault_root()
-            .map(Path::to_path_buf)
-            .into_iter()
-            .chain(self.kernel.config.recent_vaults.iter().cloned())
-            .filter_map(|root| std::fs::canonicalize(root).ok())
-            .find(|root| path.starts_with(root))
-            .map(|root| {
-                root.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| root.display().to_string())
-            })
     }
 
     pub fn set_new_vault_template(&mut self, template: VaultTemplate) {
@@ -116,8 +149,13 @@ impl AppState {
     }
 
     pub fn set_new_vault_parent(&mut self, parent: PathBuf) {
+        if self.new_vault_dialog.is_none() {
+            return;
+        }
+        let problem = self.new_vault_location_problem(&parent);
         if let Some(dialog) = &mut self.new_vault_dialog {
             dialog.parent = parent;
+            dialog.location_problem = problem;
             dialog.error = None;
         }
     }
@@ -145,11 +183,24 @@ impl AppState {
             Ok(root) => {
                 self.new_vault_dialog = None;
                 self.kernel.config.new_vault_parent = Some(parent);
+                // Listed right away, so it isn't lost if opening it waits on a question
+                // (a running agent) that the user then cancels.
+                // (Not as the last vault, which is the one the app reopens at start.)
+                if let Ok(canonical) = std::fs::canonicalize(&root) {
+                    let last = self.kernel.config.last_vault.clone();
+                    self.kernel.config.record_recent_vault(canonical);
+                    self.kernel.config.last_vault = last;
+                    self.refresh_recent_vaults();
+                }
                 self.persist_config();
                 // Opening goes through the usual path (it asks first if an agent is running).
                 self.request_open_vault(root);
                 if self.kernel.is_open_vault(&target) {
                     self.set_status(format!("Created vault {name}"));
+                } else {
+                    self.set_status(format!(
+                        "Created vault {name}; it is in Recent Vaults when you want to open it"
+                    ));
                 }
             }
             Err(e) => {
@@ -166,28 +217,6 @@ impl AppState {
                     dialog.error = Some(reason);
                 }
             }
-        }
-    }
-}
-
-/// `path` with symlinks resolved, or, if it doesn't exist yet, its nearest existing
-/// ancestor resolved with the rest appended.
-fn canonical_or_nearest(path: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut current = path;
-    loop {
-        if let Ok(canonical) = std::fs::canonicalize(current) {
-            return rest
-                .iter()
-                .rev()
-                .fold(canonical, |acc, part| acc.join(part));
-        }
-        match (current.parent(), current.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_owned());
-                current = parent;
-            }
-            _ => return path.to_path_buf(),
         }
     }
 }
@@ -255,7 +284,8 @@ mod tests {
         s.submit_new_vault_dialog();
         let root = dir.path().join("Blank");
         assert!(s.kernel.is_open_vault(&root));
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        assert!(s.kernel.index.all_notes().is_empty());
+        assert!(s.active_buffer().is_none());
     }
 
     #[test]
@@ -313,5 +343,76 @@ mod tests {
         let mut s = state();
         dialog_at(&mut s, &file, "Vault");
         assert!(s.new_vault_target().is_err());
+    }
+
+    fn press(s: AppState, key: rune::Key, mods: rune::Mods) -> AppState {
+        let mut rt = rune::Runtime::new(s, |_, _| rune::el(), (200.0, 100.0), rune::Env::default());
+        rt.update(|s, tx| {
+            crate::shortcuts::on_key_capture(s, &rune::KeyEvent { key, mods }, tx);
+        });
+        rt.state
+    }
+
+    #[test]
+    fn app_shortcuts_do_not_open_ui_under_the_dialog() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("Note.md"), "# Note").unwrap();
+        let mut s = state();
+        s.open_vault_path(dir.path().to_path_buf());
+        s.open_new_vault_dialog();
+        for key in ["n", "o", "p"] {
+            s = press(s, rune::Key::Text(key.into()), rune::Mods::CMD);
+        }
+        s = press(
+            s,
+            rune::Key::Text("o".into()),
+            rune::Mods::CMD.union(rune::Mods::SHIFT),
+        );
+        assert!(s.new_item_dialog.is_none());
+        assert!(s.palette.is_none());
+        assert!(s.new_vault_dialog.is_some());
+        s = press(s, rune::Key::Escape, rune::Mods::NONE);
+        assert!(s.new_vault_dialog.is_none());
+    }
+
+    #[test]
+    fn opening_it_again_keeps_what_was_typed() {
+        let dir = TempDir::new().unwrap();
+        let mut s = state();
+        dialog_at(&mut s, dir.path(), "Half typed");
+        s.set_new_vault_template(VaultTemplate::Empty);
+        s.open_new_vault_dialog();
+        let dialog = s.new_vault_dialog.as_ref().unwrap();
+        assert_eq!(dialog.name.text, "Half typed");
+        assert_eq!(dialog.parent, dir.path());
+        assert_eq!(dialog.template, VaultTemplate::Empty);
+    }
+
+    #[test]
+    fn a_vault_is_not_created_inside_any_vault_on_disk() {
+        let dir = TempDir::new().unwrap();
+        let mut s = state();
+        // Made with New Vault, then pushed out of Recent Vaults by ten others.
+        dialog_at(&mut s, dir.path(), "Oldest");
+        s.submit_new_vault_dialog();
+        s.kernel.config.recent_vaults.clear();
+        s.close_vault();
+        // An Obsidian vault the app has never seen.
+        let obsidian = dir.path().join("Garden");
+        std::fs::create_dir_all(obsidian.join(".obsidian")).unwrap();
+        for parent in [dir.path().join("Oldest"), obsidian.join("Topics")] {
+            dialog_at(&mut s, &parent, "Inner");
+            assert!(s.new_vault_target().is_err(), "{}", parent.display());
+        }
+    }
+
+    #[test]
+    fn a_new_vault_is_in_recent_vaults() {
+        let dir = TempDir::new().unwrap();
+        let mut s = state();
+        dialog_at(&mut s, dir.path(), "Later");
+        s.submit_new_vault_dialog();
+        let root = std::fs::canonicalize(dir.path().join("Later")).unwrap();
+        assert!(s.recent_vaults.contains(&root));
     }
 }

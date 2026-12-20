@@ -7,7 +7,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::vault::atomic_write;
+use crate::vault::{VAULT_MARKERS, atomic_write};
 use crate::{Result, StorageError};
 
 /// What a new vault starts with.
@@ -35,6 +35,9 @@ pub enum VaultNameError {
     Hidden,
     /// Holds a character folders can't have on some system (shown to the user).
     BadChar(char),
+    /// Holds an invisible formatting character (zero-width space, direction override, …)
+    /// that would make the folder's name look different from what it is.
+    Invisible,
     /// Ends with a space or a dot, which Windows drops.
     BadEnding,
     /// A name Windows reserves for devices (`CON`, `NUL`, `COM1`, …).
@@ -51,6 +54,9 @@ impl fmt::Display for VaultNameError {
                 write!(f, "A vault name can't contain control characters")
             }
             VaultNameError::BadChar(c) => write!(f, "A vault name can't contain “{c}”"),
+            VaultNameError::Invisible => {
+                write!(f, "A vault name can't contain invisible characters")
+            }
             VaultNameError::BadEnding => {
                 write!(f, "A vault name can't end with a space or a dot")
             }
@@ -77,20 +83,108 @@ pub fn validate_vault_name(name: &str) -> std::result::Result<&str, VaultNameErr
     }) {
         return Err(VaultNameError::BadChar(c));
     }
+    if name.chars().any(is_invisible_format_char) {
+        return Err(VaultNameError::Invisible);
+    }
     if name.ends_with('.') {
         return Err(VaultNameError::BadEnding);
     }
-    let stem = name.split('.').next().unwrap_or(name).trim_end();
-    let upper = stem.to_ascii_uppercase();
-    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (upper.len() == 4
-            && (upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.as_bytes()[3].is_ascii_digit()
-            && upper.as_bytes()[3] != b'0');
-    if reserved {
+    if is_windows_device_name(name) {
         return Err(VaultNameError::Reserved);
     }
     Ok(name)
+}
+
+/// Format characters (Unicode category Cf) and other invisible marks: zero-width spaces and
+/// joiners, direction marks and overrides, word joiners, the byte-order mark, soft hyphens.
+fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// Names Windows reserves for devices, with or without an extension: `CON`, `PRN`, `AUX`,
+/// `NUL`, `CONIN$`, `CONOUT$`, and `COM`/`LPT` followed by a digit 1–9 or ¹ ² ³.
+fn is_windows_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let upper = stem.to_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let Some(rest) = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"))
+    else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('1'..='9' | '¹' | '²' | '³'), None)
+    )
+}
+
+/// Folder created inside every new vault so the app (and a file opened from the system)
+/// knows the folder is a vault. It is a hidden folder, never shown in the file tree.
+pub const NEW_VAULT_MARKER: &str = ".doc-editor";
+
+/// The nearest folder at or above `path` (which need not exist yet) that carries a vault
+/// marker (`.doc-editor`, `.obsidian`), looking no higher than below `home`.
+pub fn marked_vault_root(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let path = canonical_or_nearest(path);
+    let home = home.and_then(|h| fs::canonicalize(h).ok());
+    for dir in path.ancestors() {
+        if home.as_deref() == Some(dir) {
+            return None;
+        }
+        if VAULT_MARKERS.iter().any(|m| dir.join(m).is_dir()) {
+            return Some(dir.to_path_buf());
+        }
+    }
+    None
+}
+
+/// `path` with symlinks resolved, or, if it doesn't exist yet, its nearest existing ancestor
+/// resolved with the rest appended.
+pub fn canonical_or_nearest(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(canonical) = fs::canonicalize(current) {
+            return rest
+                .iter()
+                .rev()
+                .fold(canonical, |acc: PathBuf, part| acc.join(part));
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                current = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 /// Where new vaults go unless the user picks somewhere else: `Documents/Doc Editor` in the
@@ -146,9 +240,13 @@ pub fn create_vault(parent: &Path, name: &str, template: VaultTemplate) -> Resul
         }
         Err(e) => return Err(e.into()),
     }
-    if template == VaultTemplate::Starter
-        && let Err(e) = atomic_write(&root.join(STARTER_NOTE), starter_note(name).as_bytes())
-    {
+    let filled = fs::create_dir(root.join(NEW_VAULT_MARKER)).and_then(|()| {
+        if template == VaultTemplate::Starter {
+            atomic_write(&root.join(STARTER_NOTE), starter_note(name).as_bytes())?;
+        }
+        Ok(())
+    });
+    if let Err(e) = filled {
         // The folder is ours and new; don't leave a half-made vault behind.
         let _ = fs::remove_dir_all(&root);
         return Err(e.into());
@@ -212,20 +310,78 @@ mod tests {
     }
 
     #[test]
+    fn invisible_and_spoofing_characters_are_refused() {
+        for name in [
+            "\u{200B}",
+            "\u{3000}\u{200B}\u{3000}",
+            "Work\u{2060}",
+            "\u{FEFF}Notes",
+            "\u{202E}gpj.exe",
+            "a\u{00AD}b",
+        ] {
+            assert_eq!(
+                validate_vault_name(name),
+                Err(VaultNameError::Invisible),
+                "{name:?}"
+            );
+        }
+        // Visible non-Latin text and emoji are fine.
+        assert_eq!(validate_vault_name("日本語のノート"), Ok("日本語のノート"));
+        assert_eq!(validate_vault_name("Ideas 💡"), Ok("Ideas 💡"));
+    }
+
+    #[test]
+    fn every_windows_device_name_is_refused() {
+        for name in ["COM¹", "lpt²", "Com3.md", "CONIN$", "conout$", "AUX .txt"] {
+            assert_eq!(
+                validate_vault_name(name),
+                Err(VaultNameError::Reserved),
+                "{name:?}"
+            );
+        }
+        for name in ["COM10", "LPT", "Comet", "Connection"] {
+            assert!(validate_vault_name(name).is_ok(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_vault_is_found_from_a_file_deep_inside_it() {
+        let home = TempDir::new().unwrap();
+        let root = create_vault(home.path(), "Thesis", VaultTemplate::Empty).unwrap();
+        let chapters = root.join("Chapters");
+        fs::create_dir(&chapters).unwrap();
+        let note = chapters.join("one.md");
+        fs::write(&note, "# One").unwrap();
+        let found = crate::implicit_vault_root_for_file(&note, None).unwrap();
+        assert_eq!(found, fs::canonicalize(&root).unwrap());
+        // And a folder inside it, even one not made yet, is inside a vault.
+        assert_eq!(
+            marked_vault_root(&chapters.join("Later/Deeper"), Some(home.path())),
+            Some(fs::canonicalize(&root).unwrap())
+        );
+        assert_eq!(marked_vault_root(home.path(), Some(home.path())), None);
+    }
+
+    #[test]
     fn a_starter_vault_gets_a_welcome_note() {
         let dir = TempDir::new().unwrap();
         let root = create_vault(dir.path(), " Thesis ", VaultTemplate::Starter).unwrap();
         assert_eq!(root, dir.path().join("Thesis"));
         let note = fs::read_to_string(root.join(STARTER_NOTE)).unwrap();
         assert!(note.starts_with("# Thesis\n"));
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert!(root.join(NEW_VAULT_MARKER).is_dir());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
     }
 
     #[test]
     fn an_empty_vault_is_an_empty_folder() {
         let dir = TempDir::new().unwrap();
         let root = create_vault(dir.path(), "Empty", VaultTemplate::Empty).unwrap();
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let entries: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from(NEW_VAULT_MARKER)]);
     }
 
     #[test]

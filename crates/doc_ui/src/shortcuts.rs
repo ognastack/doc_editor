@@ -47,6 +47,20 @@ macro_rules! shift_primary {
 pub(crate) use {primary, shift_primary};
 
 pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // A form dialog (New Vault, New Note) owns the keyboard while it is open: app shortcuts
+    // would open other UI under it and take its field's focus. Escape closes it (New Vault
+    // first: it is drawn on top); every other key goes to the dialog.
+    if s.new_vault_dialog.is_some() || s.new_item_dialog.is_some() {
+        if ev.key == Key::Escape && ev.mods.is_empty() {
+            if s.new_vault_dialog.is_some() {
+                s.new_vault_dialog = None;
+            } else {
+                s.new_item_dialog = None;
+            }
+            return true;
+        }
+        return false;
+    }
     if ev.key == Key::Escape && ev.mods.is_empty() {
         if s.plugin_manager_open {
             s.plugin_manager_open = false;
