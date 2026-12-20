@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/doc_storage",
+    "crates/doc_web",
     "crates/doc_markdown",
     "crates/doc_plugin_api",
     "crates/doc_plugin_sdk",
