@@ -68,7 +68,7 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     if s.shows_overlays_in(&key) {
         let mut layer = Vec::new();
-        push_overlays(s, &theme, cx.window_height(), &mut layer);
+        push_overlays(s, &theme, cx.window_size(), &mut layer);
         for overlay in layer {
             root = root.child(overlay);
         }

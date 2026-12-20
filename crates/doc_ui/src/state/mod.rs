@@ -213,7 +213,9 @@ pub struct AppState {
     /// plugin failed to load or faulted). They stay in the session and reopen once the plugin
     /// is active again (see `state::plugin_windows`).
     pub held_plugin_windows: Vec<crate::windows::SavedWindow>,
-    /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
+    /// Vault windows that could not be opened this run. They stay in the session, so a
+    /// passing failure (at launch, say) does not drop them for good.
+    pub failed_windows: Vec<crate::windows::SavedWindow>,
     /// The quick-capture draft, kept while its window is closed unsent.
     pub capture_text: TextEdit,
     /// Why the last capture could not be added, shown in the capture window.
@@ -222,6 +224,7 @@ pub struct AppState {
     pub template_parent_dir: Option<PathBuf>,
     /// A fixed time for templates and daily notes, in tests and snapshot scenes.
     pub clock_override: Option<chrono::NaiveDateTime>,
+    /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
 
     // Status message
@@ -305,6 +308,7 @@ impl AppState {
             window_save_due: None,
             pending_main_command: None,
             held_plugin_windows: Vec::new(),
+            failed_windows: Vec::new(),
             capture_text: TextEdit::new(""),
             capture_error: None,
             template_parent_dir: None,
@@ -603,7 +607,11 @@ impl AppState {
         {
             // A tree change re-prepares every preview below; only refresh the text here then.
             self.reload_viewer_docs(&outcome.changed_paths, !outcome.tree_changed);
-            self.follow_outside_renames(&outcome.removed_paths, &outcome.created_paths);
+            self.follow_outside_renames(
+                &outcome.removed_paths,
+                &outcome.removed_hashes,
+                &outcome.created_paths,
+            );
             for rel in &outcome.reloaded_paths {
                 let id = normalize_slash_path(rel);
                 if let Some(idx) = self.kernel.buffers.position_by_id(&id) {

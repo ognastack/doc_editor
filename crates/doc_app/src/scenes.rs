@@ -376,6 +376,24 @@ pub fn scene_window_probe_modal(s: &mut AppState) {
     s.plugin_manager_open = true;
 }
 
+/// The probe window with the command palette open; capture small with `--window win-1`.
+pub fn scene_window_probe_palette(s: &mut AppState) {
+    scene_window_probe(s);
+    s.palette = Some(PaletteMode::CommandPalette);
+    s.palette_query = TextEdit::new("");
+    s.palette_selected = 0;
+}
+
+/// The probe window with the New Vault dialog open; capture small with `--window win-1`.
+pub fn scene_window_probe_new_vault(s: &mut AppState) {
+    scene_window_probe(s);
+    s.open_new_vault_dialog();
+    s.set_new_vault_parent(std::path::PathBuf::from("/Users/you/Documents/Doc Editor"));
+    if let Some(dialog) = &mut s.new_vault_dialog {
+        dialog.name = TextEdit::new("Thesis");
+    }
+}
+
 /// A viewer window on a note with no open tab (read from disk); capture with `--window win-1`.
 pub fn scene_note_viewer(s: &mut AppState) {
     vault_scene_base(s);
@@ -478,6 +496,8 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("vault-closed", scene_vault_closed),
     ("window-probe", scene_window_probe),
     ("window-probe-modal", scene_window_probe_modal),
+    ("window-probe-palette", scene_window_probe_palette),
+    ("window-probe-new-vault", scene_window_probe_new_vault),
     ("note-viewer", scene_note_viewer),
     ("note-viewer-light", scene_note_viewer_light),
     ("plugin-window", scene_plugin_window),
