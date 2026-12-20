@@ -76,28 +76,83 @@ pub struct SourceEntry {
     pub url: Option<String>,
 }
 
-/// An address compared loosely: no `#fragment`, no trailing `/`, scheme and host lowercase.
+/// An address compared loosely: scheme and host lowercase, no default port, no `/` ending
+/// the path, no `#fragment` (except one that routes a single-page app: `#/…`, `#!…`).
 fn same_page_key(url: &str) -> String {
     let url = url.trim();
-    let url = url.split('#').next().unwrap_or(url);
-    let url = url.trim_end_matches('/');
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-            format!("{}://{}{path}", scheme.to_lowercase(), host.to_lowercase())
-        }
-        None => url.to_owned(),
+    let (url, fragment) = match url.split_once('#') {
+        Some((u, f)) if f.starts_with('/') || f.starts_with('!') => (u, format!("#{f}")),
+        Some((u, _)) => (u, String::new()),
+        None => (url, String::new()),
+    };
+    let (url, query) = match url.split_once('?') {
+        Some((u, q)) => (u, format!("?{q}")),
+        None => (url, String::new()),
+    };
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return format!("{}{query}{fragment}", url.trim_end_matches('/'));
+    };
+    let scheme = scheme.to_lowercase();
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let mut host = host.to_lowercase();
+    let default_port = match scheme.as_str() {
+        "https" => ":443",
+        "http" => ":80",
+        _ => "",
+    };
+    if !default_port.is_empty() && host.ends_with(default_port) {
+        host.truncate(host.len() - default_port.len());
     }
+    let path = path.trim_end_matches('/');
+    format!("{scheme}://{host}{path}{query}{fragment}")
+}
+
+/// The sources tag as notes carry it: no `#`, lowercase (see [`doc_markdown::clean_tag`]).
+fn sources_tag(kernel: &WorkspaceKernel) -> String {
+    doc_markdown::clean_tag(&kernel.config.notes.sources_tag).to_lowercase()
+}
+
+/// `tags` includes `tag` or a tag nested under it (`source/web`), as table queries match.
+fn has_tag(tags: &std::collections::HashSet<String>, tag: &str) -> bool {
+    !tag.is_empty()
+        && tags
+            .iter()
+            .any(|t| t == tag || t.strip_prefix(tag).is_some_and(|r| r.starts_with('/')))
+}
+
+/// A `clipped:` value as text: a string, or a number or date YAML read as something else.
+fn property_text(value: &serde_json::Value) -> Option<String> {
+    let text = match value {
+        serde_json::Value::String(s) => s.trim().to_owned(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    (!text.is_empty()).then_some(text)
 }
 
 impl WorkspaceKernel {
-    /// The source note already clipped from `url` (its `url:` property), if any. Excerpts
-    /// (`clip: excerpt`) hold only part of a page, so they don't count.
+    /// Whether the note at `path` with `tags` is a source note: tagged with the sources tag
+    /// (or one nested under it), or in the sources folder.
+    fn is_source(&self, path: &Path, tags: &std::collections::HashSet<String>) -> bool {
+        let folder = normalize_slash_path(&self.config.notes.sources_folder)
+            .trim_matches('/')
+            .to_lowercase();
+        let in_folder = !folder.is_empty()
+            && normalize_slash_path(path)
+                .to_lowercase()
+                .starts_with(&format!("{folder}/"));
+        in_folder || has_tag(tags, &sources_tag(self))
+    }
+
+    /// The source note already clipped from `url` (its `url:` property), if any. Only
+    /// source notes count (another note may name a page in `url:`), and not excerpts
+    /// (`clip: excerpt`), which hold only part of a page.
     pub fn find_source(&self, url: &str) -> Option<PathBuf> {
         let key = same_page_key(url);
         let mut found: Vec<PathBuf> = self
             .index
             .note_properties()
+            .filter(|n| self.is_source(n.rel_path, n.tags))
             .filter(|n| {
                 n.frontmatter.get(CLIP_KIND_KEY).and_then(|v| v.as_str()) != Some(CLIP_KIND_EXCERPT)
             })
@@ -150,7 +205,7 @@ impl WorkspaceKernel {
         excerpt: bool,
     ) -> Result<SavedClip> {
         let clipped = now.format("%Y-%m-%d").to_string();
-        let tag = self.config.notes.sources_tag.clone();
+        let tag = doc_markdown::clean_tag(&self.config.notes.sources_tag);
         let text = source_note(
             clip,
             &ClipSource {
@@ -160,7 +215,7 @@ impl WorkspaceKernel {
                 excerpt,
             },
         );
-        let folder = self.config.notes.sources_folder.clone();
+        let folder = self.sources_folder()?;
         let stem = clip_file_stem(&clip.title);
         for n in 1..=99 {
             let name = if n == 1 {
@@ -184,38 +239,40 @@ impl WorkspaceKernel {
                 Err(e) => return Err(e),
             }
         }
-        Err(StorageError::AlreadyExists(
-            folder.join(format!("{stem}.md")),
-        ))
+        Err(StorageError::InvalidName(format!(
+            "{} already has 99 notes named “{stem}”",
+            folder.display()
+        )))
+    }
+
+    /// The sources folder setting as a folder inside the vault (`""` is the vault itself).
+    fn sources_folder(&self) -> Result<PathBuf> {
+        let setting = &self.config.notes.sources_folder;
+        let slashed = setting.to_string_lossy().replace('\\', "/");
+        let trimmed = slashed.trim().trim_end_matches('/');
+        let trimmed = trimmed.strip_prefix("./").unwrap_or(trimmed);
+        let inside = !slashed.trim().starts_with('/')
+            && !trimmed.contains(':')
+            && trimmed.split('/').all(|part| part != "..");
+        if !inside {
+            return Err(StorageError::InvalidName(format!(
+                "the sources folder setting “{}” is not a folder inside the vault",
+                setting.display()
+            )));
+        }
+        Ok(PathBuf::from(if trimmed == "." { "" } else { trimmed }))
     }
 
     /// Source notes: those tagged with the sources tag or in the sources folder, newest
     /// clipped first, then by title.
     pub fn list_sources(&self) -> Vec<SourceEntry> {
-        let tag = self
-            .config
-            .notes
-            .sources_tag
-            .trim()
-            .trim_start_matches('#')
-            .to_lowercase();
-        let folder = normalize_slash_path(&self.config.notes.sources_folder).to_lowercase();
-        let in_folder = |p: &Path| {
-            let slash = normalize_slash_path(p).to_lowercase();
-            !folder.is_empty() && slash.starts_with(&format!("{folder}/"))
-        };
         let text = |n: &crate::NoteProperties<'_>, key: &str| {
-            n.frontmatter
-                .get(key)
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
+            n.frontmatter.get(key).and_then(property_text)
         };
         let mut sources: Vec<SourceEntry> = self
             .index
             .note_properties()
-            .filter(|n| (!tag.is_empty() && n.tags.contains(&tag)) || in_folder(n.rel_path))
+            .filter(|n| self.is_source(n.rel_path, n.tags))
             .map(|n| SourceEntry {
                 path: n.rel_path.to_path_buf(),
                 title: text(&n, "title").unwrap_or_else(|| n.title.to_owned()),
@@ -223,25 +280,47 @@ impl WorkspaceKernel {
                 url: text(&n, SOURCE_URL_KEY),
             })
             .collect();
+        // Dated (`YYYY-MM-DD…`) newest first, then the rest; ties by title.
+        let date = |e: &SourceEntry| {
+            e.clipped
+                .as_deref()
+                .and_then(|c| c.get(..10))
+                .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        };
         sources.sort_by(|a, b| {
-            b.clipped
-                .cmp(&a.clipped)
+            date(b)
+                .cmp(&date(a))
                 .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         });
         sources
     }
 }
 
-/// A wikilink citing `source`: `[[Sources/Acme raises prices|Acme raises prices]]`.
-pub fn cite_link(source: &SourceEntry) -> String {
+/// A wikilink citing `source`: `[[Sources/Acme raises prices|Acme raises prices]]`. `None`
+/// when its path has a character a wikilink can't hold (`[`, `]`, `|`, `#`, `^`).
+pub fn cite_link(source: &SourceEntry) -> Option<String> {
     let target = normalize_slash_path(&source.path);
-    let target = target.strip_suffix(".md").unwrap_or(&target);
+    let target = match target.len().checked_sub(3) {
+        Some(cut) if target.is_char_boundary(cut) && target[cut..].eq_ignore_ascii_case(".md") => {
+            &target[..cut]
+        }
+        _ => target.as_str(),
+    };
+    if target.is_empty() || target.contains(['[', ']', '|', '#', '^']) {
+        return None;
+    }
     let label: String = source
         .title
         .chars()
         .filter(|c| !matches!(c, '[' | ']' | '|' | '\n' | '\r'))
         .collect();
-    format!("[[{target}|{}]]", label.trim())
+    let label = label.trim();
+    let label = if label.is_empty() {
+        doc_storage::note_title(&source.path)
+    } else {
+        label.to_owned()
+    };
+    Some(format!("[[{target}|{label}]]"))
 }
 
 #[cfg(test)]
@@ -293,8 +372,8 @@ mod tests {
             }
         );
         let text = store.read_note(&saved.path).unwrap().0;
-        assert!(text.contains("url: \"https://TechNews.example/a/#top\""));
-        assert!(text.contains("clipped: \"2026-12-20\"\ntags: [source]\n"));
+        assert!(text.contains("url: 'https://TechNews.example/a/#top'"));
+        assert!(text.contains("clipped: '2026-12-20'\ntags: [source]\n"));
 
         // The same page again (another fragment, a trailing slash): the note it already has.
         let again = k
@@ -318,7 +397,7 @@ mod tests {
             .unwrap();
         assert!(!excerpt.existed);
         let text = store.read_note(&excerpt.path).unwrap().0;
-        assert!(text.contains("clip: \"excerpt\"\n"));
+        assert!(text.contains("clip: 'excerpt'\n"));
         let second = k
             .save_excerpt(&clipping("Other"), Some(page), now())
             .unwrap();
@@ -350,6 +429,88 @@ mod tests {
         let titles: Vec<&str> = sources.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, vec!["New", "Paper", "Old [news]"]);
         assert_eq!(sources[0].url.as_deref(), Some("https://x.example"));
-        assert_eq!(cite_link(&sources[2]), "[[Sources/Old|Old news]]");
+        assert_eq!(
+            cite_link(&sources[2]).as_deref(),
+            Some("[[Sources/Old|Old news]]")
+        );
+    }
+
+    #[test]
+    fn page_keys_match_the_same_page_only() {
+        let same = |a: &str, b: &str| same_page_key(a) == same_page_key(b);
+        assert!(same("https://A.example:443/x/", "https://a.example/x#top"));
+        assert!(same("http://a.example:80/x", "http://a.example/x"));
+        assert!(same("https://a.example/x/?q=1", "https://a.example/x?q=1"));
+        assert!(!same("https://a.example?Q=1", "https://a.example?q=1"));
+        assert!(!same(
+            "https://app.example/#/one",
+            "https://app.example/#/two"
+        ));
+        assert!(!same("https://app.example/#!a", "https://app.example/#!b"));
+    }
+
+    #[test]
+    fn only_source_notes_count_as_clipped() {
+        let (k, _) = kernel(&[
+            (
+                "Projects/Acme.md",
+                "---\nurl: https://acme.example/pricing\n---\n",
+            ),
+            (
+                "Web/N.md",
+                "---\nurl: https://n.example\ntags: [source/web]\n---\n",
+            ),
+        ]);
+        assert_eq!(k.find_source("https://acme.example/pricing"), None);
+        assert_eq!(
+            k.find_source("https://n.example/"),
+            Some(PathBuf::from("Web/N.md"))
+        );
+        let listed: Vec<_> = k.list_sources().into_iter().map(|s| s.path).collect();
+        assert_eq!(listed, [PathBuf::from("Web/N.md")]);
+    }
+
+    #[test]
+    fn dates_sort_as_dates_and_odd_paths_are_not_linked() {
+        let (k, _) = kernel(&[
+            ("Sources/A.md", "---\nclipped: Dec 5 2026\n---\n"),
+            ("Sources/B.md", "---\nclipped: 2026-12-01\n---\n"),
+            ("Sources/C.md", "---\nclipped: 20261201\n---\n"),
+        ]);
+        let listed = k.list_sources();
+        assert_eq!(listed[0].path, PathBuf::from("Sources/B.md"));
+        assert!(
+            listed
+                .iter()
+                .any(|s| s.clipped.as_deref() == Some("20261201"))
+        );
+
+        let entry = |p: &str, t: &str| SourceEntry {
+            path: p.into(),
+            title: t.into(),
+            clipped: None,
+            url: None,
+        };
+        assert_eq!(cite_link(&entry("Sources/a]b.md", "x")), None);
+        assert_eq!(cite_link(&entry("Sources/C# tips.md", "x")), None);
+        assert_eq!(cite_link(&entry("Sources/a^b.md", "x")), None);
+        assert_eq!(
+            cite_link(&entry("Sources/Up.MD", "[[]]")).as_deref(),
+            Some("[[Sources/Up|Up]]")
+        );
+    }
+
+    #[test]
+    fn a_bad_sources_folder_is_named_in_the_error() {
+        for bad in ["/", "..", "/abs/Src", "Src/../.."] {
+            let (mut k, _) = kernel(&[]);
+            k.config.notes.sources_folder = bad.into();
+            let err = k.save_clipping(&clipping("T"), None, now()).unwrap_err();
+            assert!(err.to_string().contains("sources folder"), "{bad}: {err}");
+        }
+        let (mut k, _) = kernel(&[]);
+        k.config.notes.sources_folder = "Research\\Sources/".into();
+        let saved = k.save_clipping(&clipping("T"), None, now()).unwrap();
+        assert_eq!(saved.path, PathBuf::from("Research/Sources/T.md"));
     }
 }

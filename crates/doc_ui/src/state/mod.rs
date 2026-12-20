@@ -160,6 +160,8 @@ pub struct AppState {
     pub new_vault_dialog: Option<NewVaultDialog>,
     /// "Clip Web Page…" or "Paste as Clipping", while open (`state::clip`).
     pub clip_dialog: Option<clip::ClipDialog>,
+    /// Downloads a page for Clip Web Page (tests put a stand-in here).
+    pub clip_fetch: clip::ClipFetch,
     pub delete_confirm: Option<PathBuf>,
 
     // Rune per-tab UI adapters keyed by buffer ID (`normalize_slash_path`)
@@ -282,6 +284,7 @@ impl AppState {
             new_item_dialog: None,
             new_vault_dialog: None,
             clip_dialog: None,
+            clip_fetch: doc_kernel::download_clipping,
             delete_confirm: None,
             tab_views: HashMap::new(),
             tab_drag: TabDragState::new(),

@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use ureq::ResponseExt;
 use ureq::tls::{RootCerts, TlsConfig};
 
@@ -74,32 +75,165 @@ impl Default for Limits {
 }
 
 /// `input` as an http(s) address: trimmed, `https://` added when it has no scheme
-/// (`example.com/a`). Other schemes (`file:`, `javascript:`) are refused.
+/// (`example.com/a`, `//example.com`), the host lowercased and an international one in
+/// punycode (`bücher.de` → `xn--bcher-kva.de`). Other schemes (`file:`, `javascript:`),
+/// user names (`a@b.com`) and bad ports are refused.
 pub fn normalize_url(input: &str) -> Result<String, FetchError> {
     let s = input.trim().trim_matches(['<', '>']);
+    let bad = || FetchError::BadUrl(s.to_owned());
     if s.is_empty() || s.contains(char::is_whitespace) {
         return Err(FetchError::BadUrl(input.trim().to_owned()));
     }
     let lower = s.to_ascii_lowercase();
-    let url = if lower.starts_with("http://") || lower.starts_with("https://") {
-        s.to_owned()
-    } else if let Some(colon) = s.find(':')
-        && !s[..colon].contains(['.', '/'])
-        && !s[colon + 1..].starts_with(|c: char| c.is_ascii_digit())
-    {
-        // `mailto:x`, `file:///…`; but `localhost:8080` is a host and port.
-        return Err(FetchError::BadUrl(s.to_owned()));
+    let (scheme, rest) = if let Some(rest) = lower.strip_prefix("https://") {
+        ("https", &s[s.len() - rest.len()..])
+    } else if let Some(rest) = lower.strip_prefix("http://") {
+        ("http", &s[s.len() - rest.len()..])
+    } else if let Some(rest) = s.strip_prefix("//") {
+        ("https", rest)
     } else {
-        format!("https://{s}")
+        // `mailto:x`, `file:…`, `javascript:1`; but `localhost:8080` is a host and port.
+        if let Some(colon) = s.find(':') {
+            let word = &lower[..colon];
+            let known = matches!(
+                word,
+                "javascript" | "file" | "data" | "mailto" | "ftp" | "about" | "blob" | "vbscript"
+            );
+            let host_port = s[colon + 1..].starts_with(|c: char| c.is_ascii_digit());
+            if known || (!word.contains(['.', '/', '[']) && !host_port) {
+                return Err(bad());
+            }
+        }
+        ("https", s)
     };
-    let host = url
-        .split_once("://")
-        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
-        .unwrap_or("");
-    if host.is_empty() || host.starts_with(':') {
-        return Err(FetchError::BadUrl(s.to_owned()));
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if authority.contains('@') {
+        return Err(bad());
     }
-    Ok(url)
+    let (host, port) = if authority.starts_with('[') {
+        let close = authority.find(']').ok_or_else(bad)?;
+        authority.split_at(close + 1)
+    } else {
+        match authority.rfind(':') {
+            Some(i) => authority.split_at(i),
+            None => (authority, ""),
+        }
+    };
+    if let Some(digits) = port.strip_prefix(':')
+        && digits.parse::<u16>().is_err()
+    {
+        return Err(bad());
+    }
+    if !port.is_empty() && !port.starts_with(':') {
+        return Err(bad());
+    }
+    let host = if host.starts_with('[') {
+        if host.len() < 3 {
+            return Err(bad());
+        }
+        host.to_owned()
+    } else {
+        ascii_host(host).ok_or_else(bad)?
+    };
+    Ok(format!("{scheme}://{host}{port}{tail}"))
+}
+
+/// `host` lowercased, each non-ASCII label in punycode; `None` when it isn't a host name.
+fn ascii_host(host: &str) -> Option<String> {
+    let host = host.to_lowercase();
+    let host = host.trim_end_matches('.');
+    if host.is_empty() {
+        return None;
+    }
+    let mut labels = Vec::new();
+    for label in host.split('.') {
+        let label = if label.is_ascii() {
+            label.to_owned()
+        } else {
+            format!("xn--{}", punycode(label)?)
+        };
+        let ok = !label.is_empty()
+            && label.len() <= 63
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !ok {
+            return None;
+        }
+        labels.push(label);
+    }
+    Some(labels.join("."))
+}
+
+/// RFC 3492 punycode of one label (without the `xn--`).
+fn punycode(input: &str) -> Option<String> {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    const SKEW: u32 = 38;
+    const DAMP: u32 = 700;
+    fn adapt(mut delta: u32, points: u32, first: bool) -> u32 {
+        delta = if first { delta / DAMP } else { delta / 2 };
+        delta += delta / points;
+        let mut k = 0;
+        while delta > ((BASE - TMIN) * TMAX) / 2 {
+            delta /= BASE - TMIN;
+            k += BASE;
+        }
+        k + (BASE - TMIN + 1) * delta / (delta + SKEW)
+    }
+    fn digit(d: u32) -> char {
+        if d < 26 {
+            char::from(b'a' + d as u8)
+        } else {
+            char::from(b'0' + (d - 26) as u8)
+        }
+    }
+    let points: Vec<u32> = input.chars().map(u32::from).collect();
+    let mut out: String = input.chars().filter(char::is_ascii).collect();
+    let basic = out.len() as u32;
+    let mut handled = basic;
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias) = (128u32, 0u32, 72u32);
+    while (handled as usize) < points.len() {
+        let m = *points.iter().filter(|&&c| c >= n).min()?;
+        delta = delta.checked_add((m - n).checked_mul(handled + 1)?)?;
+        n = m;
+        for &c in &points {
+            if c < n {
+                delta = delta.checked_add(1)?;
+            }
+            if c == n {
+                let mut q = delta;
+                let mut k = BASE;
+                loop {
+                    let t = if k <= bias {
+                        TMIN
+                    } else if k >= bias + TMAX {
+                        TMAX
+                    } else {
+                        k - bias
+                    };
+                    if q < t {
+                        break;
+                    }
+                    out.push(digit(t + (q - t) % (BASE - t)));
+                    q = (q - t) / (BASE - t);
+                    k += BASE;
+                }
+                out.push(digit(q));
+                bias = adapt(delta, handled + 1, handled == basic);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta = delta.checked_add(1)?;
+        n = n.checked_add(1)?;
+    }
+    Some(out)
 }
 
 /// Download the page at `url` (see [`normalize_url`]). Blocks: run it off the UI thread.
@@ -159,12 +293,13 @@ fn fetch_with(url: &str, limits: Limits, use_proxy_env: bool) -> Result<FetchedP
     if !is_html && mime != "text/plain" {
         return Err(FetchError::NotAPage(mime));
     }
-    let body = response
+    let bytes = response
         .body_mut()
         .with_config()
         .limit(limits.max_bytes)
-        .read_to_string()
+        .read_to_vec()
         .map_err(map_error)?;
+    let body = decode(&bytes, &content_type, is_html);
     let html = if is_html {
         body
     } else {
@@ -174,6 +309,45 @@ fn fetch_with(url: &str, limits: Limits, use_proxy_env: bool) -> Result<FetchedP
         url: final_url,
         html,
     })
+}
+
+/// The page's text: in the charset its byte-order mark, its `Content-Type` or (for HTML) a
+/// `<meta charset>` near its start names, else UTF-8. Bytes that don't fit become `�`
+/// rather than failing the clip.
+fn decode(bytes: &[u8], content_type: &str, is_html: bool) -> String {
+    let header = content_type.split(';').skip(1).find_map(|param| {
+        let (key, value) = param.split_once('=')?;
+        (key.trim() == "charset").then(|| value.trim().trim_matches(['"', '\'']))
+    });
+    let encoding = Encoding::for_bom(bytes)
+        .map(|(e, _)| e)
+        .or_else(|| header.and_then(|l| Encoding::for_label(l.as_bytes())))
+        .or_else(|| is_html.then(|| meta_charset(bytes)).flatten())
+        .unwrap_or(UTF_8);
+    encoding.decode(bytes).0.into_owned()
+}
+
+/// The charset a `<meta charset=…>` or `<meta http-equiv … content="…; charset=…">` in the
+/// first 4 KiB names. UTF-16 there means UTF-8, as browsers read it.
+fn meta_charset(bytes: &[u8]) -> Option<&'static Encoding> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
+    let mut rest = head.as_str();
+    while let Some(i) = rest.find("charset=") {
+        rest = &rest[i + "charset=".len()..];
+        let label: String = rest
+            .trim_start_matches(['"', '\'', ' '])
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+            .collect();
+        if let Some(found) = Encoding::for_label(label.as_bytes()) {
+            return Some(if found == UTF_16LE || found == UTF_16BE {
+                UTF_8
+            } else {
+                found
+            });
+        }
+    }
+    None
 }
 
 fn map_error(e: ureq::Error) -> FetchError {
@@ -249,7 +423,26 @@ mod tests {
             "https://example.com/a"
         );
         assert_eq!(normalize_url("<https://x.io>").unwrap(), "https://x.io");
-        assert_eq!(normalize_url("HTTP://x.io").unwrap(), "HTTP://x.io");
+        assert_eq!(
+            normalize_url("HTTP://X.io/Path").unwrap(),
+            "http://x.io/Path"
+        );
+        assert_eq!(
+            normalize_url("bücher.de/ä").unwrap(),
+            "https://xn--bcher-kva.de/ä"
+        );
+        assert_eq!(
+            normalize_url("https://münchen.example").unwrap(),
+            "https://xn--mnchen-3ya.example"
+        );
+        assert_eq!(
+            normalize_url("//example.com").unwrap(),
+            "https://example.com"
+        );
+        assert_eq!(
+            normalize_url("[::1]:8080/x").unwrap(),
+            "https://[::1]:8080/x"
+        );
         assert_eq!(
             normalize_url("localhost:8080/p").unwrap(),
             "https://localhost:8080/p"
@@ -261,6 +454,14 @@ mod tests {
             "mailto:a@b",
             "two words",
             "https://",
+            "a@b.com",
+            "https://user@x.example",
+            "javascript:1",
+            "file:1/etc/passwd",
+            "example.com:abc",
+            "example.com:99999",
+            "exa mple.com",
+            "ex!ample.com",
         ] {
             assert!(normalize_url(bad).is_err(), "{bad}");
         }
@@ -284,6 +485,16 @@ mod tests {
     fn other_charsets_are_decoded_and_plain_text_is_wrapped() {
         let base = serve(vec![ok("text/html; charset=iso-8859-1", b"<p>caf\xe9</p>")]);
         assert_eq!(local(&base).unwrap().html, "<p>café</p>");
+        // Named only in the page, or not at all (a stray byte), or by an unknown label.
+        let base = serve(vec![ok(
+            "text/html",
+            b"<html><head><meta charset=\"windows-1252\"></head><p>caf\xe9</p>",
+        )]);
+        assert!(local(&base).unwrap().html.contains("<p>café</p>"));
+        let base = serve(vec![ok("text/html", b"<p>caf\xe9</p>")]);
+        assert_eq!(local(&base).unwrap().html, "<p>caf\u{FFFD}</p>");
+        let base = serve(vec![ok("text/html; charset=bogus-xyz", b"<p>ok</p>")]);
+        assert_eq!(local(&base).unwrap().html, "<p>ok</p>");
         let base = serve(vec![ok("text/plain", b"a < b")]);
         assert_eq!(local(&base).unwrap().html, "<pre>a &lt; b</pre>");
     }

@@ -97,16 +97,27 @@ fn clip(html: &str, url: Option<&str>, whole: bool) -> Result<Clipping, ClipErro
     if let Some(site) = &site {
         title = strip_site_suffix(&title, site);
     }
-    let markdown = tidy_markdown(&article.text_content, &title);
+    if title.is_empty() {
+        // Before tidying, so a selection's own heading can be recognised as its title.
+        title = first_words(&article.text_content);
+    }
+    let markdown = escape_hashtags(&tidy_markdown(&article.text_content, &title));
     if markdown.trim().is_empty() {
         return Err(ClipError::Empty);
     }
     if title.is_empty() {
-        title = first_words(&markdown);
+        title = "Clipping".to_owned();
     }
+    let body_start = plain_words(cut_at_char(&markdown, 2000));
     let excerpt = clean(article.excerpt.as_deref()).filter(|e| {
         let lower = e.to_lowercase();
-        !lower.starts_with("by ") && author.as_deref().is_none_or(|a| !e.contains(a))
+        let plain = plain_words(e);
+        // Readability falls back to the first paragraph, which the body already has.
+        let repeats_body =
+            !plain.is_empty() && body_start.contains(cut_at_char(&plain, 80).trim_end());
+        !repeats_body
+            && !lower.starts_with("by ")
+            && author.as_deref().is_none_or(|a| !e.contains(a))
     });
     Ok(Clipping {
         title,
@@ -162,19 +173,108 @@ fn date_of(s: &str) -> Option<String> {
         .map(|_| date.to_owned())
 }
 
-/// The first few words, for a page without a title.
+/// Lowercase words, letters and digits only, single-spaced: text compared without markup.
+fn plain_words(s: &str) -> String {
+    let mapped: String = s
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    mapped
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Markdown images dropped and links reduced to their text: `![a](u)` → ``, `[t](u)` → `t`.
+fn link_texts(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let image = rest[..open].ends_with('!');
+        out.push_str(&rest[..open - usize::from(image)]);
+        let after = &rest[open + 1..];
+        match after.find("](").and_then(|close| {
+            after[close + 2..]
+                .find(')')
+                .map(|end| (close, close + 2 + end + 1))
+        }) {
+            Some((close, end)) => {
+                if !image {
+                    out.push_str(&after[..close]);
+                }
+                rest = &after[end..];
+            }
+            None => {
+                out.push('[');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The first few words, for a page without a title ("" when it has no text).
 fn first_words(markdown: &str) -> String {
     let line = markdown
         .lines()
-        .map(|l| l.trim_start_matches(['#', '>', '-', '*', ' ']).trim())
-        .find(|l| !l.is_empty())
-        .unwrap_or("Clipping");
+        .map(|l| link_texts(l.trim_start_matches(['#', '>', '-', '*', ' ']).trim()))
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default();
     let plain: String = line
         .chars()
-        .filter(|c| !matches!(c, '*' | '_' | '`'))
+        .filter(|c| !matches!(c, '*' | '_' | '`' | '\\'))
         .collect();
     let words: Vec<&str> = plain.split_whitespace().take(8).collect();
     words.join(" ")
+}
+
+/// A `#` that would make a note tag (`#word` after a space or at a line's start) escaped as
+/// `\#`: hashtags on a web page aren't the vault's tags. Code is left alone.
+fn escape_hashtags(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut fences = crate::fence::FenceTracker::new();
+    for line in md.split_inclusive('\n') {
+        if fences.classify(line.trim_end_matches(['\r', '\n'])) != crate::fence::FenceLine::Outside
+        {
+            out.push_str(line);
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut ticks = 0usize;
+        let mut i = 0usize;
+        let mut last = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                let start = i;
+                while i < bytes.len() && bytes[i] == b'`' {
+                    i += 1;
+                }
+                let run = i - start;
+                ticks = if ticks == 0 {
+                    run
+                } else if ticks == run {
+                    0
+                } else {
+                    ticks
+                };
+                continue;
+            }
+            if ticks == 0
+                && bytes[i] == b'#'
+                && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'(' | b'[' | b',' | b'-'))
+                && bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic)
+            {
+                out.push_str(&line[last..i]);
+                out.push('\\');
+                last = i;
+            }
+            i += 1;
+        }
+        out.push_str(&line[last..]);
+    }
+    out
 }
 
 /// The article's Markdown, with its own copy of the title dropped (the note has its heading),
@@ -221,33 +321,67 @@ fn same_words(a: &str, b: &str) -> bool {
     !b.trim().is_empty() && norm(a) == norm(b)
 }
 
-/// A YAML string scalar the front-matter reader reads back as `s`: quoted (so `#`, `:` and
-/// leading symbols are safe) with whichever quote it doesn't contain.
+/// A single-quoted YAML string (`'` doubled, backslashes literal, as YAML defines), which
+/// any YAML reader reads back as `s`. Line breaks and control characters become spaces.
 fn yaml_string(s: &str) -> String {
-    let s = s.replace(['\r', '\n'], " ");
-    if !s.contains('"') {
-        format!("\"{s}\"")
-    } else if !s.contains('\'') {
-        format!("'{s}'")
-    } else {
-        format!("\"{}\"", s.replace('"', "\u{201D}"))
-    }
+    let s: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// `url` as the target of `[text](<url>)`: `<`, `>` and spaces percent-encoded.
+fn link_target(url: &str) -> String {
+    url.replace('<', "%3C")
+        .replace('>', "%3E")
+        .replace(' ', "%20")
 }
 
 /// Plain text as HTML for [`clip_selection`]: each blank-line-separated paragraph a `<p>`,
 /// line breaks kept, `<`, `>` and `&` escaped.
 pub fn text_to_html(text: &str) -> String {
-    let text = text.replace("\r\n", "\n");
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = String::new();
-    for para in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+    let mut para: Vec<&str> = Vec::new();
+    let mut flush = |para: &mut Vec<&str>| {
+        if para.is_empty() {
+            return;
+        }
         let escaped = para
+            .join("\n")
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
             .replace('\n', "<br>");
         out.push_str(&format!("<p>{escaped}</p>\n"));
+        para.clear();
+    };
+    // A line of only spaces ends a paragraph too.
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() {
+            flush(&mut para);
+        } else {
+            para.push(line);
+        }
     }
+    flush(&mut para);
     out
+}
+
+/// A tag setting as a tag notes can carry: no leading `#`, and anything that isn't a
+/// letter, digit, `-`, `_` or `/` (spaces, commas) becomes `-`. `"#web clip"` → `web-clip`.
+pub fn clean_tag(tag: &str) -> String {
+    let tag = tag.trim().trim_start_matches('#');
+    let mut out = String::with_capacity(tag.len());
+    for ch in tag.chars() {
+        if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '/') {
+            out.push(ch);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches(['-', '/']).to_owned()
 }
 
 /// When and where a clipping was made, for its note.
@@ -282,17 +416,20 @@ pub fn source_note(clip: &Clipping, source: &ClipSource<'_>) -> String {
     if source.excerpt {
         field(CLIP_KIND_KEY, Some(CLIP_KIND_EXCERPT));
     }
-    let tag = source.tag.trim().trim_start_matches('#');
+    let tag = clean_tag(source.tag);
     if !tag.is_empty() {
         fm.push_str(&format!("tags: [{tag}]\n"));
     }
     fm.push_str("---\n");
 
     let mut out = fm;
-    out.push_str(&format!("# {}\n\n", clip.title.replace(['\r', '\n'], " ")));
+    out.push_str(&format!(
+        "# {}\n\n",
+        escape_label(&clip.title.replace(['\r', '\n'], " "))
+    ));
     let from = match (source.url, clip.site.as_deref()) {
-        (Some(url), Some(site)) => format!("[{}](<{url}>)", escape_label(site)),
-        (Some(url), None) => format!("<{url}>"),
+        (Some(url), Some(site)) => format!("[{}](<{}>)", escape_label(site), link_target(url)),
+        (Some(url), None) => format!("<{}>", link_target(url)),
         (None, Some(site)) => escape_label(site),
         (None, None) => String::new(),
     };
@@ -322,7 +459,10 @@ pub fn source_note(clip: &Clipping, source: &ClipSource<'_>) -> String {
 fn escape_label(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
-        if matches!(ch, '\\' | '[' | ']' | '*' | '_' | '`' | '<' | '>') {
+        if matches!(
+            ch,
+            '\\' | '[' | ']' | '*' | '_' | '`' | '<' | '>' | '#' | '$' | '='
+        ) {
             out.push('\\');
         }
         out.push(ch);
@@ -348,14 +488,47 @@ pub fn clip_file_stem(title: &str) -> String {
             }
         })
         .collect();
-    let words = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Invisible characters (zero-width spaces, BOMs, direction marks) would make names that
+    // look empty or alike.
+    let visible: String = cleaned.chars().filter(|&c| !is_invisible(c)).collect();
+    let words = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    // At most 80 characters and 200 bytes (file systems allow 255 bytes, with room for
+    // " 99.md").
     let mut stem: String = words.chars().take(80).collect();
+    stem.truncate(crate::editor_ops::snap_char_boundary(
+        &stem,
+        200.min(stem.len()),
+    ));
     stem = stem.trim_matches(['.', ' ']).to_owned();
     if stem.is_empty() {
-        "Clipping".to_owned()
-    } else {
-        stem
+        return "Clipping".to_owned();
     }
+    if is_windows_device_name(&stem) {
+        stem.push_str(" clip");
+    }
+    stem
+}
+
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}'
+        | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}')
+}
+
+/// `CON`, `nul`, `COM1`… (also before an extension): names Windows can't create.
+fn is_windows_device_name(stem: &str) -> bool {
+    let base = stem
+        .split('.')
+        .next()
+        .unwrap_or(stem)
+        .trim()
+        .to_ascii_uppercase();
+    matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ((base.starts_with("COM") || base.starts_with("LPT"))
+        && base.len() == 4
+        && base[3..].chars().all(|c| c.is_ascii_digit()))
 }
 
 #[cfg(test)]
@@ -425,7 +598,7 @@ mod tests {
                 excerpt: false,
             },
         );
-        assert!(note.starts_with("---\nurl: \"https://technews.example/2026/acme\"\n"));
+        assert!(note.starts_with("---\nurl: 'https://technews.example/2026/acme'\n"));
         assert!(note.contains(
             "# Acme raises prices\n\n> Clipped from [TechNews](<https://technews.example/2026/acme>) by Jane Doe on 2026-12-20.\n"
         ));
@@ -461,12 +634,137 @@ mod tests {
         );
         let meta = parse_note_metadata(&note);
         assert_eq!(meta.frontmatter["title"].as_str(), Some("Q: \"why\" #1"));
-        assert_eq!(
-            meta.frontmatter["author"].as_str(),
-            Some("O'Brien \u{201D}Bo\u{201D}")
-        );
+        assert_eq!(meta.frontmatter["author"].as_str(), Some("O'Brien \"Bo\""));
         assert!(meta.tags.is_empty());
         assert_eq!(meta.frontmatter["clip"].as_str(), Some("excerpt"));
+    }
+
+    fn note_for(c: &Clipping, url: Option<&str>) -> String {
+        source_note(
+            c,
+            &ClipSource {
+                url,
+                clipped: "2026-12-20",
+                tag: "source",
+                excerpt: false,
+            },
+        )
+    }
+
+    #[test]
+    fn page_text_cannot_add_tags_html_or_links() {
+        let c = clip_selection(
+            "<h1>Why #rustlang wins</h1><p>Trending: #rustlang and #webdev, see `#code`.</p>",
+            None,
+        )
+        .unwrap();
+        // The heading became the title, once.
+        assert_eq!(c.title, "Why #rustlang wins");
+        assert!(!c.markdown.contains("Why"), "{}", c.markdown);
+        assert_eq!(c.excerpt, None);
+        let odd = Clipping {
+            title: "<img src=x onerror=alert(1)> *bold* [[Link]] C# #tag".into(),
+            author: Some("By #bar".into()),
+            excerpt: Some("see #foo".into()),
+            ..c
+        };
+        let note = note_for(&odd, Some("https://x.example/a>b(c)"));
+        let meta = parse_note_metadata(&note);
+        assert_eq!(meta.tags, vec!["source".to_owned()], "{note}");
+        let body = &note[crate::frontmatter_end_offset(&note)..];
+        assert!(body.starts_with("# \\<img src\\=x"), "{note}");
+        assert!(!body.contains("[[Link]]"), "{note}");
+        assert!(note.contains("<https://x.example/a%3Eb(c)>"), "{note}");
+        assert!(note.contains("\\#webdev"), "{note}");
+        // Code keeps its `#`.
+        assert_eq!(
+            escape_hashtags("see `#code` and #tag\n"),
+            "see `#code` and \\#tag\n"
+        );
+        assert_eq!(
+            escape_hashtags("```\n#not escaped\n```\n#yes\n"),
+            "```\n#not escaped\n```\n\\#yes\n"
+        );
+        assert_eq!(
+            meta.frontmatter["title"].as_str(),
+            Some("<img src=x onerror=alert(1)> *bold* [[Link]] C# #tag")
+        );
+    }
+
+    #[test]
+    fn every_value_reads_back_exactly() {
+        for value in [
+            "https://x.com/'\"q",
+            "C:\\Users\\x",
+            "a\\u00 b",
+            "it's: #1 -- \"quoted\"",
+            "ctl\u{1}x",
+        ] {
+            let c = Clipping {
+                title: value.into(),
+                author: None,
+                site: None,
+                published: None,
+                excerpt: None,
+                markdown: "x\n".into(),
+            };
+            let note = note_for(&c, Some(value));
+            let meta = parse_note_metadata(&note);
+            let want = value.replace('\u{1}', " ");
+            assert_eq!(
+                meta.frontmatter["url"].as_str(),
+                Some(want.as_str()),
+                "{note}"
+            );
+            assert_eq!(meta.frontmatter["title"].as_str(), Some(want.as_str()));
+        }
+    }
+
+    #[test]
+    fn an_image_only_selection_is_titled_clipping() {
+        let c = clip_selection("<img src=\"https://x.example/a.png\">", None).unwrap();
+        assert_eq!(c.title, "Clipping");
+        assert_eq!(clip_file_stem(&c.title), "Clipping");
+    }
+
+    #[test]
+    fn tag_settings_become_one_tag() {
+        assert_eq!(clean_tag(" #source "), "source");
+        assert_eq!(clean_tag("web clip, x"), "web-clip-x");
+        assert_eq!(clean_tag("research/web"), "research/web");
+        assert_eq!(clean_tag("##"), "");
+        let c = Clipping {
+            title: "T".into(),
+            author: None,
+            site: None,
+            published: None,
+            excerpt: None,
+            markdown: String::new(),
+        };
+        let note = source_note(
+            &c,
+            &ClipSource {
+                url: None,
+                clipped: "2026-12-20",
+                tag: "web clip, x",
+                excerpt: false,
+            },
+        );
+        assert_eq!(
+            parse_note_metadata(&note).tags,
+            vec!["web-clip-x".to_owned()]
+        );
+    }
+
+    #[test]
+    fn file_names_work_on_every_system() {
+        assert_eq!(clip_file_stem("CON"), "CON clip");
+        assert_eq!(clip_file_stem("nul"), "nul clip");
+        assert_eq!(clip_file_stem("com1"), "com1 clip");
+        assert_eq!(clip_file_stem("Console"), "Console");
+        assert_eq!(clip_file_stem("\u{200b}\u{feff}"), "Clipping");
+        let long = clip_file_stem(&"😀".repeat(100));
+        assert!(long.len() <= 200 && !long.is_empty());
     }
 
     #[test]
@@ -480,6 +778,7 @@ mod tests {
         assert!(clip.markdown.contains("a \\< b & c"), "{}", clip.markdown);
         assert!(clip.markdown.contains("Second"));
         assert!(text_to_html("  \n\n ").is_empty());
+        assert_eq!(text_to_html("a\rb\n \n  c"), "<p>a<br>b</p>\n<p>c</p>\n");
     }
 
     #[test]

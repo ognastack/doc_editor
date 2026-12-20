@@ -249,7 +249,14 @@ fn parse_yaml_scalar(raw: &str) -> serde_json::Value {
     if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
         || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
     {
-        return serde_json::Value::String(unquote_yaml(trimmed).to_string());
+        let inner = unquote_yaml(trimmed);
+        // In single quotes YAML writes a quote as `''`.
+        let text = if trimmed.starts_with('\'') {
+            inner.replace("''", "'")
+        } else {
+            inner.to_string()
+        };
+        return serde_json::Value::String(text);
     }
     match trimmed {
         "true" | "True" | "TRUE" => return serde_json::Value::Bool(true),

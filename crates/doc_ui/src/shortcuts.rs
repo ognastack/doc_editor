@@ -52,10 +52,11 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // first: it is drawn on top); every other key goes to the dialog.
     if s.new_vault_dialog.is_some() || s.new_item_dialog.is_some() || s.clip_dialog.is_some() {
         if ev.key == Key::Escape && ev.mods.is_empty() {
-            if s.new_vault_dialog.is_some() {
-                s.new_vault_dialog = None;
-            } else if s.clip_dialog.is_some() {
+            // The clip dialog is drawn above New Vault, so it closes first.
+            if s.clip_dialog.is_some() {
                 s.close_clip_dialog();
+            } else if s.new_vault_dialog.is_some() {
+                s.new_vault_dialog = None;
             } else {
                 s.new_item_dialog = None;
             }

@@ -59,12 +59,12 @@ Quote names and values with spaces (`"due date" < 2026-03-01`, `stage = "in revi
 
 ```markdown
 ---
-url: "https://technews.example/2026/acme-prices"
-title: "Acme raises team prices by 20%"
-author: "Jo Smith"
-site: "Tech News"
-published: "2026-12-18"
-clipped: "2026-12-20"
+url: 'https://technews.example/2026/acme-prices'
+title: 'Acme raises team prices by 20%'
+author: 'Jo Smith'
+site: 'Tech News'
+published: '2026-12-18'
+clipped: '2026-12-20'
 tags: [source]
 ---
 # Acme raises team prices by 20%
@@ -74,6 +74,7 @@ tags: [source]
 The article…
 ```
 
+- `#hashtags` on the page are kept as text (written `\#`), so they don't become tags in your vault; the page's charset is detected (from the server, a byte-order mark or `<meta charset>`), and international addresses (`bücher.de`) work.
 - A page is clipped once: asking for the same address again (ignoring `#fragments`, a trailing `/` and the host's case) opens the note it already has.
 - **Paste as Clipping** saves the clipboard's HTML (or plain text) as a new note marked `clip: excerpt`; the page's address is optional. Excerpts never count as the page's clipping.
 - **Cite Source…** lists source notes (tagged `source`, or in `Sources/`), newest first, and puts a `[[Sources/Note|Title]]` link at the cursor.

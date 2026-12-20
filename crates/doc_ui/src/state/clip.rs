@@ -7,8 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use doc_kernel::{
-    ClipFailure, DownloadedClip, SavedClip, SourceEntry, cite_link, clip_address,
-    download_clipping, fuzzy_score,
+    ClipFailure, DownloadedClip, SavedClip, SourceEntry, cite_link, clip_address, fuzzy_score,
 };
 use doc_markdown::{clip_selection, text_to_html};
 use rune::{ClipboardContent, TextEdit, Tx};
@@ -30,7 +29,20 @@ pub enum ClipMode {
     Selection { html: String },
 }
 
-type ClipResult = Result<DownloadedClip, ClipFailure>;
+pub type ClipResult = Result<DownloadedClip, ClipFailure>;
+
+/// What downloads and reads a page: [`download_clipping`], or a stand-in in tests.
+pub type ClipFetch = fn(&str) -> ClipResult;
+
+/// Calls the waker when dropped: after the answer is sent, and also if the download panics
+/// (the dropped sender then tells [`AppState::poll_clip`] it stopped).
+struct WakeOnDrop(rune::Waker);
+
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
 
 pub struct ClipDialog {
     pub mode: ClipMode,
@@ -74,10 +86,14 @@ impl AppState {
             return;
         }
         self.close_transient_overlays();
-        match &mut self.clip_dialog {
-            Some(dialog) if dialog.mode == ClipMode::Page => dialog.url.focused = true,
-            _ => self.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "")),
+        // One clip at a time: an open dialog (a download running, a pasted selection) is
+        // kept, never replaced.
+        if let Some(dialog) = &mut self.clip_dialog {
+            dialog.url.focused = true;
+            tx.focus(CLIP_URL_INPUT_KEY, false);
+            return;
         }
+        self.clip_dialog = Some(ClipDialog::new(ClipMode::Page, ""));
         tx.focus(CLIP_URL_INPUT_KEY, false);
         tx.read_clipboard(|s: &mut AppState, content: &ClipboardContent, _| {
             let Some(address) = copied_address(content.text()) else {
@@ -90,6 +106,7 @@ impl AppState {
             {
                 dialog.url = TextEdit::new(&address);
                 dialog.url.focused = true;
+                dialog.error = None;
                 dialog.url.anchor = 0;
                 dialog.url.focus = address.len();
             }
@@ -103,8 +120,16 @@ impl AppState {
             self.set_status("Open a vault to clip into.");
             return;
         }
+        if self.clip_dialog.is_some() {
+            self.set_status("Finish or cancel the clipping that is open first.");
+            return;
+        }
         self.close_transient_overlays();
         tx.read_clipboard(|s: &mut AppState, content: &ClipboardContent, tx| {
+            // The vault may have closed, or another clip begun, while the clipboard was read.
+            if !s.has_vault() || s.clip_dialog.is_some() {
+                return;
+            }
             let html = match content.html() {
                 Some(html) if !html.trim().is_empty() => html.to_owned(),
                 _ => text_to_html(content.text()),
@@ -192,8 +217,9 @@ impl AppState {
     /// Download `url` on a thread; [`Self::poll_clip`] picks up the answer. Without a waker
     /// (tests, snapshots) it runs here.
     fn start_clip_download(&mut self, url: String) {
+        let fetch = self.clip_fetch;
         let Some(wake) = self.waker.clone() else {
-            let result = download_clipping(&url);
+            let result = fetch(&url);
             if let Some(dialog) = &mut self.clip_dialog {
                 dialog.downloading = Some(url);
             }
@@ -208,8 +234,8 @@ impl AppState {
         let spawned = thread::Builder::new()
             .name("web-clip".into())
             .spawn(move || {
-                let _ = send.send(download_clipping(&url));
-                wake();
+                let _wake = WakeOnDrop(wake);
+                let _ = send.send(fetch(&url));
             });
         if let Err(e) = spawned {
             self.clip_error(format!("Could not start the download: {e}"));
@@ -309,6 +335,9 @@ impl AppState {
 
     /// "Cite Source…": pick a source note; its link goes in at the cursor.
     pub fn open_source_picker(&mut self, tx: &mut Tx) {
+        if self.clip_dialog.is_some() {
+            return;
+        }
         if self.active_buffer().is_none() {
             self.set_status("Open a note to cite a source in.");
             return;
@@ -324,7 +353,13 @@ impl AppState {
             self.set_status("Open a note to cite a source in.");
             return;
         }
-        self.insert_text_in_active(&cite_link(source));
+        match cite_link(source) {
+            Some(link) => self.insert_text_in_active(&link),
+            None => self.set_status(format!(
+                "Can't link to {}: rename it without [ ] | # ^",
+                source.path.display()
+            )),
+        }
     }
 }
 
@@ -342,6 +377,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn state() -> AppState {
         let mut s = AppState::with_config(
@@ -411,7 +448,7 @@ mod tests {
         let path = Path::new("Sources/Acme raises prices.md");
         assert_eq!(s.active_buffer().unwrap().rel_path, path);
         let text = std::fs::read_to_string(dir.path().join(path)).unwrap();
-        assert!(text.contains("url: \"https://news.example/acme\""));
+        assert!(text.contains("url: 'https://news.example/acme'"));
         assert!(text.contains("Prices went up."));
         assert!(status(&s).starts_with("Clipped to"));
 
@@ -445,13 +482,118 @@ mod tests {
         assert!(dialog.error.as_deref().unwrap().starts_with("Not clipped:"));
     }
 
+    fn fake_page(url: &str) -> ClipResult {
+        Ok(page("Fetched page", url))
+    }
+
+    fn slow_page(url: &str) -> ClipResult {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        Ok(page("Slow page", url))
+    }
+
+    fn panicking_page(_: &str) -> ClipResult {
+        panic!("the reader crashed")
+    }
+
+    /// A waker counting its calls, so the download runs on its thread.
+    fn threaded(s: &mut AppState, fetch: ClipFetch) -> Arc<AtomicUsize> {
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&wakes);
+        s.waker = Some(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        s.clip_fetch = fetch;
+        wakes
+    }
+
+    fn poll_until(s: &mut AppState, done: impl Fn(&AppState) -> bool) {
+        for _ in 0..200 {
+            s.poll_clip();
+            if done(s) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the download never finished");
+    }
+
     #[test]
-    fn a_download_after_the_dialog_closed_saves_nothing() {
+    fn a_download_runs_on_a_thread_and_wakes_the_ui() {
+        let (_dir, mut s) = vault(&[]);
+        let wakes = threaded(&mut s, fake_page);
+        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "news.example/a"));
+        s.submit_clip_dialog();
+        assert!(s.clip_dialog.as_ref().unwrap().downloading.is_some());
+        // Enter again while it runs does nothing.
+        s.submit_clip_dialog();
+        poll_until(&mut s, |s| s.clip_dialog.is_none());
+        assert_eq!(
+            s.active_buffer().unwrap().rel_path,
+            Path::new("Sources/Fetched page.md")
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_crashed_download_is_reported_and_still_wakes() {
+        let (_dir, mut s) = vault(&[]);
+        let wakes = threaded(&mut s, panicking_page);
+        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "news.example/a"));
+        s.submit_clip_dialog();
+        poll_until(&mut s, |s| {
+            s.clip_dialog
+                .as_ref()
+                .is_some_and(|d| d.downloading.is_none())
+        });
+        let error = s.clip_dialog.as_ref().unwrap().error.clone().unwrap();
+        assert!(error.contains("the download stopped"), "{error}");
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_download_after_the_dialog_closed_or_the_vault_changed_saves_nothing() {
         let (dir, mut s) = vault(&[]);
-        downloading(&mut s, "https://news.example/acme");
+        threaded(&mut s, slow_page);
+        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "news.example/a"));
+        s.submit_clip_dialog();
         s.close_clip_dialog();
-        s.finish_clip_download(Ok(page("Acme", "https://news.example/acme")));
+        // A new dialog for another page doesn't receive the old answer.
+        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "news.example/b"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!s.poll_clip());
+        assert!(s.clip_dialog.as_ref().unwrap().error.is_none());
+
+        s.submit_clip_dialog();
+        let other = TempDir::new().unwrap();
+        s.open_vault_path(other.path().to_path_buf());
+        assert!(s.clip_dialog.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!s.poll_clip());
         assert!(!dir.path().join("Sources").exists());
+        assert!(!other.path().join("Sources").exists());
+    }
+
+    #[test]
+    fn an_open_clip_is_never_replaced() {
+        let (_dir, mut s) = vault(&[]);
+        downloading(&mut s, "https://news.example/acme");
+        let mut rt = rune::Runtime::new(
+            std::mem::replace(&mut s, state()),
+            |_, _| rune::el(),
+            (800.0, 600.0),
+            rune::Env::default(),
+        );
+        rt.update(|s: &mut AppState, tx| {
+            s.paste_as_clipping(tx);
+            s.open_clip_dialog(tx);
+        });
+        let s = rt.state;
+        let dialog = s.clip_dialog.as_ref().unwrap();
+        assert_eq!(dialog.mode, ClipMode::Page);
+        assert_eq!(
+            dialog.downloading.as_deref(),
+            Some("https://news.example/acme")
+        );
     }
 
     #[test]
@@ -466,7 +608,7 @@ mod tests {
         let rel = s.active_buffer().unwrap().rel_path.clone();
         assert!(rel.starts_with("Sources"), "{rel:?}");
         let text = std::fs::read_to_string(dir.path().join(&rel)).unwrap();
-        assert!(text.contains("clip: \"excerpt\""), "{text}");
+        assert!(text.contains("clip: 'excerpt'"), "{text}");
         assert!(text.contains("**$10**"), "{text}");
         assert!(!text.contains("url:"));
     }
