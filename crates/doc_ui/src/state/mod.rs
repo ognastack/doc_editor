@@ -4,11 +4,13 @@ mod find;
 pub mod images;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 mod plugin_bridge;
+mod plugin_windows;
 mod scroll;
 mod vault_ops;
 mod viewer;
 pub use viewer::{ViewerDoc, ViewerSource};
 mod windows;
+pub use windows::PendingMain;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -194,9 +196,13 @@ pub struct AppState {
     pub windows: crate::windows::WindowRegistry,
     /// When to save the session after a window moved (moves arrive in bursts while dragging).
     pub window_save_due: Option<Instant>,
-    /// A command run from an extra window that needs the main window's UI; it runs there once
-    /// the main window has focus (see `state::windows`).
-    pub pending_main_command: Option<(String, Instant)>,
+    /// Work from an extra window that needs the main window's UI (a command, a scroll); it
+    /// runs there once the main window has focus (see `state::windows`).
+    pub pending_main_command: Option<(PendingMain, Instant)>,
+    /// Saved windows of plugins that are not active right now (vault not trusted yet, the
+    /// plugin failed to load or faulted). They stay in the session and reopen once the plugin
+    /// is active again (see `state::plugin_windows`).
+    pub held_plugin_windows: Vec<crate::windows::SavedWindow>,
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
 
@@ -279,6 +285,7 @@ impl AppState {
             windows: crate::windows::WindowRegistry::default(),
             window_save_due: None,
             pending_main_command: None,
+            held_plugin_windows: Vec::new(),
             viewer_docs: HashMap::new(),
             status_message: None,
             persist_enabled: true,
@@ -490,6 +497,8 @@ impl AppState {
         }
 
         if self.plugins.poll_async_updates(&mut self.kernel) {
+            // A background render may have faulted a plugin that has windows.
+            self.sync_plugin_windows();
             changed = true;
         }
         if self.poll_agent() {

@@ -32,6 +32,15 @@ pub(crate) enum CommandTarget {
 }
 
 /// Which window a command belongs to when no extra window handles it itself.
+/// Work an extra window hands to the main window because it needs that window's own `Tx`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingMain {
+    /// A command that needs the main window's UI (see [`command_target`]).
+    Command(String),
+    /// Scroll the active editor to a 1-based line (a note a plugin opened from its window).
+    ScrollToLine(usize),
+}
+
 pub(crate) fn command_target(command_id: &str) -> CommandTarget {
     use core_commands::*;
     match command_id {
@@ -91,6 +100,13 @@ impl AppState {
         }
     }
 
+    /// Close an extra window without saving the session; returns what it showed.
+    pub(super) fn close_window_quietly(&mut self, key: &str) -> Option<WindowEntry> {
+        let entry = self.forget_window(key)?;
+        close_native(&entry);
+        Some(entry)
+    }
+
     /// Remove a window from the registry. Menus and the palette open in it close: focus
     /// falls back to the main window, and their inputs belonged to the closing window.
     fn forget_window(&mut self, key: &str) -> Option<WindowEntry> {
@@ -117,6 +133,7 @@ impl AppState {
     pub(crate) fn close_vault_windows(&mut self) {
         let focused = self.windows.focused().to_owned();
         let removed = self.windows.remove_scope(WindowScope::Vault);
+        self.held_plugin_windows.clear();
         self.close_removed(&focused, removed);
     }
 
@@ -191,19 +208,22 @@ impl AppState {
         if !focused {
             return;
         }
-        // A handed-over command runs only if the main window is what took focus, soon after.
-        if let Some((command, asked_at)) = self.pending_main_command.take()
+        // Handed-over work runs only if the main window is what took focus, soon after.
+        if let Some((work, asked_at)) = self.pending_main_command.take()
             && key == MAIN_WINDOW
             && asked_at.elapsed() <= PENDING_MAIN_COMMAND_TIMEOUT
         {
-            self.execute_command(&command, tx);
+            match work {
+                PendingMain::Command(command) => self.execute_command(&command, tx),
+                PendingMain::ScrollToLine(line) => self.scroll_active_to_line(line, tx),
+            }
         }
     }
 
-    /// Hand a command from an extra window to the main window: it runs once the main window
-    /// has focus (see [`Self::window_focus_changed`]).
-    pub(crate) fn run_in_main_window(&mut self, command_id: &str, tx: &mut Tx) {
-        self.pending_main_command = Some((command_id.to_owned(), Instant::now()));
+    /// Hand work from an extra window to the main window: it runs once the main window has
+    /// focus (see [`Self::window_focus_changed`]).
+    pub(crate) fn run_in_main_window(&mut self, work: PendingMain, tx: &mut Tx) {
+        self.pending_main_command = Some((work, Instant::now()));
         tx.focus_window(MAIN_WINDOW);
     }
 
@@ -273,6 +293,7 @@ impl AppState {
         self.windows
             .saved_vault_windows()
             .iter()
+            .chain(&self.held_plugin_windows)
             .filter_map(|w| serde_json::to_value(w).ok())
             .collect()
     }
@@ -292,11 +313,9 @@ impl AppState {
             {
                 continue;
             }
-            // Plugins are loaded before windows are restored: a plugin that is gone (or no
-            // longer trusted) does not get its window back.
-            if let WindowContent::PluginSlot { plugin_id, slot_id } = &window.content
-                && !self.plugin_window_slot_exists(plugin_id, slot_id)
-            {
+            // Plugins are loaded before windows are restored, so their state is known.
+            if matches!(window.content, WindowContent::PluginSlot { .. }) {
+                self.restore_plugin_window(window);
                 continue;
             }
             let key = self.windows.open(window.content, window.placement);

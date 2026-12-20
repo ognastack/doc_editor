@@ -3,7 +3,7 @@ use doc_markdown::editor_ops::Selection;
 use doc_storage::config::ViewMode;
 use rune::{TextEdit, Tx};
 
-use super::windows::{CommandTarget, command_target, tx_window};
+use super::windows::{CommandTarget, PendingMain, command_target, tx_window};
 use super::{AppState, InspectorTab, NewItemKind, PaletteMode, SidebarMode};
 use crate::windows::MAIN_WINDOW;
 
@@ -36,8 +36,12 @@ impl AppState {
             if self.window_command(&window, command_id, tx) {
                 return;
             }
-            if command_target(command_id) == CommandTarget::MainWindow {
-                self.run_in_main_window(command_id, tx);
+            // Plugin commands run where they were asked for: their effects (inserting text,
+            // opening a note or a plugin window) already reach the right window.
+            if command_target(command_id) == CommandTarget::MainWindow
+                && self.command_plugin(command_id).is_none()
+            {
+                self.run_in_main_window(PendingMain::Command(command_id.to_owned()), tx);
                 return;
             }
         }

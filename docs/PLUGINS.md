@@ -94,9 +94,9 @@ PluginResponse::CommandResult {
 }
 ```
 
-- A plugin can only open its own slots whose location is `window`; requests for anything else are ignored with a status message. No capability beyond `ui:slot` is needed.
-- Plugin windows reopen with their vault. They close (and are not reopened) when the plugin is disabled or removed, is reloaded without that slot, or the vault's plugins lose trust.
-- `OpenNote` from a plugin window opens the note in the main window's editor and brings that window forward.
+- A plugin can only open its own slots whose location is `window`; requests for anything else are ignored with a status message. No capability beyond `ui:slot` is needed. A plugin can have at most 4 windows open at once.
+- Plugin windows reopen with their vault. While the plugin isn't active (the vault isn't trusted yet, or the plugin failed to load or faulted) its windows are hidden but kept, and they come back once it is active again. They close for good when the plugin is disabled or removed, or no longer declares that slot.
+- `OpenNote` from a plugin window opens the note in the main window's editor (scrolled to `line`, if given) and brings that window forward. Plugin commands run from the palette in a plugin window run there.
 
 ### Host call rules & limits
 
