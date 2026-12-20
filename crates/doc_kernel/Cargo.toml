@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 doc_markdown = { path = "../doc_markdown" }
+doc_web = { path = "../doc_web" }
 doc_plugin_api = { path = "../doc_plugin_api" }
 doc_storage = { path = "../doc_storage" }
 serde = { version = "1", features = ["derive"] }

@@ -345,6 +345,7 @@ dependencies = [
  "doc_markdown",
  "doc_plugin_api",
  "doc_storage",
+ "doc_web",
  "serde",
  "serde_json",
  "tempfile",

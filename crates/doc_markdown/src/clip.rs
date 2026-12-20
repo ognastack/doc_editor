@@ -163,7 +163,10 @@ fn first_words(markdown: &str) -> String {
         .map(|l| l.trim_start_matches(['#', '>', '-', '*', ' ']).trim())
         .find(|l| !l.is_empty())
         .unwrap_or("Clipping");
-    let plain: String = line.chars().filter(|c| !matches!(c, '*' | '_' | '`')).collect();
+    let plain: String = line
+        .chars()
+        .filter(|c| !matches!(c, '*' | '_' | '`'))
+        .collect();
     let words: Vec<&str> = plain.split_whitespace().take(8).collect();
     words.join(" ")
 }
