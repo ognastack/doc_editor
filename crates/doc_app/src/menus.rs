@@ -195,6 +195,9 @@ fn menu_items(inputs: &MenuInputs) -> Vec<MenuItem<AppState>> {
         .id("vault-new")
         .menu("File"),
         MenuItem::new("Open Vault…", |s: &mut AppState, tx| {
+            // Menu actions get the main window's Tx, so the folder dialog attaches to the
+            // main window: bring it forward, or the dialog may open behind an extra window.
+            tx.focus_window(MAIN_WINDOW);
             s.execute_command(core_commands::OPEN_VAULT, tx)
         })
         .id("vault-open")

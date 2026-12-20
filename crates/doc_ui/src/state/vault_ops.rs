@@ -140,6 +140,12 @@ impl AppState {
         // The agent session belongs to the previous vault.
         self.agent_reset();
         self.tab_views.clear();
+        // Viewer documents are keyed by note path, which the next vault can reuse.
+        self.viewer_docs.clear();
+        // Work handed to the main window, and a pending window save, were for the old
+        // vault; its session was saved before the switch.
+        self.pending_main_command = None;
+        self.window_save_due = None;
         self.retained_images.borrow_mut().clear();
         // A search still running in the old vault must not deliver into the new one.
         if let Some(cancel) = self.vault_search_cancel.take() {
@@ -352,15 +358,17 @@ impl AppState {
         self.file_tree = model;
     }
 
-    pub fn open_note(&mut self, rel_path: &Path, heading_or_line: Option<NoteJump>) {
+    /// Open `rel_path` in a tab (or switch to its tab) and make it active. Returns whether
+    /// it is now the active note.
+    pub fn open_note(&mut self, rel_path: &Path, heading_or_line: Option<NoteJump>) -> bool {
         let Some(store) = self.kernel.store.clone() else {
-            return;
+            return false;
         };
         let Ok(clean) = store
             .resolve_safe(rel_path)
             .and_then(|_| doc_storage::vault::normalize_safe_rel_path(rel_path))
         else {
-            return;
+            return false;
         };
 
         if let Some(pos) = self.kernel.buffers.position_by_path(&clean) {
@@ -376,12 +384,12 @@ impl AppState {
                 .emit(PluginEvent::ActiveNoteChanged { rel_path: Some(id) });
             self.sync_plugins_after_change();
             self.save_current_session();
-            return;
+            return true;
         }
 
         let Ok((content, hash)) = store.read_note(&clean) else {
             self.set_status(format!("Could not read {}", clean.display()));
-            return;
+            return false;
         };
         self.kernel.sync_tracker.record_saved(clean.clone(), hash);
         self.kernel.index.upsert_note(clean.clone(), &content);
@@ -409,6 +417,7 @@ impl AppState {
             .emit(PluginEvent::ActiveNoteChanged { rel_path: Some(id) });
         self.sync_plugins_after_change();
         self.save_current_session();
+        true
     }
 
     pub fn close_tab(&mut self, id: &str) {
@@ -431,6 +440,8 @@ impl AppState {
         if let Some(removed) = self.kernel.buffers.close_index(idx) {
             self.tab_views.remove(&removed.id);
         }
+        // A viewer that followed the tab now needs the disk copy.
+        self.sync_viewer_docs();
         self.recompute_find_matches();
         self.kernel.events.emit(PluginEvent::ActiveNoteChanged {
             rel_path: self.active_buffer().map(|b| b.id.clone()),
@@ -666,6 +677,7 @@ impl AppState {
                     from: old_rel.clone(),
                     to: final_rel.clone(),
                 });
+                self.sync_viewer_docs();
                 self.rebuild_file_tree();
                 self.refresh_all_previews();
                 self.save_current_session();
@@ -682,6 +694,7 @@ impl AppState {
         match self.kernel.trash_entry(&rel) {
             Ok(()) => {
                 self.notify_windows(WindowEvent::Removed { path: rel.clone() });
+                self.sync_viewer_docs();
                 let prefix = normalize_slash_path(&rel);
                 self.tab_views
                     .retain(|id, _| id != &prefix && !id.starts_with(&format!("{prefix}/")));

@@ -357,7 +357,7 @@ fn classify_wasmi_error(err: wasmi::Error) -> PluginHostError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use doc_plugin_api::{Capability, HostRequest, HostResponse, PluginEvent};
     use doc_storage::config::AppConfig;
@@ -450,6 +450,44 @@ mod tests {
         push_vec(&mut code, &body1);
         push_section(&mut w, 10, &code);
         // Data section (id=11): active segment at offset 32 (positive 1-byte SLEB128)
+        let mut data = vec![0x01, 0x00, 0x41, 32, 0x0B];
+        data.push(resp.len() as u8);
+        data.extend_from_slice(resp);
+        push_section(&mut w, 11, &data);
+        w
+    }
+
+    /// Wasm module that answers `{"status":"ok"}` to every request except
+    /// `ui_action`, where it traps. The host writes the request JSON at the
+    /// pointer `doc_alloc` returns; serde puts the `op` tag first, so byte 7
+    /// (`{"op":"u`) is `u` only for `ui_action`.
+    pub(crate) fn wasm_ui_action_trap_module() -> Vec<u8> {
+        let resp = br#"{"status":"ok"}"#;
+        let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let type_sec = vec![
+            0x02, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7E,
+        ];
+        push_section(&mut w, 1, &type_sec);
+        push_section(&mut w, 3, &[0x02, 0x00, 0x01]);
+        push_section(&mut w, 5, &[0x01, 0x00, 0x01]);
+        let mut exp = vec![0x03];
+        push_export(&mut exp, "memory", 0x02, 0);
+        push_export(&mut exp, "doc_alloc", 0x00, 0);
+        push_export(&mut exp, "doc_handle", 0x00, 1);
+        push_section(&mut w, 7, &exp);
+        let body0 = vec![0x00, 0x41, 0x80, 0x08, 0x0B]; // i32.const 1024
+        // local.get 0; i32.load8_u offset=7; i32.const 'u'; i32.eq;
+        // if unreachable end; i64.const packed; end
+        let mut body1 = vec![
+            0x00, 0x20, 0x00, 0x2D, 0x00, 0x07, 0x41, 0xF5, 0x00, 0x46, 0x04, 0x40, 0x00, 0x0B,
+            0x42,
+        ];
+        encode_sleb128(&mut body1, pack_ptr_len(32, resp.len()));
+        body1.push(0x0B);
+        let mut code = vec![0x02];
+        push_vec(&mut code, &body0);
+        push_vec(&mut code, &body1);
+        push_section(&mut w, 10, &code);
         let mut data = vec![0x01, 0x00, 0x41, 32, 0x0B];
         data.push(resp.len() as u8);
         data.extend_from_slice(resp);
