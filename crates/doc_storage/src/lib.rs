@@ -1,5 +1,6 @@
 pub mod config;
 pub mod memory;
+pub mod new_vault;
 pub mod store;
 pub mod vault;
 pub mod watcher;
@@ -46,6 +47,10 @@ pub enum StorageError {
 pub type Result<T> = std::result::Result<T, StorageError>;
 
 pub use memory::MemoryStore;
+pub use new_vault::{
+    STARTER_NOTE, VaultNameError, VaultTemplate, create_vault, default_vault_parent,
+    validate_vault_name,
+};
 pub use store::{ScopedVaultStore, VaultStore};
 pub use vault::{
     LocalFsStore, Vault, VaultNode, atomic_write, content_hash, implicit_vault_root_for_file,

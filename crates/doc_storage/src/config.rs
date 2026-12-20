@@ -138,6 +138,9 @@ pub struct AppConfig {
     pub last_vault: Option<PathBuf>,
     #[serde(default)]
     pub recent_vaults: Vec<PathBuf>,
+    /// Where the last vault made with "New Vault…" went; the next one defaults there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_vault_parent: Option<PathBuf>,
     #[serde(default)]
     pub sessions: HashMap<String, VaultSession>,
     #[serde(default)]
@@ -153,6 +156,7 @@ impl Default for AppConfig {
             view_mode: ViewMode::Split,
             last_vault: None,
             recent_vaults: Vec::new(),
+            new_vault_parent: None,
             sessions: HashMap::new(),
             plugins: PluginPreferences::default(),
             agent: AgentPreferences::default(),

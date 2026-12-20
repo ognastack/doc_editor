@@ -549,6 +549,14 @@ fn vault_switcher_menu(
     }
 
     menu.item(
+        MenuItem::new("New Vault…")
+            .key("vault-switcher-new")
+            .icon(&icons::FOLDER_PLUS)
+            .on_select_tx(|s: &mut AppState, tx: &mut Tx| {
+                s.execute_command(core_commands::NEW_VAULT, tx)
+            }),
+    )
+    .item(
         MenuItem::new("Open Folder as Vault…")
             .key("vault-switcher-open-folder")
             .icon(&icons::FOLDER_OPEN)

@@ -60,6 +60,10 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.new_item_dialog = None;
             return true;
         }
+        if s.new_vault_dialog.is_some() {
+            s.new_vault_dialog = None;
+            return true;
+        }
         if s.delete_confirm.is_some() {
             s.delete_confirm = None;
             return true;

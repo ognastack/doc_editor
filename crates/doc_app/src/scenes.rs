@@ -400,6 +400,26 @@ pub fn scene_plugin_window(s: &mut AppState) {
     s.open_plugin_window("reading-stats", "stats-window");
 }
 
+/// The "New Vault…" dialog over the welcome screen, with a name typed in. The location is
+/// fixed so the scene looks the same on every machine.
+pub fn scene_new_vault(s: &mut AppState) {
+    vault_scene_base(s);
+    s.close_vault();
+    s.open_new_vault_dialog();
+    s.set_new_vault_parent(std::path::PathBuf::from("/Users/you/Documents/Doc Editor"));
+    if let Some(dialog) = &mut s.new_vault_dialog {
+        dialog.name = TextEdit::new("Thesis");
+    }
+}
+
+/// The "New Vault…" dialog explaining why a name can't be used.
+pub fn scene_new_vault_error(s: &mut AppState) {
+    scene_new_vault(s);
+    if let Some(dialog) = &mut s.new_vault_dialog {
+        dialog.name = TextEdit::new("Thesis/Draft");
+    }
+}
+
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("agent-setup", scene_agent_setup),
     ("agent-session", scene_agent_session),
@@ -428,4 +448,6 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("note-viewer", scene_note_viewer),
     ("note-viewer-light", scene_note_viewer_light),
     ("plugin-window", scene_plugin_window),
+    ("new-vault", scene_new_vault),
+    ("new-vault-error", scene_new_vault_error),
 ];

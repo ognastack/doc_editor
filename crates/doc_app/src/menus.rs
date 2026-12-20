@@ -146,6 +146,11 @@ fn menu_items(inputs: &MenuInputs) -> Vec<MenuItem<AppState>> {
     }
 
     let mut items = vec![
+        MenuItem::new("New Vault…", |s: &mut AppState, tx| {
+            s.execute_command(core_commands::NEW_VAULT, tx)
+        })
+        .id("vault-new")
+        .menu("File"),
         MenuItem::new("Open Vault…", |s: &mut AppState, tx| {
             s.execute_command(core_commands::OPEN_VAULT, tx)
         })
