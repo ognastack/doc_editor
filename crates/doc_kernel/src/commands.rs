@@ -1,0 +1,329 @@
+use crate::search::fuzzy_score;
+use doc_plugin_api::PluginCommandContribution;
+
+/// Well-known built-in command identifiers.
+pub mod core_commands {
+    pub const OPEN_VAULT: &str = "core.vault.open";
+    pub const NEW_NOTE: &str = "core.file.new_note";
+    pub const NEW_FOLDER: &str = "core.file.new_folder";
+    pub const CLOSE_ACTIVE_TAB: &str = "core.file.close_tab";
+    pub const SAVE_ACTIVE_NOTE: &str = "core.file.save";
+    pub const RELOAD_ACTIVE_FROM_DISK: &str = "core.file.reload_from_disk";
+    pub const OVERWRITE_ACTIVE_TO_DISK: &str = "core.file.overwrite_to_disk";
+    pub const CYCLE_VIEW_MODE: &str = "core.view.cycle";
+    pub const VIEW_EDITOR: &str = "core.view.editor";
+    pub const VIEW_SPLIT: &str = "core.view.split";
+    pub const VIEW_PREVIEW: &str = "core.view.preview";
+    pub const TOGGLE_SIDEBAR: &str = "core.view.toggle_sidebar";
+    pub const TOGGLE_BACKLINKS: &str = "core.view.toggle_backlinks";
+    pub const TOGGLE_THEME: &str = "core.appearance.toggle_theme";
+    pub const FOCUS_VAULT_SEARCH: &str = "core.search.vault";
+    pub const OPEN_QUICK_SWITCHER: &str = "core.nav.quick_switcher";
+    pub const OPEN_COMMAND_PALETTE: &str = "core.nav.command_palette";
+    pub const OPEN_FIND: &str = "core.search.find";
+    pub const OPEN_FIND_REPLACE: &str = "core.search.find_replace";
+    pub const FORMAT_BOLD: &str = "core.edit.format_bold";
+    pub const FORMAT_ITALIC: &str = "core.edit.format_italic";
+    pub const FORMAT_INLINE_CODE: &str = "core.edit.format_inline_code";
+    pub const FORMAT_LINK: &str = "core.edit.format_link";
+    pub const OPEN_PLUGIN_MANAGER: &str = "core.plugins.manage";
+    pub const RELOAD_PLUGINS: &str = "core.plugins.reload";
+    pub const TRUST_VAULT_PLUGINS: &str = "core.plugins.trust_vault";
+    pub const REVOKE_VAULT_TRUST: &str = "core.plugins.revoke_trust";
+}
+
+#[cfg(target_os = "macos")]
+macro_rules! primary {
+    ($k:literal) => {
+        concat!("⌘", $k)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! primary {
+    ($k:literal) => {
+        concat!("Ctrl+", $k)
+    };
+}
+
+#[cfg(target_os = "macos")]
+macro_rules! shift_primary {
+    ($k:literal) => {
+        concat!("⇧⌘", $k)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! shift_primary {
+    ($k:literal) => {
+        concat!("Ctrl+Shift+", $k)
+    };
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandOwner {
+    Core,
+    Plugin(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandDescriptor {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub shortcut: String,
+    pub owner: CommandOwner,
+}
+
+/// Dynamic command registry unifying built-in commands and plugin-registered commands.
+#[derive(Debug, Clone)]
+pub struct CommandRegistry {
+    commands: Vec<CommandDescriptor>,
+}
+
+impl Default for CommandRegistry {
+    fn default() -> Self {
+        Self::with_core_commands()
+    }
+}
+
+impl CommandRegistry {
+    pub fn with_core_commands() -> Self {
+        let mut reg = Self {
+            commands: Vec::new(),
+        };
+        let core_entries: &[(&str, &str, &str, &str)] = &[
+            (
+                core_commands::OPEN_QUICK_SWITCHER,
+                "Quick Switcher: Open Note",
+                "Navigation",
+                primary!("O"),
+            ),
+            (
+                core_commands::NEW_NOTE,
+                "New Markdown Note",
+                "File",
+                primary!("N"),
+            ),
+            (core_commands::NEW_FOLDER, "New Folder in Vault", "File", ""),
+            (
+                core_commands::OPEN_VAULT,
+                "Open Folder as Vault…",
+                "Vault",
+                "",
+            ),
+            (
+                core_commands::SAVE_ACTIVE_NOTE,
+                "Save Active Note Now",
+                "File",
+                primary!("S"),
+            ),
+            (
+                core_commands::CLOSE_ACTIVE_TAB,
+                "Close Current Tab",
+                "File",
+                primary!("W"),
+            ),
+            (
+                core_commands::FOCUS_VAULT_SEARCH,
+                "Search Across Vault",
+                "Search",
+                shift_primary!("F"),
+            ),
+            (
+                core_commands::OPEN_FIND,
+                "Find in Current Note",
+                "Search",
+                primary!("F"),
+            ),
+            (
+                core_commands::OPEN_FIND_REPLACE,
+                "Find and Replace in Current Note",
+                "Search",
+                primary!("H"),
+            ),
+            (
+                core_commands::VIEW_SPLIT,
+                "View: Split Editor & Preview",
+                "View",
+                primary!("2"),
+            ),
+            (
+                core_commands::VIEW_EDITOR,
+                "View: Editor Only",
+                "View",
+                primary!("1"),
+            ),
+            (
+                core_commands::VIEW_PREVIEW,
+                "View: Preview Only",
+                "View",
+                primary!("3"),
+            ),
+            (
+                core_commands::CYCLE_VIEW_MODE,
+                "View: Cycle Editor / Split / Preview",
+                "View",
+                primary!("E"),
+            ),
+            (
+                core_commands::TOGGLE_SIDEBAR,
+                "Toggle Left Sidebar",
+                "View",
+                primary!("\\"),
+            ),
+            (
+                core_commands::TOGGLE_BACKLINKS,
+                "Toggle Inspector (Backlinks & Plugins)",
+                "View",
+                shift_primary!("B"),
+            ),
+            (
+                core_commands::TOGGLE_THEME,
+                "Toggle Dark / Light Theme",
+                "Appearance",
+                shift_primary!("T"),
+            ),
+            (
+                core_commands::FORMAT_BOLD,
+                "Format: Bold",
+                "Edit",
+                primary!("B"),
+            ),
+            (
+                core_commands::FORMAT_ITALIC,
+                "Format: Italic",
+                "Edit",
+                primary!("I"),
+            ),
+            (
+                core_commands::FORMAT_INLINE_CODE,
+                "Format: Inline Code",
+                "Edit",
+                shift_primary!("C"),
+            ),
+            (
+                core_commands::FORMAT_LINK,
+                "Format: Insert Markdown Link",
+                "Edit",
+                primary!("K"),
+            ),
+            (
+                core_commands::RELOAD_ACTIVE_FROM_DISK,
+                "Reload Active Note from Disk",
+                "File",
+                "",
+            ),
+            (
+                core_commands::OPEN_PLUGIN_MANAGER,
+                "Plugins: Manage Installed Plugins",
+                "Plugins",
+                "",
+            ),
+            (
+                core_commands::RELOAD_PLUGINS,
+                "Plugins: Reload All Plugins",
+                "Plugins",
+                "",
+            ),
+        ];
+
+        for &(id, title, category, shortcut) in core_entries {
+            reg.commands.push(CommandDescriptor {
+                id: id.to_string(),
+                title: title.to_string(),
+                category: category.to_string(),
+                shortcut: shortcut.to_string(),
+                owner: CommandOwner::Core,
+            });
+        }
+        reg
+    }
+
+    pub fn register_plugin_command(
+        &mut self,
+        plugin_id: &str,
+        contrib: &PluginCommandContribution,
+    ) {
+        // Never let a plugin replace (and later, on unregister, delete) a core command.
+        if self
+            .commands
+            .iter()
+            .any(|c| c.id == contrib.id && matches!(c.owner, CommandOwner::Core))
+        {
+            return;
+        }
+        self.commands.retain(|c| c.id != contrib.id);
+        self.commands.push(CommandDescriptor {
+            id: contrib.id.clone(),
+            title: contrib.title.clone(),
+            category: contrib.category.clone(),
+            shortcut: contrib.shortcut.clone(),
+            owner: CommandOwner::Plugin(plugin_id.to_string()),
+        });
+    }
+
+    pub fn clear_plugin_commands(&mut self) {
+        self.commands
+            .retain(|c| matches!(c.owner, CommandOwner::Core));
+    }
+
+    pub fn unregister_plugin_commands(&mut self, plugin_id: &str) {
+        self.commands.retain(|c| match &c.owner {
+            CommandOwner::Core => true,
+            CommandOwner::Plugin(id) => id != plugin_id,
+        });
+    }
+
+    pub fn get(&self, id: &str) -> Option<&CommandDescriptor> {
+        self.commands.iter().find(|c| c.id == id)
+    }
+
+    pub fn all(&self) -> &[CommandDescriptor] {
+        &self.commands
+    }
+
+    pub fn filter(&self, query: &str) -> Vec<&CommandDescriptor> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return self.commands.iter().collect();
+        }
+        let mut scored: Vec<(i64, &CommandDescriptor)> = self
+            .commands
+            .iter()
+            .filter_map(|cmd| {
+                let haystack = format!("{} {} {}", cmd.category, cmd.title, cmd.id);
+                fuzzy_score(&haystack, trimmed).map(|(score, _)| (score, cmd))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        scored.into_iter().map(|(_, cmd)| cmd).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_registry_supports_core_and_plugin_commands() {
+        let mut reg = CommandRegistry::with_core_commands();
+        assert!(reg.get(core_commands::NEW_NOTE).is_some());
+
+        reg.register_plugin_command(
+            "reading-stats",
+            &PluginCommandContribution {
+                id: "reading-stats.insert".into(),
+                title: "Insert Reading Time Banner".into(),
+                category: "Reading Stats".into(),
+                shortcut: String::new(),
+            },
+        );
+
+        let hits = reg.filter("reading banner");
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].id, "reading-stats.insert");
+        assert_eq!(hits[0].owner, CommandOwner::Plugin("reading-stats".into()));
+
+        reg.unregister_plugin_commands("reading-stats");
+        assert!(reg.get("reading-stats.insert").is_none());
+    }
+}

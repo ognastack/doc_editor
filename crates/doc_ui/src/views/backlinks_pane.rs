@@ -1,0 +1,301 @@
+use doc_plugin_api::SlotLocation;
+use rune::{El, ScrollSpec, Tx, col, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize};
+
+use crate::icons;
+use crate::plugin_ui;
+use crate::state::{AppState, InspectorTab, NoteJump};
+use crate::theme::EditorTheme;
+
+pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let plugin_tabs = s.kernel.slots.by_location(SlotLocation::InspectorTab);
+
+    let header = if plugin_tabs.is_empty() {
+        let count = s
+            .active_buffer()
+            .map(|b| s.kernel.index.backlink_count(&b.rel_path))
+            .unwrap_or(0);
+        row()
+            .key("backlinks-header")
+            .w_full()
+            .h(36.0)
+            .px(12.0)
+            .center_y()
+            .justify_between()
+            .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(icon(&icons::LINK, 14.0).color(theme.accent))
+                    .child(
+                        text("Links & Backlinks")
+                            .font(k.ty.ui_medium)
+                            .color(c.text_base),
+                    ),
+            )
+            .child(
+                row().px(6.0).py(2.0).radius(999.0).fill(c.layer_02).child(
+                    text(format!("{count}"))
+                        .font(k.ty.small_medium)
+                        .color(c.text_muted),
+                ),
+            )
+    } else {
+        let mut tab_row = row()
+            .key("inspector-tabs-header")
+            .w_full()
+            .h(36.0)
+            .px(8.0)
+            .gap(4.0)
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted);
+
+        let is_bl = matches!(s.inspector_tab, InspectorTab::Backlinks);
+        tab_row = tab_row.child(
+            Button::new("Backlinks")
+                .variant(if is_bl {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .control_size(ControlSize::Small)
+                .leading(icon(&icons::LINK, 12.0).color(if is_bl {
+                    theme.accent
+                } else {
+                    c.icon_muted
+                }))
+                .on_press(|s: &mut AppState| s.inspector_tab = InspectorTab::Backlinks)
+                .build(k)
+                .key("inspector-tab-backlinks"),
+        );
+
+        for slot in &plugin_tabs {
+            let pid = slot.plugin_id.clone();
+            let sid = slot.slot_id.clone();
+            let active = matches!(
+                &s.inspector_tab,
+                InspectorTab::PluginSlot { plugin_id, slot_id }
+                    if plugin_id == &pid && slot_id == &sid
+            );
+            let title = slot.title.clone();
+            let pid_cb = pid.clone();
+            let sid_cb = sid.clone();
+            tab_row = tab_row.child(
+                Button::new(title.as_str())
+                    .variant(if active {
+                        ButtonVariant::Neutral
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .control_size(ControlSize::Small)
+                    .leading(icon(&icons::PLUG, 12.0).color(if active {
+                        theme.accent
+                    } else {
+                        c.icon_muted
+                    }))
+                    .on_press(move |s: &mut AppState| {
+                        s.inspector_tab = InspectorTab::PluginSlot {
+                            plugin_id: pid_cb.clone(),
+                            slot_id: sid_cb.clone(),
+                        };
+                    })
+                    .build(k)
+                    .key(format!("inspector-tab-{pid}-{sid}")),
+            );
+        }
+        tab_row
+    };
+
+    let body_content = match &s.inspector_tab {
+        InspectorTab::PluginSlot { plugin_id, slot_id } => {
+            if let Some(slot) = s.kernel.slots.find(plugin_id, slot_id) {
+                let mut panel = col().w_full().padding(12.0).gap(12.0);
+                if let Some(node) = &slot.rendered {
+                    panel = panel.child(plugin_ui::render_ui_node(
+                        node,
+                        plugin_id,
+                        slot_id,
+                        &format!("insp-{plugin_id}-{slot_id}"),
+                        theme,
+                    ));
+                } else {
+                    panel = panel.child(
+                        text("No content from plugin for this note.")
+                            .font(k.ty.text_small)
+                            .color(c.text_faint),
+                    );
+                }
+                panel
+            } else {
+                backlinks_content(s, theme)
+            }
+        }
+        InspectorTab::Backlinks => backlinks_content(s, theme),
+    };
+
+    col()
+        .key("backlinks-pane")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(theme.sidebar_bg)
+        .child(header)
+        .child(
+            col()
+                .key("backlinks-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(body_content),
+        )
+}
+
+fn backlinks_content(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let Some(active_buf) = s.active_buffer() else {
+        return col().w_full().padding(16.0).child(
+            text("Open a note to view backlinks")
+                .font(k.ty.text_small)
+                .color(c.text_faint),
+        );
+    };
+
+    let rel_path = active_buf.rel_path.clone();
+    let backlinks = s.kernel.index.backlinks_for(&rel_path);
+    let outgoing = s.kernel.index.outgoing_for(&rel_path);
+
+    let mut content = col().w_full().padding(12.0).gap(16.0);
+
+    let mut backlinks_section = col().w_full().gap(6.0).child(
+        text(format!("LINKED MENTIONS ({})", backlinks.len()))
+            .font(k.ty.small_medium)
+            .color(c.text_faint),
+    );
+
+    if backlinks.is_empty() {
+        backlinks_section = backlinks_section.child(
+            text("No other notes link here yet.")
+                .font(k.ty.text_small)
+                .color(c.text_faint),
+        );
+    } else {
+        for (idx, bl) in backlinks.into_iter().enumerate() {
+            let source_path = bl.source_path.clone();
+            let target_line = bl.line;
+            let card = k.interactive(
+                col()
+                    .key(format!("backlink-item-{idx}"))
+                    .w_full()
+                    .px(10.0)
+                    .py(8.0)
+                    .gap(4.0)
+                    .radius(8.0)
+                    .fill(c.layer_01)
+                    .border(1.0, c.border_muted.alpha(0.6))
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .center_y()
+                            .gap(6.0)
+                            .child(
+                                text(bl.source_title)
+                                    .font(k.ty.ui_medium)
+                                    .color(theme.accent)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(format!("Ln {}", bl.line))
+                                    .font(k.ty.small)
+                                    .color(c.text_faint),
+                            ),
+                    )
+                    .child(text(bl.snippet).font(k.ty.small).color(c.text_muted).wrap())
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        s.open_note_and_scroll(&source_path, Some(NoteJump::Line(target_line)), tx);
+                    }),
+            );
+            backlinks_section = backlinks_section.child(card);
+        }
+    }
+
+    content = content.child(backlinks_section);
+
+    let mut outgoing_section = col().w_full().gap(6.0).child(
+        text(format!("OUTGOING LINKS ({})", outgoing.len()))
+            .font(k.ty.small_medium)
+            .color(c.text_faint),
+    );
+
+    if outgoing.is_empty() {
+        outgoing_section = outgoing_section.child(
+            text("Use [[Note Name]] to link notes.")
+                .font(k.ty.text_small)
+                .color(c.text_faint),
+        );
+    } else {
+        for (idx, out) in outgoing.into_iter().enumerate() {
+            let display = out.alias.clone().unwrap_or_else(|| out.raw_target.clone());
+            let resolved = out.resolved_path.clone();
+            let heading = out.heading.clone();
+            let raw_target = out.raw_target.clone();
+            let is_resolved = resolved.is_some();
+
+            let badge = if is_resolved {
+                text(format!("Ln {}", out.line))
+                    .font(k.ty.small)
+                    .color(c.text_faint)
+            } else {
+                text("+ Create")
+                    .font(k.ty.small_medium)
+                    .color(theme.wikilink_missing)
+            };
+
+            let item = k.interactive(
+                row()
+                    .key(format!("outgoing-item-{idx}"))
+                    .w_full()
+                    .px(10.0)
+                    .py(7.0)
+                    .radius(7.0)
+                    .fill(c.layer_01)
+                    .border(1.0, c.border_muted.alpha(0.5))
+                    .justify_between()
+                    .center_y()
+                    .gap(8.0)
+                    .child(
+                        text(display)
+                            .font(k.ty.text_small)
+                            .color(if is_resolved {
+                                c.text_base
+                            } else {
+                                theme.wikilink_missing
+                            })
+                            .truncate(),
+                    )
+                    .child(badge)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        if let Some(rel) = &resolved {
+                            s.open_note_and_scroll(rel, heading.clone().map(NoteJump::Heading), tx);
+                        } else {
+                            let url =
+                                format!("vault://missing/{}", urlencoding::encode(&raw_target));
+                            s.handle_preview_link(&url, tx);
+                        }
+                    }),
+            );
+            outgoing_section = outgoing_section.child(item);
+        }
+    }
+
+    content.child(outgoing_section)
+}

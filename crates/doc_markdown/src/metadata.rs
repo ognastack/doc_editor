@@ -1,0 +1,461 @@
+use crate::fence::{FenceLine, FenceTracker};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Parsed YAML frontmatter properties and normalized `#tags` extracted from a Markdown note.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NoteMetadata {
+    /// Ordered frontmatter key-value properties (strings, numbers, booleans, arrays).
+    pub frontmatter: BTreeMap<String, serde_json::Value>,
+    /// Deduplicated, sorted, lowercase tags (without leading `#`) from both frontmatter and body.
+    pub tags: Vec<String>,
+    /// Optional note aliases declared in frontmatter (`aliases` / `alias`).
+    pub aliases: Vec<String>,
+    /// Optional explicit title declared in frontmatter (`title`).
+    pub title: Option<String>,
+    /// Byte offset where the Markdown body begins (`0` if no valid leading frontmatter exists).
+    pub body_start_byte: usize,
+}
+
+impl NoteMetadata {
+    pub fn is_empty(&self) -> bool {
+        self.frontmatter.is_empty() && self.tags.is_empty()
+    }
+}
+
+/// Returns the byte offset immediately after a valid leading YAML frontmatter block, or `0` if none.
+pub fn frontmatter_end_offset(source: &str) -> usize {
+    parse_frontmatter_slice(source).map_or(0, |(_, end)| end)
+}
+
+/// Parse optional leading YAML frontmatter and inline body `#tags` from a Markdown document.
+pub fn parse_note_metadata(source: &str) -> NoteMetadata {
+    let mut frontmatter = BTreeMap::new();
+    let mut body_start_byte = 0usize;
+
+    if let Some((yaml_block, end_offset)) = parse_frontmatter_slice(source) {
+        frontmatter = parse_yaml_mapping(yaml_block);
+        body_start_byte = end_offset;
+    }
+
+    let mut tag_set = BTreeSet::new();
+    for key in ["tags", "tag"] {
+        if let Some(val) = frontmatter.get(key) {
+            collect_tags_from_value(val, &mut tag_set);
+        }
+    }
+
+    let body = &source[body_start_byte..];
+    extract_inline_tags(body, &mut tag_set);
+
+    let mut aliases = Vec::new();
+    for key in ["aliases", "alias"] {
+        if let Some(val) = frontmatter.get(key) {
+            collect_aliases_from_value(val, &mut aliases);
+        }
+    }
+
+    let title = frontmatter
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    NoteMetadata {
+        frontmatter,
+        tags: tag_set.into_iter().collect(),
+        aliases,
+        title,
+        body_start_byte,
+    }
+}
+
+/// Extract all normalized lowercase tags (both frontmatter and inline `#tags`) from `source`.
+pub fn parse_tags(source: &str) -> Vec<String> {
+    parse_note_metadata(source).tags
+}
+
+fn parse_frontmatter_slice(source: &str) -> Option<(&str, usize)> {
+    let mut offset = 0usize;
+    if let Some(rest) = source.strip_prefix('\u{feff}') {
+        offset = source.len() - rest.len();
+    }
+
+    let rest = &source[offset..];
+    let mut lines = rest.split_inclusive('\n');
+    let first_line = lines.next()?;
+    let first_trimmed = first_line.trim_end_matches(['\r', '\n']).trim();
+    if first_trimmed != "---" {
+        return None;
+    }
+
+    let yaml_start = offset + first_line.len();
+    let mut cursor = yaml_start;
+
+    for raw_line in lines {
+        let trimmed = raw_line.trim_end_matches(['\r', '\n']).trim();
+        let line_end = cursor + raw_line.len();
+        if trimmed == "---" || trimmed == "..." {
+            return Some((&source[yaml_start..cursor], line_end));
+        }
+        cursor = line_end;
+    }
+
+    None
+}
+
+fn parse_yaml_mapping(yaml: &str) -> BTreeMap<String, serde_json::Value> {
+    let mut map = BTreeMap::new();
+    let mut active_list_key: Option<String> = None;
+    let mut active_list_items: Vec<serde_json::Value> = Vec::new();
+
+    let flush_list = |map: &mut BTreeMap<String, serde_json::Value>,
+                      key: &mut Option<String>,
+                      items: &mut Vec<serde_json::Value>| {
+        if let Some(k) = key.take() {
+            let collected = std::mem::take(items);
+            if !collected.is_empty() || matches!(k.as_str(), "tags" | "tag" | "aliases" | "alias") {
+                map.insert(k, serde_json::Value::Array(collected));
+            } else {
+                map.insert(k, serde_json::Value::Null);
+            }
+        }
+    };
+
+    for raw_line in yaml.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        // List item belonging to an active multiline list key (e.g. `  - rust` or `- rust`)
+        if active_list_key.is_some()
+            && let Some(item_raw) = trimmed.strip_prefix("- ")
+        {
+            active_list_items.push(parse_yaml_scalar(item_raw.trim()));
+            continue;
+        }
+        if active_list_key.is_some() && trimmed == "-" {
+            active_list_items.push(serde_json::Value::String(String::new()));
+            continue;
+        }
+
+        // Top-level `key: value`
+        let is_indented = line.starts_with(' ') || line.starts_with('\t');
+        if !is_indented && let Some((raw_key, raw_val)) = line.split_once(':') {
+            flush_list(&mut map, &mut active_list_key, &mut active_list_items);
+
+            let key = unquote_yaml(raw_key.trim()).to_string();
+            if key.is_empty() {
+                continue;
+            }
+            let val_trimmed = strip_inline_comment(raw_val).trim();
+            if val_trimmed.is_empty() {
+                active_list_key = Some(key);
+            } else if val_trimmed.starts_with('[') && val_trimmed.ends_with(']') {
+                let inner = &val_trimmed[1..val_trimmed.len() - 1];
+                let items = split_flow_sequence(inner)
+                    .into_iter()
+                    .map(|part| parse_yaml_scalar(part.trim()))
+                    .collect();
+                map.insert(key, serde_json::Value::Array(items));
+            } else {
+                map.insert(key, parse_yaml_scalar(val_trimmed));
+            }
+        }
+    }
+
+    flush_list(&mut map, &mut active_list_key, &mut active_list_items);
+    map
+}
+
+fn strip_inline_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => {
+                if i == 0 || bytes[i - 1] != b'\\' {
+                    in_double = !in_double;
+                }
+            }
+            b'#' if !in_single && !in_double => {
+                if i == 0 || bytes[i - 1].is_ascii_whitespace() {
+                    return &s[..i];
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    s
+}
+
+fn split_flow_sequence(inner: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = inner.as_bytes();
+    let mut start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => {
+                if i == 0 || bytes[i - 1] != b'\\' {
+                    in_double = !in_double;
+                }
+            }
+            b',' if !in_single && !in_double => {
+                let piece = inner[start..i].trim();
+                if !piece.is_empty() {
+                    parts.push(piece);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn unquote_yaml(s: &str) -> &str {
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn parse_yaml_scalar(raw: &str) -> serde_json::Value {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" || trimmed == "~" {
+        return serde_json::Value::Null;
+    }
+    if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+        || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+    {
+        return serde_json::Value::String(unquote_yaml(trimmed).to_string());
+    }
+    match trimmed {
+        "true" | "True" | "TRUE" => return serde_json::Value::Bool(true),
+        "false" | "False" | "FALSE" => return serde_json::Value::Bool(false),
+        _ => {}
+    }
+    if let Ok(n) = trimmed.parse::<i64>() {
+        return serde_json::Value::Number(n.into());
+    }
+    if let Ok(f) = trimmed.parse::<f64>()
+        && let Some(num) = serde_json::Number::from_f64(f)
+    {
+        return serde_json::Value::Number(num);
+    }
+    serde_json::Value::String(trimmed.to_string())
+}
+
+fn normalize_tag(raw: &str) -> Option<String> {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches('#')
+        .trim_matches(|c: char| matches!(c, ',' | ';' | '.' | ')' | ']'));
+    if cleaned.is_empty() {
+        return None;
+    }
+    let first = cleaned.chars().next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    if cleaned
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/'))
+    {
+        Some(cleaned.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn collect_tags_from_value(val: &serde_json::Value, out: &mut BTreeSet<String>) {
+    match val {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if let Some(s) = item.as_str()
+                    && let Some(tag) = normalize_tag(s)
+                {
+                    out.insert(tag);
+                }
+            }
+        }
+        serde_json::Value::String(s) => {
+            for part in s.split(|c: char| c == ',' || c.is_whitespace()) {
+                if let Some(tag) = normalize_tag(part) {
+                    out.insert(tag);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_aliases_from_value(val: &serde_json::Value, out: &mut Vec<String>) {
+    let mut push_unique = |s: &str| {
+        let t = s.trim();
+        if !t.is_empty() && !out.iter().any(|existing| existing == t) {
+            out.push(t.to_string());
+        }
+    };
+    match val {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    push_unique(s);
+                }
+            }
+        }
+        serde_json::Value::String(s) => {
+            for part in s.split(',') {
+                push_unique(part);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_inline_tags(body: &str, out: &mut BTreeSet<String>) {
+    let mut fences = FenceTracker::new();
+
+    for raw_line in body.lines() {
+        if fences.classify(raw_line) != FenceLine::Outside {
+            continue;
+        }
+
+        let bytes = raw_line.as_bytes();
+        let mut i = 0usize;
+        let mut inline_code_ticks = 0usize;
+
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                let start = i;
+                while i < bytes.len() && bytes[i] == b'`' {
+                    i += 1;
+                }
+                let run = i - start;
+                if inline_code_ticks == 0 {
+                    inline_code_ticks = run;
+                } else if inline_code_ticks == run {
+                    inline_code_ticks = 0;
+                }
+                continue;
+            }
+            if inline_code_ticks > 0 {
+                i += 1;
+                continue;
+            }
+
+            if bytes[i] == b'#' {
+                let prev_ok =
+                    i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'(' | b'[' | b',' | b'-');
+                if prev_ok && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
+                    let start = i + 1;
+                    let mut end = start;
+                    while end < bytes.len()
+                        && (bytes[end].is_ascii_alphanumeric()
+                            || matches!(bytes[end], b'-' | b'_' | b'/'))
+                    {
+                        end += 1;
+                    }
+                    let candidate = raw_line[start..end].trim_end_matches('/');
+                    if let Some(tag) = normalize_tag(candidate) {
+                        out.insert(tag);
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_yaml_frontmatter_lists_scalars_and_inline_tags() {
+        let doc = "\
+---
+title: \"Architecture Guide\"
+author: Santi
+draft: false
+priority: 2
+tags:
+  - rust
+  - \"#Plugin-System\"
+aliases: [Arch, \"System Design\"]
+---
+# Architecture Guide
+
+This note explains the [[Kernel]] and #renderer/gpu design.
+Ignore `#not-a-tag`, https://example.com#frag, [[Note#Heading]], and #1234.
+
+```rust
+// #also-not-a-tag
+```
+";
+
+        let meta = parse_note_metadata(doc);
+        assert_eq!(meta.title.as_deref(), Some("Architecture Guide"));
+        assert_eq!(
+            meta.frontmatter.get("author"),
+            Some(&serde_json::json!("Santi"))
+        );
+        assert_eq!(
+            meta.frontmatter.get("draft"),
+            Some(&serde_json::json!(false))
+        );
+        assert_eq!(
+            meta.frontmatter.get("priority"),
+            Some(&serde_json::json!(2))
+        );
+        assert_eq!(meta.aliases, vec!["Arch", "System Design"]);
+        assert_eq!(meta.tags, vec!["plugin-system", "renderer/gpu", "rust"]);
+        assert!(doc[meta.body_start_byte..].starts_with("# Architecture Guide"));
+    }
+
+    #[test]
+    fn handles_flow_tags_and_notes_without_frontmatter() {
+        let with_flow = "---\ntags: [UI, design/tokens]\n---\nBody with #ui and #markdown.";
+        let meta = parse_note_metadata(with_flow);
+        assert_eq!(meta.tags, vec!["design/tokens", "markdown", "ui"]);
+
+        let plain = "# Heading\nNo frontmatter here, just #notes and #rust-lang.\n";
+        let plain_meta = parse_note_metadata(plain);
+        assert_eq!(plain_meta.body_start_byte, 0);
+        assert!(plain_meta.frontmatter.is_empty());
+        assert_eq!(plain_meta.tags, vec!["notes", "rust-lang"]);
+    }
+
+    #[test]
+    fn ignores_unclosed_frontmatter_delimiters() {
+        let broken = "---\ntitle: Missing close\n# Heading\n#valid-tag";
+        let meta = parse_note_metadata(broken);
+        assert_eq!(meta.body_start_byte, 0);
+        assert!(meta.frontmatter.is_empty());
+        assert_eq!(meta.tags, vec!["valid-tag"]);
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "reading_stats_plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+doc_plugin_sdk = { path = "../../../crates/doc_plugin_sdk" }

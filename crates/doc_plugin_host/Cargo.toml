@@ -1,0 +1,18 @@
+[package]
+name = "doc_plugin_host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+doc_kernel = { path = "../doc_kernel" }
+doc_markdown = { path = "../doc_markdown" }
+doc_plugin_api = { path = "../doc_plugin_api" }
+doc_storage = { path = "../doc_storage" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+wasmi = { version = "1.1", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

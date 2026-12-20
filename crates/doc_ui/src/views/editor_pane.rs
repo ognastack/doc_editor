@@ -1,0 +1,317 @@
+use doc_kernel::core_commands;
+use rune::{El, Key, KeyEvent, Span, TextHighlight, Tx, col, row, text};
+use rune_kit::{
+    Button, ButtonVariant, CodeEditor, ControlSize, IconButton, IconButtonVariant, TextInput,
+    glyphs,
+};
+
+use crate::icons;
+use crate::shortcuts::primary;
+use crate::state::AppState;
+use crate::theme::EditorTheme;
+
+pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let (Some(buf), Some(view)) = (s.active_buffer(), s.active_tab_view()) else {
+        return col()
+            .key("editor-empty")
+            .w_full()
+            .h_full()
+            .center()
+            .fill(theme.editor_bg)
+            .child(text("No note open").font(k.ty.ui).color(c.text_faint));
+    };
+
+    let wikilink_spans: Vec<Span> = buf
+        .prepared
+        .wikilinks
+        .iter()
+        .map(|wl| {
+            let color = if s.kernel.index.resolve_wikilink(&wl.target).is_some() {
+                theme.wikilink_resolved
+            } else {
+                theme.wikilink_missing
+            };
+            Span::new(wl.byte_range.start, wl.byte_range.end)
+                .color(color)
+                .weight(520.0)
+        })
+        .collect();
+
+    let find_highlights: Vec<TextHighlight> = if s.find_open && !s.find_matches.is_empty() {
+        s.find_matches
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                if i == s.find_current {
+                    let mut h = TextHighlight::new(r.clone(), theme.find_current_bg);
+                    h.ring = Some((theme.find_current_ring, 1.0));
+                    h
+                } else {
+                    TextHighlight::new(r.clone(), theme.find_match_bg)
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let editor = CodeEditor::new(&view.edit)
+        .key("doc-editor")
+        .language("markdown")
+        .wrap(true)
+        .tab_width(2)
+        .scroll_bar(true)
+        .plain()
+        .placeholder("Start writing Markdown… Use [[Note Name]] to link notes.")
+        .spans(wikilink_spans)
+        .text_highlights(find_highlights)
+        .layout_handle(&view.layout_handle)
+        .on_edit_opt(|s: &mut AppState| s.active_edit_mut())
+        .on_change(|s: &mut AppState, tx: &mut Tx| {
+            s.on_active_buffer_changed();
+            s.sync_preview_from_editor(tx);
+        })
+        .on_input_selection(|s: &mut AppState, tx: &mut Tx| {
+            s.on_active_selection_changed();
+            s.sync_preview_from_editor(tx);
+        })
+        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| handle_editor_key(s, ev, tx))
+        .build(k)
+        .grow(1.0)
+        .min_h(0.0);
+
+    let mut root = col()
+        .key("editor-pane")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(theme.editor_bg);
+
+    if s.find_open {
+        root = root.child(find_replace_bar(s, theme));
+    }
+
+    root.child(editor)
+}
+
+fn handle_editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match &ev.key {
+        Key::Enter if ev.mods.is_empty() => s.try_smart_enter(),
+        Key::Tab if !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt => {
+            s.apply_indent(ev.mods.shift);
+            true
+        }
+        Key::Command('b') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::FORMAT_BOLD, tx);
+            true
+        }
+        Key::Command('i') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::FORMAT_ITALIC, tx);
+            true
+        }
+        Key::Command('k') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::FORMAT_LINK, tx);
+            true
+        }
+        Key::Command('c') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::FORMAT_INLINE_CODE, tx);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let count_label = if s.find_query.text.is_empty() {
+        String::new()
+    } else if s.find_matches.is_empty() {
+        "0 matches".to_string()
+    } else {
+        format!("{} of {}", s.find_current + 1, s.find_matches.len())
+    };
+
+    let find_input = TextInput::new(&s.find_query)
+        .placeholder("Find in note…")
+        .leading_icon(k.glyph.search)
+        .clear_button()
+        .width(Some(220.0))
+        .on_edit(|s: &mut AppState| &mut s.find_query)
+        .on_change(|s: &mut AppState, tx: &mut Tx| {
+            s.recompute_find_matches();
+            s.jump_to_current_find_match(tx);
+        })
+        .on_key_preview(
+            |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| match ev.key {
+                Key::Enter => {
+                    s.step_find_match(!ev.mods.shift, tx);
+                    true
+                }
+                Key::Escape => {
+                    s.find_open = false;
+                    true
+                }
+                _ => false,
+            },
+        )
+        .build(k)
+        .key("find-query-input");
+
+    let toggle_replace = IconButton::new(&icons::REPLACE)
+        .variant(if s.find_replace_open {
+            IconButtonVariant::Neutral
+        } else {
+            IconButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::Small)
+        .label("Toggle Replace")
+        .help(primary!("Toggle Replace (", "H", ")"))
+        .on_press(|s: &mut AppState| s.find_replace_open = !s.find_replace_open)
+        .build(k)
+        .key("find-toggle-replace");
+
+    let case_btn = Button::new("Aa")
+        .variant(if s.find_case_sensitive {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Ghost
+        })
+        .control_size(ControlSize::Small)
+        .help("Match Case")
+        .on_press(|s: &mut AppState| {
+            s.find_case_sensitive = !s.find_case_sensitive;
+            s.recompute_find_matches();
+        })
+        .build(k)
+        .key("find-case");
+
+    let word_btn = Button::new("W")
+        .variant(if s.find_whole_word {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Ghost
+        })
+        .control_size(ControlSize::Small)
+        .help("Whole Word")
+        .on_press(|s: &mut AppState| {
+            s.find_whole_word = !s.find_whole_word;
+            s.recompute_find_matches();
+        })
+        .build(k)
+        .key("find-word");
+
+    let prev_btn = IconButton::new(&glyphs::CHEVRON_UP)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Previous Match")
+        .help("Previous Match (⇧Enter)")
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.step_find_match(false, tx))
+        .build(k)
+        .key("find-prev");
+
+    let next_btn = IconButton::new(&glyphs::CHEVRON_DOWN)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Next Match")
+        .help("Next Match (Enter)")
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.step_find_match(true, tx))
+        .build(k)
+        .key("find-next");
+
+    let close_btn = IconButton::new(&glyphs::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label("Close Find")
+        .help("Close (Esc)")
+        .on_press(|s: &mut AppState| s.find_open = false)
+        .build(k)
+        .key("find-close");
+
+    let find_row = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(toggle_replace)
+        .child(find_input)
+        .child(case_btn)
+        .child(word_btn)
+        .child(
+            text(count_label)
+                .font(k.ty.small)
+                .color(
+                    if s.find_matches.is_empty() && !s.find_query.text.is_empty() {
+                        c.danger.fg
+                    } else {
+                        c.text_muted
+                    },
+                )
+                .min_w(58.0),
+        )
+        .child(prev_btn)
+        .child(next_btn)
+        .child(close_btn);
+
+    let mut bar = col()
+        .key("find-replace-bar")
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(6.0)
+        .fill(c.layer_01)
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .child(find_row);
+
+    if s.find_replace_open {
+        let replace_input = TextInput::new(&s.replace_query)
+            .placeholder("Replace with…")
+            .width(Some(220.0))
+            .on_edit(|s: &mut AppState| &mut s.replace_query)
+            .on_key_preview(
+                |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| match ev.key {
+                    Key::Enter => {
+                        s.replace_current_match(tx);
+                        true
+                    }
+                    Key::Escape => {
+                        s.find_open = false;
+                        true
+                    }
+                    _ => false,
+                },
+            )
+            .build(k)
+            .key("replace-query-input");
+
+        let replace_btn = Button::new("Replace")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut AppState, tx: &mut Tx| s.replace_current_match(tx))
+            .build(k)
+            .key("find-replace-one");
+
+        let replace_all_btn = Button::new("All")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut AppState| s.replace_all_in_active())
+            .build(k)
+            .key("find-replace-all");
+
+        let replace_row = row()
+            .w_full()
+            .pl(30.0)
+            .gap(6.0)
+            .center_y()
+            .child(replace_input)
+            .child(replace_btn)
+            .child(replace_all_btn);
+
+        bar = bar.child(replace_row);
+    }
+
+    bar
+}

@@ -1,0 +1,504 @@
+use std::ops::Range;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Selection {
+    pub fn cursor(pos: usize) -> Self {
+        Self {
+            start: pos,
+            end: pos,
+        }
+    }
+
+    pub fn normalized(self, text: &str) -> Self {
+        let (a, b) = if self.start <= self.end {
+            (self.start, self.end)
+        } else {
+            (self.end, self.start)
+        };
+        Self {
+            start: snap_char_boundary(text, a),
+            end: snap_char_boundary(text, b),
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.start == self.end
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditResult {
+    pub text: String,
+    pub selection: Selection,
+}
+
+/// Toggle inline formatting markers like `**`, `*`, `` ` ``, or `~~`.
+pub fn toggle_inline_wrap(text: &str, sel: Selection, marker: &str) -> EditResult {
+    let sel = sel.normalized(text);
+    let mlen = marker.len();
+
+    if sel.start >= mlen
+        && sel.end + mlen <= text.len()
+        && &text[sel.start - mlen..sel.start] == marker
+        && &text[sel.end..sel.end + mlen] == marker
+    {
+        let mut out = String::with_capacity(text.len() - 2 * mlen);
+        out.push_str(&text[..sel.start - mlen]);
+        out.push_str(&text[sel.start..sel.end]);
+        out.push_str(&text[sel.end + mlen..]);
+        return EditResult {
+            text: out,
+            selection: Selection {
+                start: sel.start - mlen,
+                end: sel.end - mlen,
+            },
+        };
+    }
+
+    let selected = &text[sel.start..sel.end];
+    if selected.len() >= 2 * mlen && selected.starts_with(marker) && selected.ends_with(marker) {
+        let inner = &selected[mlen..selected.len() - mlen];
+        let mut out = String::with_capacity(text.len() - 2 * mlen);
+        out.push_str(&text[..sel.start]);
+        out.push_str(inner);
+        out.push_str(&text[sel.end..]);
+        return EditResult {
+            text: out,
+            selection: Selection {
+                start: sel.start,
+                end: sel.start + inner.len(),
+            },
+        };
+    }
+
+    let mut out = String::with_capacity(text.len() + 2 * mlen);
+    out.push_str(&text[..sel.start]);
+    out.push_str(marker);
+    out.push_str(selected);
+    out.push_str(marker);
+    out.push_str(&text[sel.end..]);
+
+    EditResult {
+        text: out,
+        selection: Selection {
+            start: sel.start + mlen,
+            end: sel.end + mlen,
+        },
+    }
+}
+
+/// Insert a Markdown link (`Cmd/Ctrl+K`) intelligently around the current selection.
+pub fn insert_markdown_link(text: &str, sel: Selection) -> EditResult {
+    let sel = sel.normalized(text);
+    let selected = &text[sel.start..sel.end];
+    let mut out = String::with_capacity(text.len() + 16);
+    out.push_str(&text[..sel.start]);
+
+    let new_sel = if selected.is_empty() {
+        out.push_str("[text](url)");
+        Selection {
+            start: sel.start + 1,
+            end: sel.start + 5,
+        }
+    } else if selected.starts_with("http://") || selected.starts_with("https://") {
+        out.push_str("[title](");
+        out.push_str(selected);
+        out.push(')');
+        Selection {
+            start: sel.start + 1,
+            end: sel.start + 6,
+        }
+    } else {
+        out.push('[');
+        out.push_str(selected);
+        out.push_str("](url)");
+        let url_start = sel.start + 1 + selected.len() + 2;
+        Selection {
+            start: url_start,
+            end: url_start + 3,
+        }
+    };
+
+    out.push_str(&text[sel.end..]);
+    EditResult {
+        text: out,
+        selection: new_sel,
+    }
+}
+
+/// Smart list continuation when pressing Enter on a Markdown list line.
+pub fn smart_enter_list(text: &str, cursor: usize) -> Option<EditResult> {
+    let cursor = snap_char_boundary(text, cursor);
+    let line_start = text[..cursor].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_end = text[cursor..]
+        .find('\n')
+        .map(|i| cursor + i)
+        .unwrap_or(text.len());
+    let line = &text[line_start..line_end];
+
+    let indent_len = line
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .count();
+    let indent = &line[..indent_len];
+    let rest = &line[indent_len..];
+
+    let prefix_info: Option<(usize, String)> = if rest.len() >= 6
+        && matches!(rest.as_bytes()[0], b'-' | b'*' | b'+')
+        && rest.as_bytes()[1] == b' '
+        && rest.as_bytes()[2] == b'['
+        && matches!(rest.as_bytes()[3], b' ' | b'x' | b'X')
+        && rest.as_bytes()[4] == b']'
+        && rest.as_bytes()[5] == b' '
+    {
+        let marker = rest.as_bytes()[0] as char;
+        Some((indent_len + 6, format!("{indent}{marker} [ ] ")))
+    } else if rest.len() >= 2
+        && matches!(rest.as_bytes()[0], b'-' | b'*' | b'+')
+        && rest.as_bytes()[1] == b' '
+    {
+        let marker = rest.as_bytes()[0] as char;
+        Some((indent_len + 2, format!("{indent}{marker} ")))
+    } else {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0
+            && rest.len() >= digits + 2
+            && matches!(rest.as_bytes()[digits], b'.' | b')')
+            && rest.as_bytes()[digits + 1] == b' '
+        {
+            let num: usize = rest[..digits].parse().ok()?;
+            let delim = rest.as_bytes()[digits] as char;
+            Some((
+                indent_len + digits + 2,
+                format!("{indent}{}{delim} ", num + 1),
+            ))
+        } else {
+            None
+        }
+    };
+
+    let (prefix_len, next_prefix) = prefix_info?;
+
+    if cursor < line_start + prefix_len {
+        return None;
+    }
+
+    let item_body = &line[prefix_len..];
+    if item_body.trim().is_empty() && cursor == line_end {
+        let mut out = String::with_capacity(text.len());
+        out.push_str(&text[..line_start]);
+        out.push_str(&text[line_end..]);
+        return Some(EditResult {
+            text: out,
+            selection: Selection::cursor(line_start),
+        });
+    }
+
+    let mut out = String::with_capacity(text.len() + next_prefix.len() + 1);
+    out.push_str(&text[..cursor]);
+    out.push('\n');
+    out.push_str(&next_prefix);
+    out.push_str(&text[cursor..]);
+    let new_cursor = cursor + 1 + next_prefix.len();
+    Some(EditResult {
+        text: out,
+        selection: Selection::cursor(new_cursor),
+    })
+}
+
+/// Indent or outdent all lines overlapping `sel` by 2 spaces.
+pub fn indent_lines(text: &str, sel: Selection, outdent: bool) -> EditResult {
+    let sel = sel.normalized(text);
+    let block_start = text[..sel.start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let block_end = text[sel.end..]
+        .find('\n')
+        .map(|i| sel.end + i)
+        .unwrap_or(text.len());
+
+    let slice = &text[block_start..block_end];
+    let mut transformed = String::with_capacity(slice.len() + 16);
+    let mut first_line_delta: isize = 0;
+    let mut total_delta: isize = 0;
+
+    for (idx, line) in slice.split('\n').enumerate() {
+        if idx > 0 {
+            transformed.push('\n');
+        }
+        if outdent {
+            let remove = if line.starts_with("  ") {
+                2
+            } else if line.starts_with('\t') || line.starts_with(' ') {
+                1
+            } else {
+                0
+            };
+            transformed.push_str(&line[remove..]);
+            if idx == 0 {
+                first_line_delta = -(remove as isize);
+            }
+            total_delta -= remove as isize;
+        } else {
+            transformed.push_str("  ");
+            transformed.push_str(line);
+            if idx == 0 {
+                first_line_delta = 2;
+            }
+            total_delta += 2;
+        }
+    }
+
+    let mut out = String::with_capacity(text.len() + transformed.len());
+    out.push_str(&text[..block_start]);
+    out.push_str(&transformed);
+    out.push_str(&text[block_end..]);
+
+    let new_start = (sel.start as isize + first_line_delta).max(block_start as isize) as usize;
+    let new_end = (sel.end as isize + total_delta).max(new_start as isize) as usize;
+
+    EditResult {
+        text: out,
+        selection: Selection {
+            start: new_start,
+            end: new_end,
+        },
+    }
+}
+
+/// Find all UTF-8 byte ranges matching `query` inside `text`.
+pub fn find_all_matches(
+    text: &str,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Vec<Range<usize>> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+
+    let mut raw_ranges = Vec::new();
+    if case_sensitive {
+        let mut start = 0usize;
+        while let Some(pos) = text[start..].find(query) {
+            let abs = start + pos;
+            raw_ranges.push(abs..(abs + query.len()));
+            start = abs + query.len().max(1);
+        }
+    } else {
+        raw_ranges = find_case_insensitive(text, query);
+    }
+
+    if !whole_word {
+        return raw_ranges;
+    }
+
+    raw_ranges
+        .into_iter()
+        .filter(|r| is_whole_word_boundary(text, r.start, r.end))
+        .collect()
+}
+
+/// Case-insensitive literal search returning byte ranges **in `text`**.
+///
+/// Lowercasing can change a character's UTF-8 length (`İ` → `i̇`, `ẞ` → `ß`, Kelvin sign → `k`),
+/// so offsets found in `text.to_lowercase()` cannot be applied to `text` directly. This folds
+/// `text` one character at a time while recording, for each folded byte position that begins
+/// (or ends) an original character, the corresponding original byte offset. Matches that would
+/// start or end in the middle of a folded character are discarded.
+pub fn find_case_insensitive(text: &str, query: &str) -> Vec<Range<usize>> {
+    let query_lower = query.to_lowercase();
+    if query_lower.is_empty() {
+        return Vec::new();
+    }
+    let mut folded = String::with_capacity(text.len());
+    // `to_orig[i]` = original byte offset if folded byte `i` is an original char boundary.
+    let mut to_orig: Vec<Option<usize>> = Vec::with_capacity(text.len() + 1);
+    for (orig_idx, ch) in text.char_indices() {
+        to_orig.push(Some(orig_idx));
+        folded.extend(ch.to_lowercase());
+        to_orig.resize(folded.len(), None);
+    }
+    to_orig.push(Some(text.len()));
+
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while let Some(pos) = folded[start..].find(&query_lower) {
+        let abs = start + pos;
+        let end = abs + query_lower.len();
+        if let (Some(Some(o_start)), Some(Some(o_end))) = (to_orig.get(abs), to_orig.get(end)) {
+            out.push(*o_start..*o_end);
+            start = end;
+        } else {
+            // Advance by one folded char to look for an aligned match.
+            start = abs + folded[abs..].chars().next().map_or(1, char::len_utf8);
+        }
+        if start >= folded.len() {
+            break;
+        }
+    }
+    out
+}
+
+pub fn replace_match(text: &str, range: Range<usize>, replacement: &str) -> EditResult {
+    let start = snap_char_boundary(text, range.start);
+    let end = snap_char_boundary(text, range.end.max(start));
+    let mut out = String::with_capacity(text.len() - (end - start) + replacement.len());
+    out.push_str(&text[..start]);
+    out.push_str(replacement);
+    out.push_str(&text[end..]);
+    EditResult {
+        text: out,
+        selection: Selection {
+            start,
+            end: start + replacement.len(),
+        },
+    }
+}
+
+pub fn replace_all_matches(
+    text: &str,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> (String, usize) {
+    let matches = find_all_matches(text, query, case_sensitive, whole_word);
+    if matches.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let count = matches.len();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for r in matches {
+        out.push_str(&text[cursor..r.start]);
+        out.push_str(replacement);
+        cursor = r.end;
+    }
+    out.push_str(&text[cursor..]);
+    (out, count)
+}
+
+/// Convert a UTF-8 byte offset to 1-based `(line, column)`.
+pub fn byte_offset_to_line_col(text: &str, byte_offset: usize) -> (usize, usize) {
+    let pos = snap_char_boundary(text, byte_offset);
+    let prefix = &text[..pos];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let col_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let col = prefix[col_start..].chars().count() + 1;
+    (line, col)
+}
+
+/// Convert a 1-based line number into its starting byte offset.
+pub fn line_to_byte_offset(text: &str, line_1_based: usize) -> usize {
+    if line_1_based <= 1 {
+        return 0;
+    }
+    let mut current_line = 1usize;
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            current_line += 1;
+            if current_line == line_1_based {
+                return idx + 1;
+            }
+        }
+    }
+    text.len()
+}
+
+fn is_whole_word_boundary(text: &str, start: usize, end: usize) -> bool {
+    let before_ok = text[..start]
+        .chars()
+        .next_back()
+        .map(|c| !c.is_alphanumeric() && c != '_')
+        .unwrap_or(true);
+    let after_ok = text[end..]
+        .chars()
+        .next()
+        .map(|c| !c.is_alphanumeric() && c != '_')
+        .unwrap_or(true);
+    before_ok && after_ok
+}
+
+pub fn snap_char_boundary(text: &str, idx: usize) -> usize {
+    let mut i = idx.min(text.len());
+    while i > 0 && !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_wrap_and_unwrap() {
+        let res = toggle_inline_wrap("hello world", Selection { start: 6, end: 11 }, "**");
+        assert_eq!(res.text, "hello **world**");
+        assert_eq!(res.selection, Selection { start: 8, end: 13 });
+
+        let unwrap = toggle_inline_wrap(&res.text, res.selection, "**");
+        assert_eq!(unwrap.text, "hello world");
+        assert_eq!(unwrap.selection, Selection { start: 6, end: 11 });
+    }
+
+    #[test]
+    fn insert_link_handles_text_and_url() {
+        let a = insert_markdown_link("visit docs", Selection { start: 6, end: 10 });
+        assert_eq!(a.text, "visit [docs](url)");
+        assert_eq!(&a.text[a.selection.start..a.selection.end], "url");
+
+        let b = insert_markdown_link("https://example.com", Selection { start: 0, end: 19 });
+        assert_eq!(b.text, "[title](https://example.com)");
+        assert_eq!(&b.text[b.selection.start..b.selection.end], "title");
+    }
+
+    #[test]
+    fn smart_list_continuation_and_exit() {
+        let res = smart_enter_list("- [x] First task", 16).unwrap();
+        assert_eq!(res.text, "- [x] First task\n- [ ] ");
+
+        let ordered = smart_enter_list("  2. Second", 11).unwrap();
+        assert_eq!(ordered.text, "  2. Second\n  3. ");
+
+        let exit = smart_enter_list("- ", 2).unwrap();
+        assert_eq!(exit.text, "");
+        assert_eq!(exit.selection, Selection::cursor(0));
+    }
+
+    #[test]
+    fn case_insensitive_find_keeps_offsets_aligned_with_unicode_folding() {
+        // `İ` (2 bytes) lowercases to `i̇` (3 bytes); naive offsets would drift by one byte.
+        let (out, n) = replace_all_matches("İstanbul foo bar", "foo", "XYZ", false, false);
+        assert_eq!((out.as_str(), n), ("İstanbul XYZ bar", 1));
+        // Kelvin sign (3 bytes) folds to ASCII `k` (1 byte)
+        let text = "\u{212A}\u{212A} FOO foo";
+        let ranges = find_all_matches(text, "foo", false, false);
+        assert_eq!(ranges.len(), 2);
+        for r in &ranges {
+            assert_eq!(text[r.clone()].to_lowercase(), "foo");
+        }
+        // Matching the folded char itself maps back to the whole original char
+        let r = find_all_matches("aİb", "i\u{307}", false, false);
+        assert_eq!(r, vec![1..3]);
+    }
+
+    #[test]
+    fn indent_and_find_replace() {
+        let indented = indent_lines("a\nb\nc", Selection { start: 0, end: 3 }, false);
+        assert_eq!(indented.text, "  a\n  b\nc");
+        let outdented = indent_lines(&indented.text, indented.selection, true);
+        assert_eq!(outdented.text, "a\nb\nc");
+
+        let matches = find_all_matches("cat caterpillar Cat", "cat", false, true);
+        assert_eq!(matches.len(), 2);
+        let (replaced, count) =
+            replace_all_matches("cat caterpillar Cat", "cat", "dog", false, true);
+        assert_eq!(count, 2);
+        assert_eq!(replaced, "dog caterpillar dog");
+    }
+}

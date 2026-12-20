@@ -1,0 +1,266 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0). Leave empty for a dry-run build."
+        required: false
+        default: ""
+      publish:
+        description: "Publish a GitHub Release (requires a v* tag)"
+        type: boolean
+        required: false
+        default: false
+
+# Least privilege: only the publish job can write to the repository.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  prepare:
+    name: Prepare release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Resolve release tag and mode
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          CARGO_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_PUBLISH="true"
+          else
+            SHOULD_PUBLISH="${INPUT_PUBLISH:-false}"
+            if [ -n "${INPUT_TAG}" ]; then
+              TAG="${INPUT_TAG}"
+            else
+              TAG="v${CARGO_VER}-dev.${GITHUB_SHA:0:7}"
+            fi
+          fi
+
+          if [ "$SHOULD_PUBLISH" = "true" ] && [[ "$TAG" != v* ]]; then
+            echo "::error::Release tag must start with 'v' (got '$TAG')."
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          if [[ "$TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "is_prerelease=$IS_PRERELEASE"
+            echo "should_publish=$SHOULD_PUBLISH"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "### Release Metadata" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tag:** \`$TAG\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Cargo.toml version:** \`$CARGO_VER\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Prerelease:** \`$IS_PRERELEASE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Publish GitHub Release:** \`$SHOULD_PUBLISH\`" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+            platform: macos
+            target: aarch64-apple-darwin
+            arch: arm64
+          - name: macos-x86_64
+            os: macos-latest
+            platform: macos
+            target: x86_64-apple-darwin
+            arch: x86_64
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            platform: linux
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+            deb_arch: amd64
+          - name: linux-arm64
+            os: ubuntu-22.04
+            platform: linux
+            target: aarch64-unknown-linux-gnu
+            arch: arm64
+            deb_arch: arm64
+            cross: true
+          - name: windows-x86_64
+            os: windows-latest
+            platform: windows
+            target: x86_64-pc-windows-msvc
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Linux ARM64 cross-compiler
+        if: matrix.platform == 'linux' && matrix.cross == true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: release-${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: Run workspace tests (native targets)
+        if: matrix.cross != true && matrix.target != 'x86_64-apple-darwin'
+        run: cargo test --locked --workspace
+
+      - name: Build release binary
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+        run: cargo build --release --locked -p doc_app --target ${{ matrix.target }}
+
+      # Runs after `cargo build`, so build scripts never see signing material.
+      - name: Import macOS signing certificate
+        if: matrix.platform == 'macos'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MACOS_CERTIFICATE_P12_BASE64:-}" ]; then
+            echo "::warning::No MACOS_CERTIFICATE_P12_BASE64 secret: macOS build will be ad-hoc signed and not notarized (Gatekeeper will block downloads)."
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/doc-editor-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+          echo "$MACOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::The imported certificate has no 'Developer ID Application' identity."
+            exit 1
+          fi
+          echo "MACOS_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Package macOS (.dmg + .tar.gz)
+        if: matrix.platform == 'macos'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: >-
+          bash packaging/macos/package.sh
+          "target/${{ matrix.target }}/release/doc-editor"
+          "${{ needs.prepare.outputs.tag }}"
+          "${{ matrix.arch }}"
+          dist
+
+      - name: Remove macOS signing keychain
+        if: always() && matrix.platform == 'macos'
+        shell: bash
+        run: security delete-keychain "$RUNNER_TEMP/doc-editor-signing.keychain-db" 2>/dev/null || true
+
+      - name: Package Linux (.tar.gz + .deb)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: >-
+          bash packaging/linux/package.sh
+          "target/${{ matrix.target }}/release/doc-editor"
+          "${{ needs.prepare.outputs.tag }}"
+          "${{ matrix.arch }}"
+          "${{ matrix.deb_arch }}"
+          dist
+
+      - name: Package Windows (.zip)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: >-
+          ./packaging/windows/package.ps1
+          -BinaryPath "target/${{ matrix.target }}/release/doc-editor.exe"
+          -Tag "${{ needs.prepare.outputs.tag }}"
+          -ArchLabel "${{ matrix.arch }}"
+          -OutDir "dist"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: dist-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          # Tag exactly the commit that was built (a manual dispatch from a branch would
+          # otherwise tag the default branch HEAD).
+          target_commitish: ${{ github.sha }}
+          name: Doc Editor ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: release-assets/*

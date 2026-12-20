@@ -1,0 +1,445 @@
+use crate::Result;
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        matches!(self, ThemeMode::Dark)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ViewMode {
+    Editor,
+    #[default]
+    Split,
+    Preview,
+}
+
+impl ViewMode {
+    pub fn cycle(self) -> Self {
+        match self {
+            ViewMode::Split => ViewMode::Preview,
+            ViewMode::Preview => ViewMode::Editor,
+            ViewMode::Editor => ViewMode::Split,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VaultSession {
+    #[serde(default)]
+    pub open_tabs: Vec<PathBuf>,
+    #[serde(default)]
+    pub active_tab: Option<PathBuf>,
+    #[serde(default = "default_true")]
+    pub sidebar_open: bool,
+    #[serde(default = "default_sidebar_ratio")]
+    pub sidebar_ratio: f32,
+    #[serde(default = "default_split_ratio")]
+    pub split_ratio: f32,
+    #[serde(default)]
+    pub backlinks_open: bool,
+    #[serde(default = "default_backlinks_ratio")]
+    pub backlinks_ratio: f32,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_sidebar_ratio() -> f32 {
+    0.20
+}
+fn default_split_ratio() -> f32 {
+    0.50
+}
+fn default_backlinks_ratio() -> f32 {
+    0.78
+}
+
+impl Default for VaultSession {
+    fn default() -> Self {
+        Self {
+            open_tabs: Vec::new(),
+            active_tab: None,
+            sidebar_open: true,
+            sidebar_ratio: default_sidebar_ratio(),
+            split_ratio: default_split_ratio(),
+            backlinks_open: false,
+            backlinks_ratio: default_backlinks_ratio(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PluginPreferences {
+    /// Plugin IDs explicitly disabled by the user.
+    #[serde(default)]
+    pub disabled_plugins: HashSet<String>,
+    /// Canonical vault root paths whose vault-local `.doc-editor/plugins/` have been explicitly trusted.
+    #[serde(default)]
+    pub trusted_vaults: HashSet<String>,
+    /// Content fingerprints of the vault-local plugins approved when each vault was trusted:
+    /// `vault_root -> plugin_dir_name -> blake3(plugin dir contents)`. A plugin that was added
+    /// or modified after trust was granted (e.g. by `git pull`) runs only after re-approval.
+    #[serde(default)]
+    pub trusted_plugin_fingerprints: HashMap<String, HashMap<String, String>>,
+    /// Isolated JSON key-value settings per `plugin_id -> key -> value`.
+    #[serde(default)]
+    pub kv_store: HashMap<String, HashMap<String, serde_json::Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub theme: ThemeMode,
+    #[serde(default)]
+    pub view_mode: ViewMode,
+    #[serde(default)]
+    pub last_vault: Option<PathBuf>,
+    #[serde(default)]
+    pub recent_vaults: Vec<PathBuf>,
+    #[serde(default)]
+    pub sessions: HashMap<String, VaultSession>,
+    #[serde(default)]
+    pub plugins: PluginPreferences,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::Dark,
+            view_mode: ViewMode::Split,
+            last_vault: None,
+            recent_vaults: Vec::new(),
+            sessions: HashMap::new(),
+            plugins: PluginPreferences::default(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn default_config_dir() -> Option<PathBuf> {
+        ProjectDirs::from("com", "doceditor", "DocEditor")
+            .map(|dirs| dirs.config_dir().to_path_buf())
+    }
+
+    pub fn default_config_path() -> Option<PathBuf> {
+        Self::default_config_dir().map(|dir| dir.join("config.json"))
+    }
+
+    pub fn default_plugins_dir() -> Option<PathBuf> {
+        Self::default_config_dir().map(|dir| dir.join("plugins"))
+    }
+
+    pub fn vault_plugins_dir(vault_root: &Path) -> PathBuf {
+        vault_root.join(".doc-editor").join("plugins")
+    }
+
+    pub fn load_default() -> Self {
+        let Some(path) = Self::default_config_path() else {
+            return Self::default();
+        };
+        Self::load_or_recover(&path)
+    }
+
+    /// Load `path`; if it exists but cannot be parsed, move it aside to
+    /// `<name>.corrupt-<unix-secs>` (so trusted vaults, sessions and plugin data can be recovered
+    /// by hand) instead of silently overwriting it with defaults on the next save.
+    pub fn load_or_recover(path: &Path) -> Self {
+        match Self::load_from(path) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let mut backup = path.as_os_str().to_owned();
+                backup.push(format!(".corrupt-{secs}"));
+                let moved = fs::rename(path, &backup).is_ok();
+                eprintln!(
+                    "doc-editor: could not load config {} ({err}); {}",
+                    path.display(),
+                    if moved {
+                        format!("moved it to {}", PathBuf::from(&backup).display())
+                    } else {
+                        "using defaults".to_string()
+                    }
+                );
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save_default(&self) -> Result<()> {
+        if let Some(path) = Self::default_config_path() {
+            self.save_to(&path)?;
+        }
+        Ok(())
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path)?;
+        let cfg = serde_json::from_str(&raw)?;
+        Ok(cfg)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)?;
+        crate::vault::atomic_write(path, json.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn record_recent_vault(&mut self, vault_root: PathBuf) {
+        self.last_vault = Some(vault_root.clone());
+        self.recent_vaults.retain(|p| p != &vault_root);
+        self.recent_vaults.insert(0, vault_root);
+        self.recent_vaults.truncate(10);
+    }
+
+    pub fn session_for(&self, vault_root: &Path) -> VaultSession {
+        let key = vault_root.to_string_lossy().to_string();
+        self.sessions.get(&key).cloned().unwrap_or_default()
+    }
+
+    pub fn save_session(&mut self, vault_root: &Path, session: VaultSession) {
+        let key = vault_root.to_string_lossy().to_string();
+        self.sessions.insert(key, session);
+    }
+
+    pub fn is_vault_trusted(&self, vault_root: &Path) -> bool {
+        let key = vault_root.to_string_lossy().to_string();
+        self.plugins.trusted_vaults.contains(&key)
+    }
+
+    /// Trust (or restrict) a vault's local plugins. Trusting pins the exact contents of every
+    /// plugin currently in `<vault>/.doc-editor/plugins/`.
+    pub fn set_vault_trusted(&mut self, vault_root: &Path, trusted: bool) {
+        let key = vault_root.to_string_lossy().to_string();
+        if trusted {
+            let fingerprints = fingerprint_plugin_dirs(&Self::vault_plugins_dir(vault_root));
+            self.plugins.trusted_vaults.insert(key.clone());
+            self.plugins
+                .trusted_plugin_fingerprints
+                .insert(key, fingerprints);
+        } else {
+            self.plugins.trusted_vaults.remove(&key);
+            self.plugins.trusted_plugin_fingerprints.remove(&key);
+        }
+    }
+
+    /// `true` only if the vault is trusted **and** `plugin_dir` still has exactly the contents
+    /// that were approved when trust was granted.
+    pub fn is_vault_plugin_trusted(&self, vault_root: &Path, plugin_dir: &Path) -> bool {
+        let key = vault_root.to_string_lossy().to_string();
+        if !self.plugins.trusted_vaults.contains(&key) {
+            return false;
+        }
+        let Some(name) = plugin_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+        else {
+            return false;
+        };
+        let Some(approved) = self
+            .plugins
+            .trusted_plugin_fingerprints
+            .get(&key)
+            .and_then(|m| m.get(&name))
+        else {
+            return false;
+        };
+        plugin_dir_fingerprint(plugin_dir).as_deref() == Some(approved.as_str())
+    }
+
+    pub fn is_plugin_enabled(&self, plugin_id: &str) -> bool {
+        !self.plugins.disabled_plugins.contains(plugin_id)
+    }
+
+    pub fn set_plugin_enabled(&mut self, plugin_id: &str, enabled: bool) {
+        if enabled {
+            self.plugins.disabled_plugins.remove(plugin_id);
+        } else {
+            self.plugins.disabled_plugins.insert(plugin_id.to_string());
+        }
+    }
+
+    pub fn plugin_kv_get(&self, plugin_id: &str, key: &str) -> Option<&serde_json::Value> {
+        self.plugins.kv_store.get(plugin_id)?.get(key)
+    }
+
+    pub fn plugin_kv_set(&mut self, plugin_id: &str, key: String, value: serde_json::Value) {
+        self.plugins
+            .kv_store
+            .entry(plugin_id.to_string())
+            .or_default()
+            .insert(key, value);
+    }
+}
+
+/// Fingerprint every plugin directory directly under `plugins_root`, keyed by directory name.
+pub fn fingerprint_plugin_dirs(plugins_root: &Path) -> HashMap<String, String> {
+    let Ok(entries) = fs::read_dir(plugins_root) else {
+        return HashMap::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            plugin_dir_fingerprint(&e.path()).map(|fp| (name, fp))
+        })
+        .collect()
+}
+
+/// BLAKE3 over every file in a plugin directory (relative path + length + bytes, in sorted
+/// order). File symlinks are hashed by the content they point to, since that is what the
+/// loader reads.
+pub fn plugin_dir_fingerprint(plugin_dir: &Path) -> Option<String> {
+    let mut files: Vec<(String, PathBuf)> = walkdir::WalkDir::new(plugin_dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| {
+            let rel = e.path().strip_prefix(plugin_dir).ok()?;
+            Some((crate::normalize_slash_path(rel), e.path().to_path_buf()))
+        })
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    files.sort();
+    let mut hasher = blake3::Hasher::new();
+    for (rel, abs) in files {
+        let bytes = fs::read(&abs).ok()?;
+        hasher.update(rel.as_bytes());
+        hasher.update(&[0]);
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    Some(hasher.finalize().to_hex().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn vault_trust_is_pinned_to_plugin_contents() {
+        let vault = TempDir::new().unwrap();
+        let plugins = AppConfig::vault_plugins_dir(vault.path());
+        let a = plugins.join("a");
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("plugin.json"), "{}").unwrap();
+        fs::write(a.join("plugin.wasm"), "v1").unwrap();
+
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.is_vault_plugin_trusted(vault.path(), &a));
+        cfg.set_vault_trusted(vault.path(), true);
+        assert!(cfg.is_vault_plugin_trusted(vault.path(), &a));
+
+        // Plugin added after trust → not trusted until re-approval
+        let b = plugins.join("b");
+        fs::create_dir_all(&b).unwrap();
+        fs::write(b.join("plugin.json"), "{}").unwrap();
+        assert!(!cfg.is_vault_plugin_trusted(vault.path(), &b));
+
+        // Approved plugin modified after trust → no longer trusted
+        fs::write(a.join("plugin.wasm"), "v2").unwrap();
+        assert!(!cfg.is_vault_plugin_trusted(vault.path(), &a));
+
+        // Re-trusting pins the new contents; restricting clears everything
+        cfg.set_vault_trusted(vault.path(), true);
+        assert!(cfg.is_vault_plugin_trusted(vault.path(), &a));
+        assert!(cfg.is_vault_plugin_trusted(vault.path(), &b));
+        cfg.set_vault_trusted(vault.path(), false);
+        assert!(!cfg.is_vault_plugin_trusted(vault.path(), &a));
+    }
+
+    #[test]
+    fn corrupt_config_is_moved_aside_not_lost() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, "{ truncated").unwrap();
+        let cfg = AppConfig::load_or_recover(&path);
+        assert_eq!(cfg, AppConfig::default());
+        assert!(!path.exists());
+        let backups: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("config.json.corrupt-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            fs::read_to_string(backups[0].path()).unwrap(),
+            "{ truncated"
+        );
+    }
+
+    #[test]
+    fn round_trip_config_and_recent_vaults() {
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("nested/config.json");
+
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.theme, ThemeMode::Dark);
+        assert_eq!(cfg.view_mode, ViewMode::Split);
+
+        cfg.theme = cfg.theme.toggle();
+        cfg.view_mode = cfg.view_mode.cycle();
+        cfg.record_recent_vault(PathBuf::from("/tmp/vault_a"));
+        cfg.record_recent_vault(PathBuf::from("/tmp/vault_b"));
+        cfg.record_recent_vault(PathBuf::from("/tmp/vault_a"));
+
+        assert_eq!(cfg.recent_vaults.len(), 2);
+        assert_eq!(cfg.recent_vaults[0], PathBuf::from("/tmp/vault_a"));
+
+        let mut session = VaultSession::default();
+        session.open_tabs.push(PathBuf::from("Welcome.md"));
+        session.active_tab = Some(PathBuf::from("Welcome.md"));
+        session.split_ratio = 0.45;
+        cfg.save_session(Path::new("/tmp/vault_a"), session.clone());
+
+        cfg.set_plugin_enabled("demo", false);
+        assert!(!cfg.is_plugin_enabled("demo"));
+        cfg.plugin_kv_set("demo", "wpm".into(), serde_json::json!(220));
+
+        cfg.save_to(&cfg_path).unwrap();
+        let loaded = AppConfig::load_from(&cfg_path).unwrap();
+        assert_eq!(loaded, cfg);
+        assert_eq!(loaded.session_for(Path::new("/tmp/vault_a")), session);
+        assert_eq!(
+            loaded.plugin_kv_get("demo", "wpm"),
+            Some(&serde_json::json!(220))
+        );
+    }
+}

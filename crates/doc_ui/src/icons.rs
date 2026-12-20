@@ -1,0 +1,109 @@
+use rune::Icon;
+
+pub static SIDEBAR_LEFT: Icon = Icon {
+    name: "doc-sidebar-left",
+    view: 16.0,
+    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M6 2.5V13.5" stroke="currentColor" stroke-width="1.25"/>"#,
+};
+
+pub static SIDEBAR_RIGHT: Icon = Icon {
+    name: "doc-sidebar-right",
+    view: 16.0,
+    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M10 2.5V13.5" stroke="currentColor" stroke-width="1.25"/>"#,
+};
+
+pub static FILE_PLUS: Icon = Icon {
+    name: "doc-file-plus",
+    view: 16.0,
+    body: r#"<path d="M9 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V6L9 2Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/><path d="M9 2v4h4M8 8v3.5M6.25 9.75h3.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static FOLDER_PLUS: Icon = Icon {
+    name: "doc-folder-plus",
+    view: 16.0,
+    body: r#"<path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h2.6l1.35 1.5h5.05a1.25 1.25 0 0 1 1.25 1.25v6a1.25 1.25 0 0 1-1.25 1.25h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/><path d="M8 7v3.5M6.25 8.75h3.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
+};
+
+pub static FOLDER_OPEN: Icon = Icon {
+    name: "doc-folder-open",
+    view: 16.0,
+    body: r#"<path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h2.5l1.3 1.5h5.2A1.25 1.25 0 0 1 13.75 5.75V7H4.2a1.2 1.2 0 0 0-1.15.86L2.25 12V4.25Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M2.4 12.2 3.6 7.8a1 1 0 0 1 .96-.73h9.06a.8.8 0 0 1 .77 1.02l-1.15 4.15a1 1 0 0 1-.96.76H3.35a.95.95 0 0 1-.95-.8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static FILE_TEXT: Icon = Icon {
+    name: "doc-file-text",
+    view: 16.0,
+    body: r#"<path d="M9 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V6L9 2Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M9 2v4h4M5.5 8.5h5M5.5 11h3.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static LINK: Icon = Icon {
+    name: "doc-link",
+    view: 16.0,
+    body: r#"<path d="M6.8 9.2a2.75 2.75 0 0 0 3.89 0l2-2a2.75 2.75 0 0 0-3.89-3.89L7.6 4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/><path d="M9.2 6.8a2.75 2.75 0 0 0-3.89 0l-2 2a2.75 2.75 0 0 0 3.89 3.89l1.2-1.2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub static SUN: Icon = Icon {
+    name: "doc-sun",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="2.75" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.76 3.76l1.06 1.06M11.18 11.18l1.06 1.06M12.24 3.76l-1.06 1.06M4.82 11.18l-1.06 1.06" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
+};
+
+pub static MOON: Icon = Icon {
+    name: "doc-moon",
+    view: 16.0,
+    body: r#"<path d="M12.8 9.7A5.25 5.25 0 0 1 6.3 3.2 5.25 5.25 0 1 0 12.8 9.7Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static COMMAND: Icon = Icon {
+    name: "doc-command",
+    view: 16.0,
+    body: r#"<path d="M6 6V4.5A1.5 1.5 0 1 0 4.5 6H6Zm4 0V4.5A1.5 1.5 0 1 1 11.5 6H10ZM6 10v1.5A1.5 1.5 0 1 1 4.5 10H6Zm4 0v1.5a1.5 1.5 0 1 0 1.5-1.5H10ZM6 6h4v4H6V6Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static CODE: Icon = Icon {
+    name: "doc-code",
+    view: 16.0,
+    body: r#"<path d="M5.5 4.5 2.25 8 5.5 11.5M10.5 4.5 13.75 8 10.5 11.5M9 3.5 7 12.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static SPLIT: Icon = Icon {
+    name: "doc-split",
+    view: 16.0,
+    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M8 2.5V13.5" stroke="currentColor" stroke-width="1.25"/>"#,
+};
+
+pub static SEARCH: Icon = Icon {
+    name: "doc-search",
+    view: 16.0,
+    body: r#"<circle cx="7" cy="7" r="4.25" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M10.25 10.25 13.5 13.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
+};
+
+pub static PLUS: Icon = Icon {
+    name: "doc-plus",
+    view: 16.0,
+    body: r#"<path d="M8 3.25v9.5M3.25 8h9.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
+};
+
+pub static TRASH: Icon = Icon {
+    name: "doc-trash",
+    view: 16.0,
+    body: r#"<path d="M3 4.5h10M6 4.5V3.25A.75.75 0 0 1 6.75 2.5h2.5a.75.75 0 0 1 .75.75V4.5M4.5 4.5l.6 8.2a1 1 0 0 0 1 .93h3.8a1 1 0 0 0 1-.93l.6-8.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static REFRESH: Icon = Icon {
+    name: "doc-refresh",
+    view: 16.0,
+    body: r#"<path d="M13 8a5 5 0 1 1-1.3-3.35M13 3v2.5h-2.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static REPLACE: Icon = Icon {
+    name: "doc-replace",
+    view: 16.0,
+    body: r#"<path d="M3 5.5h8.5M9 3l2.5 2.5L9 8M13 10.5H4.5M7 8l-2.5 2.5L7 13" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static PLUG: Icon = Icon {
+    name: "doc-plug",
+    view: 16.0,
+    body: r#"<path d="M6 2.5v3M10 2.5v3M4.5 5.5h7v2.75a3.5 3.5 0 0 1-7 0V5.5ZM8 11.75V14" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};

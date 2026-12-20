@@ -1,0 +1,155 @@
+use doc_kernel::{QuickSwitchItem, core_commands};
+use doc_markdown::editor_ops::Selection;
+use doc_storage::config::ViewMode;
+use rune::{TextEdit, Tx};
+
+use super::{AppState, NewItemKind, PaletteMode, SidebarMode};
+
+impl AppState {
+    pub fn open_palette(&mut self, mode: PaletteMode, tx: &mut Tx) {
+        self.palette = Some(mode);
+        self.palette_query = TextEdit::new("");
+        self.palette_query.focused = true;
+        self.palette_selected = 0;
+        tx.focus("palette-input", false);
+    }
+
+    pub fn close_palette(&mut self) {
+        self.palette = None;
+        self.palette_selected = 0;
+    }
+
+    pub fn quick_switcher_items(&self) -> Vec<QuickSwitchItem> {
+        self.kernel.quick_switch(&self.palette_query.text)
+    }
+
+    pub fn execute_command(&mut self, command_id: &str, tx: &mut Tx) {
+        match command_id {
+            core_commands::OPEN_VAULT => {
+                let options = rune::FileDialogOptions {
+                    title: "Open Vault Folder".into(),
+                    ..Default::default()
+                };
+                tx.open_folder(options, |s: &mut AppState, result, _| match result {
+                    Ok(Some(path)) => s.open_vault_path(path),
+                    Ok(None) => {}
+                    Err(e) => s.set_status(format!("Folder dialog error: {e}")),
+                });
+            }
+            core_commands::NEW_NOTE => {
+                if self.has_vault() {
+                    self.open_new_item_dialog(NewItemKind::Note, None);
+                    tx.focus("new-item-input", false);
+                }
+            }
+            core_commands::NEW_FOLDER => {
+                if self.has_vault() {
+                    self.open_new_item_dialog(NewItemKind::Folder, None);
+                    tx.focus("new-item-input", false);
+                }
+            }
+            core_commands::CLOSE_ACTIVE_TAB => {
+                if let Some(id) = self.active_buffer().map(|b| b.id.clone()) {
+                    self.close_tab(&id);
+                }
+            }
+            core_commands::SAVE_ACTIVE_NOTE | core_commands::OVERWRITE_ACTIVE_TO_DISK => {
+                self.force_save_active();
+            }
+            core_commands::RELOAD_ACTIVE_FROM_DISK => {
+                self.reload_active_from_disk();
+            }
+            core_commands::CYCLE_VIEW_MODE => {
+                self.kernel.config.view_mode = self.kernel.config.view_mode.cycle();
+                self.persist_config();
+            }
+            core_commands::VIEW_EDITOR => {
+                self.kernel.config.view_mode = ViewMode::Editor;
+                self.persist_config();
+            }
+            core_commands::VIEW_SPLIT => {
+                self.kernel.config.view_mode = ViewMode::Split;
+                self.persist_config();
+            }
+            core_commands::VIEW_PREVIEW => {
+                self.kernel.config.view_mode = ViewMode::Preview;
+                self.persist_config();
+            }
+            core_commands::TOGGLE_SIDEBAR => {
+                self.sidebar_open = !self.sidebar_open;
+                self.save_current_session();
+            }
+            core_commands::TOGGLE_BACKLINKS => {
+                self.backlinks_open = !self.backlinks_open;
+                self.save_current_session();
+            }
+            core_commands::FOCUS_VAULT_SEARCH => {
+                self.sidebar_open = true;
+                self.sidebar_mode = SidebarMode::Search;
+                self.vault_search_query.focused = true;
+                tx.focus("vault-search-input", false);
+                self.save_current_session();
+            }
+            core_commands::OPEN_QUICK_SWITCHER => {
+                if self.has_vault() {
+                    self.open_palette(PaletteMode::QuickSwitcher, tx);
+                }
+            }
+            core_commands::OPEN_COMMAND_PALETTE => {
+                self.open_palette(PaletteMode::CommandPalette, tx);
+            }
+            core_commands::OPEN_FIND => {
+                self.find_open = true;
+                self.find_replace_open = false;
+                if let Some(view) = self.active_tab_view() {
+                    let sel = Selection {
+                        start: view.edit.anchor,
+                        end: view.edit.focus,
+                    }
+                    .normalized(&view.edit.text);
+                    if !sel.is_empty() && !view.edit.text[sel.start..sel.end].contains('\n') {
+                        self.find_query = TextEdit::new(&view.edit.text[sel.start..sel.end]);
+                    }
+                }
+                self.find_query.focused = true;
+                self.recompute_find_matches();
+                tx.focus("find-query-input", false);
+            }
+            core_commands::OPEN_FIND_REPLACE => {
+                self.find_open = true;
+                self.find_replace_open = true;
+                self.find_query.focused = true;
+                self.recompute_find_matches();
+                tx.focus("find-query-input", false);
+            }
+            core_commands::TOGGLE_THEME => {
+                self.kernel.config.theme = self.kernel.config.theme.toggle();
+                self.persist_config();
+            }
+            core_commands::FORMAT_BOLD => self.apply_format_wrap("**"),
+            core_commands::FORMAT_ITALIC => self.apply_format_wrap("*"),
+            core_commands::FORMAT_INLINE_CODE => self.apply_format_wrap("`"),
+            core_commands::FORMAT_LINK => self.apply_insert_link(),
+            core_commands::OPEN_PLUGIN_MANAGER => {
+                self.plugin_manager_open = true;
+            }
+            core_commands::RELOAD_PLUGINS => {
+                self.plugins.reload_plugins(&mut self.kernel);
+                self.refresh_all_previews();
+                self.sync_plugins_after_change();
+                self.set_status("Reloaded plugins");
+            }
+            core_commands::TRUST_VAULT_PLUGINS => {
+                self.set_current_vault_trusted(true);
+            }
+            core_commands::REVOKE_VAULT_TRUST => {
+                self.set_current_vault_trusted(false);
+            }
+            other => {
+                if let Some(resp) = self.plugins.execute_command(other, &mut self.kernel) {
+                    self.apply_plugin_response(resp, tx);
+                }
+            }
+        }
+    }
+}

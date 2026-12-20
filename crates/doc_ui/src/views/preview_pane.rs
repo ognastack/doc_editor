@@ -1,0 +1,318 @@
+use doc_kernel::core_commands;
+use doc_markdown::{NoteMetadata, PreviewSegment, VaultLinkAction, parse_vault_url};
+use doc_plugin_api::BlockRenderOutput;
+use rune::{Cx, El, ScrollPos, ScrollSpec, Tx, col, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, MissingImage};
+
+use crate::icons;
+use crate::plugin_ui;
+use crate::state::AppState;
+use crate::state::images::ImageSource;
+use crate::theme::EditorTheme;
+
+pub fn preview_pane_view(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let Some(buf) = s.active_buffer() else {
+        return col()
+            .key("preview-empty")
+            .w_full()
+            .h_full()
+            .center()
+            .fill(theme.preview_bg)
+            .child(
+                text("Select or create a Markdown note")
+                    .font(k.ty.ui)
+                    .color(c.text_faint),
+            );
+    };
+
+    let scale = 2.0_f32;
+    let col_width = cx
+        .layout_size("doc-preview-scroll")
+        .map(|z| (z[0] - 64.0).max(200.0));
+
+    let mut content_col = col()
+        .key("doc-preview-content")
+        .w_full()
+        .px(32.0)
+        .py(28.0)
+        .gap(12.0);
+
+    if !buf.prepared.metadata.is_empty() {
+        content_col = content_col.child(frontmatter_header_view(&buf.prepared.metadata, theme));
+    }
+
+    for (seg_idx, segment) in buf.prepared.segments.iter().enumerate() {
+        match segment {
+            PreviewSegment::MarkdownChunk { markdown, task_map } => {
+                let style = theme.markdown_style(scale, col_width);
+                let img_cache = s.images.clone();
+                let retained_images = s.retained_images.clone();
+                let seg_md_for_task = markdown.clone();
+                let task_map_for_click = task_map.clone();
+
+                let md = Markdown::new(markdown.clone())
+                    .key(format!("preview-md-{}-{seg_idx}", buf.id))
+                    .style(style)
+                    .selectable(true)
+                    .scroll_wide(true)
+                    .windowed(true)
+                    .missing_image(MissingImage::AltText)
+                    .images(move |src| {
+                        let cache = img_cache.as_ref()?;
+                        let mut retained = retained_images.borrow_mut();
+                        if let Some(existing) = retained.get(src) {
+                            return Some(existing);
+                        }
+                        let path = std::path::Path::new(src);
+                        if path.exists() {
+                            let img = cache.file(path, 260.0, scale.max(1.0));
+                            retained.insert(src.to_owned(), img.clone(), ImageSource::File);
+                            Some(img)
+                        } else {
+                            None
+                        }
+                    })
+                    .link_style(theme.wikilink_link_style_fn())
+                    .link_help(|url| {
+                        if let Some(action) = parse_vault_url(url) {
+                            return match action {
+                                VaultLinkAction::OpenNote { rel_path, heading } => match heading {
+                                    Some(h) => {
+                                        Some(format!("Open {} · #{}", rel_path.display(), h))
+                                    }
+                                    None => Some(format!("Open {}", rel_path.display())),
+                                },
+                                VaultLinkAction::CreateNote { target, .. } => {
+                                    Some(format!("Click to create \"{target}.md\""))
+                                }
+                            };
+                        }
+                        Some(url.to_owned())
+                    })
+                    .on_link_tx(|s: &mut AppState, url, tx| s.handle_preview_link(url, tx))
+                    .on_task_tx(
+                        move |s: &mut AppState, _block_key, open_bracket_offset, _checked, _| {
+                            s.toggle_preview_checkbox(
+                                &seg_md_for_task,
+                                &task_map_for_click,
+                                open_bracket_offset,
+                            );
+                        },
+                    )
+                    .build(k);
+
+                content_col = content_col.child(md);
+            }
+            PreviewSegment::CustomBlock {
+                block_id,
+                plugin_id,
+                lang,
+                raw_body,
+                payload,
+            } => {
+                let block_el = if let Ok(output) =
+                    serde_json::from_value::<BlockRenderOutput>(payload.clone())
+                {
+                    plugin_ui::render_block_output(
+                        &output,
+                        plugin_id,
+                        block_id,
+                        s.images.as_ref(),
+                        &s.retained_images,
+                        scale,
+                        theme,
+                    )
+                } else {
+                    col()
+                        .key(format!("plugin-block-{block_id}"))
+                        .w_full()
+                        .max_w(740.0)
+                        .self_center()
+                        .padding(14.0)
+                        .gap(6.0)
+                        .radius(10.0)
+                        .fill(c.layer_01)
+                        .border(1.0, theme.accent.alpha(0.35))
+                        .child(
+                            text(format!("Plugin block ({lang} · {plugin_id})"))
+                                .font(k.ty.small_medium)
+                                .color(theme.accent),
+                        )
+                        .child(
+                            text(raw_body.clone())
+                                .font(k.ty.small)
+                                .color(c.text_muted)
+                                .wrap(),
+                        )
+                };
+                content_col = content_col.child(block_el);
+            }
+        }
+    }
+
+    let mut root = col()
+        .key("preview-pane")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(theme.preview_bg);
+
+    if buf.conflict_on_disk {
+        let banner = row()
+            .key("disk-conflict-banner")
+            .w_full()
+            .px(14.0)
+            .py(8.0)
+            .gap(10.0)
+            .center_y()
+            .justify_between()
+            .fill(c.warning.bg)
+            .border_sides([0.0, 0.0, 1.0, 0.0], c.warning.border)
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .shrink()
+                    .child(icon(&icons::REFRESH, 14.0).color(c.warning.icon))
+                    .child(
+                        text("File changed on disk while you had unsaved edits.")
+                            .font(k.ty.text_small_medium)
+                            .color(c.warning.fg)
+                            .truncate(),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(
+                        Button::new("Reload from disk")
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                                s.execute_command(core_commands::RELOAD_ACTIVE_FROM_DISK, tx)
+                            })
+                            .build(k)
+                            .key("conflict-reload"),
+                    )
+                    .child(
+                        Button::new("Keep mine")
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                                s.execute_command(core_commands::OVERWRITE_ACTIVE_TO_DISK, tx)
+                            })
+                            .build(k)
+                            .key("conflict-keep"),
+                    ),
+            );
+        root = root.child(banner);
+    }
+
+    let scroll_area = col()
+        .key("doc-preview-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            s.sync_editor_from_preview(pos.offset[1], pos.max[1], tx);
+        })
+        .child(content_col);
+
+    root.child(scroll_area)
+}
+
+fn frontmatter_header_view(meta: &NoteMetadata, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let mut card = col()
+        .key("preview-frontmatter")
+        .w_full()
+        .max_w(740.0)
+        .self_center()
+        .px(12.0)
+        .py(9.0)
+        .gap(7.0)
+        .radius(8.0)
+        .fill(c.layer_01.alpha(0.75))
+        .border(1.0, c.border_muted.alpha(0.65));
+
+    // Render non-tag frontmatter properties as compact key: value pills
+    let props: Vec<(&String, String)> = meta
+        .frontmatter
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "tags" | "tag"))
+        .map(|(k, v)| (k, format_yaml_value(v)))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+
+    if !props.is_empty() {
+        let mut props_row = row().w_full().gap(6.0).flex_wrap().center_y();
+        for (prop_key, prop_val) in props {
+            props_row = props_row.child(
+                row()
+                    .key(format!("fm-prop-{prop_key}"))
+                    .px(7.0)
+                    .py(2.0)
+                    .gap(4.0)
+                    .radius(5.0)
+                    .fill(c.layer_02)
+                    .center_y()
+                    .child(
+                        text(format!("{prop_key}:"))
+                            .font(k.ty.small_medium)
+                            .color(c.text_muted),
+                    )
+                    .child(text(prop_val).font(k.ty.small).color(c.text_base)),
+            );
+        }
+        card = card.child(props_row);
+    }
+
+    if !meta.tags.is_empty() {
+        let mut tags_row = row().w_full().gap(6.0).flex_wrap().center_y();
+        for tag in &meta.tags {
+            tags_row = tags_row.child(
+                row()
+                    .key(format!("fm-tag-{tag}"))
+                    .px(7.0)
+                    .py(2.0)
+                    .radius(999.0)
+                    .fill(theme.accent.alpha(0.14))
+                    .border(1.0, theme.accent.alpha(0.32))
+                    .center_y()
+                    .child(
+                        text(format!("#{tag}"))
+                            .font(k.ty.small_medium)
+                            .color(theme.accent),
+                    ),
+            );
+        }
+        card = card.child(tags_row);
+    }
+
+    card
+}
+
+fn format_yaml_value(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(format_yaml_value)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", "),
+        serde_json::Value::Object(_) => v.to_string(),
+    }
+}

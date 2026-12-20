@@ -1,0 +1,91 @@
+# Doc Editor
+
+A native, GPU-rendered Obsidian-style Markdown editor built in Rust with **[`anomalyco/rune`](https://github.com/anomalyco/rune)** and **`rune-kit`**.
+
+Every note is a plain `.md` file stored directly in any local folder ("vault") with live side-by-side GPU-accelerated preview, `[[wikilinks]]`, backlinks, fuzzy Quick Switcher, Command Palette, full-text vault search, and debounced auto-save with live disk watching.
+
+## Features
+
+- **Plain `.md` Vaults:** Open any local folder as a vault via native OS sheets (`tx.open_folder`). Settings & session state are stored cleanly in OS Application Support without polluting your notes folder.
+- **Vault File Tree & CRUD:** Virtualized folder tree with live filtering, inline rename, create note/folder, and safe deletion to the OS Trash.
+- **Multi-Tab Split Workspace:** Reorderable document tabs, draggable split panes, instant **Editor / Split / Preview** switcher, and **Dark / Light** theme toggle.
+- **Markdown Source Editor:** Rope-backed `rune_kit::CodeEditor` with Markdown + nested fenced code highlighting, distinct `[[wikilink]]` tinting, formatting shortcuts (`Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+Shift+C`), smart list continuation on `Enter`, `Tab`/`Shift+Tab` indenting, and in-document **Find & Replace** (`Cmd+F` / `Cmd+H`).
+- **Live Rune GPU Preview:** Powered by `rune_kit::Markdown` — CommonMark & GFM tables, syntax-highlighted code blocks, inline & display LaTeX math, native Mermaid diagrams (`rune-mermaid`), local images (`ImageCache`), selectable text, clickable `[[wikilinks]]` (creating missing notes on click), interactive checkboxes synced directly to source, and bidirectional synchronized scrolling.
+- **Obsidian-Style Navigation & Links:**
+  - **Quick Switcher (`Cmd+O`)**: Fuzzy-find notes or create a new note instantly.
+  - **Command Palette (`Cmd+P`)**: Fuzzy-search all app commands and shortcuts.
+  - **Global Vault Search (`Cmd+Shift+F`)**: Background full-text search across all `.md` files with click-to-jump line results.
+  - **Backlinks Inspector (`Cmd+Shift+B`)**: Collapsible right panel displaying Linked Mentions (with line snippets) and Outgoing Links.
+- **Safe Auto-Save & Disk Sync:** 500ms debounced auto-save with BLAKE3 hash deduplication so self-writes never trigger reload loops, automatic reloading of external edits, and a non-intrusive conflict banner if a file changes on disk while you have unsaved edits.
+
+## Keyboard Shortcuts
+
+On macOS use `Cmd`; on Linux and Windows use `Ctrl`.
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Cmd/Ctrl+O` | Quick Switcher (open or create note) |
+| `Cmd/Ctrl+P` / `Cmd/Ctrl+Shift+P` | Command Palette |
+| `Cmd/Ctrl+Shift+F` | Global Full-Text Vault Search |
+| `Cmd/Ctrl+F` / `Cmd/Ctrl+H` | Find / Find & Replace in active note |
+| `Cmd/Ctrl+N` | New Markdown note |
+| `Cmd/Ctrl+W` | Close active tab |
+| `Cmd/Ctrl+S` | Force immediate save |
+| `Cmd/Ctrl+E` | Cycle Editor / Split / Preview |
+| `Cmd/Ctrl+1` / `2` / `3` | Switch to Editor / Split / Preview |
+| `Cmd/Ctrl+\` | Toggle Left Sidebar |
+| `Cmd/Ctrl+Shift+B` | Toggle Backlinks Inspector |
+| `Cmd/Ctrl+Shift+T` | Toggle Dark / Light Theme |
+| `Cmd/Ctrl+B` / `I` / `K` / `Shift+C` | Bold / Italic / Link / Inline Code |
+
+## Architecture & Workspace Layout
+
+Doc Editor is structured into **5 strict, acyclic layers** so the storage backend, Markdown pipeline, headless kernel, sandboxed Wasm plugins, and Rune GPU renderer stay cleanly separated:
+
+- **Layer 1 — File & Storage (`crates/doc_storage/`):** `VaultStore` VFS trait (`LocalFsStore`, `MemoryStore`, capability-scoped `ScopedVaultStore`), path-traversal guards, OS Trash, BLAKE3 `SyncTracker`, debounced `VaultWatcher`, and `AppConfig` + plugin KV storage.
+- **Layer 2 — Document & Markdown (`crates/doc_markdown/`):** Code-aware `[[wikilinks]]`, headings, checkboxes, pure editor operations, and an extensible fenced code-block pipeline (`PreviewSegment` + custom block hooks).
+- **Layer 3 — Headless Backend Kernel (`crates/doc_kernel/`):** UI-free `WorkspaceKernel`, `BufferManager`, incremental `VaultIndex`, `SearchService`, dynamic string-ID `CommandRegistry`, `EventBus`, `SlotRegistry`, and the `PluginRuntime` trait.
+- **Layer 4 — Sandboxed Wasm Plugin System (`crates/doc_plugin_api/`, `crates/doc_plugin_host/`, `crates/doc_plugin_sdk/`):** Versioned `plugin.json` manifest & capability enforcer, declarative `UiNode` schema, fuel-metered & memory-capped `wasmi` runtime, fault isolation, and guest Rust SDK. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Layer 5 — Rune GPU Renderer & App Shell (`crates/doc_ui/`, `crates/doc_app/`):** Native Rune views, Dark/Light `EditorTheme`, declarative `UiNode` → Rune widget renderer, Plugin Manager modal, and thin `doc-editor` native binary entrypoint.
+- **Examples & Fixtures:** `examples/plugins/reading_stats/` (reference Wasm plugin) and `fixtures/demo_vault/` (sample vault with bundled `reading-stats` Wasm plugin, tables, syntax highlighting, math, Mermaid diagrams, local images, checkboxes, and `[[wikilinks]]`).
+
+## Running & Testing
+
+```bash
+# Run the native app (opens welcome screen or last vault)
+cargo run --release -p doc_app
+
+# Launch directly into the included demo vault (or any folder)
+cargo run --release -p doc_app -- fixtures/demo_vault
+
+# Run all pure-Rust unit, integration, and 1,000-note stress tests
+cargo test --workspace
+
+# Render a headless visual snapshot of any built-in scene
+cargo run -p doc_app -- --snap target/split.png --scene split-dark --size 1360x860 --scale 2
+```
+
+Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`.
+
+## Multi-Platform CI & Releases (GitHub Actions)
+
+- **Continuous Integration (`.github/workflows/ci.yml`):** Runs `cargo fmt --check`, `cargo test --locked --workspace`, and `cargo check --locked -p doc_app` across Linux (`ubuntu-22.04`), macOS (`macos-latest`), and Windows (`windows-latest`) on pushes to `main` and pull requests.
+- **Multi-Platform Releases (`.github/workflows/release.yml`):** Builds and publishes binaries for 5 targets with `SHA256SUMS.txt`:
+  - **macOS Apple Silicon (`aarch64-apple-darwin`)**: `.dmg` (with `Doc Editor.app` + `/Applications` link) & `.tar.gz`
+  - **macOS Intel (`x86_64-apple-darwin`)**: `.dmg` & `.tar.gz`
+  - **Linux x86_64 (`x86_64-unknown-linux-gnu`)**: `.deb` & `.tar.gz`
+  - **Linux ARM64 (`aarch64-unknown-linux-gnu`)**: `.deb` & `.tar.gz`
+  - **Windows x86_64 (`x86_64-pc-windows-msvc`)**: portable `.zip` (`doc-editor.exe`)
+
+### Publishing a Release
+
+```bash
+# 1. Bump version in Cargo.toml (and update Cargo.lock via `cargo check`)
+# 2. Commit your changes and push a version tag:
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+You can also run a dry-run build (without publishing a GitHub Release) anytime from the **Actions → Release → Run workflow** button in GitHub.
+
+> **Linux runtime note:** Rune loads system libraries at runtime via `dlopen`. On Debian/Ubuntu, install `libxkbcommon0 libwayland-client0 libvulkan1` (listed under `Recommends:` in the `.deb` package).

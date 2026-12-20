@@ -1,0 +1,153 @@
+use crate::vault::{VaultNode, is_markdown_path, normalize_safe_rel_path, should_ignore_entry};
+use crate::{Result, StorageError};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Virtual File System (VFS) abstraction for Layer 1 storage backends.
+///
+/// Implementations include [`crate::LocalFsStore`] (standard local `.md` folders),
+/// [`crate::MemoryStore`] (fast deterministic tests), and future sync/encrypted vaults.
+pub trait VaultStore: Send + Sync {
+    /// Human-readable vault name (typically the root directory name).
+    fn root_name(&self) -> String;
+
+    /// Canonical filesystem root path if backed by local disk.
+    fn root_path(&self) -> Option<&Path>;
+
+    /// Resolve a vault-relative path to an absolute local path when disk-backed.
+    fn resolve_safe(&self, rel_path: &Path) -> Result<PathBuf>;
+
+    /// Convert an absolute disk path inside this vault back to a vault-relative path.
+    fn relativize(&self, abs_path: &Path) -> Option<PathBuf>;
+
+    /// Recursively scan visible directories and Markdown notes.
+    fn scan_tree(&self) -> Result<Vec<VaultNode>>;
+
+    /// List all visible Markdown note relative paths sorted case-insensitively.
+    fn list_markdown_files(&self) -> Result<Vec<PathBuf>>;
+
+    /// Read a UTF-8 Markdown note and return `(content, blake3_hash)`.
+    fn read_note(&self, rel_path: &Path) -> Result<(String, [u8; 32])>;
+
+    /// Write a UTF-8 Markdown note and return its new `blake3_hash`.
+    fn write_note(&self, rel_path: &Path, content: &str) -> Result<[u8; 32]>;
+
+    /// Create a new Markdown note (auto-appending `.md` when omitted).
+    fn create_note(&self, rel_path: &Path, initial_content: &str) -> Result<PathBuf>;
+
+    /// Create a new folder inside the vault.
+    fn create_folder(&self, rel_path: &Path) -> Result<PathBuf>;
+
+    /// Rename or move an existing note or folder within the vault.
+    fn rename_entry(&self, old_rel: &Path, new_rel: &Path) -> Result<PathBuf>;
+
+    /// Safely delete an entry (moves to OS Trash on local disk backends).
+    fn trash_entry(&self, rel_path: &Path) -> Result<()>;
+}
+
+/// Capability-scoped wrapper around any [`VaultStore`] used when plugins access vault files.
+#[derive(Clone)]
+pub struct ScopedVaultStore {
+    inner: Arc<dyn VaultStore>,
+    allow_read: bool,
+    allow_write: bool,
+}
+
+impl ScopedVaultStore {
+    pub fn new(inner: Arc<dyn VaultStore>, allow_read: bool, allow_write: bool) -> Self {
+        Self {
+            inner,
+            allow_read,
+            allow_write,
+        }
+    }
+
+    fn require_read(&self) -> Result<()> {
+        if self.allow_read {
+            Ok(())
+        } else {
+            Err(StorageError::PermissionDenied(
+                "missing 'vault:read' capability".into(),
+            ))
+        }
+    }
+
+    fn require_write(&self) -> Result<()> {
+        if self.allow_write {
+            Ok(())
+        } else {
+            Err(StorageError::PermissionDenied(
+                "missing 'vault:write' capability".into(),
+            ))
+        }
+    }
+
+    pub fn list_markdown_files(&self) -> Result<Vec<PathBuf>> {
+        self.require_read()?;
+        self.inner.list_markdown_files()
+    }
+
+    pub fn read_note(&self, rel_path: &Path) -> Result<(String, [u8; 32])> {
+        self.require_read()?;
+        check_plugin_path(rel_path, true)?;
+        self.inner.read_note(rel_path)
+    }
+
+    pub fn write_note(&self, rel_path: &Path, content: &str) -> Result<[u8; 32]> {
+        self.require_write()?;
+        check_plugin_path(rel_path, true)?;
+        self.inner.write_note(rel_path, content)
+    }
+
+    pub fn create_note(&self, rel_path: &Path, initial_content: &str) -> Result<PathBuf> {
+        self.require_write()?;
+        // `create_note` appends `.md` when missing, so only hidden/ignored components are checked.
+        check_plugin_path(rel_path, false)?;
+        self.inner.create_note(rel_path, initial_content)
+    }
+
+    pub fn create_folder(&self, rel_path: &Path) -> Result<PathBuf> {
+        self.require_write()?;
+        check_plugin_path(rel_path, false)?;
+        self.inner.create_folder(rel_path)
+    }
+
+    pub fn rename_entry(&self, old_rel: &Path, new_rel: &Path) -> Result<PathBuf> {
+        self.require_write()?;
+        check_plugin_path(old_rel, true)?;
+        check_plugin_path(new_rel, false)?;
+        self.inner.rename_entry(old_rel, new_rel)
+    }
+
+    pub fn trash_entry(&self, rel_path: &Path) -> Result<()> {
+        self.require_write()?;
+        check_plugin_path(rel_path, true)?;
+        self.inner.trash_entry(rel_path)
+    }
+}
+
+/// Plugin path policy: plugins may only touch visible vault notes.
+///
+/// Rejects any component that the vault scanner hides (dot-entries such as `.git`,
+/// `.doc-editor`, `.obsidian`, plus `node_modules` / `target`), and — when `require_markdown`
+/// is set — any path without a `.md` / `.markdown` extension. This keeps `vault:write` from
+/// reaching `.git/config`, plugin manifests, or arbitrary non-note files.
+fn check_plugin_path(rel_path: &Path, require_markdown: bool) -> Result<()> {
+    let clean = normalize_safe_rel_path(rel_path)?;
+    let hidden = clean
+        .components()
+        .any(|c| should_ignore_entry(&c.as_os_str().to_string_lossy()));
+    if hidden {
+        return Err(StorageError::PermissionDenied(format!(
+            "plugins cannot access hidden or ignored path: {}",
+            rel_path.display()
+        )));
+    }
+    if require_markdown && !is_markdown_path(&clean) {
+        return Err(StorageError::PermissionDenied(format!(
+            "plugins can only access Markdown notes: {}",
+            rel_path.display()
+        )));
+    }
+    Ok(())
+}

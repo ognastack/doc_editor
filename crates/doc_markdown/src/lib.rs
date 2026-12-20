@@ -1,0 +1,18 @@
+pub mod bridge;
+pub mod editor_ops;
+pub mod fence;
+pub mod metadata;
+pub mod pipeline;
+
+pub use bridge::{
+    CheckboxSpan, HeadingAnchor, ParsedWikilink, PreparedMarkdown, VaultLinkAction,
+    find_heading_line, is_safe_external_url, parse_checkboxes, parse_headings, parse_vault_url,
+    parse_wikilinks, prepare_for_preview, scroll_fraction_to_source_line, slugify_heading,
+    source_line_to_scroll_fraction, toggle_checkbox_from_prepared_offset,
+    toggle_checkbox_in_source,
+};
+pub use metadata::{NoteMetadata, frontmatter_end_offset, parse_note_metadata, parse_tags};
+pub use pipeline::{
+    BlockReplacement, FencedCodeBlock, PreparedDocument, PreviewSegment, parse_fenced_blocks,
+    prepare_document, prepare_document_transformed, toggle_checkbox_in_segment,
+};

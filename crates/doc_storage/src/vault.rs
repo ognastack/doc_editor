@@ -1,0 +1,712 @@
+use crate::store::VaultStore;
+use crate::{Result, StorageError};
+use std::cmp::Ordering;
+use std::fs;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use walkdir::WalkDir;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VaultNode {
+    Dir {
+        name: String,
+        rel_path: PathBuf,
+        children: Vec<VaultNode>,
+    },
+    File {
+        name: String,
+        stem: String,
+        rel_path: PathBuf,
+        abs_path: PathBuf,
+    },
+}
+
+impl VaultNode {
+    pub fn name(&self) -> &str {
+        match self {
+            VaultNode::Dir { name, .. } | VaultNode::File { name, .. } => name,
+        }
+    }
+
+    pub fn rel_path(&self) -> &Path {
+        match self {
+            VaultNode::Dir { rel_path, .. } | VaultNode::File { rel_path, .. } => rel_path,
+        }
+    }
+
+    pub fn is_dir(&self) -> bool {
+        matches!(self, VaultNode::Dir { .. })
+    }
+}
+
+/// Local filesystem implementation of [`VaultStore`].
+#[derive(Debug, Clone)]
+pub struct LocalFsStore {
+    root: PathBuf,
+}
+
+/// Compatibility alias for local filesystem vaults.
+pub type Vault = LocalFsStore;
+
+impl LocalFsStore {
+    pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+        let root_path = root.as_ref();
+        if !root_path.exists() {
+            return Err(StorageError::NotFound(root_path.to_path_buf()));
+        }
+        let canonical = fs::canonicalize(root_path)?;
+        if !canonical.is_dir() {
+            return Err(StorageError::InvalidName(format!(
+                "Vault path is not a directory: {}",
+                canonical.display()
+            )));
+        }
+        Ok(Self { root: canonical })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn name(&self) -> String {
+        self.root
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.root.display().to_string())
+    }
+
+    /// Normalize a vault-relative path and ensure it cannot escape the vault root.
+    pub fn normalize_rel_path(&self, rel_path: &Path) -> Result<PathBuf> {
+        normalize_safe_rel_path(rel_path)
+    }
+
+    /// Resolve a vault-relative path to an absolute path, blocking traversal attacks.
+    ///
+    /// Symlinks are resolved for the target itself (if present) and for its nearest existing
+    /// ancestor, so neither a symlinked directory nor a dangling symlink can redirect a
+    /// read or write outside the vault root.
+    pub fn resolve_safe(&self, rel_path: &Path) -> Result<PathBuf> {
+        let clean = self.normalize_rel_path(rel_path)?;
+        let abs = self.root.join(&clean);
+        let traversal = || StorageError::PathTraversal(rel_path.to_path_buf());
+
+        // The entry itself exists (or is a symlink, possibly dangling): resolve it fully.
+        if fs::symlink_metadata(&abs).is_ok() {
+            let canonical = fs::canonicalize(&abs).map_err(|_| traversal())?;
+            if !canonical.starts_with(&self.root) {
+                return Err(traversal());
+            }
+            return Ok(canonical);
+        }
+
+        // Not yet created: resolve the nearest existing ancestor and re-append the missing tail.
+        let mut ancestor = abs.as_path();
+        let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
+        while fs::symlink_metadata(ancestor).is_err() {
+            let Some(name) = ancestor.file_name() else {
+                return Err(traversal());
+            };
+            missing.push(name);
+            ancestor = ancestor.parent().ok_or_else(traversal)?;
+        }
+        let mut resolved = fs::canonicalize(ancestor).map_err(|_| traversal())?;
+        if !resolved.starts_with(&self.root) {
+            return Err(traversal());
+        }
+        for name in missing.into_iter().rev() {
+            resolved.push(name);
+        }
+        Ok(resolved)
+    }
+
+    /// Convert an absolute path inside the vault into a vault-relative path.
+    pub fn relativize(&self, abs_path: &Path) -> Option<PathBuf> {
+        if let Ok(stripped) = abs_path.strip_prefix(&self.root) {
+            return Some(stripped.to_path_buf());
+        }
+        if let Ok(canonical) = fs::canonicalize(abs_path) {
+            if let Ok(stripped) = canonical.strip_prefix(&self.root) {
+                return Some(stripped.to_path_buf());
+            }
+        }
+        None
+    }
+
+    pub fn scan_tree(&self) -> Result<Vec<VaultNode>> {
+        self.scan_dir(&self.root, Path::new(""))
+    }
+
+    fn scan_dir(&self, abs_dir: &Path, rel_dir: &Path) -> Result<Vec<VaultNode>> {
+        let mut nodes = Vec::new();
+        let entries = match fs::read_dir(abs_dir) {
+            Ok(e) => e,
+            Err(_) => return Ok(nodes),
+        };
+
+        for entry_res in entries {
+            let Ok(entry) = entry_res else {
+                continue;
+            };
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if should_ignore_entry(&file_name) {
+                continue;
+            }
+            let abs_path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let rel_path = if rel_dir.as_os_str().is_empty() {
+                PathBuf::from(&file_name)
+            } else {
+                rel_dir.join(&file_name)
+            };
+
+            if meta.is_dir() {
+                let children = self.scan_dir(&abs_path, &rel_path)?;
+                nodes.push(VaultNode::Dir {
+                    name: file_name,
+                    rel_path,
+                    children,
+                });
+            } else if meta.is_file() && is_markdown_path(&abs_path) {
+                let stem = abs_path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| file_name.clone());
+                nodes.push(VaultNode::File {
+                    name: file_name,
+                    stem,
+                    rel_path,
+                    abs_path,
+                });
+            }
+        }
+
+        sort_nodes(&mut nodes);
+        Ok(nodes)
+    }
+
+    pub fn list_markdown_files(&self) -> Result<Vec<PathBuf>> {
+        let mut files = Vec::new();
+        for entry in WalkDir::new(&self.root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
+                let name = e.file_name().to_string_lossy();
+                !should_ignore_entry(&name)
+            })
+        {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            if entry.file_type().is_file() && is_markdown_path(entry.path()) {
+                if let Ok(rel) = entry.path().strip_prefix(&self.root) {
+                    files.push(rel.to_path_buf());
+                }
+            }
+        }
+        files.sort_by(|a, b| {
+            a.to_string_lossy()
+                .to_lowercase()
+                .cmp(&b.to_string_lossy().to_lowercase())
+        });
+        Ok(files)
+    }
+
+    pub fn read_note(&self, rel_path: &Path) -> Result<(String, [u8; 32])> {
+        let abs = self.resolve_safe(rel_path)?;
+        if !abs.exists() {
+            return Err(StorageError::NotFound(rel_path.to_path_buf()));
+        }
+        let bytes = fs::read(&abs)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| StorageError::InvalidUtf8(rel_path.to_path_buf()))?;
+        let hash = content_hash(&text);
+        Ok((text, hash))
+    }
+
+    pub fn write_note(&self, rel_path: &Path, content: &str) -> Result<[u8; 32]> {
+        let abs = self.resolve_safe(rel_path)?;
+        if let Some(parent) = abs.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        atomic_write(&abs, content.as_bytes())?;
+        Ok(content_hash(content))
+    }
+
+    pub fn create_note(&self, rel_path: &Path, initial_content: &str) -> Result<PathBuf> {
+        let mut normalized = self.normalize_rel_path(rel_path)?;
+        if !is_markdown_path(&normalized) {
+            let mut os = normalized.into_os_string();
+            os.push(".md");
+            normalized = PathBuf::from(os);
+        }
+        let abs = self.resolve_safe(&normalized)?;
+        if abs.exists() {
+            return Err(StorageError::AlreadyExists(normalized));
+        }
+        if let Some(parent) = abs.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // `create_new` closes the exists-check race: never clobber a file created meanwhile.
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&abs)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(StorageError::AlreadyExists(normalized));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        file.write_all(initial_content.as_bytes())?;
+        file.sync_all()?;
+        Ok(normalized)
+    }
+
+    pub fn create_folder(&self, rel_path: &Path) -> Result<PathBuf> {
+        let normalized = self.normalize_rel_path(rel_path)?;
+        let abs = self.resolve_safe(&normalized)?;
+        if abs.exists() {
+            return Err(StorageError::AlreadyExists(normalized));
+        }
+        fs::create_dir_all(&abs)?;
+        Ok(normalized)
+    }
+
+    pub fn rename_entry(&self, old_rel: &Path, new_rel: &Path) -> Result<PathBuf> {
+        let old_clean = self.normalize_rel_path(old_rel)?;
+        let old_abs = self.resolve_safe(&old_clean)?;
+        if !old_abs.exists() {
+            return Err(StorageError::NotFound(old_clean));
+        }
+
+        let mut new_clean = self.normalize_rel_path(new_rel)?;
+        if old_abs.is_file() && is_markdown_path(&old_abs) && !is_markdown_path(&new_clean) {
+            let mut os = new_clean.into_os_string();
+            os.push(".md");
+            new_clean = PathBuf::from(os);
+        }
+        if old_clean == new_clean {
+            return Ok(new_clean);
+        }
+        let new_abs = self.resolve_safe(&new_clean)?;
+        if new_abs.exists() {
+            return Err(StorageError::AlreadyExists(new_clean));
+        }
+        if let Some(parent) = new_abs.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(&old_abs, &new_abs)?;
+        Ok(new_clean)
+    }
+
+    pub fn trash_entry(&self, rel_path: &Path) -> Result<()> {
+        let abs = self.resolve_safe(rel_path)?;
+        if !abs.exists() {
+            return Err(StorageError::NotFound(rel_path.to_path_buf()));
+        }
+        trash::delete(&abs).map_err(|e| StorageError::Trash(e.to_string()))
+    }
+}
+
+impl VaultStore for LocalFsStore {
+    fn root_name(&self) -> String {
+        self.name()
+    }
+
+    fn root_path(&self) -> Option<&Path> {
+        Some(self.root())
+    }
+
+    fn resolve_safe(&self, rel_path: &Path) -> Result<PathBuf> {
+        LocalFsStore::resolve_safe(self, rel_path)
+    }
+
+    fn relativize(&self, abs_path: &Path) -> Option<PathBuf> {
+        LocalFsStore::relativize(self, abs_path)
+    }
+
+    fn scan_tree(&self) -> Result<Vec<VaultNode>> {
+        LocalFsStore::scan_tree(self)
+    }
+
+    fn list_markdown_files(&self) -> Result<Vec<PathBuf>> {
+        LocalFsStore::list_markdown_files(self)
+    }
+
+    fn read_note(&self, rel_path: &Path) -> Result<(String, [u8; 32])> {
+        LocalFsStore::read_note(self, rel_path)
+    }
+
+    fn write_note(&self, rel_path: &Path, content: &str) -> Result<[u8; 32]> {
+        LocalFsStore::write_note(self, rel_path, content)
+    }
+
+    fn create_note(&self, rel_path: &Path, initial_content: &str) -> Result<PathBuf> {
+        LocalFsStore::create_note(self, rel_path, initial_content)
+    }
+
+    fn create_folder(&self, rel_path: &Path) -> Result<PathBuf> {
+        LocalFsStore::create_folder(self, rel_path)
+    }
+
+    fn rename_entry(&self, old_rel: &Path, new_rel: &Path) -> Result<PathBuf> {
+        LocalFsStore::rename_entry(self, old_rel, new_rel)
+    }
+
+    fn trash_entry(&self, rel_path: &Path) -> Result<()> {
+        LocalFsStore::trash_entry(self, rel_path)
+    }
+}
+
+/// Folders containing these marker directories are explicit vaults.
+pub const VAULT_MARKERS: [&str; 2] = [".doc-editor", ".obsidian"];
+/// Max entries scanned before an unmarked folder is considered too large to open implicitly.
+pub const MAX_IMPLICIT_VAULT_ENTRIES: usize = 20_000;
+
+/// The user's home folder, if known.
+pub fn user_home_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf())
+}
+
+/// Choose the vault to open for a single Markdown `file` opened from the OS (double-click,
+/// "Open With", command line).
+///
+/// 1. The nearest ancestor (below `home`) that carries a vault marker (`.doc-editor`, `.obsidian`).
+/// 2. Otherwise the file's own folder, unless that is `home` or a filesystem root, or holds more
+///    than [`MAX_IMPLICIT_VAULT_ENTRIES`] entries — opening `~/Downloads/README.md` must not
+///    index, watch and expose the whole Downloads or home folder as a vault.
+pub fn implicit_vault_root_for_file(file: &Path, home: Option<&Path>) -> Result<PathBuf> {
+    let file = fs::canonicalize(file)?;
+    let parent = file
+        .parent()
+        .ok_or_else(|| StorageError::InvalidName("file has no parent folder".into()))?
+        .to_path_buf();
+    let home = home.and_then(|h| fs::canonicalize(h).ok());
+
+    for dir in parent.ancestors() {
+        if home.as_deref() == Some(dir) {
+            break;
+        }
+        if VAULT_MARKERS.iter().any(|m| dir.join(m).is_dir()) {
+            return Ok(dir.to_path_buf());
+        }
+    }
+
+    if parent.parent().is_none() || home.as_deref() == Some(parent.as_path()) {
+        return Err(StorageError::InvalidName(format!(
+            "won't open {} as a vault; open a vault folder instead",
+            parent.display()
+        )));
+    }
+    let entries = WalkDir::new(&parent)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !should_ignore_entry(&e.file_name().to_string_lossy()))
+        .take(MAX_IMPLICIT_VAULT_ENTRIES + 1)
+        .count();
+    if entries > MAX_IMPLICIT_VAULT_ENTRIES {
+        return Err(StorageError::InvalidName(format!(
+            "{} is too large to open as a vault; open a vault folder instead",
+            parent.display()
+        )));
+    }
+    Ok(parent)
+}
+
+/// Normalize a vault-relative path and reject parent/root/prefix traversal components.
+pub fn normalize_safe_rel_path(rel_path: &Path) -> Result<PathBuf> {
+    let mut clean = PathBuf::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(StorageError::PathTraversal(rel_path.to_path_buf()));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(StorageError::InvalidName("Empty path".into()));
+    }
+    Ok(clean)
+}
+
+/// Crash-safe file replacement: write a hidden sibling temp file, fsync it, then rename it over
+/// `path`. Readers (and sync clients) see either the old or the new content, never a truncated
+/// file. Existing permissions are preserved. The temp name starts with `.` so the vault watcher
+/// and scanners ignore it.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let tmp = dir.join(format!(
+        ".{name}.tmp-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, AtomicOrdering::Relaxed)
+    ));
+
+    let result = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        if let Ok(meta) = fs::metadata(path) {
+            fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+pub fn should_ignore_entry(name: &str) -> bool {
+    name.starts_with('.') || name == "node_modules" || name == "target"
+}
+
+pub fn is_markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+        .unwrap_or(false)
+}
+
+pub fn content_hash(content: &str) -> [u8; 32] {
+    *blake3::hash(content.as_bytes()).as_bytes()
+}
+
+pub fn note_title(rel_path: &Path) -> String {
+    rel_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| rel_path.to_string_lossy().to_string())
+}
+
+pub fn normalize_slash_path(rel_path: &Path) -> String {
+    rel_path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+pub fn word_and_char_count(text: &str) -> (usize, usize) {
+    let words = text.split_whitespace().count();
+    let chars = text.chars().count();
+    (words, chars)
+}
+
+pub(crate) fn sort_nodes(nodes: &mut [VaultNode]) {
+    nodes.sort_by(|a, b| match (a.is_dir(), b.is_dir()) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        _ => a.name().to_lowercase().cmp(&b.name().to_lowercase()),
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn crud_tree_and_path_traversal_guard() {
+        let dir = TempDir::new().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git/ignored.md"), "nope").unwrap();
+
+        let p1 = vault.create_note(Path::new("Alpha"), "# Alpha").unwrap();
+        assert_eq!(p1, PathBuf::from("Alpha.md"));
+
+        vault.create_folder(Path::new("Subfolder")).unwrap();
+        let p2 = vault
+            .create_note(Path::new("Subfolder/Beta.md"), "# Beta\n\nhello world")
+            .unwrap();
+        assert_eq!(p2, PathBuf::from("Subfolder/Beta.md"));
+
+        assert!(matches!(
+            vault.resolve_safe(Path::new("../escape.md")),
+            Err(StorageError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            vault.resolve_safe(Path::new("/etc/passwd")),
+            Err(StorageError::PathTraversal(_))
+        ));
+
+        let tree = vault.scan_tree().unwrap();
+        assert_eq!(tree.len(), 2);
+        assert!(tree[0].is_dir());
+        assert_eq!(tree[0].name(), "Subfolder");
+        assert!(!tree[1].is_dir());
+        assert_eq!(tree[1].name(), "Alpha.md");
+
+        let (text, h1) = vault.read_note(&p2).unwrap();
+        assert_eq!(text, "# Beta\n\nhello world");
+        assert_eq!(word_and_char_count(&text), (4, 19));
+        let h2 = vault.write_note(&p2, "# Beta\n\nupdated").unwrap();
+        assert_ne!(h1, h2);
+
+        let renamed = vault.rename_entry(&p1, Path::new("AlphaRenamed")).unwrap();
+        assert_eq!(renamed, PathBuf::from("AlphaRenamed.md"));
+        assert_eq!(vault.list_markdown_files().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn single_file_opens_pick_a_sensible_vault_root() {
+        let home = TempDir::new().unwrap();
+        let h = home.path();
+        // Marked vault: a note deep inside opens the marked root
+        fs::create_dir_all(h.join("Notes/.obsidian")).unwrap();
+        fs::create_dir_all(h.join("Notes/Projects/x")).unwrap();
+        fs::write(h.join("Notes/Projects/x/a.md"), "a").unwrap();
+        assert_eq!(
+            implicit_vault_root_for_file(&h.join("Notes/Projects/x/a.md"), Some(h)).unwrap(),
+            fs::canonicalize(h.join("Notes")).unwrap()
+        );
+        // Unmarked small folder: its own folder
+        fs::create_dir_all(h.join("Downloads/readme")).unwrap();
+        fs::write(h.join("Downloads/readme/README.md"), "r").unwrap();
+        assert_eq!(
+            implicit_vault_root_for_file(&h.join("Downloads/readme/README.md"), Some(h)).unwrap(),
+            fs::canonicalize(h.join("Downloads/readme")).unwrap()
+        );
+        // A note directly in home is refused rather than indexing the whole home folder
+        fs::write(h.join("todo.md"), "t").unwrap();
+        assert!(matches!(
+            implicit_vault_root_for_file(&h.join("todo.md"), Some(h)),
+            Err(StorageError::InvalidName(_))
+        ));
+    }
+
+    #[test]
+    fn writes_are_atomic_and_leave_no_temp_files() {
+        let dir = TempDir::new().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        vault.create_note(Path::new("A"), "one").unwrap();
+        assert!(matches!(
+            vault.create_note(Path::new("A.md"), "two"),
+            Err(StorageError::AlreadyExists(_))
+        ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.path().join("A.md"), fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
+        vault.write_note(Path::new("A.md"), "updated").unwrap();
+        assert_eq!(vault.read_note(Path::new("A.md")).unwrap().0, "updated");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.path().join("A.md"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "permissions preserved across atomic replace"
+            );
+        }
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_cannot_redirect_writes_outside_vault() {
+        let base = TempDir::new().unwrap();
+        let vault_dir = base.path().join("vault");
+        let outside = base.path().join("outside");
+        fs::create_dir_all(&vault_dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, vault_dir.join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.join("ghost.md"), vault_dir.join("dangling.md"))
+            .unwrap();
+        let vault = Vault::open(&vault_dir).unwrap();
+
+        // New file below a symlinked directory pointing outside the vault
+        assert!(matches!(
+            vault.write_note(Path::new("link/pwned.md"), "x"),
+            Err(StorageError::PathTraversal(_))
+        ));
+        assert!(matches!(
+            vault.create_note(Path::new("link/deep/new"), "x"),
+            Err(StorageError::PathTraversal(_))
+        ));
+        // Dangling symlink whose target lies outside the vault
+        assert!(matches!(
+            vault.write_note(Path::new("dangling.md"), "x"),
+            Err(StorageError::PathTraversal(_))
+        ));
+        assert!(!outside.join("pwned.md").exists());
+        assert!(!outside.join("ghost.md").exists());
+
+        // Ordinary nested creation still works
+        vault.write_note(Path::new("a/b/c.md"), "ok").unwrap();
+        assert!(vault_dir.join("a/b/c.md").exists());
+    }
+
+    #[test]
+    fn scoped_store_limits_plugins_to_visible_markdown() {
+        use crate::store::ScopedVaultStore;
+        use std::sync::Arc;
+
+        let dir = TempDir::new().unwrap();
+        let scoped = ScopedVaultStore::new(Arc::new(Vault::open(dir.path()).unwrap()), true, true);
+
+        for bad in [
+            ".git/config",
+            ".doc-editor/plugins/x/plugin.json",
+            "notes/.env",
+        ] {
+            assert!(
+                matches!(
+                    scoped.write_note(Path::new(bad), "x"),
+                    Err(StorageError::PermissionDenied(_))
+                ),
+                "write to {bad} must be denied"
+            );
+        }
+        assert!(matches!(
+            scoped.write_note(Path::new("script.sh"), "x"),
+            Err(StorageError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            scoped.create_note(Path::new(".git/hooks/pre-commit"), "x"),
+            Err(StorageError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            scoped.read_note(Path::new(".env.md")),
+            Err(StorageError::PermissionDenied(_))
+        ));
+        assert!(!dir.path().join(".git").exists());
+
+        scoped.write_note(Path::new("Notes/ok.md"), "fine").unwrap();
+        assert_eq!(
+            scoped.read_note(Path::new("Notes/ok.md")).unwrap().0,
+            "fine"
+        );
+    }
+}

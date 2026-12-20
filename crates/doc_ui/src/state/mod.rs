@@ -1,0 +1,511 @@
+mod commands;
+mod find;
+pub mod images;
+mod plugin_bridge;
+mod scroll;
+mod vault_ops;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use doc_kernel::{
+    AUTOSAVE_DEBOUNCE, DocumentBuffer, FileSearchResult, NoopPluginRuntime, PluginRuntime,
+    WorkspaceKernel,
+};
+use doc_plugin_api::PluginEvent;
+use doc_storage::config::{AppConfig, ThemeMode, VaultSession, ViewMode};
+use doc_storage::normalize_slash_path;
+
+use rune::{ImageCache, PointerPress, TextEdit, Waker};
+use rune_kit::code_editor::CodeLayoutHandle;
+use rune_kit::shell::TabDragState;
+use rune_kit::{FileNode, TreeModel, math};
+
+pub const SCROLL_SYNC_LOCKOUT: Duration = Duration::from_millis(160);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidebarMode {
+    Files,
+    Search,
+    PluginSlot { plugin_id: String, slot_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InspectorTab {
+    Backlinks,
+    PluginSlot { plugin_id: String, slot_id: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteMode {
+    QuickSwitcher,
+    CommandPalette,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewItemKind {
+    Note,
+    Folder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollDriver {
+    Editor,
+    Preview,
+}
+
+#[derive(Debug, Clone)]
+pub enum NoteJump {
+    Line(usize),
+    Heading(String),
+}
+
+pub struct NewItemPrompt {
+    pub kind: NewItemKind,
+    pub parent_dir: Option<PathBuf>,
+    pub input: TextEdit,
+    pub error: Option<String>,
+}
+
+/// Pure Rune presentation state attached to an open [`DocumentBuffer`] in `WorkspaceKernel`.
+pub struct TabViewState {
+    pub edit: TextEdit,
+    pub layout_handle: CodeLayoutHandle,
+    pub preview_scroll_y: f32,
+    pub preview_scroll_max: f32,
+    pub last_scroll_driver: Option<(ScrollDriver, Instant)>,
+}
+
+impl TabViewState {
+    pub fn new(initial_text: &str) -> Self {
+        Self {
+            edit: TextEdit::new(initial_text).with_return_inserts_newline(true),
+            layout_handle: CodeLayoutHandle::new(),
+            preview_scroll_y: 0.0,
+            preview_scroll_max: 0.0,
+            last_scroll_driver: None,
+        }
+    }
+}
+
+/// Layer 5 UI State holding the headless [`WorkspaceKernel`], pluggable [`PluginRuntime`],
+/// and Rune-specific presentation state.
+pub struct AppState {
+    pub kernel: WorkspaceKernel,
+    pub plugins: Box<dyn PluginRuntime>,
+
+    pub waker: Option<Waker>,
+    pub autosave_wake_tx: Option<Sender<Instant>>,
+
+    // Layout & chrome
+    pub sidebar_open: bool,
+    pub sidebar_ratio: f32,
+    pub sidebar_mode: SidebarMode,
+    pub split_ratio: f32,
+    pub backlinks_open: bool,
+    pub backlinks_ratio: f32,
+    pub inspector_tab: InspectorTab,
+
+    // File tree
+    pub file_tree: TreeModel<FileNode<()>>,
+    /// `kernel.vault_files_rev` the file tree was last built from.
+    pub file_tree_rev: u64,
+    pub tree_filter: TextEdit,
+    pub tree_menu: Option<(String, PointerPress)>,
+    pub tree_bg_menu: Option<PointerPress>,
+    pub new_item_dialog: Option<NewItemPrompt>,
+    pub delete_confirm: Option<PathBuf>,
+
+    // Rune per-tab UI adapters keyed by buffer ID (`normalize_slash_path`)
+    pub tab_views: HashMap<String, TabViewState>,
+    pub tab_drag: TabDragState,
+
+    // Preview engines
+    pub math: math::Client,
+    pub images: Option<Arc<ImageCache>>,
+    pub retained_images: Rc<RefCell<images::RetainedImages>>,
+
+    // Find & replace in active note
+    pub find_open: bool,
+    pub find_replace_open: bool,
+    pub find_query: TextEdit,
+    pub replace_query: TextEdit,
+    pub find_case_sensitive: bool,
+    pub find_whole_word: bool,
+    pub find_matches: Vec<Range<usize>>,
+    pub find_current: usize,
+
+    // Vault full-text search
+    pub vault_search_query: TextEdit,
+    pub vault_search_case: bool,
+    pub vault_search_results: Vec<FileSearchResult>,
+    pub vault_search_in_flight: bool,
+    pub vault_search_gen: u64,
+    pub vault_search_rx: Option<Receiver<(u64, Vec<FileSearchResult>)>>,
+    /// Cancellation flag of the in-flight background search (set when superseded).
+    pub vault_search_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+
+    // Overlays
+    pub palette: Option<PaletteMode>,
+    pub palette_query: TextEdit,
+    pub palette_selected: usize,
+    pub plugin_manager_open: bool,
+
+    // Status message
+    pub status_message: Option<(String, Instant)>,
+
+    // Disable disk config persistence during headless test scenes
+    pub persist_enabled: bool,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self::with_plugin_runtime(Box::new(NoopPluginRuntime))
+    }
+
+    pub fn with_plugin_runtime(plugins: Box<dyn PluginRuntime>) -> Self {
+        let config = AppConfig::load_default();
+        let mut state = Self {
+            kernel: WorkspaceKernel::new(config),
+            plugins,
+            waker: None,
+            autosave_wake_tx: None,
+            sidebar_open: true,
+            sidebar_ratio: 0.21,
+            sidebar_mode: SidebarMode::Files,
+            split_ratio: 0.50,
+            backlinks_open: false,
+            backlinks_ratio: 0.78,
+            inspector_tab: InspectorTab::Backlinks,
+            file_tree: TreeModel::new().key("vault-tree"),
+            file_tree_rev: 0,
+            tree_filter: TextEdit::new(""),
+            tree_menu: None,
+            tree_bg_menu: None,
+            new_item_dialog: None,
+            delete_confirm: None,
+            tab_views: HashMap::new(),
+            tab_drag: TabDragState::new(),
+            math: math::Client::default(),
+            images: None,
+            retained_images: Rc::new(RefCell::new(images::RetainedImages::default())),
+            find_open: false,
+            find_replace_open: false,
+            find_query: TextEdit::new(""),
+            replace_query: TextEdit::new(""),
+            find_case_sensitive: false,
+            find_whole_word: false,
+            find_matches: Vec::new(),
+            find_current: 0,
+            vault_search_query: TextEdit::new(""),
+            vault_search_case: false,
+            vault_search_results: Vec::new(),
+            vault_search_in_flight: false,
+            vault_search_gen: 0,
+            vault_search_rx: None,
+            vault_search_cancel: None,
+            palette: None,
+            palette_query: TextEdit::new(""),
+            palette_selected: 0,
+            plugin_manager_open: false,
+            status_message: None,
+            persist_enabled: true,
+        };
+
+        if let Some(last) = state.kernel.config.last_vault.clone()
+            && last.is_dir()
+        {
+            state.open_vault_path(last);
+        }
+        state
+    }
+
+    pub fn attach_waker(&mut self, wake: Waker) {
+        self.math.set_waker(wake.clone());
+        self.images = Some(Arc::new(ImageCache::new(wake.clone())));
+        self.plugins.attach_wake(Some(wake.clone()));
+
+        let (tx, rx) = mpsc::channel::<Instant>();
+        let timer_wake = wake.clone();
+        let _ = thread::Builder::new()
+            .name("autosave-timer".into())
+            .spawn(move || {
+                let mut next_deadline: Option<Instant> = None;
+                loop {
+                    let wait = next_deadline.map(|d| d.saturating_duration_since(Instant::now()));
+                    match wait {
+                        Some(dur) => match rx.recv_timeout(dur) {
+                            Ok(new_dl) => next_deadline = Some(new_dl),
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                next_deadline = None;
+                                timer_wake();
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        },
+                        None => match rx.recv() {
+                            Ok(new_dl) => next_deadline = Some(new_dl),
+                            Err(_) => break,
+                        },
+                    }
+                }
+            });
+        self.autosave_wake_tx = Some(tx);
+        self.waker = Some(wake.clone());
+
+        if let Some(root) = self.kernel.vault_root().map(Path::to_path_buf)
+            && let Ok(w) = doc_storage::watcher::VaultWatcher::start_with_wake(root, Some(wake))
+        {
+            self.kernel.watcher = Some(w);
+        }
+    }
+
+    pub fn theme_mode(&self) -> ThemeMode {
+        self.kernel.config.theme
+    }
+
+    pub fn view_mode(&self) -> ViewMode {
+        self.kernel.config.view_mode
+    }
+
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_message = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn has_vault(&self) -> bool {
+        self.kernel.store.is_some()
+    }
+
+    pub fn active_buffer(&self) -> Option<&DocumentBuffer> {
+        self.kernel.buffers.active()
+    }
+
+    pub fn active_tab_view(&self) -> Option<&TabViewState> {
+        let id = &self.kernel.buffers.active()?.id;
+        self.tab_views.get(id)
+    }
+
+    pub fn active_edit_mut(&mut self) -> Option<&mut TextEdit> {
+        let id = self.kernel.buffers.active()?.id.clone();
+        self.tab_views.get_mut(&id).map(|v| &mut v.edit)
+    }
+
+    pub fn on_active_selection_changed(&mut self) {
+        let Some(idx) = self.kernel.buffers.active_index else {
+            return;
+        };
+        let id = self.kernel.buffers.buffers[idx].id.clone();
+        if let Some(view) = self.tab_views.get(&id) {
+            self.kernel.buffers.buffers[idx].cursor_byte = view.edit.focus;
+            self.kernel.buffers.buffers[idx].selection_anchor = view.edit.anchor;
+        }
+    }
+
+    pub fn on_active_buffer_changed(&mut self) {
+        let Some(idx) = self.kernel.buffers.active_index else {
+            return;
+        };
+        let id = self.kernel.buffers.buffers[idx].id.clone();
+        let rel_path = self.kernel.buffers.buffers[idx].rel_path.clone();
+        let Some((text, focus, anchor)) = self
+            .tab_views
+            .get(&id)
+            .map(|v| (v.edit.text.clone(), v.edit.focus, v.edit.anchor))
+        else {
+            return;
+        };
+
+        self.kernel.index.upsert_note(rel_path.clone(), &text);
+        let (words, chars) = doc_storage::word_and_char_count(&text);
+        let now = Instant::now();
+
+        {
+            let buf = &mut self.kernel.buffers.buffers[idx];
+            buf.content = text;
+            buf.cursor_byte = focus;
+            buf.selection_anchor = anchor;
+            buf.dirty = true;
+            buf.last_edit_at = Some(now);
+        }
+
+        self.prepare_buffer_at(idx);
+
+        self.kernel.events.emit(PluginEvent::NoteChanged {
+            rel_path: id,
+            word_count: words,
+            char_count: chars,
+        });
+
+        if let Some(tx) = &self.autosave_wake_tx {
+            let _ = tx.send(now + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
+        }
+        if self.find_open {
+            self.recompute_find_matches();
+        }
+        self.schedule_plugins_after_edit();
+    }
+
+    pub fn refresh_all_previews(&mut self) {
+        let count = self.kernel.buffers.buffers.len();
+        for i in 0..count {
+            self.prepare_buffer_at(i);
+        }
+    }
+
+    pub fn flush_active_if_dirty(&mut self) {
+        if let Some(idx) = self.kernel.buffers.active_index
+            && let Err(e) = self.kernel.save_buffer(idx)
+        {
+            self.set_status(format!("Save failed: {e}"));
+        }
+    }
+
+    pub fn flush_all_dirty(&mut self) {
+        if let Some((path, err)) = self.kernel.flush_all_dirty().first() {
+            self.set_status(format!("Save failed for {}: {err}", path.display()));
+        }
+    }
+
+    pub fn force_save_active(&mut self) {
+        let Some(idx) = self.kernel.buffers.active_index else {
+            return;
+        };
+        self.kernel.buffers.buffers[idx].dirty = true;
+        match self.kernel.save_buffer(idx) {
+            Ok(_) => {
+                self.sync_plugins_after_change();
+                self.set_status("Saved");
+            }
+            Err(e) => self.set_status(format!("Save failed: {e}")),
+        }
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+
+        if self.math.changed() {
+            changed = true;
+        }
+
+        if self.plugins.poll_async_updates(&mut self.kernel) {
+            changed = true;
+        }
+        // Notes created or removed by plugin host calls change the file list without a
+        // watcher-driven tree event.
+        if self.kernel.vault_files_rev != self.file_tree_rev {
+            self.rebuild_file_tree();
+            changed = true;
+        }
+
+        if self.retained_images.borrow_mut().begin_frame() {
+            changed = true;
+        }
+
+        // 1. Debounced auto-save flush
+        let autosave = self.kernel.flush_due_autosaves(Instant::now());
+        if !autosave.saved.is_empty() {
+            self.schedule_plugins_after_edit();
+            changed = true;
+        }
+        if let Some((path, err)) = autosave.failed.first() {
+            self.set_status(format!("Autosave failed for {}: {err}", path.display()));
+            changed = true;
+        }
+
+        // 2. Drain disk watcher events
+        let outcome = self.kernel.drain_disk_events_with(|_| None);
+        if outcome.tree_changed
+            || !outcome.reloaded_paths.is_empty()
+            || !outcome.conflict_paths.is_empty()
+            || !outcome.removed_paths.is_empty()
+        {
+            for rel in &outcome.reloaded_paths {
+                let id = normalize_slash_path(rel);
+                if let Some(idx) = self.kernel.buffers.position_by_id(&id) {
+                    let content = self.kernel.buffers.buffers[idx].content.clone();
+                    let prepared = self.prepare_document_for(rel, &content);
+                    self.kernel.buffers.buffers[idx].prepared = prepared;
+                    if let Some(view) = self.tab_views.get_mut(&id) {
+                        let prev_focus =
+                            doc_markdown::editor_ops::snap_char_boundary(&content, view.edit.focus);
+                        view.edit.replace_text(&content);
+                        view.edit.anchor = prev_focus;
+                        view.edit.focus = prev_focus;
+                    }
+                }
+            }
+            if outcome.tree_changed {
+                // Images may have been added, replaced or removed on disk.
+                self.retained_images.borrow_mut().clear_files();
+                self.rebuild_file_tree();
+                self.refresh_all_previews();
+            }
+            if let Some(msg) = outcome.status_message {
+                self.set_status(msg);
+            }
+            self.sync_plugins_after_change();
+            changed = true;
+        }
+
+        // 3. Drain background full-text vault search results
+        if let Some(rx) = &self.vault_search_rx {
+            let mut latest = None;
+            while let Ok(item) = rx.try_recv() {
+                latest = Some(item);
+            }
+            if let Some((gen_id, results)) = latest
+                && gen_id == self.vault_search_gen
+            {
+                self.vault_search_results = results;
+                self.vault_search_in_flight = false;
+                changed = true;
+            }
+        }
+
+        if let Some((_, ts)) = &self.status_message
+            && ts.elapsed() > Duration::from_secs(4)
+        {
+            self.status_message = None;
+            changed = true;
+        }
+
+        changed
+    }
+
+    pub fn save_current_session(&mut self) {
+        if !self.persist_enabled {
+            return;
+        }
+        if let Some(root) = self.kernel.vault_root().map(Path::to_path_buf) {
+            let session = VaultSession {
+                open_tabs: self
+                    .kernel
+                    .buffers
+                    .buffers
+                    .iter()
+                    .map(|b| b.rel_path.clone())
+                    .collect(),
+                active_tab: self.active_buffer().map(|b| b.rel_path.clone()),
+                sidebar_open: self.sidebar_open,
+                sidebar_ratio: self.sidebar_ratio,
+                split_ratio: self.split_ratio,
+                backlinks_open: self.backlinks_open,
+                backlinks_ratio: self.backlinks_ratio,
+            };
+            self.kernel.config.save_session(&root, session);
+            self.persist_config();
+        }
+    }
+
+    pub fn persist_config(&self) {
+        if self.persist_enabled {
+            let _ = self.kernel.config.save_default();
+        }
+    }
+}

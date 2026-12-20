@@ -1,0 +1,154 @@
+# Writing Plugins for Doc Editor
+
+Doc Editor supports sandboxed **WebAssembly (Wasm)** plugins executed via **`wasmi`** with hard CPU fuel limits, linear-memory caps (16 MiB), and explicit capability permissions.
+
+A single compiled `.wasm` binary runs identically on **macOS (Apple Silicon & Intel)**, **Linux (x86_64 & ARM64)**, and **Windows (x86_64)**—no native `.dylib`/`.so`/`.dll` builds or unsafe Rust ABI coupling.
+
+## Plugin Discovery & Layout
+
+Doc Editor automatically discovers plugins from two directories. The first source to provide an `id` wins: a vault-local plugin can never replace a built-in or user-global plugin with the same `id` (it would otherwise inherit that plugin's enabled state and key-value storage), so it is ignored instead.
+
+1. **User global plugins:** `<OS Application Support>/DocEditor/plugins/<plugin-id>/`
+2. **Vault-local plugins:** `<vault_root>/.doc-editor/plugins/<plugin-id>/`
+
+> **Restricted Mode (Vault Trust):** Vault-local `.doc-editor/plugins/` binaries are never compiled or executed automatically when opening an untrusted vault. Doc Editor displays a **Restricted Mode** banner so you can inspect requested capabilities and explicitly click **Trust Vault Plugins** (revocable anytime via **Restrict Vault** or the Command Palette).
+>
+> Trust is pinned to the exact contents of each plugin folder at the moment you trust the vault (a BLAKE3 fingerprint of every file). A plugin that is added or modified afterwards — for example by `git pull` — returns to **Untrusted** until you approve it again.
+
+Each plugin folder contains two files:
+
+```text
+my-plugin/
+├── plugin.json   # Manifest declaring metadata, capabilities, and contributions
+└── plugin.wasm   # Compiled WebAssembly module
+```
+
+## Manifest (`plugin.json`)
+
+```json
+{
+  "id": "reading-stats",
+  "name": "Reading Stats & Callouts",
+  "version": "0.1.0",
+  "api_version": 1,
+  "entry": "plugin.wasm",
+  "description": "Adds live reading-time metrics and custom callout blocks.",
+  "capabilities": [
+    "editor:read",
+    "editor:write",
+    "vault:read",
+    "commands:register",
+    "markdown:block",
+    "ui:slot"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "reading-stats.insert-summary",
+        "title": "Insert Reading Time Summary",
+        "category": "Reading Stats"
+      }
+    ],
+    "markdown_blocks": ["callout", "doc-stats", "sparkline"],
+    "ui_slots": [
+      { "id": "stats-inspector", "location": "inspector_tab", "title": "Stats" },
+      { "id": "reading-pill", "location": "status_bar_right", "title": "Reading Time" }
+    ],
+    "events": ["note_opened", "note_changed", "note_saved"]
+  }
+}
+```
+
+### Capabilities
+
+Every host call and extension point is gated by `capabilities`:
+
+| Capability | Access Granted |
+| :--- | :--- |
+| `vault:read` | List notes and read note contents inside the open vault |
+| `vault:write` | Create and update notes inside the open vault (path-traversal guarded) |
+| `editor:read` | Read the active note snapshot (path, content, cursor, link counts, `#tags`, YAML frontmatter) |
+| `editor:write` | Insert text into the active editor buffer |
+| `commands:register` | Register commands in the Command Palette (`Cmd/Ctrl+P`). Command ids must be namespaced as `<plugin-id>.<name>`; ids outside your namespace (including `core.*`) are ignored |
+| `markdown:block` | Intercept declared fenced code blocks (` ```lang `) as Markdown, `UiNode` cards, or GPU-rasterized SVG (`BlockRenderOutput::Svg`) |
+| `markdown:transform` | Run pre-render Markdown transforms |
+| `ui:slot` | Contribute declarative `UiNode` widgets to sidebar, inspector, or status bar |
+| `storage:kv` | Read/write isolated per-plugin JSON settings via `KvGet` / `KvSet` |
+
+### Host call rules & limits
+
+- `vault:read` / `vault:write` only reach visible Markdown notes (`.md` / `.markdown`). Paths through hidden or ignored folders (`.git`, `.doc-editor`, `.obsidian`, any `.name`, `node_modules`, `target`) and paths that resolve outside the vault (including via symlinks) are refused.
+- **Render requests are read-only.** During `RenderBlock`, `TransformMarkdown` and `RenderSlot` (which run speculatively on every keystroke) the host refuses `WriteNote`, `CreateNote`, `InsertEditorText`, `ShowToast` and `KvSet`. Perform side effects from commands, UI actions, lifecycle events or `Init`.
+- Each `host_call` costs 10,000 fuel plus 1 fuel per request/response byte, and one plugin invocation may make at most 512 host calls.
+- Per invocation: at most 16 toasts (500 characters each) and 1 MiB of editor inserts. Per plugin KV store: keys ≤ 256 bytes, values ≤ 64 KiB, ≤ 256 keys, ≤ 1 MiB total.
+
+## Quickstart in Rust (`doc_plugin_sdk`)
+
+See the complete working reference plugin in [`examples/plugins/reading_stats`](../examples/plugins/reading_stats/src/lib.rs).
+
+```rust
+use doc_plugin_sdk::{
+    BadgeTone, BlockRenderOutput, PluginEffect, PluginRequest, PluginResponse, TextTone, UiNode,
+    export_plugin,
+};
+
+fn handle(req: PluginRequest) -> PluginResponse {
+    match req {
+        PluginRequest::ExecuteCommand { command_id, .. } if command_id == "hello.greet" => {
+            PluginResponse::CommandResult {
+                message: Some("Hello from Wasm!".into()),
+                effects: vec![PluginEffect::InsertText {
+                    text: "\n> Hello from a sandboxed Wasm plugin!\n".into(),
+                }],
+            }
+        }
+        PluginRequest::RenderBlock { lang, body, .. } if lang == "callout" => {
+            PluginResponse::BlockOutput {
+                output: BlockRenderOutput::Ui {
+                    node: UiNode::Card {
+                        title: Some("Note".into()),
+                        accent: Some(BadgeTone::Accent),
+                        children: vec![UiNode::text(body, TextTone::Body)],
+                    },
+                },
+            }
+        }
+        _ => PluginResponse::Ok,
+    }
+}
+
+export_plugin!(handle);
+```
+
+Compile to WebAssembly:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown -p reading_stats_plugin
+cp target/wasm32-unknown-unknown/release/reading_stats_plugin.wasm \
+   <your-vault>/.doc-editor/plugins/reading-stats/plugin.wasm
+cp examples/plugins/reading_stats/plugin.json \
+   <your-vault>/.doc-editor/plugins/reading-stats/plugin.json
+```
+
+Then open **Plugins → Reload** in Doc Editor (top bar plug icon or Command Palette `Plugins: Reload All Plugins`).
+
+## Language-Agnostic Wasm ABI
+
+Plugins written in **AssemblyScript, TinyGo, Zig, C, or TypeScript (Javy)** only need to implement three exports and one optional import:
+
+- **Exports:**
+  - `memory`: WebAssembly linear memory
+  - `doc_alloc(len: i32) -> i32`: allocate `len` bytes in guest memory
+  - `doc_dealloc(ptr: i32, len: i32)` *(optional)*: release guest buffer
+  - `doc_handle(req_ptr: i32, req_len: i32) -> i64`: receive UTF-8 JSON `PluginRequest`, return packed `((resp_ptr as u64) << 32) | (resp_len as u64)` pointing to UTF-8 JSON `PluginResponse`
+- **Import (`doc_host` module):**
+  - `host_call(req_ptr: i32, req_len: i32) -> i64`: pass UTF-8 JSON `HostRequest`, receive packed `(resp_ptr, resp_len)` pointing to UTF-8 JSON `HostResponse` (allocated via guest's `doc_alloc`).
+
+## Declarative `UiNode` Primitives
+
+Plugins return serializable `UiNode` JSON trees that `doc_ui` renders natively with Rune and the active Dark/Light theme:
+
+- Layout: `col`, `row`, `card`, `divider`
+- Display: `text` (`heading`, `subheading`, `body`, `muted`, `mono`, `accent`), `badge` (`neutral`, `accent`, `success`, `warning`, `danger`), `key_value`, `progress`, `markdown`
+- Interactive: `button` and `list_item` (clicking either dispatches `PluginRequest::UiAction { slot_id, action_id, payload }` back to your plugin)

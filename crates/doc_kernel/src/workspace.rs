@@ -1,0 +1,756 @@
+use crate::buffers::{BufferManager, DocumentBuffer};
+use crate::commands::CommandRegistry;
+use crate::events::EventBus;
+use crate::index::VaultIndex;
+use crate::search::{FileSearchResult, QuickSwitchItem, fuzzy_match_notes, search_vault_fulltext};
+use crate::slots::SlotRegistry;
+use doc_markdown::editor_ops::snap_char_boundary;
+use doc_markdown::{BlockReplacement, FencedCodeBlock, PreparedDocument, prepare_document};
+use doc_plugin_api::{NoteSnapshot, PluginEvent};
+use doc_storage::config::{AppConfig, VaultSession};
+use doc_storage::watcher::{DiskChangeAction, DiskEvent, SyncTracker, VaultWatcher};
+use doc_storage::{
+    LocalFsStore, Result, VaultNode, VaultStore, normalize_slash_path, note_title,
+    word_and_char_count,
+};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
+
+/// Summary of actions performed while draining debounced filesystem events.
+#[derive(Debug, Default)]
+pub struct DiskSyncOutcome {
+    pub tree_changed: bool,
+    pub reloaded_paths: Vec<PathBuf>,
+    pub conflict_paths: Vec<PathBuf>,
+    pub removed_paths: Vec<PathBuf>,
+    pub status_message: Option<String>,
+}
+
+/// Result of [`WorkspaceKernel::flush_due_autosaves`].
+#[derive(Debug, Default)]
+pub struct AutosaveOutcome {
+    pub saved: Vec<usize>,
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+/// Headless backend engine for Doc Editor (Layer 3).
+///
+/// Owns the active [`VaultStore`], open document buffers, wikilink/backlink index,
+/// dynamic command registry, plugin UI slots, and event bus—completely decoupled from Rune UI.
+pub struct WorkspaceKernel {
+    pub config: AppConfig,
+    pub store: Option<Arc<dyn VaultStore>>,
+    pub index: VaultIndex,
+    pub sync_tracker: SyncTracker,
+    pub watcher: Option<VaultWatcher>,
+    pub buffers: BufferManager,
+    pub commands: CommandRegistry,
+    pub events: EventBus,
+    pub slots: SlotRegistry,
+    pub vault_files: Vec<PathBuf>,
+    /// Bumped whenever `vault_files` actually changes, so views can rebuild lazily.
+    pub vault_files_rev: u64,
+}
+
+impl Default for WorkspaceKernel {
+    fn default() -> Self {
+        Self::new(AppConfig::default())
+    }
+}
+
+impl WorkspaceKernel {
+    pub fn new(config: AppConfig) -> Self {
+        Self {
+            config,
+            store: None,
+            index: VaultIndex::default(),
+            sync_tracker: SyncTracker::default(),
+            watcher: None,
+            buffers: BufferManager::default(),
+            commands: CommandRegistry::with_core_commands(),
+            events: EventBus::default(),
+            slots: SlotRegistry::default(),
+            vault_files: Vec::new(),
+            vault_files_rev: 0,
+        }
+    }
+
+    pub fn vault_name(&self) -> String {
+        self.store
+            .as_ref()
+            .map(|s| s.root_name())
+            .unwrap_or_else(|| "No Vault".to_string())
+    }
+
+    pub fn vault_root(&self) -> Option<&Path> {
+        self.store.as_ref().and_then(|s| s.root_path())
+    }
+
+    /// Attach any [`VaultStore`] implementation (local disk, in-memory, etc.).
+    pub fn open_store(
+        &mut self,
+        store: Arc<dyn VaultStore>,
+        on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<VaultSession> {
+        // Never discard edits that are not on disk (failed saves or unresolved conflicts).
+        self.flush_all_dirty();
+        let unsaved = self.unsaved_paths();
+        if !unsaved.is_empty() {
+            return Err(doc_storage::StorageError::UnsavedChanges(unsaved));
+        }
+        let session = store
+            .root_path()
+            .map(|p| self.config.session_for(p))
+            .unwrap_or_default();
+
+        if let Some(root) = store.root_path() {
+            self.config.record_recent_vault(root.to_path_buf());
+        }
+
+        let index = VaultIndex::build_from_store(store.as_ref())?;
+        let files = store.list_markdown_files()?;
+        let watcher = store
+            .root_path()
+            .and_then(|root| VaultWatcher::start_with_wake(root.to_path_buf(), on_wake).ok());
+
+        let vault_name = store.root_name();
+        let note_count = files.len();
+
+        self.store = Some(store);
+        self.index = index;
+        self.vault_files = files;
+        self.vault_files_rev += 1;
+        self.watcher = watcher;
+        self.sync_tracker = SyncTracker::default();
+        self.buffers.clear();
+
+        self.events.emit(PluginEvent::VaultOpened {
+            vault_name,
+            note_count,
+        });
+
+        Ok(session)
+    }
+
+    pub fn open_local_vault(
+        &mut self,
+        root: impl AsRef<Path>,
+        on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<VaultSession> {
+        let store = Arc::new(LocalFsStore::open(root)?);
+        self.open_store(store, on_wake)
+    }
+
+    pub fn scan_tree(&self) -> Result<Vec<VaultNode>> {
+        match &self.store {
+            Some(s) => s.scan_tree(),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub fn refresh_file_list(&mut self) -> Result<()> {
+        if let Some(store) = &self.store {
+            let files = store.list_markdown_files()?;
+            if files != self.vault_files {
+                self.vault_files = files;
+                self.vault_files_rev += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Prepare a note's Markdown document using the active vault's wikilink index and optional
+    /// plugin fenced code-block renderer.
+    pub fn prepare_markdown_with<B>(
+        &self,
+        rel_path: &Path,
+        content: &str,
+        block_renderer: B,
+    ) -> PreparedDocument
+    where
+        B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+    {
+        let root_buf = self
+            .vault_root()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let note_dir = rel_path
+            .parent()
+            .map(|p| root_buf.join(p))
+            .unwrap_or_else(|| root_buf.clone());
+
+        prepare_document(
+            content,
+            &note_dir,
+            &root_buf,
+            |target| self.index.resolve_wikilink(target),
+            block_renderer,
+        )
+    }
+
+    pub fn prepare_markdown(&self, rel_path: &Path, content: &str) -> PreparedDocument {
+        self.prepare_markdown_with(rel_path, content, |_| None)
+    }
+
+    /// Open a note (or focus it if already open), returning its buffer index.
+    pub fn open_note_with<B>(&mut self, rel_path: &Path, block_renderer: B) -> Result<usize>
+    where
+        B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+    {
+        if let Some(idx) = self.buffers.position_by_path(rel_path) {
+            self.buffers.active_index = Some(idx);
+            self.events.emit(PluginEvent::ActiveNoteChanged {
+                rel_path: Some(normalize_slash_path(rel_path)),
+            });
+            return Ok(idx);
+        }
+
+        let Some(store) = self.store.as_ref() else {
+            return Err(doc_storage::StorageError::NotFound(rel_path.to_path_buf()));
+        };
+
+        let (content, hash) = store.read_note(rel_path)?;
+        self.sync_tracker.record_saved(rel_path.to_path_buf(), hash);
+        self.index.upsert_note(rel_path.to_path_buf(), &content);
+        let prepared = self.prepare_markdown_with(rel_path, &content, block_renderer);
+        let buf = DocumentBuffer::new(rel_path.to_path_buf(), content, prepared);
+        let title = buf.title.clone();
+        let slash = buf.id.clone();
+        let idx = self.buffers.push_and_activate(buf);
+
+        self.events.emit(PluginEvent::NoteOpened {
+            rel_path: slash.clone(),
+            title,
+        });
+        self.events.emit(PluginEvent::ActiveNoteChanged {
+            rel_path: Some(slash),
+        });
+        Ok(idx)
+    }
+
+    pub fn open_note(&mut self, rel_path: &Path) -> Result<usize> {
+        self.open_note_with(rel_path, |_| None)
+    }
+
+    pub fn update_active_content_with<B>(
+        &mut self,
+        new_content: String,
+        cursor_byte: usize,
+        selection_anchor: usize,
+        block_renderer: B,
+    ) -> bool
+    where
+        B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+    {
+        let Some(idx) = self.buffers.active_index else {
+            return false;
+        };
+        let Some(rel_path) = self.buffers.buffers.get(idx).map(|b| b.rel_path.clone()) else {
+            return false;
+        };
+
+        let text_changed = self.buffers.buffers[idx].content != new_content;
+        self.buffers.buffers[idx].cursor_byte = cursor_byte;
+        self.buffers.buffers[idx].selection_anchor = selection_anchor;
+
+        if !text_changed {
+            return false;
+        }
+
+        self.index.upsert_note(rel_path.clone(), &new_content);
+        let prepared = self.prepare_markdown_with(&rel_path, &new_content, block_renderer);
+        let (words, chars) = word_and_char_count(&new_content);
+        let slash = normalize_slash_path(&rel_path);
+
+        let buf = &mut self.buffers.buffers[idx];
+        buf.content = new_content;
+        buf.prepared = prepared;
+        buf.dirty = true;
+        buf.last_edit_at = Some(Instant::now());
+
+        self.events.emit(PluginEvent::NoteChanged {
+            rel_path: slash,
+            word_count: words,
+            char_count: chars,
+        });
+        true
+    }
+
+    pub fn save_buffer(&mut self, idx: usize) -> Result<bool> {
+        let Some(store) = self.store.as_ref() else {
+            return Ok(false);
+        };
+        let Some(buf) = self.buffers.buffers.get_mut(idx) else {
+            return Ok(false);
+        };
+        if !buf.dirty && !buf.conflict_on_disk {
+            return Ok(false);
+        }
+        let hash = store.write_note(&buf.rel_path, &buf.content)?;
+        self.sync_tracker.record_saved(buf.rel_path.clone(), hash);
+        buf.dirty = false;
+        buf.last_edit_at = None;
+        buf.conflict_on_disk = false;
+        let slash = buf.id.clone();
+        self.events.emit(PluginEvent::NoteSaved { rel_path: slash });
+        Ok(true)
+    }
+
+    /// Save every dirty, non-conflicted buffer. Returns the buffers that failed to save.
+    pub fn flush_all_dirty(&mut self) -> Vec<(PathBuf, String)> {
+        let dirty_indices: Vec<usize> = self
+            .buffers
+            .buffers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| (b.dirty && !b.conflict_on_disk).then_some(i))
+            .collect();
+        let mut failed = Vec::new();
+        for idx in dirty_indices {
+            if let Err(e) = self.save_buffer(idx) {
+                failed.push((self.buffers.buffers[idx].rel_path.clone(), e.to_string()));
+            }
+        }
+        failed
+    }
+
+    /// Paths of open buffers whose edits are not on disk (dirty, or in conflict with disk).
+    pub fn unsaved_paths(&self) -> Vec<PathBuf> {
+        self.buffers
+            .buffers
+            .iter()
+            .filter(|b| b.dirty || b.conflict_on_disk)
+            .map(|b| b.rel_path.clone())
+            .collect()
+    }
+
+    /// Save buffers whose autosave debounce elapsed. Failed saves are reported and retried only
+    /// after another debounce window, instead of on every poll.
+    pub fn flush_due_autosaves(&mut self, now: Instant) -> AutosaveOutcome {
+        let due = self.buffers.due_autosave_indices(now);
+        let mut outcome = AutosaveOutcome::default();
+        for idx in due {
+            match self.save_buffer(idx) {
+                Ok(true) => outcome.saved.push(idx),
+                Ok(false) => {}
+                Err(e) => {
+                    let buf = &mut self.buffers.buffers[idx];
+                    buf.last_edit_at = Some(now);
+                    outcome.failed.push((buf.rel_path.clone(), e.to_string()));
+                }
+            }
+        }
+        outcome
+    }
+
+    pub fn create_note(&mut self, rel_path: &Path, initial_content: &str) -> Result<PathBuf> {
+        let Some(store) = self.store.as_ref() else {
+            return Err(doc_storage::StorageError::NotFound(rel_path.to_path_buf()));
+        };
+        let created = store.create_note(rel_path, initial_content)?;
+        let hash = doc_storage::content_hash(initial_content);
+        self.sync_tracker.record_saved(created.clone(), hash);
+        self.index.upsert_note(created.clone(), initial_content);
+        self.refresh_file_list()?;
+        Ok(created)
+    }
+
+    pub fn create_folder(&mut self, rel_path: &Path) -> Result<PathBuf> {
+        let Some(store) = self.store.as_ref() else {
+            return Err(doc_storage::StorageError::NotFound(rel_path.to_path_buf()));
+        };
+        let created = store.create_folder(rel_path)?;
+        self.refresh_file_list()?;
+        Ok(created)
+    }
+
+    pub fn rename_entry(&mut self, old_rel: &Path, new_rel: &Path) -> Result<PathBuf> {
+        let Some(store) = self.store.as_ref() else {
+            return Err(doc_storage::StorageError::NotFound(old_rel.to_path_buf()));
+        };
+        let renamed = store.rename_entry(old_rel, new_rel)?;
+        let old_clean = doc_storage::vault::normalize_safe_rel_path(old_rel)?;
+
+        // Works for both notes and folders: every note at or below `old_clean` moves.
+        let mut moved = self.index.rename_prefix(&old_clean, &renamed);
+        for buf in &mut self.buffers.buffers {
+            let new_path = if buf.rel_path == old_clean {
+                renamed.clone()
+            } else if let Ok(rest) = buf.rel_path.strip_prefix(&old_clean) {
+                renamed.join(rest)
+            } else {
+                continue;
+            };
+            moved.push((buf.rel_path.clone(), new_path.clone()));
+            buf.id = normalize_slash_path(&new_path);
+            buf.title = note_title(&new_path);
+            buf.rel_path = new_path;
+        }
+        for (old, new) in moved {
+            self.sync_tracker.rename(&old, new);
+        }
+        self.refresh_file_list()?;
+        Ok(renamed)
+    }
+
+    pub fn trash_entry(&mut self, rel_path: &Path) -> Result<()> {
+        let Some(store) = self.store.as_ref() else {
+            return Err(doc_storage::StorageError::NotFound(rel_path.to_path_buf()));
+        };
+        store.trash_entry(rel_path)?;
+        let clean = doc_storage::vault::normalize_safe_rel_path(rel_path)?;
+
+        // Works for both notes and folders: drop every note at or below `clean`.
+        for removed in self.index.remove_prefix(&clean) {
+            self.sync_tracker.forget(&removed);
+        }
+        self.sync_tracker.forget(&clean);
+
+        let prefix = normalize_slash_path(&clean);
+        let active_id = self.buffers.active().map(|b| b.id.clone());
+        self.buffers.buffers.retain(|b| {
+            let gone = b.rel_path.starts_with(&clean);
+            if gone {
+                self.sync_tracker.forget(&b.rel_path);
+            }
+            !gone
+        });
+        if let Some(aid) = active_id {
+            self.buffers.active_index = self
+                .buffers
+                .position_by_id(&aid)
+                .or_else(|| (!self.buffers.buffers.is_empty()).then_some(0));
+        }
+        self.refresh_file_list()?;
+        self.events
+            .emit(PluginEvent::NoteDeleted { rel_path: prefix });
+        Ok(())
+    }
+
+    pub fn drain_disk_events_with<B>(&mut self, block_renderer: B) -> DiskSyncOutcome
+    where
+        B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+    {
+        let events = match &self.watcher {
+            Some(w) => w.drain_events(),
+            None => return DiskSyncOutcome::default(),
+        };
+        self.apply_disk_events_with(events, block_renderer)
+    }
+
+    /// Apply already-debounced filesystem events (split out from the watcher for testability).
+    pub fn apply_disk_events_with<B>(
+        &mut self,
+        events: Vec<DiskEvent>,
+        mut block_renderer: B,
+    ) -> DiskSyncOutcome
+    where
+        B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+    {
+        let mut outcome = DiskSyncOutcome::default();
+        if events.is_empty() {
+            return outcome;
+        }
+        let Some(store) = self.store.clone() else {
+            return outcome;
+        };
+
+        for ev in events {
+            let is_created = matches!(ev, DiskEvent::Created(_));
+            match ev {
+                DiskEvent::TreeChanged => {
+                    outcome.tree_changed = true;
+                }
+                DiskEvent::Removed(rel) => {
+                    self.index.remove_note(&rel);
+                    self.sync_tracker.forget(&rel);
+                    outcome.removed_paths.push(rel.clone());
+                    outcome.tree_changed = true;
+                    self.events.emit(PluginEvent::NoteDeleted {
+                        rel_path: normalize_slash_path(&rel),
+                    });
+                }
+                // Atomic saves (write temp + rename), `git checkout`, and sync clients replace a
+                // file instead of modifying it in place, so they surface as `Created`. Both kinds
+                // must go through the same open-buffer conflict logic; recording the disk hash as
+                // our own save here would make the follow-up `Modified` look like a self-write and
+                // silently drop the external change.
+                DiskEvent::Created(rel) | DiskEvent::Modified(rel) => {
+                    // Atomic saves replace existing notes; only a previously unknown note
+                    // changes the file tree.
+                    if is_created && !self.index.contains_note(&rel) {
+                        outcome.tree_changed = true;
+                    }
+                    let Ok((disk_content, disk_hash)) = store.read_note(&rel) else {
+                        continue;
+                    };
+                    if let Some(idx) = self.buffers.position_by_path(&rel) {
+                        let has_unsaved = self.buffers.buffers[idx].dirty;
+                        match self
+                            .sync_tracker
+                            .classify_disk_change(&rel, disk_hash, has_unsaved)
+                        {
+                            DiskChangeAction::IgnoreSelfWrite => {}
+                            DiskChangeAction::AutoReload => {
+                                self.sync_tracker.record_saved(rel.clone(), disk_hash);
+                                self.index.upsert_note(rel.clone(), &disk_content);
+                                let prepared = self.prepare_markdown_with(
+                                    &rel,
+                                    &disk_content,
+                                    &mut block_renderer,
+                                );
+                                let buf = &mut self.buffers.buffers[idx];
+                                buf.cursor_byte =
+                                    snap_char_boundary(&disk_content, buf.cursor_byte);
+                                buf.selection_anchor =
+                                    snap_char_boundary(&disk_content, buf.selection_anchor);
+                                buf.content = disk_content;
+                                buf.prepared = prepared;
+                                buf.dirty = false;
+                                buf.last_edit_at = None;
+                                buf.conflict_on_disk = false;
+                                outcome.reloaded_paths.push(rel.clone());
+                                outcome.status_message = Some(format!(
+                                    "Reloaded {} from disk",
+                                    normalize_slash_path(&rel)
+                                ));
+                            }
+                            DiskChangeAction::ShowConflict => {
+                                self.buffers.buffers[idx].conflict_on_disk = true;
+                                outcome.conflict_paths.push(rel.clone());
+                                outcome.status_message = Some(format!(
+                                    "External change detected on {}",
+                                    normalize_slash_path(&rel)
+                                ));
+                            }
+                        }
+                    } else {
+                        self.index.upsert_note(rel, &disk_content);
+                    }
+                }
+            }
+        }
+
+        if outcome.tree_changed {
+            let _ = self.refresh_file_list();
+        }
+        outcome
+    }
+
+    pub fn active_note_snapshot(&self) -> Option<NoteSnapshot> {
+        let buf = self.buffers.active()?;
+        Some(NoteSnapshot {
+            rel_path: buf.id.clone(),
+            title: buf.title.clone(),
+            content: buf.content.clone(),
+            cursor_byte: buf.cursor_byte,
+            dirty: buf.dirty,
+            backlink_count: self.index.backlink_count(&buf.rel_path),
+            outgoing_link_count: self.index.outgoing_for(&buf.rel_path).len(),
+            tags: self.index.tags_for(&buf.rel_path),
+            frontmatter: self.index.frontmatter_for(&buf.rel_path),
+        })
+    }
+
+    pub fn quick_switch(&self, query: &str) -> Vec<QuickSwitchItem> {
+        fuzzy_match_notes(&self.vault_files, query)
+    }
+
+    pub fn search_fulltext(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        max_matches: usize,
+    ) -> Vec<FileSearchResult> {
+        let Some(store) = self.store.as_ref() else {
+            return Vec::new();
+        };
+        search_vault_fulltext(
+            store.as_ref(),
+            &self.vault_files,
+            query,
+            case_sensitive,
+            max_matches,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doc_storage::MemoryStore;
+
+    #[test]
+    fn folder_rename_and_trash_remap_buffers_and_index() {
+        let store = Arc::new(
+            MemoryStore::with_notes(
+                "V",
+                [
+                    ("Projects/A.md", "# A\nSee [[B]]"),
+                    ("Projects/sub/B.md", "# B #tagged"),
+                    ("Index.md", "[[A]] [[B]]"),
+                ],
+            )
+            .unwrap(),
+        );
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store.clone(), None).unwrap();
+        kernel.open_note(Path::new("Projects/sub/B.md")).unwrap();
+        kernel.update_active_content_with("# B edited #tagged".into(), 0, 0, |_| None);
+
+        kernel
+            .rename_entry(Path::new("Projects"), Path::new("Archive"))
+            .unwrap();
+
+        let buf = kernel.buffers.active().unwrap();
+        assert_eq!(buf.rel_path, PathBuf::from("Archive/sub/B.md"));
+        assert_eq!(buf.id, "Archive/sub/B.md");
+        assert_eq!(
+            kernel.index.resolve_wikilink("B"),
+            Some(PathBuf::from("Archive/sub/B.md"))
+        );
+        assert_eq!(
+            kernel
+                .index
+                .backlinks_for(Path::new("Archive/sub/B.md"))
+                .len(),
+            2
+        );
+        assert!(
+            kernel
+                .index
+                .backlinks_for(Path::new("Projects/sub/B.md"))
+                .is_empty()
+        );
+
+        // Autosave writes to the new location and never resurrects the old folder
+        kernel.flush_all_dirty();
+        assert_eq!(
+            store.read_note(Path::new("Archive/sub/B.md")).unwrap().0,
+            "# B edited #tagged"
+        );
+        assert!(store.read_note(Path::new("Projects/sub/B.md")).is_err());
+
+        kernel.trash_entry(Path::new("Archive")).unwrap();
+        assert!(kernel.buffers.buffers.is_empty());
+        assert_eq!(kernel.index.note_count(), 1);
+        assert!(kernel.index.notes_with_tag("tagged").is_empty());
+        assert_eq!(kernel.index.resolve_wikilink("A"), None);
+    }
+
+    #[test]
+    fn replaced_files_reload_clean_buffers_and_conflict_dirty_ones() {
+        let store = Arc::new(
+            MemoryStore::with_notes("V", [("A.md", "original a"), ("B.md", "original b")]).unwrap(),
+        );
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store.clone(), None).unwrap();
+        kernel.open_note(Path::new("A.md")).unwrap();
+        kernel.open_note(Path::new("B.md")).unwrap();
+        // B has unsaved edits
+        kernel.update_active_content_with("my edit b".into(), 0, 0, |_| None);
+
+        // External atomic-rename save / git checkout: watcher reports Created then Modified
+        store
+            .write_note(Path::new("A.md"), "pulled a ünïcode")
+            .unwrap();
+        store.write_note(Path::new("B.md"), "pulled b").unwrap();
+        let outcome = kernel.apply_disk_events_with(
+            vec![
+                DiskEvent::Created(PathBuf::from("A.md")),
+                DiskEvent::Created(PathBuf::from("B.md")),
+                DiskEvent::Modified(PathBuf::from("A.md")),
+                DiskEvent::Modified(PathBuf::from("B.md")),
+            ],
+            |_| None,
+        );
+
+        let a =
+            &kernel.buffers.buffers[kernel.buffers.position_by_path(Path::new("A.md")).unwrap()];
+        assert_eq!(a.content, "pulled a ünïcode", "clean buffer must reload");
+        assert!(outcome.reloaded_paths.contains(&PathBuf::from("A.md")));
+
+        let b_idx = kernel.buffers.position_by_path(Path::new("B.md")).unwrap();
+        let b = &kernel.buffers.buffers[b_idx];
+        assert_eq!(b.content, "my edit b");
+        assert!(
+            b.conflict_on_disk,
+            "dirty buffer must be flagged, not overwritten"
+        );
+        // Autosave must not clobber the external version while in conflict
+        assert!(
+            kernel
+                .flush_due_autosaves(Instant::now() + Duration::from_secs(5))
+                .saved
+                .is_empty()
+        );
+        assert_eq!(store.read_note(Path::new("B.md")).unwrap().0, "pulled b");
+
+        // Switching vaults must refuse rather than silently discard the conflicted edit
+        let other = Arc::new(MemoryStore::with_notes("Other", [("X.md", "x")]).unwrap());
+        assert!(matches!(
+            kernel.open_store(other, None),
+            Err(doc_storage::StorageError::UnsavedChanges(ref p)) if p == &[PathBuf::from("B.md")]
+        ));
+        assert_eq!(kernel.vault_name(), "V");
+        assert_eq!(kernel.buffers.buffers[b_idx].content, "my edit b");
+    }
+
+    #[test]
+    fn headless_kernel_workflow_on_memory_store() {
+        let store = Arc::new(
+            MemoryStore::with_notes(
+                "MemVault",
+                [
+                    ("Welcome.md", "# Welcome\nSee [[Notes/Plan]].\n"),
+                    ("Notes/Plan.md", "# Plan\nBack to [[Welcome]].\n"),
+                ],
+            )
+            .unwrap(),
+        );
+
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store, None).unwrap();
+        assert_eq!(kernel.vault_name(), "MemVault");
+        assert_eq!(kernel.index.note_count(), 2);
+
+        let idx = kernel.open_note(Path::new("Welcome.md")).unwrap();
+        assert_eq!(idx, 0);
+        let snap = kernel.active_note_snapshot().unwrap();
+        assert_eq!(snap.title, "Welcome");
+        assert_eq!(snap.backlink_count, 1);
+        assert_eq!(snap.outgoing_link_count, 1);
+
+        // Edit and save
+        kernel.update_active_content_with(
+            "# Welcome\nUpdated content with [[Notes/Plan]].\n".into(),
+            10,
+            10,
+            |_| None,
+        );
+        assert!(kernel.buffers.active().unwrap().dirty);
+        assert!(kernel.save_buffer(0).unwrap());
+        assert!(!kernel.buffers.active().unwrap().dirty);
+
+        // Search finds updated content
+        let hits = kernel.search_fulltext("Updated content", false, 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Welcome");
+
+        // Events recorded cleanly
+        let events = kernel.events.drain();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PluginEvent::VaultOpened { .. }))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PluginEvent::NoteSaved { .. }))
+        );
+    }
+}

@@ -1,0 +1,615 @@
+use doc_kernel::core_commands;
+use doc_plugin_api::{PluginStatus, SlotLocation};
+use doc_storage::config::ViewMode;
+use doc_storage::normalize_slash_path;
+use rune::{Cx, El, Tx, col, icon, row, text};
+use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabReorder, TabStrip};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, SegmentedControl, SplitPane,
+    glyphs,
+};
+
+use crate::icons;
+use crate::plugin_ui;
+use crate::shortcuts::{primary, shift_primary};
+use crate::state::AppState;
+use crate::theme::EditorTheme;
+use crate::views::backlinks_pane::backlinks_view;
+use crate::views::editor_pane::editor_pane_view;
+use crate::views::overlays::push_overlays;
+use crate::views::preview_pane::preview_pane_view;
+use crate::views::sidebar::sidebar_view;
+use crate::views::welcome::welcome_view;
+
+pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let theme = EditorTheme::build(s.theme_mode());
+    let mut layer = Vec::new();
+
+    if !s.has_vault() {
+        let mut root = col()
+            .key("app-root-welcome")
+            .w_full()
+            .h_full()
+            .child(welcome_view(s, &theme));
+        push_overlays(s, &theme, &mut layer);
+        for overlay in layer {
+            root = root.child(overlay);
+        }
+        return root;
+    }
+
+    let top = top_bar_view(s, cx, &theme, &mut layer);
+    let body = workspace_body_view(s, cx, &theme, &mut layer);
+    let status = status_bar_view(s, &theme);
+
+    push_overlays(s, &theme, &mut layer);
+
+    let mut root = col()
+        .key("app-root")
+        .w_full()
+        .h_full()
+        .fill(theme.chrome_bg)
+        .child(top)
+        .child(body)
+        .child(status);
+
+    for overlay in layer {
+        root = root.child(overlay);
+    }
+    root
+}
+
+fn top_bar_view(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    theme: &EditorTheme,
+    layer: &mut Vec<El>,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let toggle_sidebar = IconButton::new(&icons::SIDEBAR_LEFT)
+        .variant(if s.sidebar_open {
+            IconButtonVariant::Neutral
+        } else {
+            IconButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::Regular)
+        .label("Toggle Sidebar")
+        .help(primary!("Toggle Sidebar (", "\\", ")"))
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.execute_command(core_commands::TOGGLE_SIDEBAR, tx)
+        })
+        .build(k)
+        .key("top-toggle-sidebar");
+
+    let active_id = s.active_buffer().map(|b| b.id.as_str());
+    let tab_items: Vec<TabItem<'_, AppState>> = s
+        .kernel
+        .buffers
+        .buffers
+        .iter()
+        .map(|t| {
+            let status = if t.conflict_on_disk {
+                Some(TabItemStatus::Attention)
+            } else if t.dirty {
+                Some(TabItemStatus::Unread)
+            } else {
+                None
+            };
+            TabItem::new(t.id.as_str(), t.title.as_str())
+                .icon(&icons::FILE_TEXT)
+                .status(status)
+        })
+        .collect();
+
+    let plus_btn = IconButton::new(&icons::PLUS)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .label("New Note")
+        .help(primary!("New Note (", "N", ")"))
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.execute_command(core_commands::NEW_NOTE, tx))
+        .build(k)
+        .key("top-new-note");
+
+    let strip = TabStrip::new("doc-tabs", TabOrientation::Horizontal)
+        .tabs(tab_items)
+        .active(active_id)
+        .viewport_width(cx.layout_size("doc-tabs-slot").map(|z| z[0]))
+        .drag_state(&s.tab_drag, |s: &mut AppState| &mut s.tab_drag)
+        .close_icon(&glyphs::CLOSE)
+        .trailing_action(plus_btn)
+        .on_select(|s: &mut AppState, id, _| s.select_tab(id))
+        .on_close(|s: &mut AppState, id, _| s.close_tab(id))
+        .on_reorder(|s: &mut AppState, r: TabReorder, _| s.reorder_tab(r.from, r.to))
+        .build_layered(k, layer);
+
+    let mode_idx = match s.view_mode() {
+        ViewMode::Editor => 0,
+        ViewMode::Split => 1,
+        ViewMode::Preview => 2,
+    };
+    let view_switch = SegmentedControl::new(&["Editor", "Split", "Preview"], Some(mode_idx))
+        .key("view-mode-switch")
+        .icon(0, &icons::CODE)
+        .icon(1, &icons::SPLIT)
+        .icon(2, &glyphs::EYE)
+        .fit()
+        .on_pick(|s: &mut AppState, idx, tx| {
+            let cmd = match idx {
+                0 => core_commands::VIEW_EDITOR,
+                1 => core_commands::VIEW_SPLIT,
+                _ => core_commands::VIEW_PREVIEW,
+            };
+            s.execute_command(cmd, tx);
+        })
+        .build(k);
+
+    let quick_btn = IconButton::new(&icons::SEARCH)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .label("Quick Switcher")
+        .help(primary!("Quick Switcher (", "O", ")"))
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.execute_command(core_commands::OPEN_QUICK_SWITCHER, tx)
+        })
+        .build(k)
+        .key("top-quick-switcher");
+
+    let cmd_btn = IconButton::new(&icons::COMMAND)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .label("Command Palette")
+        .help(primary!("Command Palette (", "P", ")"))
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.execute_command(core_commands::OPEN_COMMAND_PALETTE, tx)
+        })
+        .build(k)
+        .key("top-command-palette");
+
+    let plugins_btn = IconButton::new(&icons::PLUG)
+        .variant(if s.plugin_manager_open {
+            IconButtonVariant::Neutral
+        } else {
+            IconButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::Regular)
+        .label("Plugins")
+        .help("Manage Plugins")
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.execute_command(core_commands::OPEN_PLUGIN_MANAGER, tx)
+        })
+        .build(k)
+        .key("top-plugins");
+
+    let theme_btn = IconButton::new(if s.theme_mode().is_dark() {
+        &icons::SUN
+    } else {
+        &icons::MOON
+    })
+    .variant(IconButtonVariant::GhostMuted)
+    .control_size(ControlSize::Regular)
+    .label("Toggle Theme")
+    .help(shift_primary!("Toggle Dark / Light Theme (", "T", ")"))
+    .on_press(|s: &mut AppState, tx: &mut Tx| s.execute_command(core_commands::TOGGLE_THEME, tx))
+    .build(k)
+    .key("top-theme-toggle");
+
+    let backlinks_btn = IconButton::new(&icons::SIDEBAR_RIGHT)
+        .variant(if s.backlinks_open {
+            IconButtonVariant::Neutral
+        } else {
+            IconButtonVariant::GhostMuted
+        })
+        .control_size(ControlSize::Regular)
+        .label("Toggle Backlinks")
+        .help(shift_primary!("Toggle Inspector (", "B", ")"))
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.execute_command(core_commands::TOGGLE_BACKLINKS, tx)
+        })
+        .build(k)
+        .key("top-toggle-backlinks");
+
+    row()
+        .key("top-bar")
+        .w_full()
+        .h(42.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .fill(theme.chrome_bg)
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .child(toggle_sidebar)
+        .child(
+            row()
+                .key("doc-tabs-slot")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .center_y()
+                .child(strip),
+        )
+        .child(view_switch)
+        .child(
+            row()
+                .gap(2.0)
+                .center_y()
+                .child(quick_btn)
+                .child(cmd_btn)
+                .child(plugins_btn)
+                .child(theme_btn)
+                .child(backlinks_btn),
+        )
+}
+
+fn workspace_body_view(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    theme: &EditorTheme,
+    layer: &mut Vec<El>,
+) -> El {
+    let k = &theme.kit;
+
+    let center = center_document_area(s, cx, theme);
+
+    let center_with_backlinks = if s.backlinks_open {
+        SplitPane::horizontal(s.backlinks_ratio, center, backlinks_view(s, theme))
+            .key("backlinks-split")
+            .min_sizes(360.0, 220.0)
+            .label("Resize inspector")
+            .on_change(|s: &mut AppState, r| {
+                s.backlinks_ratio = r;
+            })
+            .on_double_press(|s: &mut AppState| {
+                s.backlinks_ratio = 0.78;
+                s.save_current_session();
+            })
+            .build(k)
+    } else {
+        center
+    };
+
+    let body = if s.sidebar_open {
+        let sidebar = sidebar_view(s, theme, layer);
+        SplitPane::horizontal(s.sidebar_ratio, sidebar, center_with_backlinks)
+            .key("sidebar-split")
+            .min_sizes(180.0, 420.0)
+            .label("Resize vault sidebar")
+            .on_change(|s: &mut AppState, r| {
+                s.sidebar_ratio = r;
+            })
+            .on_double_press(|s: &mut AppState| {
+                s.sidebar_ratio = 0.21;
+                s.save_current_session();
+            })
+            .build(k)
+    } else {
+        center_with_backlinks
+    };
+
+    col()
+        .key("workspace-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(body)
+}
+
+fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let header = note_toolbar_view(s, theme);
+
+    let panes = match s.view_mode() {
+        ViewMode::Editor => editor_pane_view(s, theme),
+        ViewMode::Preview => preview_pane_view(s, cx, theme),
+        ViewMode::Split => SplitPane::horizontal(
+            s.split_ratio,
+            editor_pane_view(s, theme),
+            preview_pane_view(s, cx, theme),
+        )
+        .key("editor-preview-split")
+        .min_sizes(240.0, 240.0)
+        .label("Resize editor and preview")
+        .on_change(|s: &mut AppState, r| {
+            s.split_ratio = r;
+        })
+        .on_double_press(|s: &mut AppState| {
+            s.split_ratio = 0.50;
+            s.save_current_session();
+        })
+        .build(k),
+    };
+
+    let mut area = col()
+        .key("center-doc-area")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(c.bg_base)
+        .child(header);
+
+    let pending_trust_count = s
+        .plugins
+        .list_plugins()
+        .iter()
+        .filter(|p| p.status == PluginStatus::PendingTrust)
+        .count();
+    if pending_trust_count > 0 {
+        let trust_banner = row()
+            .key("vault-trust-banner")
+            .w_full()
+            .px(14.0)
+            .py(7.0)
+            .gap(10.0)
+            .center_y()
+            .justify_between()
+            .fill(c.warning.bg)
+            .border_sides([0.0, 0.0, 1.0, 0.0], c.warning.border)
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .shrink()
+                    .child(icon(&icons::PLUG, 14.0).color(c.warning.icon))
+                    .child(
+                        text(format!(
+                            "Restricted Mode: {pending_trust_count} vault plugin(s) awaiting trust approval."
+                        ))
+                        .font(k.ty.small_medium)
+                        .color(c.warning.fg)
+                        .truncate(),
+                    ),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(
+                        Button::new("Review")
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                                s.execute_command(core_commands::OPEN_PLUGIN_MANAGER, tx)
+                            })
+                            .build(k)
+                            .key("trust-banner-review"),
+                    )
+                    .child(
+                        Button::new("Trust Vault Plugins")
+                            .variant(ButtonVariant::Contrast)
+                            .control_size(ControlSize::Small)
+                            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                                s.execute_command(core_commands::TRUST_VAULT_PLUGINS, tx)
+                            })
+                            .build(k)
+                            .key("trust-banner-approve"),
+                    ),
+            );
+        area = area.child(trust_banner);
+    }
+
+    area.child(
+        col()
+            .key("center-panes-host")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(panes),
+    )
+}
+
+fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let breadcrumb = match s.active_buffer() {
+        Some(buf) => normalize_slash_path(&buf.rel_path),
+        None => "No note selected".to_string(),
+    };
+
+    let fmt_btn =
+        |label: &'static str, help: &'static str, cmd: &'static str, key: &'static str| {
+            Button::new(label)
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .help(help)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.execute_command(cmd, tx))
+                .build(k)
+                .key(key)
+        };
+
+    let mut right_tools = row().gap(4.0).center_y();
+    if s.active_buffer().is_some() && s.view_mode() != ViewMode::Preview {
+        right_tools = right_tools
+            .child(fmt_btn(
+                "B",
+                primary!("Bold (", "B", ")"),
+                core_commands::FORMAT_BOLD,
+                "fmt-bold",
+            ))
+            .child(fmt_btn(
+                "I",
+                primary!("Italic (", "I", ")"),
+                core_commands::FORMAT_ITALIC,
+                "fmt-italic",
+            ))
+            .child(fmt_btn(
+                "</>",
+                shift_primary!("Inline Code (", "C", ")"),
+                core_commands::FORMAT_INLINE_CODE,
+                "fmt-code",
+            ))
+            .child(fmt_btn(
+                "Link",
+                primary!("Insert Link (", "K", ")"),
+                core_commands::FORMAT_LINK,
+                "fmt-link",
+            ))
+            .child(
+                IconButton::new(&icons::SEARCH)
+                    .variant(if s.find_open {
+                        IconButtonVariant::Neutral
+                    } else {
+                        IconButtonVariant::GhostMuted
+                    })
+                    .control_size(ControlSize::Small)
+                    .label("Find in Note")
+                    .help(primary!("Find in Note (", "F", ")"))
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        s.execute_command(core_commands::OPEN_FIND, tx)
+                    })
+                    .build(k)
+                    .key("toolbar-find"),
+            );
+    }
+
+    row()
+        .key("note-toolbar")
+        .w_full()
+        .h(34.0)
+        .px(14.0)
+        .center_y()
+        .justify_between()
+        .gap(10.0)
+        .fill(theme.editor_bg)
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .shrink()
+                .child(icon(&icons::FILE_TEXT, 13.0).color(c.icon_faint))
+                .child(
+                    text(breadcrumb)
+                        .font(k.ty.small_medium)
+                        .color(c.text_muted)
+                        .truncate(),
+                ),
+        )
+        .child(right_tools)
+}
+
+fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let (sync_label, sync_color, cursor_label, counts_label, backlinks_count) =
+        match s.active_buffer() {
+            Some(buf) => {
+                let (sync_text, color) = if buf.conflict_on_disk {
+                    ("Disk conflict", c.warning.icon)
+                } else if buf.dirty {
+                    ("Saving…", theme.accent)
+                } else {
+                    ("Saved", c.success.icon)
+                };
+                let (line, col_no) = buf.cursor_line_col();
+                let (words, chars) = buf.word_and_char_counts();
+                let bl = s.kernel.index.backlink_count(&buf.rel_path);
+                (
+                    sync_text,
+                    color,
+                    format!("Ln {line}, Col {col_no}"),
+                    format!("{words} words · {chars} chars"),
+                    bl,
+                )
+            }
+            None => ("Ready", c.text_faint, String::new(), String::new(), 0),
+        };
+
+    let note_total = s.kernel.index.note_count();
+    let transient = s
+        .status_message
+        .as_ref()
+        .map(|(m, _)| m.clone())
+        .unwrap_or_default();
+
+    let backlinks_pill = k.interactive(
+        row()
+            .key("status-backlinks-btn")
+            .px(6.0)
+            .py(2.0)
+            .radius(4.0)
+            .gap(4.0)
+            .center_y()
+            .child(icon(&icons::LINK, 11.0).color(theme.accent))
+            .child(
+                text(format!("{backlinks_count} backlinks"))
+                    .font(k.ty.small)
+                    .color(c.text_muted),
+            )
+            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                s.execute_command(core_commands::TOGGLE_BACKLINKS, tx)
+            }),
+    );
+
+    let mut left_group = row()
+        .gap(10.0)
+        .center_y()
+        .shrink()
+        .child(
+            row()
+                .gap(5.0)
+                .center_y()
+                .child(rune::el().size(6.0, 6.0).radius(3.0).fill(sync_color))
+                .child(text(sync_label).font(k.ty.small_medium).color(c.text_muted)),
+        )
+        .child(
+            text(format!("{note_total} notes"))
+                .font(k.ty.small)
+                .color(c.text_faint),
+        );
+
+    for slot in s.kernel.slots.by_location(SlotLocation::StatusBarLeft) {
+        if let Some(node) = &slot.rendered {
+            left_group = left_group.child(plugin_ui::render_ui_node(
+                node,
+                &slot.plugin_id,
+                &slot.slot_id,
+                &format!("sbl-{}-{}", slot.plugin_id, slot.slot_id),
+                theme,
+            ));
+        }
+    }
+
+    if !transient.is_empty() {
+        left_group = left_group.child(
+            text(transient)
+                .font(k.ty.small)
+                .color(theme.accent)
+                .truncate(),
+        );
+    }
+
+    let mut right_group = row().gap(10.0).center_y();
+    for slot in s.kernel.slots.by_location(SlotLocation::StatusBarRight) {
+        if let Some(node) = &slot.rendered {
+            right_group = right_group.child(plugin_ui::render_ui_node(
+                node,
+                &slot.plugin_id,
+                &slot.slot_id,
+                &format!("sbr-{}-{}", slot.plugin_id, slot.slot_id),
+                theme,
+            ));
+        }
+    }
+    right_group = right_group
+        .child(text(counts_label).font(k.ty.small).color(c.text_faint))
+        .child(text(cursor_label).font(k.ty.small).color(c.text_faint))
+        .child(backlinks_pill);
+
+    row()
+        .key("status-bar")
+        .w_full()
+        .h(26.0)
+        .px(12.0)
+        .center_y()
+        .justify_between()
+        .gap(12.0)
+        .fill(theme.status_bg)
+        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .child(left_group)
+        .child(right_group)
+}

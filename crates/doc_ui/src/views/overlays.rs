@@ -1,0 +1,789 @@
+use std::path::Path;
+
+use doc_kernel::{CommandOwner, core_commands};
+use doc_plugin_api::PluginStatus;
+use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
+
+use crate::icons;
+use crate::state::{AppState, NewItemKind, PaletteMode};
+use crate::theme::EditorTheme;
+
+pub fn push_overlays(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) {
+    if let Some(mode) = s.palette {
+        layer.push(palette_overlay(s, mode, theme));
+    }
+    if s.plugin_manager_open {
+        layer.push(plugin_manager_modal(s, theme));
+    }
+    if s.new_item_dialog.is_some() {
+        layer.push(new_item_modal(s, theme));
+    }
+    if s.delete_confirm.is_some() {
+        layer.push(delete_confirm_modal(s, theme));
+    }
+}
+
+fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    let placeholder = match mode {
+        PaletteMode::QuickSwitcher => "Jump to note or type a new note name…",
+        PaletteMode::CommandPalette => "Run a command…",
+    };
+
+    let input = TextInput::new(&s.palette_query)
+        .placeholder(placeholder)
+        .leading_icon(match mode {
+            PaletteMode::QuickSwitcher => &icons::SEARCH,
+            PaletteMode::CommandPalette => &icons::COMMAND,
+        })
+        .clear_button()
+        .on_edit(|s: &mut AppState| &mut s.palette_query)
+        .on_change(|s: &mut AppState, _| s.palette_selected = 0)
+        .on_key_preview(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            handle_palette_key(s, mode, ev, tx)
+        })
+        .build(k)
+        .key("palette-input");
+
+    let mut items_col = col().w_full().gap(2.0).padding(6.0);
+
+    match mode {
+        PaletteMode::QuickSwitcher => {
+            let matches = s.quick_switcher_items();
+            let query_trim = s.palette_query.text.trim().to_string();
+            let exact_exists = matches.iter().any(|m| {
+                m.title.eq_ignore_ascii_case(&query_trim)
+                    || m.display_path.eq_ignore_ascii_case(&query_trim)
+            });
+
+            for (idx, item) in matches.iter().take(18).enumerate() {
+                let selected = idx == s.palette_selected;
+                let open_path = item.rel_path.clone();
+                let row_el = k.interactive(
+                    row()
+                        .key(format!("qs-item-{idx}"))
+                        .w_full()
+                        .px(10.0)
+                        .py(8.0)
+                        .radius(7.0)
+                        .fill(if selected {
+                            theme.accent.alpha(0.18)
+                        } else {
+                            rune::Color::TRANSPARENT
+                        })
+                        .justify_between()
+                        .center_y()
+                        .gap(10.0)
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .shrink()
+                                .child(icon(&icons::FILE_TEXT, 14.0).color(if selected {
+                                    theme.accent
+                                } else {
+                                    c.icon_muted
+                                }))
+                                .child(
+                                    text(item.title.clone())
+                                        .font(k.ty.ui_medium)
+                                        .color(c.text_base)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            text(item.display_path.clone())
+                                .font(k.ty.small)
+                                .color(c.text_faint)
+                                .truncate(),
+                        )
+                        .on_press(move |s: &mut AppState| {
+                            s.close_palette();
+                            s.open_note(&open_path, None);
+                        }),
+                );
+                items_col = items_col.child(row_el);
+            }
+
+            if !query_trim.is_empty() && !exact_exists {
+                let create_idx = matches.len().min(18);
+                let selected = create_idx == s.palette_selected;
+                let target = query_trim.clone();
+                let create_row = k.interactive(
+                    row()
+                        .key("qs-create-new")
+                        .w_full()
+                        .px(10.0)
+                        .py(8.0)
+                        .radius(7.0)
+                        .fill(if selected {
+                            theme.accent.alpha(0.18)
+                        } else {
+                            rune::Color::TRANSPARENT
+                        })
+                        .gap(8.0)
+                        .center_y()
+                        .child(icon(&icons::FILE_PLUS, 14.0).color(theme.accent))
+                        .child(
+                            text(format!("Create note \"{query_trim}.md\""))
+                                .font(k.ty.ui_medium)
+                                .color(theme.accent)
+                                .truncate(),
+                        )
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            s.close_palette();
+                            let url = format!("vault://missing/{}", urlencoding::encode(&target));
+                            s.handle_preview_link(&url, tx);
+                        }),
+                );
+                items_col = items_col.child(create_row);
+            }
+        }
+        PaletteMode::CommandPalette => {
+            let cmds = s.kernel.commands.filter(&s.palette_query.text);
+            for (idx, cmd) in cmds.iter().take(18).enumerate() {
+                let selected = idx == s.palette_selected;
+                let cmd_id = cmd.id.clone();
+                let is_plugin = matches!(cmd.owner, CommandOwner::Plugin(_));
+                let mut r = row()
+                    .key(format!("cmd-item-{idx}"))
+                    .w_full()
+                    .px(10.0)
+                    .py(8.0)
+                    .radius(7.0)
+                    .fill(if selected {
+                        theme.accent.alpha(0.18)
+                    } else {
+                        rune::Color::TRANSPARENT
+                    })
+                    .justify_between()
+                    .center_y()
+                    .gap(10.0)
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .shrink()
+                            .child(
+                                row()
+                                    .px(6.0)
+                                    .py(2.0)
+                                    .radius(4.0)
+                                    .fill(if is_plugin {
+                                        theme.accent.alpha(0.18)
+                                    } else {
+                                        c.layer_02
+                                    })
+                                    .child(text(cmd.category.clone()).font(k.ty.small).color(
+                                        if is_plugin {
+                                            theme.accent
+                                        } else {
+                                            c.text_muted
+                                        },
+                                    )),
+                            )
+                            .child(
+                                text(cmd.title.clone())
+                                    .font(k.ty.ui)
+                                    .color(c.text_base)
+                                    .truncate(),
+                            ),
+                    );
+
+                if !cmd.shortcut.is_empty() {
+                    r = r.child(
+                        row()
+                            .px(6.0)
+                            .py(2.0)
+                            .radius(4.0)
+                            .fill(c.layer_02)
+                            .border(1.0, c.border_muted)
+                            .child(
+                                text(cmd.shortcut.clone())
+                                    .font(k.ty.small)
+                                    .color(c.text_muted),
+                            ),
+                    );
+                }
+
+                items_col = items_col.child(k.interactive(r.on_press(
+                    move |s: &mut AppState, tx: &mut Tx| {
+                        s.close_palette();
+                        s.execute_command(&cmd_id, tx);
+                    },
+                )));
+            }
+        }
+    }
+
+    let modal_card = k.elevate(
+        col()
+            .key("palette-card")
+            .w(560.0)
+            .max_w_full()
+            .max_h(440.0)
+            .radius(12.0)
+            .fill(c.surface_raised)
+            .border(1.0, c.border_base)
+            .child(
+                col()
+                    .w_full()
+                    .padding(10.0)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+                    .child(input),
+            )
+            .child(
+                col()
+                    .key("palette-list-scroll")
+                    .w_full()
+                    .max_h(340.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(items_col),
+            )
+            .on_press(|_: &mut AppState| {}),
+        &k.elevation.overlay,
+    );
+
+    col()
+        .key("palette-backdrop")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .items_center()
+        .pt(76.0)
+        .px(24.0)
+        .fill(c.scrim)
+        .modal_trap()
+        .on_press(|s: &mut AppState| s.close_palette())
+        .child(modal_card)
+}
+
+fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let total = match mode {
+        PaletteMode::QuickSwitcher => {
+            let matches = s.quick_switcher_items();
+            let q = s.palette_query.text.trim();
+            let exact = matches
+                .iter()
+                .any(|m| m.title.eq_ignore_ascii_case(q) || m.display_path.eq_ignore_ascii_case(q));
+            matches.len().min(18) + usize::from(!q.is_empty() && !exact)
+        }
+        PaletteMode::CommandPalette => s
+            .kernel
+            .commands
+            .filter(&s.palette_query.text)
+            .len()
+            .min(18),
+    };
+
+    match ev.key {
+        Key::Escape => {
+            s.close_palette();
+            true
+        }
+        Key::Down => {
+            if total > 0 {
+                s.palette_selected = (s.palette_selected + 1) % total;
+            }
+            true
+        }
+        Key::Up => {
+            if total > 0 {
+                s.palette_selected = (s.palette_selected + total - 1) % total;
+            }
+            true
+        }
+        Key::Enter => {
+            match mode {
+                PaletteMode::QuickSwitcher => {
+                    let matches = s.quick_switcher_items();
+                    let shown = matches.len().min(18);
+                    if s.palette_selected < shown {
+                        let path = matches[s.palette_selected].rel_path.clone();
+                        s.close_palette();
+                        s.open_note(&path, None);
+                    } else {
+                        let target = s.palette_query.text.trim().to_string();
+                        if !target.is_empty() {
+                            s.close_palette();
+                            let url = format!("vault://missing/{}", urlencoding::encode(&target));
+                            s.handle_preview_link(&url, tx);
+                        }
+                    }
+                }
+                PaletteMode::CommandPalette => {
+                    let cmd_id = s
+                        .kernel
+                        .commands
+                        .filter(&s.palette_query.text)
+                        .get(s.palette_selected)
+                        .map(|c| c.id.clone());
+                    if let Some(id) = cmd_id {
+                        s.close_palette();
+                        s.execute_command(&id, tx);
+                    }
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let Some(prompt) = &s.new_item_dialog else {
+        return col();
+    };
+
+    let (title, placeholder) = match prompt.kind {
+        NewItemKind::Note => (
+            "New Markdown Note",
+            "e.g. Meeting Notes or Projects/Roadmap",
+        ),
+        NewItemKind::Folder => ("New Folder", "e.g. Design/Specs"),
+    };
+
+    let subtitle = match &prompt.parent_dir {
+        Some(dir) if !dir.as_os_str().is_empty() => format!("Inside {}/", dir.display()),
+        _ => "At vault root".to_string(),
+    };
+
+    let input = TextInput::new(&prompt.input)
+        .placeholder(placeholder)
+        .on_edit_opt(|s: &mut AppState| s.new_item_dialog.as_mut().map(|p| &mut p.input))
+        .on_key_preview(|s: &mut AppState, ev: &KeyEvent, _| match ev.key {
+            Key::Enter => {
+                s.submit_new_item_dialog();
+                true
+            }
+            Key::Escape => {
+                s.new_item_dialog = None;
+                true
+            }
+            _ => false,
+        })
+        .build(k)
+        .key("new-item-input");
+
+    let mut card = col()
+        .key("new-item-card")
+        .w(420.0)
+        .max_w_full()
+        .padding(20.0)
+        .gap(12.0)
+        .radius(12.0)
+        .fill(c.surface_raised)
+        .border(1.0, c.border_base)
+        .child(
+            col()
+                .gap(2.0)
+                .child(text(title).font(k.ty.body_medium).color(c.text_base))
+                .child(text(subtitle).font(k.ty.small).color(c.text_muted)),
+        )
+        .child(input);
+
+    if let Some(err) = &prompt.error {
+        card = card.child(text(err.clone()).font(k.ty.small).color(c.danger.fg));
+    }
+
+    card = card
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut AppState| s.new_item_dialog = None)
+                        .build(k)
+                        .key("new-item-cancel"),
+                )
+                .child(
+                    Button::new("Create")
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut AppState| s.submit_new_item_dialog())
+                        .build(k)
+                        .key("new-item-submit"),
+                ),
+        )
+        .on_press(|_: &mut AppState| {});
+
+    let card = k.elevate(card, &k.elevation.overlay);
+
+    col()
+        .key("new-item-backdrop")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(c.scrim)
+        .modal_trap()
+        .on_press(|s: &mut AppState| s.new_item_dialog = None)
+        .child(card)
+}
+
+fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let Some(target) = &s.delete_confirm else {
+        return col();
+    };
+    let name = Path::new(target).display().to_string();
+
+    let card = k.elevate(
+        col()
+            .key("delete-confirm-card")
+            .w(400.0)
+            .max_w_full()
+            .padding(20.0)
+            .gap(14.0)
+            .radius(12.0)
+            .fill(c.surface_raised)
+            .border(1.0, c.border_base)
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(icon(&icons::TRASH, 16.0).color(c.danger.icon))
+                    .child(
+                        text("Move to Trash?")
+                            .font(k.ty.body_medium)
+                            .color(c.text_base),
+                    ),
+            )
+            .child(
+                text(format!(
+                    "\"{name}\" will be moved to your system Trash and can be restored from there."
+                ))
+                .font(k.ty.text_small)
+                .color(c.text_muted)
+                .wrap(),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .gap(8.0)
+                    .child(
+                        Button::new("Cancel")
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Regular)
+                            .on_press(|s: &mut AppState| s.delete_confirm = None)
+                            .build(k)
+                            .key("delete-cancel"),
+                    )
+                    .child(
+                        Button::new("Move to Trash")
+                            .variant(ButtonVariant::Danger)
+                            .control_size(ControlSize::Regular)
+                            .on_press(|s: &mut AppState| s.confirm_trash_entry())
+                            .build(k)
+                            .key("delete-confirm"),
+                    ),
+            )
+            .on_press(|_: &mut AppState| {}),
+        &k.elevation.overlay,
+    );
+
+    col()
+        .key("delete-backdrop")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(c.scrim)
+        .modal_trap()
+        .on_press(|s: &mut AppState| s.delete_confirm = None)
+        .child(card)
+}
+
+fn plugin_manager_modal(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let plugins = s.plugins.list_plugins();
+    let active_count = plugins
+        .iter()
+        .filter(|p| p.status == PluginStatus::Active)
+        .count();
+
+    let pending_trust = plugins
+        .iter()
+        .filter(|p| p.status == PluginStatus::PendingTrust)
+        .count();
+    let has_vault_plugins = plugins.iter().any(|p| p.source_label == "Vault");
+    let vault_trusted = s.is_current_vault_trusted();
+
+    let mut header_actions = row().gap(6.0).center_y();
+    if pending_trust > 0 {
+        header_actions = header_actions.child(
+            Button::new("Trust Vault")
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    s.execute_command(core_commands::TRUST_VAULT_PLUGINS, tx)
+                })
+                .build(k)
+                .key("pm-trust-vault"),
+        );
+    } else if has_vault_plugins && vault_trusted {
+        header_actions = header_actions.child(
+            Button::new("Restrict Vault")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    s.execute_command(core_commands::REVOKE_VAULT_TRUST, tx)
+                })
+                .build(k)
+                .key("pm-revoke-trust"),
+        );
+    }
+    header_actions = header_actions
+        .child(
+            Button::new("Reload")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .leading(icon(&icons::REFRESH, 12.0).color(c.icon_base))
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    s.execute_command(core_commands::RELOAD_PLUGINS, tx)
+                })
+                .build(k)
+                .key("pm-reload"),
+        )
+        .child(
+            Button::new("Close")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.plugin_manager_open = false)
+                .build(k)
+                .key("pm-close"),
+        );
+
+    let header = row()
+        .w_full()
+        .px(18.0)
+        .py(14.0)
+        .justify_between()
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(icon(&icons::PLUG, 16.0).color(theme.accent))
+                .child(
+                    col()
+                        .gap(1.0)
+                        .child(
+                            text("Installed Plugins (Wasm Sandbox)")
+                                .font(k.ty.body_medium)
+                                .color(c.text_base),
+                        )
+                        .child(
+                            text(format!(
+                                "{} active of {} discovered · drop plugins into .doc-editor/plugins/",
+                                active_count,
+                                plugins.len()
+                            ))
+                            .font(k.ty.small)
+                            .color(c.text_muted),
+                        ),
+                ),
+        )
+        .child(header_actions);
+
+    let mut list = col().w_full().padding(14.0).gap(10.0);
+
+    if plugins.is_empty() {
+        list = list.child(
+            col()
+                .w_full()
+                .padding(20.0)
+                .gap(6.0)
+                .radius(10.0)
+                .fill(c.layer_01)
+                .border(1.0, c.border_muted.alpha(0.6))
+                .child(
+                    text("No plugins installed yet")
+                        .font(k.ty.ui_medium)
+                        .color(c.text_base),
+                )
+                .child(
+                    text("Place any plugin folder containing plugin.json + plugin.wasm in <vault>/.doc-editor/plugins/ or your user config plugins folder, then click Reload.")
+                        .font(k.ty.small)
+                        .color(c.text_muted)
+                        .wrap(),
+                ),
+        );
+    } else {
+        for (idx, info) in plugins.into_iter().enumerate() {
+            let pid = info.manifest.id.clone();
+            let is_active = info.status == PluginStatus::Active;
+            let is_pending_trust = info.status == PluginStatus::PendingTrust;
+            let (status_label, status_bg, status_fg) = match &info.status {
+                PluginStatus::Active => ("Active", c.success.bg, c.success.fg),
+                PluginStatus::Disabled => ("Disabled", c.layer_02, c.text_muted),
+                PluginStatus::PendingTrust => ("Untrusted", c.warning.bg, c.warning.fg),
+                PluginStatus::Faulted(_) => ("Faulted", c.danger.bg, c.danger.fg),
+            };
+
+            let mut caps_row = row().w_full().gap(5.0).flex_wrap();
+            for cap in &info.manifest.capabilities {
+                caps_row = caps_row.child(
+                    row()
+                        .px(6.0)
+                        .py(2.0)
+                        .radius(4.0)
+                        .fill(c.layer_02)
+                        .border(1.0, c.border_muted.alpha(0.6))
+                        .child(text(cap.as_str()).font(k.ty.mono).color(c.text_muted)),
+                );
+            }
+
+            let pid_toggle = pid.clone();
+            let toggle_btn = if is_pending_trust {
+                Button::new("Trust & Enable")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        s.execute_command(core_commands::TRUST_VAULT_PLUGINS, tx)
+                    })
+                    .build(k)
+                    .key(format!("pm-trust-{idx}"))
+            } else {
+                Button::new(if is_active { "Disable" } else { "Enable" })
+                    .variant(if is_active {
+                        ButtonVariant::Ghost
+                    } else {
+                        ButtonVariant::Contrast
+                    })
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut AppState| {
+                        s.toggle_plugin_enabled(&pid_toggle, !is_active);
+                    })
+                    .build(k)
+                    .key(format!("pm-toggle-{idx}"))
+            };
+
+            let mut card = col()
+                .key(format!("pm-card-{idx}"))
+                .w_full()
+                .padding(12.0)
+                .gap(8.0)
+                .radius(10.0)
+                .fill(c.layer_01)
+                .border(1.0, c.border_muted.alpha(0.75))
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .center_y()
+                        .gap(10.0)
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .shrink()
+                                .child(
+                                    text(info.manifest.name.clone())
+                                        .font(k.ty.ui_medium)
+                                        .color(c.text_base)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(format!("v{}", info.manifest.version))
+                                        .font(k.ty.small)
+                                        .color(c.text_faint),
+                                )
+                                .child(
+                                    row()
+                                        .px(6.0)
+                                        .py(2.0)
+                                        .radius(999.0)
+                                        .fill(theme.accent.alpha(0.14))
+                                        .child(
+                                            text(info.source_label.clone())
+                                                .font(k.ty.small_medium)
+                                                .color(theme.accent),
+                                        ),
+                                )
+                                .child(row().px(6.0).py(2.0).radius(999.0).fill(status_bg).child(
+                                    text(status_label).font(k.ty.small_medium).color(status_fg),
+                                )),
+                        )
+                        .child(toggle_btn),
+                );
+
+            if !info.manifest.description.is_empty() {
+                card = card.child(
+                    text(info.manifest.description.clone())
+                        .font(k.ty.text_small)
+                        .color(c.text_muted)
+                        .wrap(),
+                );
+            }
+
+            if let PluginStatus::Faulted(err) = &info.status {
+                card = card.child(
+                    text(format!("Error: {err}"))
+                        .font(k.ty.small)
+                        .color(c.danger.fg)
+                        .wrap(),
+                );
+            }
+
+            if !info.manifest.capabilities.is_empty() {
+                card = card.child(caps_row);
+            }
+
+            list = list.child(card);
+        }
+    }
+
+    let modal_card = k.elevate(
+        col()
+            .key("plugin-manager-card")
+            .w(640.0)
+            .max_w_full()
+            .max_h(520.0)
+            .radius(12.0)
+            .fill(c.surface_raised)
+            .border(1.0, c.border_base)
+            .child(header)
+            .child(
+                col()
+                    .key("plugin-manager-scroll")
+                    .w_full()
+                    .max_h(420.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(list),
+            )
+            .on_press(|_: &mut AppState| {}),
+        &k.elevation.overlay,
+    );
+
+    col()
+        .key("plugin-manager-backdrop")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .padding(24.0)
+        .fill(c.scrim)
+        .modal_trap()
+        .on_press(|s: &mut AppState| s.plugin_manager_open = false)
+        .child(modal_card)
+}

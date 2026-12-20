@@ -1,0 +1,614 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
+
+use doc_kernel::{DocumentBuffer, search_vault_fulltext_with};
+use doc_markdown::{
+    VaultLinkAction, is_safe_external_url, parse_vault_url, toggle_checkbox_in_segment,
+};
+use doc_plugin_api::PluginEvent;
+use doc_storage::{LocalFsStore, VaultNode, VaultStore, normalize_slash_path, note_title};
+use rune::{TextEdit, Tx};
+use rune_kit::{FileTree, TreeModel};
+
+use super::{
+    AppState, InspectorTab, NewItemKind, NewItemPrompt, NoteJump, SidebarMode, TabViewState,
+};
+
+impl AppState {
+    pub fn open_vault_path(&mut self, root: PathBuf) {
+        let Ok(store) = LocalFsStore::open(&root) else {
+            self.set_status(format!("Could not open folder: {}", root.display()));
+            return;
+        };
+        self.open_vault_store(Arc::new(store));
+    }
+
+    /// Open folders and files handed over by the OS (Finder/Explorer, "Open With", CLI args).
+    ///
+    /// A folder opens as a vault. A file opens in the current vault when it lives there;
+    /// otherwise its vault is chosen by [`doc_storage::implicit_vault_root_for_file`], which
+    /// refuses the home folder, filesystem roots and very large unmarked folders.
+    pub fn open_paths(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            if path.is_dir() {
+                self.open_vault_path(path.clone());
+                return;
+            }
+            if !path.is_file() {
+                continue;
+            }
+            if let Some(rel) = self
+                .kernel
+                .store
+                .as_ref()
+                .and_then(|st| st.relativize(path))
+            {
+                self.open_note(&rel, None);
+                continue;
+            }
+            let home = doc_storage::user_home_dir();
+            match doc_storage::implicit_vault_root_for_file(path, home.as_deref()) {
+                Ok(root) => {
+                    self.open_vault_path(root);
+                    if let Some(rel) = self
+                        .kernel
+                        .store
+                        .as_ref()
+                        .and_then(|st| st.relativize(path))
+                    {
+                        self.open_note(&rel, None);
+                    }
+                }
+                Err(e) => self.set_status(format!("Could not open {}: {e}", path.display())),
+            }
+        }
+    }
+
+    pub fn open_vault_store(&mut self, store: Arc<dyn VaultStore>) {
+        self.flush_all_dirty();
+        self.save_current_session();
+
+        let wake = self.waker.clone();
+        let session = match self.kernel.open_store(store, wake) {
+            Ok(session) => session,
+            Err(doc_storage::StorageError::UnsavedChanges(paths)) => {
+                let first = paths
+                    .first()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                self.set_status(format!(
+                    "Vault not switched: {first} has unsaved changes (save failed or changed on disk). Save, reload, or overwrite it first."
+                ));
+                return;
+            }
+            Err(e) => {
+                self.set_status(format!("Could not open vault store: {e}"));
+                return;
+            }
+        };
+
+        self.tab_views.clear();
+        self.retained_images.borrow_mut().clear();
+        self.vault_search_results.clear();
+        self.tree_menu = None;
+        self.tree_bg_menu = None;
+        self.new_item_dialog = None;
+        self.delete_confirm = None;
+        self.find_matches.clear();
+        self.sidebar_mode = SidebarMode::Files;
+        self.inspector_tab = InspectorTab::Backlinks;
+
+        self.sidebar_open = session.sidebar_open;
+        self.sidebar_ratio = session.sidebar_ratio.clamp(0.14, 0.42);
+        self.split_ratio = session.split_ratio.clamp(0.20, 0.80);
+        self.backlinks_open = session.backlinks_open;
+        self.backlinks_ratio = session.backlinks_ratio.clamp(0.55, 0.86);
+
+        // Reload plugins for this vault (global + <vault>/.doc-editor/plugins)
+        self.plugins.reload_plugins(&mut self.kernel);
+        self.rebuild_file_tree();
+
+        for tab_path in session.open_tabs {
+            self.open_note(&tab_path, None);
+        }
+        if let Some(active) = session.active_tab {
+            let id = normalize_slash_path(&active);
+            self.kernel.buffers.select_by_id(&id);
+        }
+        if self.kernel.buffers.buffers.is_empty() {
+            let notes = self.kernel.index.all_notes();
+            if let Some(welcome) = notes
+                .iter()
+                .find(|p| note_title(p).eq_ignore_ascii_case("welcome"))
+                .or_else(|| notes.first())
+                .cloned()
+            {
+                self.open_note(&welcome, None);
+            }
+        }
+
+        if let Some(active) = self.active_buffer() {
+            let id = active.id.clone();
+            if self.file_tree.contains(&id) {
+                self.file_tree.select(&id);
+            }
+        }
+
+        self.sync_plugins_after_change();
+        self.persist_config();
+    }
+
+    pub fn rebuild_file_tree(&mut self) {
+        if self.kernel.store.is_none() {
+            self.file_tree = TreeModel::new().key("vault-tree");
+            return;
+        }
+
+        let prev_expanded: HashSet<String> = self
+            .file_tree
+            .children(None)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter(|id| self.file_tree.is_expanded(id))
+            .map(str::to_owned)
+            .collect();
+        let prev_cursor = self.file_tree.cursor().map(str::to_owned);
+
+        let _ = self.kernel.refresh_file_list();
+        self.file_tree_rev = self.kernel.vault_files_rev;
+        let files = self.kernel.vault_files.clone();
+        let mut dirs = Vec::new();
+        if let Ok(nodes) = self.kernel.scan_tree() {
+            collect_dir_paths(&nodes, &mut dirs);
+        }
+
+        let mut builder = FileTree::new()
+            .key("vault-tree")
+            .compact_folders(false)
+            .dirs_first(true);
+        for d in &dirs {
+            builder = builder.dir(d);
+        }
+
+        let mut model = builder.build(files.iter().map(|p| (normalize_slash_path(p), ())));
+        model.expand_all();
+
+        if !prev_expanded.is_empty() {
+            for d in &dirs {
+                if !d.contains('/') && !prev_expanded.contains(d) {
+                    model.set_expanded(d, false);
+                }
+            }
+        }
+        if let Some(cursor) = prev_cursor {
+            if model.contains(&cursor) {
+                model.select(&cursor);
+            }
+        } else if let Some(active) = self.active_buffer()
+            && model.contains(&active.id)
+        {
+            model.select(&active.id);
+        }
+
+        let q = self.tree_filter.text.trim().to_lowercase();
+        if !q.is_empty() {
+            model.filter(move |n| n.name.to_lowercase().contains(&q));
+        }
+
+        self.file_tree = model;
+    }
+
+    pub fn open_note(&mut self, rel_path: &Path, heading_or_line: Option<NoteJump>) {
+        let Some(store) = self.kernel.store.clone() else {
+            return;
+        };
+        let Ok(clean) = store
+            .resolve_safe(rel_path)
+            .and_then(|_| doc_storage::vault::normalize_safe_rel_path(rel_path))
+        else {
+            return;
+        };
+
+        if let Some(pos) = self.kernel.buffers.position_by_path(&clean) {
+            self.kernel.buffers.active_index = Some(pos);
+            let id = self.kernel.buffers.buffers[pos].id.clone();
+            if self.file_tree.contains(&id) {
+                self.file_tree.select(&id);
+            }
+            self.apply_note_jump(&id, heading_or_line);
+            self.recompute_find_matches();
+            self.kernel
+                .events
+                .emit(PluginEvent::ActiveNoteChanged { rel_path: Some(id) });
+            self.sync_plugins_after_change();
+            self.save_current_session();
+            return;
+        }
+
+        let Ok((content, hash)) = store.read_note(&clean) else {
+            self.set_status(format!("Could not read {}", clean.display()));
+            return;
+        };
+        self.kernel.sync_tracker.record_saved(clean.clone(), hash);
+        self.kernel.index.upsert_note(clean.clone(), &content);
+
+        let prepared = self.prepare_document_for(&clean, &content);
+        let tab_view = TabViewState::new(&content);
+        let buf = DocumentBuffer::new(clean, content, prepared);
+        let id = buf.id.clone();
+        let title = buf.title.clone();
+
+        self.tab_views.insert(id.clone(), tab_view);
+        self.kernel.buffers.push_and_activate(buf);
+
+        if self.file_tree.contains(&id) {
+            self.file_tree.select(&id);
+        }
+        self.apply_note_jump(&id, heading_or_line);
+        self.recompute_find_matches();
+        self.kernel.events.emit(PluginEvent::NoteOpened {
+            rel_path: id.clone(),
+            title,
+        });
+        self.kernel
+            .events
+            .emit(PluginEvent::ActiveNoteChanged { rel_path: Some(id) });
+        self.sync_plugins_after_change();
+        self.save_current_session();
+    }
+
+    pub fn close_tab(&mut self, id: &str) {
+        let Some(idx) = self.kernel.buffers.position_by_id(id) else {
+            return;
+        };
+        let buf = &self.kernel.buffers.buffers[idx];
+        if buf.conflict_on_disk {
+            let name = buf.id.clone();
+            self.set_status(format!(
+                "{name} changed on disk: reload or overwrite before closing"
+            ));
+            return;
+        }
+        if let Err(e) = self.kernel.save_buffer(idx) {
+            let name = self.kernel.buffers.buffers[idx].id.clone();
+            self.set_status(format!("Tab kept open, could not save {name}: {e}"));
+            return;
+        }
+        if let Some(removed) = self.kernel.buffers.close_index(idx) {
+            self.tab_views.remove(&removed.id);
+        }
+        self.recompute_find_matches();
+        self.kernel.events.emit(PluginEvent::ActiveNoteChanged {
+            rel_path: self.active_buffer().map(|b| b.id.clone()),
+        });
+        self.sync_plugins_after_change();
+        self.save_current_session();
+    }
+
+    pub fn select_tab(&mut self, id: &str) {
+        self.flush_active_if_dirty();
+        if self.kernel.buffers.select_by_id(id) {
+            if self.file_tree.contains(id) {
+                self.file_tree.select(id);
+            }
+            self.recompute_find_matches();
+            self.kernel.events.emit(PluginEvent::ActiveNoteChanged {
+                rel_path: Some(id.to_string()),
+            });
+            self.sync_plugins_after_change();
+            self.save_current_session();
+        }
+    }
+
+    pub fn reorder_tab(&mut self, from: usize, to: usize) {
+        if self.kernel.buffers.reorder(from, to) {
+            self.save_current_session();
+        }
+    }
+
+    pub fn reload_active_from_disk(&mut self) {
+        let Some(store) = self.kernel.store.clone() else {
+            return;
+        };
+        let Some(idx) = self.kernel.buffers.active_index else {
+            return;
+        };
+        let rel = self.kernel.buffers.buffers[idx].rel_path.clone();
+        let id = self.kernel.buffers.buffers[idx].id.clone();
+        match store.read_note(&rel) {
+            Ok((content, hash)) => {
+                self.kernel.sync_tracker.record_saved(rel.clone(), hash);
+                self.kernel.index.upsert_note(rel.clone(), &content);
+                let prepared = self.prepare_document_for(&rel, &content);
+                if let Some(view) = self.tab_views.get_mut(&id) {
+                    view.edit.replace_text(&content);
+                }
+                let buf = &mut self.kernel.buffers.buffers[idx];
+                buf.content = content;
+                buf.prepared = prepared;
+                buf.dirty = false;
+                buf.last_edit_at = None;
+                buf.conflict_on_disk = false;
+                self.recompute_find_matches();
+                self.sync_plugins_after_change();
+                self.set_status("Reloaded from disk");
+            }
+            Err(e) => self.set_status(format!("Reload failed: {e}")),
+        }
+    }
+
+    pub fn handle_preview_link(&mut self, url: &str, tx: &mut Tx) {
+        if let Some(action) = parse_vault_url(url) {
+            match action {
+                VaultLinkAction::OpenNote { rel_path, heading } => {
+                    let jump = heading.map(NoteJump::Heading);
+                    self.open_note_and_scroll(&rel_path, jump, tx);
+                }
+                VaultLinkAction::CreateNote { target, heading } => {
+                    let clean_name = target.trim();
+                    if clean_name.is_empty() {
+                        return;
+                    }
+                    let initial = format!("# {}\n\n", note_title(Path::new(clean_name)));
+                    match self.kernel.create_note(Path::new(clean_name), &initial) {
+                        Ok(created) => {
+                            self.rebuild_file_tree();
+                            self.refresh_all_previews();
+                            self.open_note_and_scroll(&created, heading.map(NoteJump::Heading), tx);
+                            self.set_status(format!("Created {}", created.display()));
+                        }
+                        Err(e) => self.set_status(format!("Could not create note: {e}")),
+                    }
+                }
+            }
+            return;
+        }
+        if is_safe_external_url(url) {
+            let _ = tx.open_url(url);
+        } else {
+            let shown: String = url.chars().take(80).collect();
+            self.set_status(format!(
+                "Link not opened: only http, https and mailto links open from notes ({shown})"
+            ));
+        }
+    }
+
+    pub fn toggle_preview_checkbox(
+        &mut self,
+        segment_markdown: &str,
+        task_map: &[Option<usize>],
+        open_bracket_offset: usize,
+    ) {
+        let Some(buf) = self.active_buffer() else {
+            return;
+        };
+        let id = buf.id.clone();
+        let raw = buf.content.clone();
+        if let Some((updated, _checked)) =
+            toggle_checkbox_in_segment(&raw, segment_markdown, task_map, open_bracket_offset)
+        {
+            if let Some(view) = self.tab_views.get_mut(&id) {
+                view.edit.replace_text_recorded(&updated);
+            }
+            self.on_active_buffer_changed();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Sidebar CRUD
+    // -------------------------------------------------------------------------
+
+    pub fn open_new_item_dialog(&mut self, kind: NewItemKind, parent_dir: Option<PathBuf>) {
+        let mut input = TextEdit::new("");
+        input.focused = true;
+        self.new_item_dialog = Some(NewItemPrompt {
+            kind,
+            parent_dir,
+            input,
+            error: None,
+        });
+    }
+
+    pub fn submit_new_item_dialog(&mut self) {
+        let Some(prompt) = self.new_item_dialog.as_mut() else {
+            return;
+        };
+        let raw_name = prompt.input.text.trim().to_string();
+        if raw_name.is_empty() {
+            prompt.error = Some("Please enter a name.".into());
+            return;
+        }
+        let kind = prompt.kind;
+        let parent = prompt.parent_dir.clone();
+        let rel = match parent {
+            Some(dir) if !dir.as_os_str().is_empty() => dir.join(&raw_name),
+            _ => PathBuf::from(&raw_name),
+        };
+
+        match kind {
+            NewItemKind::Note => {
+                let initial = format!("# {}\n\n", note_title(Path::new(&raw_name)));
+                match self.kernel.create_note(&rel, &initial) {
+                    Ok(created) => {
+                        self.new_item_dialog = None;
+                        self.rebuild_file_tree();
+                        self.refresh_all_previews();
+                        self.open_note(&created, None);
+                        self.set_status(format!("Created {}", created.display()));
+                    }
+                    Err(e) => {
+                        if let Some(p) = self.new_item_dialog.as_mut() {
+                            p.error = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+            NewItemKind::Folder => match self.kernel.create_folder(&rel) {
+                Ok(created) => {
+                    self.new_item_dialog = None;
+                    self.rebuild_file_tree();
+                    self.set_status(format!("Created folder {}", created.display()));
+                }
+                Err(e) => {
+                    if let Some(p) = self.new_item_dialog.as_mut() {
+                        p.error = Some(e.to_string());
+                    }
+                }
+            },
+        }
+    }
+
+    pub fn commit_tree_rename(&mut self, old_id: &str, new_name: &str) {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let old_rel = PathBuf::from(old_id);
+        let new_rel = match old_rel.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.join(trimmed),
+            _ => PathBuf::from(trimmed),
+        };
+        match self.kernel.rename_entry(&old_rel, &new_rel) {
+            Ok(final_rel) => {
+                // Re-key view state for the renamed note or every open note inside a renamed folder.
+                let new_id = normalize_slash_path(&final_rel);
+                let child_prefix = format!("{old_id}/");
+                let moved_keys: Vec<String> = self
+                    .tab_views
+                    .keys()
+                    .filter(|k| k.as_str() == old_id || k.starts_with(&child_prefix))
+                    .cloned()
+                    .collect();
+                for key in moved_keys {
+                    if let Some(view) = self.tab_views.remove(&key) {
+                        let rekeyed = if key == old_id {
+                            new_id.clone()
+                        } else {
+                            format!("{new_id}/{}", &key[child_prefix.len()..])
+                        };
+                        self.tab_views.insert(rekeyed, view);
+                    }
+                }
+                self.rebuild_file_tree();
+                self.refresh_all_previews();
+                self.save_current_session();
+                self.set_status(format!("Renamed to {}", final_rel.display()));
+            }
+            Err(e) => self.set_status(format!("Rename failed: {e}")),
+        }
+    }
+
+    pub fn confirm_trash_entry(&mut self) {
+        let Some(rel) = self.delete_confirm.take() else {
+            return;
+        };
+        match self.kernel.trash_entry(&rel) {
+            Ok(()) => {
+                let prefix = normalize_slash_path(&rel);
+                self.tab_views
+                    .retain(|id, _| id != &prefix && !id.starts_with(&format!("{prefix}/")));
+                self.rebuild_file_tree();
+                self.refresh_all_previews();
+                self.sync_plugins_after_change();
+                self.save_current_session();
+                self.set_status(format!("Moved {} to Trash", rel.display()));
+            }
+            Err(e) => self.set_status(format!("Could not move to Trash: {e}")),
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Vault Search (background worker)
+    // -------------------------------------------------------------------------
+
+    pub fn trigger_vault_search(&mut self) {
+        let query = self.vault_search_query.text.trim().to_string();
+        self.vault_search_gen = self.vault_search_gen.wrapping_add(1);
+        let gen_id = self.vault_search_gen;
+
+        // Each keystroke supersedes the previous search: stop it instead of letting every
+        // keystroke's full-vault scan run to completion in parallel.
+        if let Some(prev) = self.vault_search_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+
+        if query.is_empty() {
+            self.vault_search_results.clear();
+            self.vault_search_in_flight = false;
+            return;
+        }
+
+        let Some(store) = self.kernel.store.clone() else {
+            return;
+        };
+        let files = self.kernel.index.all_notes();
+        let case_sensitive = self.vault_search_case;
+        let wake = self.waker.clone();
+        // Search what the user sees: unsaved buffer text wins over the copy on disk.
+        let overrides: HashMap<PathBuf, String> = self
+            .kernel
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.dirty || b.conflict_on_disk)
+            .map(|b| (b.rel_path.clone(), b.content.clone()))
+            .collect();
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        if wake.is_none() {
+            self.vault_search_results = search_vault_fulltext_with(
+                store.as_ref(),
+                &files,
+                &query,
+                case_sensitive,
+                250,
+                &overrides,
+                &cancel,
+            )
+            .unwrap_or_default();
+            self.vault_search_in_flight = false;
+            return;
+        }
+
+        let (tx, rx) = mpsc::channel();
+        self.vault_search_rx = Some(rx);
+        self.vault_search_in_flight = true;
+        self.vault_search_cancel = Some(Arc::clone(&cancel));
+
+        let _ = thread::Builder::new()
+            .name("vault-search".into())
+            .spawn(move || {
+                let Some(results) = search_vault_fulltext_with(
+                    store.as_ref(),
+                    &files,
+                    &query,
+                    case_sensitive,
+                    250,
+                    &overrides,
+                    &cancel,
+                ) else {
+                    return;
+                };
+                let _ = tx.send((gen_id, results));
+                if let Some(w) = wake {
+                    w();
+                }
+            });
+    }
+}
+
+fn collect_dir_paths(nodes: &[VaultNode], out: &mut Vec<String>) {
+    for node in nodes {
+        if let VaultNode::Dir {
+            rel_path, children, ..
+        } = node
+        {
+            out.push(normalize_slash_path(rel_path));
+            collect_dir_paths(children, out);
+        }
+    }
+}

@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/doc_storage",
+    "crates/doc_markdown",
+    "crates/doc_plugin_api",
+    "crates/doc_plugin_sdk",
+    "crates/doc_kernel",
+    "crates/doc_plugin_host",
+    "crates/doc_ui",
+    "crates/doc_app",
+    "examples/plugins/reading_stats",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = "symbols"
+
+[profile.release.build-override]
+opt-level = 0
+debug = 0

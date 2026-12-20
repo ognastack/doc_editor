@@ -1,0 +1,144 @@
+use std::path::PathBuf;
+
+use doc_kernel::core_commands;
+use rune::{Key, KeyEvent, Tx};
+
+use crate::state::AppState;
+
+#[cfg(target_os = "macos")]
+macro_rules! primary {
+    ($k:literal) => {
+        concat!("⌘", $k)
+    };
+    ($prefix:literal, $k:literal, $suffix:literal) => {
+        concat!($prefix, "⌘", $k, $suffix)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! primary {
+    ($k:literal) => {
+        concat!("Ctrl+", $k)
+    };
+    ($prefix:literal, $k:literal, $suffix:literal) => {
+        concat!($prefix, "Ctrl+", $k, $suffix)
+    };
+}
+
+#[cfg(target_os = "macos")]
+macro_rules! shift_primary {
+    ($k:literal) => {
+        concat!("⇧⌘", $k)
+    };
+    ($prefix:literal, $k:literal, $suffix:literal) => {
+        concat!($prefix, "⇧⌘", $k, $suffix)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! shift_primary {
+    ($k:literal) => {
+        concat!("Ctrl+Shift+", $k)
+    };
+    ($prefix:literal, $k:literal, $suffix:literal) => {
+        concat!($prefix, "Ctrl+Shift+", $k, $suffix)
+    };
+}
+
+pub(crate) use {primary, shift_primary};
+
+pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && ev.mods.is_empty() {
+        if s.plugin_manager_open {
+            s.plugin_manager_open = false;
+            return true;
+        }
+        if s.palette.is_some() {
+            s.close_palette();
+            return true;
+        }
+        if s.new_item_dialog.is_some() {
+            s.new_item_dialog = None;
+            return true;
+        }
+        if s.delete_confirm.is_some() {
+            s.delete_confirm = None;
+            return true;
+        }
+        if s.find_open {
+            s.find_open = false;
+            return true;
+        }
+        return false;
+    }
+
+    match &ev.key {
+        Key::Command('o') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::OPEN_QUICK_SWITCHER, tx);
+            true
+        }
+        Key::Command('p') if !ev.mods.alt => {
+            s.execute_command(core_commands::OPEN_COMMAND_PALETTE, tx);
+            true
+        }
+        Key::Command('f') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::FOCUS_VAULT_SEARCH, tx);
+            true
+        }
+        Key::Command('f') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::OPEN_FIND, tx);
+            true
+        }
+        Key::Command('h') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::OPEN_FIND_REPLACE, tx);
+            true
+        }
+        Key::Command('n') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::NEW_NOTE, tx);
+            true
+        }
+        Key::Command('w') if !ev.mods.shift && !ev.mods.alt => {
+            if !s.kernel.buffers.buffers.is_empty() {
+                s.execute_command(core_commands::CLOSE_ACTIVE_TAB, tx);
+                true
+            } else {
+                false
+            }
+        }
+        Key::Command('s') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::SAVE_ACTIVE_NOTE, tx);
+            true
+        }
+        Key::Command('e') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::CYCLE_VIEW_MODE, tx);
+            true
+        }
+        Key::Command('1') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::VIEW_EDITOR, tx);
+            true
+        }
+        Key::Command('2') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::VIEW_SPLIT, tx);
+            true
+        }
+        Key::Command('3') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::VIEW_PREVIEW, tx);
+            true
+        }
+        Key::Command('\\') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::TOGGLE_SIDEBAR, tx);
+            true
+        }
+        Key::Command('b') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::TOGGLE_BACKLINKS, tx);
+            true
+        }
+        Key::Command('t') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::TOGGLE_THEME, tx);
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn on_open_files(s: &mut AppState, paths: &[PathBuf], _tx: &mut Tx) {
+    s.open_paths(paths);
+}

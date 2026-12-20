@@ -1,0 +1,35 @@
+param(
+    [Parameter(Mandatory = $true)][string]$BinaryPath,
+    [Parameter(Mandatory = $true)][string]$Tag,
+    [Parameter(Mandatory = $true)][string]$ArchLabel,
+    [Parameter(Mandatory = $true)][string]$OutDir
+)
+
+$ErrorActionPreference = "Stop"
+
+$RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+
+$StageName = "doc-editor-$Tag-windows-$ArchLabel"
+$WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("doc-editor-pkg-" + [System.Guid]::NewGuid().ToString("N"))
+$StageDir = Join-Path $WorkDir $StageName
+
+try {
+    New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+    Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $StageDir "doc-editor.exe")
+    Copy-Item -LiteralPath (Join-Path $RootDir "README.md") -Destination $StageDir
+    Copy-Item -LiteralPath (Join-Path $RootDir "LICENSE") -Destination $StageDir
+
+    $ZipPath = Join-Path $OutDir "$StageName.zip"
+    if (Test-Path $ZipPath) {
+        Remove-Item -LiteralPath $ZipPath -Force
+    }
+    Compress-Archive -Path $StageDir -DestinationPath $ZipPath -CompressionLevel Optimal
+    Write-Host "Packaged Windows artifact: $ZipPath"
+    Get-Item -LiteralPath $ZipPath | Format-Table Name, Length
+}
+finally {
+    if (Test-Path $WorkDir) {
+        Remove-Item -LiteralPath $WorkDir -Recurse -Force
+    }
+}

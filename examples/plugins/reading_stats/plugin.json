@@ -1,0 +1,39 @@
+{
+  "id": "reading-stats",
+  "name": "Reading Stats & Callouts",
+  "version": "0.1.0",
+  "api_version": 1,
+  "entry": "plugin.wasm",
+  "description": "Adds live reading-time metrics in the inspector & status bar, an Insert Summary command, and custom ```callout, ```doc-stats, and ```sparkline SVG preview blocks.",
+  "capabilities": [
+    "editor:read",
+    "editor:write",
+    "vault:read",
+    "commands:register",
+    "markdown:block",
+    "ui:slot"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "reading-stats.insert-summary",
+        "title": "Insert Reading Time Summary",
+        "category": "Reading Stats"
+      }
+    ],
+    "markdown_blocks": ["callout", "doc-stats", "sparkline"],
+    "ui_slots": [
+      {
+        "id": "stats-inspector",
+        "location": "inspector_tab",
+        "title": "Stats"
+      },
+      {
+        "id": "reading-pill",
+        "location": "status_bar_right",
+        "title": "Reading Time"
+      }
+    ],
+    "events": ["note_opened", "note_changed", "note_saved"]
+  }
+}

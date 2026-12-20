@@ -1,0 +1,20 @@
+pub mod buffers;
+pub mod commands;
+pub mod events;
+pub mod index;
+pub mod runtime;
+pub mod search;
+pub mod slots;
+pub mod workspace;
+
+pub use buffers::{AUTOSAVE_DEBOUNCE, BufferManager, DocumentBuffer};
+pub use commands::{CommandDescriptor, CommandOwner, CommandRegistry, core_commands};
+pub use events::EventBus;
+pub use index::{BacklinkEntry, OutgoingLink, VaultIndex};
+pub use runtime::{NoopPluginRuntime, PluginRuntime};
+pub use search::{
+    FileSearchResult, QuickSwitchItem, SearchMatchLine, fuzzy_match_notes, fuzzy_score,
+    search_vault_fulltext, search_vault_fulltext_with,
+};
+pub use slots::{RegisteredSlot, SlotRegistry};
+pub use workspace::{AutosaveOutcome, DiskSyncOutcome, WorkspaceKernel};

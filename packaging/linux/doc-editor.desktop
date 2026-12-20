@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Doc Editor
+GenericName=Markdown Editor
+Comment=Native GPU-rendered Obsidian-style Markdown editor powered by Rune
+Exec=doc-editor %F
+Icon=doc-editor
+Terminal=false
+Type=Application
+Categories=Office;TextEditor;Utility;
+MimeType=text/markdown;text/x-markdown;
+StartupNotify=true
+StartupWMClass=doc-editor
