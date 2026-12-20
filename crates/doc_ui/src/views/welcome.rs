@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use doc_kernel::core_commands;
 use rune::{El, Tx, col, icon, row, text};
@@ -69,18 +69,19 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
         )
         .child(actions);
 
-    if !s.kernel.config.recent_vaults.is_empty() {
+    let recent = s.kernel.config.existing_recent_vaults();
+    if !recent.is_empty() {
         let mut recent_list = col().w_full().gap(6.0).child(
             text("Recent Vaults")
                 .font(k.ty.text_xsmall_medium)
                 .color(c.text_muted),
         );
-        for (idx, path) in s.kernel.config.recent_vaults.iter().take(5).enumerate() {
+        for (idx, path) in recent.iter().take(5).enumerate() {
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| path.display().to_string());
-            let full = path.display().to_string();
+            let full = vault_display_path(path);
             let open_path = path.clone();
 
             let item = k.interactive(
@@ -108,7 +109,7 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
                             )
                             .child(text(full).font(k.ty.small).color(c.text_faint).truncate()),
                     )
-                    .on_press(move |s: &mut AppState| s.open_vault_path(open_path.clone())),
+                    .on_press(move |s: &mut AppState| s.request_open_vault(open_path.clone())),
             );
             recent_list = recent_list.child(item);
         }
@@ -123,6 +124,20 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
         .padding(24.0)
         .fill(theme.preview_bg)
         .child(card)
+}
+
+/// A vault path for display, with the home folder shortened to `~`.
+pub fn vault_display_path(path: &Path) -> String {
+    if let Some(home) = doc_storage::user_home_dir()
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".to_string()
+        } else {
+            format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display())
+        };
+    }
+    path.display().to_string()
 }
 
 pub fn find_demo_vault_dir() -> Option<PathBuf> {

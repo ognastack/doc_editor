@@ -2,7 +2,9 @@ use crate::buffers::{BufferManager, DocumentBuffer};
 use crate::commands::CommandRegistry;
 use crate::events::EventBus;
 use crate::index::VaultIndex;
-use crate::search::{FileSearchResult, QuickSwitchItem, fuzzy_match_notes, search_vault_fulltext};
+use crate::search::{
+    FileSearchResult, QuickSwitchItem, fuzzy_match_notes, fuzzy_score, search_vault_fulltext,
+};
 use crate::slots::SlotRegistry;
 use doc_markdown::editor_ops::snap_char_boundary;
 use doc_markdown::{BlockReplacement, FencedCodeBlock, PreparedDocument, prepare_document};
@@ -142,6 +144,76 @@ impl WorkspaceKernel {
     ) -> Result<VaultSession> {
         let store = Arc::new(LocalFsStore::open(root)?);
         self.open_store(store, on_wake)
+    }
+
+    /// Whether `root` names the vault that is open now (compared after resolving symlinks and
+    /// `..`, so `~/notes` and `/Users/me/notes` match).
+    pub fn is_open_vault(&self, root: &Path) -> bool {
+        let Some(open) = self.vault_root() else {
+            return false;
+        };
+        let wanted = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        wanted == open
+    }
+
+    /// Recent vaults that still exist as folders, ranked for the vault switcher.
+    ///
+    /// An empty `query` keeps recency order. Otherwise vaults match on a fuzzy folder-name hit
+    /// (ranked first) or a case-insensitive substring of the full path; vaults matching neither
+    /// are dropped.
+    pub fn recent_vault_matches(&self, query: &str) -> Vec<PathBuf> {
+        let recent = self.config.existing_recent_vaults();
+        let query = query.trim();
+        if query.is_empty() {
+            return recent;
+        }
+        let mut scored: Vec<(i64, PathBuf)> = recent
+            .into_iter()
+            .filter_map(|root| {
+                let name = root
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let by_name = fuzzy_score(&name, query).map(|(s, _)| s + 1_000);
+                // Paths are long, so a fuzzy subsequence would match almost anything there.
+                let by_path = root
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .contains(&query.to_lowercase())
+                    .then_some(0);
+                by_name.or(by_path).map(|score| (score, root))
+            })
+            .collect();
+        // Stable: equal scores keep recency order.
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        scored.into_iter().map(|(_, root)| root).collect()
+    }
+
+    /// Detach the open vault and return to the no-vault state.
+    ///
+    /// Like [`Self::open_store`], this saves dirty buffers first and refuses (with
+    /// [`doc_storage::StorageError::UnsavedChanges`]) while any edit is not on disk. On success the
+    /// file watcher stops, buffers and the index are cleared, and `last_vault` is forgotten so the
+    /// next launch starts on the welcome screen. The vault stays in `recent_vaults`.
+    pub fn close_store(&mut self) -> Result<()> {
+        if self.store.is_none() {
+            return Ok(());
+        }
+        self.flush_all_dirty();
+        let unsaved = self.unsaved_paths();
+        if !unsaved.is_empty() {
+            return Err(doc_storage::StorageError::UnsavedChanges(unsaved));
+        }
+
+        self.store = None;
+        self.index = VaultIndex::default();
+        self.vault_files.clear();
+        self.vault_files_rev += 1;
+        self.watcher = None;
+        self.sync_tracker = SyncTracker::default();
+        self.buffers.clear();
+        self.config.clear_last_vault();
+        Ok(())
     }
 
     pub fn scan_tree(&self) -> Result<Vec<VaultNode>> {
@@ -697,6 +769,81 @@ mod tests {
         ));
         assert_eq!(kernel.vault_name(), "V");
         assert_eq!(kernel.buffers.buffers[b_idx].content, "my edit b");
+
+        // Closing the vault must refuse for the same reason
+        assert!(matches!(
+            kernel.close_store(),
+            Err(doc_storage::StorageError::UnsavedChanges(ref p)) if p == &[PathBuf::from("B.md")]
+        ));
+        assert!(kernel.store.is_some());
+        assert_eq!(kernel.buffers.buffers[b_idx].content, "my edit b");
+    }
+
+    #[test]
+    fn close_store_saves_edits_and_returns_to_no_vault() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("Note.md"), "original").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_local_vault(dir.path(), None).unwrap();
+        let root = kernel.vault_root().unwrap().to_path_buf();
+        assert!(kernel.is_open_vault(dir.path()));
+        assert!(kernel.is_open_vault(&dir.path().join("sub/..")));
+        assert!(!kernel.is_open_vault(&dir.path().join("elsewhere")));
+        assert_eq!(kernel.config.last_vault.as_deref(), Some(root.as_path()));
+
+        kernel.open_note(Path::new("Note.md")).unwrap();
+        kernel.update_active_content_with("edited".into(), 0, 0, |_| None);
+        let rev = kernel.vault_files_rev;
+
+        kernel.close_store().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Note.md")).unwrap(),
+            "edited",
+            "dirty buffers are saved before the vault closes"
+        );
+        assert!(kernel.store.is_none());
+        assert!(kernel.watcher.is_none());
+        assert!(kernel.buffers.buffers.is_empty());
+        assert!(kernel.vault_files.is_empty());
+        assert_eq!(kernel.index.note_count(), 0);
+        assert!(kernel.vault_files_rev > rev);
+        assert_eq!(kernel.config.last_vault, None);
+        assert_eq!(kernel.config.recent_vaults, vec![root]);
+        assert!(!kernel.is_open_vault(dir.path()));
+
+        // Closing with no vault is a no-op
+        kernel.close_store().unwrap();
+    }
+
+    #[test]
+    fn recent_vault_matches_rank_by_name_and_skip_missing_folders() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let work = dir.path().join("work-notes");
+        let journal = dir.path().join("journal");
+        let nested = dir.path().join("archive").join("old-work");
+        for d in [&work, &journal, &nested] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut kernel = WorkspaceKernel::default();
+        for d in [&nested, &journal, &work] {
+            kernel.config.record_recent_vault(d.clone());
+        }
+        kernel
+            .config
+            .record_recent_vault(dir.path().join("deleted"));
+
+        assert_eq!(
+            kernel.recent_vault_matches(""),
+            vec![work.clone(), journal.clone(), nested.clone()]
+        );
+        assert_eq!(
+            kernel.recent_vault_matches("work"),
+            vec![work.clone(), nested.clone()]
+        );
+        assert_eq!(kernel.recent_vault_matches("archive"), vec![nested]);
+        assert!(kernel.recent_vault_matches("zzz").is_empty());
     }
 
     #[test]

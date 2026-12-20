@@ -4,6 +4,8 @@ use doc_plugin_api::PluginCommandContribution;
 /// Well-known built-in command identifiers.
 pub mod core_commands {
     pub const OPEN_VAULT: &str = "core.vault.open";
+    pub const SWITCH_VAULT: &str = "core.vault.switch";
+    pub const CLOSE_VAULT: &str = "core.vault.close";
     pub const NEW_NOTE: &str = "core.file.new_note";
     pub const NEW_FOLDER: &str = "core.file.new_folder";
     pub const CLOSE_ACTIVE_TAB: &str = "core.file.close_tab";
@@ -108,11 +110,18 @@ impl CommandRegistry {
             ),
             (core_commands::NEW_FOLDER, "New Folder in Vault", "File", ""),
             (
+                core_commands::SWITCH_VAULT,
+                "Switch Vault…",
+                "Vault",
+                shift_primary!("O"),
+            ),
+            (
                 core_commands::OPEN_VAULT,
                 "Open Folder as Vault…",
                 "Vault",
                 "",
             ),
+            (core_commands::CLOSE_VAULT, "Close Vault", "Vault", ""),
             (
                 core_commands::SAVE_ACTIVE_NOTE,
                 "Save Active Note Now",

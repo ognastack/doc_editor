@@ -50,6 +50,15 @@ pub enum InspectorTab {
 pub enum PaletteMode {
     QuickSwitcher,
     CommandPalette,
+    /// Recent vaults plus "Open folder…" (`Cmd/Ctrl+Shift+O`).
+    VaultSwitcher,
+}
+
+/// A vault change waiting for the user to confirm stopping the running agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VaultChange {
+    Open(PathBuf),
+    Close,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +169,9 @@ pub struct AppState {
     pub palette_query: TextEdit,
     pub palette_selected: usize,
     pub plugin_manager_open: bool,
+    /// The vault switcher menu under the vault name in the sidebar.
+    pub vault_menu_open: bool,
+    pub vault_change_confirm: Option<VaultChange>,
 
     // Coding agent (ACP)
     pub agent: AgentPanel,
@@ -224,6 +236,8 @@ impl AppState {
             palette_query: TextEdit::new(""),
             palette_selected: 0,
             plugin_manager_open: false,
+            vault_menu_open: false,
+            vault_change_confirm: None,
             agent: AgentPanel::default(),
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
