@@ -33,6 +33,7 @@ pub mod core_commands {
     pub const TRUST_VAULT_PLUGINS: &str = "core.plugins.trust_vault";
     pub const REVOKE_VAULT_TRUST: &str = "core.plugins.revoke_trust";
     pub const TOGGLE_AGENT_PANEL: &str = "core.agent.toggle_panel";
+    pub const OPEN_NOTE_WINDOW: &str = "core.view.open_note_window";
     pub const STOP_AGENT: &str = "core.agent.stop";
     pub const NEW_AGENT_CONVERSATION: &str = "core.agent.new_conversation";
 }
@@ -151,6 +152,12 @@ impl CommandRegistry {
                 "Find and Replace in Current Note",
                 "Search",
                 primary!("H"),
+            ),
+            (
+                core_commands::OPEN_NOTE_WINDOW,
+                "View: Open Note in New Window",
+                "View",
+                "",
             ),
             (
                 core_commands::VIEW_SPLIT,

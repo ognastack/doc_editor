@@ -376,6 +376,21 @@ pub fn scene_window_probe_modal(s: &mut AppState) {
     s.plugin_manager_open = true;
 }
 
+/// A viewer window on a note with no open tab (read from disk); capture with `--window win-1`.
+pub fn scene_note_viewer(s: &mut AppState) {
+    vault_scene_base(s);
+    s.windows = WindowRegistry::default();
+    s.open_note_window(Path::new("Design/Renderer.md"));
+}
+
+/// A viewer window on the note open in the active tab, in the light theme.
+pub fn scene_note_viewer_light(s: &mut AppState) {
+    vault_scene_base(s);
+    s.kernel.config.theme = ThemeMode::Light;
+    s.windows = WindowRegistry::default();
+    s.open_note_window(Path::new("Welcome.md"));
+}
+
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("agent-setup", scene_agent_setup),
     ("agent-session", scene_agent_session),
@@ -401,4 +416,6 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("vault-closed", scene_vault_closed),
     ("window-probe", scene_window_probe),
     ("window-probe-modal", scene_window_probe_modal),
+    ("note-viewer", scene_note_viewer),
+    ("note-viewer-light", scene_note_viewer_light),
 ];

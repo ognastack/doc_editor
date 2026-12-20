@@ -489,6 +489,10 @@ impl AppState {
     pub fn handle_preview_link(&mut self, url: &str, tx: &mut Tx) {
         if let Some(action) = parse_vault_url(url) {
             match action {
+                // Cmd/Ctrl+click opens the note in a viewer window.
+                VaultLinkAction::OpenNote { rel_path, .. } if tx.mods().primary() => {
+                    self.open_note_window(&rel_path);
+                }
                 VaultLinkAction::OpenNote { rel_path, heading } => {
                     let jump = heading.map(NoteJump::Heading);
                     self.open_note_and_scroll(&rel_path, jump, tx);
@@ -512,6 +516,11 @@ impl AppState {
             }
             return;
         }
+        self.open_external_link(url, tx);
+    }
+
+    /// Open a web or mail link from a note in the system browser; refuse other schemes.
+    pub fn open_external_link(&mut self, url: &str, tx: &mut Tx) {
         if is_safe_external_url(url) {
             let _ = tx.open_url(url);
         } else {

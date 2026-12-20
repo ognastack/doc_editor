@@ -3,7 +3,9 @@ use doc_plugin_api::{PluginStatus, SlotLocation};
 use doc_storage::config::ViewMode;
 use doc_storage::normalize_slash_path;
 use rune::{Cx, El, Tx, col, icon, row, text};
-use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabReorder, TabStrip};
+use rune_kit::shell::{
+    TabItem, TabItemStatus, TabOrientation, TabReorder, TabStrip, TabTearOut, TearOutSpec,
+};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, SegmentedControl, SplitPane,
     glyphs,
@@ -34,7 +36,7 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .h_full()
             .child(welcome_view(s, &theme));
         if s.shows_overlays_in(MAIN_WINDOW) {
-            push_overlays(s, &theme, &mut layer);
+            push_overlays(s, &theme, cx.window_size().1, &mut layer);
         }
         for overlay in layer {
             root = root.child(overlay);
@@ -48,7 +50,7 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     // Overlays are drawn in the window with keyboard focus (`AppState::shows_overlays_in`).
     if s.shows_overlays_in(MAIN_WINDOW) {
-        push_overlays(s, &theme, &mut layer);
+        push_overlays(s, &theme, cx.window_size().1, &mut layer);
     }
 
     let mut root = col()
@@ -129,6 +131,12 @@ fn top_bar_view(
         .on_select(|s: &mut AppState, id, _| s.select_tab(id))
         .on_close(|s: &mut AppState, id, _| s.close_tab(id))
         .on_reorder(|s: &mut AppState, r: TabReorder, _| s.reorder_tab(r.from, r.to))
+        // Dragging a tab off the strip opens its note in a viewer window; the tab stays.
+        .tear_out(Some(TearOutSpec {
+            lone: true,
+            ..TearOutSpec::default()
+        }))
+        .on_tear_out(|s: &mut AppState, t: TabTearOut, _| s.tear_out_tab(&t.id))
         .build_layered(k, layer);
 
     let mode_idx = match s.view_mode() {

@@ -34,6 +34,9 @@ const WINDOW_KEY_PREFIX: &str = "win-";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WindowContent {
+    /// A note's rendered preview in its own window. It follows the note's open tab while you
+    /// edit, follows renames, and closes when the note goes to the Trash.
+    NoteViewer { note: PathBuf },
     /// A minimal content kind that exercises the window machinery (tests and the
     /// `window-probe` headless scene). It optionally follows a note: renames retitle it and
     /// moving the note to the Trash closes it, as real note-based windows will.
@@ -78,6 +81,7 @@ impl WindowContent {
     /// The native window title.
     pub fn title(&self, vault_name: Option<&str>) -> String {
         let base = match self {
+            WindowContent::NoteViewer { note } => doc_storage::note_title(note),
             WindowContent::Probe { label, note } => match note {
                 Some(note) => format!("{label}: {}", doc_storage::note_title(note)),
                 None => label.clone(),
@@ -93,19 +97,21 @@ impl WindowContent {
     /// reopened with the vault.
     pub fn note(&self) -> Option<&Path> {
         match self {
+            WindowContent::NoteViewer { note } => Some(note),
             WindowContent::Probe { note, .. } => note.as_deref(),
         }
     }
 
     pub fn scope(&self) -> WindowScope {
         match self {
-            WindowContent::Probe { .. } => WindowScope::Vault,
+            WindowContent::NoteViewer { .. } | WindowContent::Probe { .. } => WindowScope::Vault,
         }
     }
 
     /// Initial logical size of a new window showing this content.
     pub fn default_size(&self) -> (f32, f32) {
         match self {
+            WindowContent::NoteViewer { .. } => (720.0, 820.0),
             // Room for the largest overlay (the plugin manager, 640×520), which does not yet
             // shrink to fit a small window.
             WindowContent::Probe { .. } => (720.0, 580.0),
@@ -120,25 +126,27 @@ impl WindowContent {
 
     /// How a window showing this content follows `event`.
     pub fn react(&self, event: &WindowEvent) -> WindowReaction {
+        let Some(note) = self.note() else {
+            return WindowReaction::Keep;
+        };
+        match event {
+            WindowEvent::Renamed { from, to } => match moved_path(note, from, to) {
+                Some(moved) => WindowReaction::Replace(self.with_note(moved)),
+                None => WindowReaction::Keep,
+            },
+            WindowEvent::Removed { path } if note.starts_with(path) => WindowReaction::Close,
+            WindowEvent::Removed { .. } => WindowReaction::Keep,
+        }
+    }
+
+    /// The same content following `note` instead (a rename, or a viewer following a link).
+    pub fn with_note(&self, note: PathBuf) -> WindowContent {
         match self {
-            WindowContent::Probe { label, note } => {
-                let Some(note) = note else {
-                    return WindowReaction::Keep;
-                };
-                match event {
-                    WindowEvent::Renamed { from, to } => match moved_path(note, from, to) {
-                        Some(moved) => WindowReaction::Replace(WindowContent::Probe {
-                            label: label.clone(),
-                            note: Some(moved),
-                        }),
-                        None => WindowReaction::Keep,
-                    },
-                    WindowEvent::Removed { path } if note.starts_with(path) => {
-                        WindowReaction::Close
-                    }
-                    WindowEvent::Removed { .. } => WindowReaction::Keep,
-                }
-            }
+            WindowContent::NoteViewer { .. } => WindowContent::NoteViewer { note },
+            WindowContent::Probe { label, .. } => WindowContent::Probe {
+                label: label.clone(),
+                note: Some(note),
+            },
         }
     }
 }
@@ -511,6 +519,31 @@ mod tests {
         let removed = reg.remove_scope(WindowScope::Vault);
         assert_eq!(removed.len(), 1);
         assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn note_viewers_are_titled_by_their_note_and_follow_it() {
+        let v = WindowContent::NoteViewer {
+            note: "Notes/Plan.md".into(),
+        };
+        assert_eq!(v.title(Some("Work")), "Plan — Work");
+        assert_eq!(
+            v.react(&WindowEvent::Renamed {
+                from: "Notes".into(),
+                to: "Docs".into()
+            }),
+            WindowReaction::Replace(WindowContent::NoteViewer {
+                note: "Docs/Plan.md".into()
+            })
+        );
+        assert_eq!(
+            v.react(&WindowEvent::Removed {
+                path: "Notes/Plan.md".into()
+            }),
+            WindowReaction::Close
+        );
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["kind"], "note_viewer");
     }
 
     #[test]

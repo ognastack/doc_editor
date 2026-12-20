@@ -1,5 +1,9 @@
+use std::path::PathBuf;
+
 use doc_kernel::core_commands;
-use doc_markdown::{NoteMetadata, PreviewSegment, VaultLinkAction, parse_vault_url};
+use doc_markdown::{
+    NoteMetadata, PreparedDocument, PreviewSegment, VaultLinkAction, parse_vault_url,
+};
 use doc_plugin_api::BlockRenderOutput;
 use rune::{Cx, El, ScrollPos, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, MissingImage};
@@ -10,6 +14,16 @@ use crate::state::AppState;
 use crate::state::images::ImageSource;
 use crate::theme::EditorTheme;
 
+/// Where a note preview is drawn, which decides what its links, checkboxes and scrolling act on.
+#[derive(Clone)]
+pub enum PreviewHost {
+    /// The main window's preview pane: it shows the active tab and scrolls with the editor.
+    Main,
+    /// A viewer window showing `note`: everything acts on that note.
+    Viewer { window: String, note: PathBuf },
+}
+
+/// The main window's preview of the active tab.
 pub fn preview_pane_view(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
@@ -27,10 +41,38 @@ pub fn preview_pane_view(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorThem
                     .color(c.text_faint),
             );
     };
+    note_preview_view(
+        s,
+        cx,
+        theme,
+        &buf.id,
+        &buf.prepared,
+        buf.conflict_on_disk,
+        PreviewHost::Main,
+    )
+}
 
+/// A note's rendered preview, in the main window or a viewer window (`host`).
+pub fn note_preview_view(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    theme: &EditorTheme,
+    id: &str,
+    prepared: &PreparedDocument,
+    conflict_on_disk: bool,
+    host: PreviewHost,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+
+    // A viewer's scroll area is keyed by its note, so following a link starts at the top.
+    let scroll_key = match &host {
+        PreviewHost::Main => "doc-preview-scroll".to_owned(),
+        PreviewHost::Viewer { .. } => format!("viewer-scroll-{id}"),
+    };
     let scale = 2.0_f32;
     let col_width = cx
-        .layout_size("doc-preview-scroll")
+        .layout_size(&scroll_key)
         .map(|z| (z[0] - 64.0).max(200.0));
 
     let mut content_col = col()
@@ -40,11 +82,11 @@ pub fn preview_pane_view(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorThem
         .py(28.0)
         .gap(12.0);
 
-    if !buf.prepared.metadata.is_empty() {
-        content_col = content_col.child(frontmatter_header_view(&buf.prepared.metadata, theme));
+    if !prepared.metadata.is_empty() {
+        content_col = content_col.child(frontmatter_header_view(&prepared.metadata, theme));
     }
 
-    for (seg_idx, segment) in buf.prepared.segments.iter().enumerate() {
+    for (seg_idx, segment) in prepared.segments.iter().enumerate() {
         match segment {
             PreviewSegment::MarkdownChunk { markdown, task_map } => {
                 let style = theme.markdown_style(scale, col_width);
@@ -53,8 +95,10 @@ pub fn preview_pane_view(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorThem
                 let seg_md_for_task = markdown.clone();
                 let task_map_for_click = task_map.clone();
 
+                let link_host = host.clone();
+                let task_host = host.clone();
                 let md = Markdown::new(markdown.clone())
-                    .key(format!("preview-md-{}-{seg_idx}", buf.id))
+                    .key(format!("preview-md-{id}-{seg_idx}"))
                     .style(style)
                     .selectable(true)
                     .scroll_wide(true)
@@ -92,14 +136,25 @@ pub fn preview_pane_view(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorThem
                         }
                         Some(url.to_owned())
                     })
-                    .on_link_tx(|s: &mut AppState, url, tx| s.handle_preview_link(url, tx))
+                    .on_link_tx(move |s: &mut AppState, url, tx| match &link_host {
+                        PreviewHost::Main => s.handle_preview_link(url, tx),
+                        PreviewHost::Viewer { window, .. } => s.handle_viewer_link(window, url, tx),
+                    })
                     .on_task_tx(
                         move |s: &mut AppState, _block_key, open_bracket_offset, _checked, _| {
-                            s.toggle_preview_checkbox(
-                                &seg_md_for_task,
-                                &task_map_for_click,
-                                open_bracket_offset,
-                            );
+                            match &task_host {
+                                PreviewHost::Main => s.toggle_preview_checkbox(
+                                    &seg_md_for_task,
+                                    &task_map_for_click,
+                                    open_bracket_offset,
+                                ),
+                                PreviewHost::Viewer { note, .. } => s.toggle_viewer_checkbox(
+                                    note,
+                                    &seg_md_for_task,
+                                    &task_map_for_click,
+                                    open_bracket_offset,
+                                ),
+                            }
                         },
                     )
                     .build(k);
@@ -160,7 +215,27 @@ pub fn preview_pane_view(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorThem
         .min_h(0.0)
         .fill(theme.preview_bg);
 
-    if buf.conflict_on_disk {
+    if conflict_on_disk && matches!(host, PreviewHost::Viewer { .. }) {
+        // The buttons act on the active tab; a viewer only says where to resolve it.
+        root = root.child(
+            row()
+                .key("disk-conflict-banner")
+                .w_full()
+                .px(14.0)
+                .py(8.0)
+                .gap(8.0)
+                .center_y()
+                .fill(c.warning.bg)
+                .border_sides([0.0, 0.0, 1.0, 0.0], c.warning.border)
+                .child(icon(&icons::REFRESH, 14.0).color(c.warning.icon))
+                .child(
+                    text("Changed on disk while its tab had unsaved edits: resolve it in the main window.")
+                        .font(k.ty.text_small_medium)
+                        .color(c.warning.fg)
+                        .truncate(),
+                ),
+        );
+    } else if conflict_on_disk {
         let banner = row()
             .key("disk-conflict-banner")
             .w_full()
@@ -212,20 +287,23 @@ pub fn preview_pane_view(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorThem
         root = root.child(banner);
     }
 
-    let scroll_area = col()
-        .key("doc-preview-scroll")
+    let mut scroll_area = col()
+        .key(scroll_key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
-        })
-        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-            s.sync_editor_from_preview(pos.offset[1], pos.max[1], tx);
-        })
-        .child(content_col);
+        });
+    // Only the main preview scrolls with the editor beside it.
+    if matches!(host, PreviewHost::Main) {
+        scroll_area =
+            scroll_area.on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                s.sync_editor_from_preview(pos.offset[1], pos.max[1], tx);
+            });
+    }
 
-    root.child(scroll_area)
+    root.child(scroll_area.child(content_col))
 }
 
 fn frontmatter_header_view(meta: &NoteMetadata, theme: &EditorTheme) -> El {

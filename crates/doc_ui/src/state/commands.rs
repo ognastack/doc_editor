@@ -73,6 +73,7 @@ impl AppState {
                 }
             }
             core_commands::CLOSE_VAULT => self.request_close_vault(),
+            core_commands::OPEN_NOTE_WINDOW => self.open_active_note_window(),
             core_commands::NEW_NOTE => {
                 if self.has_vault() {
                     self.open_new_item_dialog(NewItemKind::Note, None);

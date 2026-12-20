@@ -6,6 +6,8 @@ pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 mod plugin_bridge;
 mod scroll;
 mod vault_ops;
+mod viewer;
+pub use viewer::{ViewerDoc, ViewerSource};
 mod windows;
 
 use std::cell::RefCell;
@@ -195,6 +197,8 @@ pub struct AppState {
     /// A command run from an extra window that needs the main window's UI; it runs there once
     /// the main window has focus (see `state::windows`).
     pub pending_main_command: Option<(String, Instant)>,
+    /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
+    pub viewer_docs: viewer::ViewerDocs,
 
     // Status message
     pub status_message: Option<(String, Instant)>,
@@ -275,6 +279,7 @@ impl AppState {
             windows: crate::windows::WindowRegistry::default(),
             window_save_due: None,
             pending_main_command: None,
+            viewer_docs: HashMap::new(),
             status_message: None,
             persist_enabled: true,
         };
@@ -446,6 +451,7 @@ impl AppState {
         for i in 0..count {
             self.prepare_buffer_at(i);
         }
+        self.reprepare_viewer_docs();
     }
 
     pub fn flush_active_if_dirty(&mut self) {
@@ -522,7 +528,10 @@ impl AppState {
             || !outcome.reloaded_paths.is_empty()
             || !outcome.conflict_paths.is_empty()
             || !outcome.removed_paths.is_empty()
+            || !outcome.changed_paths.is_empty()
         {
+            self.reload_viewer_docs(&outcome.changed_paths);
+            self.follow_outside_renames(&outcome.removed_paths, &outcome.created_paths);
             for rel in &outcome.reloaded_paths {
                 let id = normalize_slash_path(rel);
                 if let Some(idx) = self.kernel.buffers.position_by_id(&id) {
@@ -581,6 +590,9 @@ impl AppState {
         }
 
         if self.poll_window_save() {
+            changed = true;
+        }
+        if self.sync_viewer_docs() {
             changed = true;
         }
 

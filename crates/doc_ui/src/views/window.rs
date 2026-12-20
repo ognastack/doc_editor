@@ -4,12 +4,15 @@
 //! each looks its window up by key (`Cx::window_key` / `Tx::window_key`) and draws or handles
 //! whatever [`WindowContent`] the registry holds for it.
 
+use std::path::Path;
+
 use rune::{CloseResponse, Cx, El, SharedWindowSpec, Tx, WindowPlacement, col, text};
 
 use crate::shortcuts;
 use crate::state::AppState;
 use crate::theme::EditorTheme;
 use crate::views::overlays::push_overlays;
+use crate::views::preview_pane::{PreviewHost, note_preview_view};
 use crate::windows::{MAIN_WINDOW, WindowContent, WindowEntry};
 
 /// Smallest content size of an extra window.
@@ -46,7 +49,7 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let key = cx.window_key().unwrap_or(MAIN_WINDOW).to_owned();
 
     let body = match s.windows.get(&key) {
-        Some(entry) => content_view(s, &entry.content, &theme),
+        Some(entry) => content_view(s, cx, &key, &entry.content.clone(), &theme),
         // Closing: the registry forgot the window before Rune dropped it.
         None => col(),
     };
@@ -60,7 +63,7 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     if s.shows_overlays_in(&key) {
         let mut layer = Vec::new();
-        push_overlays(s, &theme, &mut layer);
+        push_overlays(s, &theme, cx.window_size().1, &mut layer);
         for overlay in layer {
             root = root.child(overlay);
         }
@@ -68,9 +71,55 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     root
 }
 
-fn content_view(s: &AppState, content: &WindowContent, theme: &EditorTheme) -> El {
+fn content_view(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    key: &str,
+    content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
     match content {
+        WindowContent::NoteViewer { note } => note_viewer_view(s, cx, key, note, theme),
         WindowContent::Probe { label, note } => probe_view(s, label, note.as_deref(), theme),
+    }
+}
+
+/// A viewer window: the note's preview, or a notice while it can't be read.
+fn note_viewer_view(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    key: &str,
+    note: &Path,
+    theme: &EditorTheme,
+) -> El {
+    let host = PreviewHost::Viewer {
+        window: key.to_owned(),
+        note: note.to_path_buf(),
+    };
+    match s.viewer_source(note) {
+        Some(src) => note_preview_view(
+            s,
+            cx,
+            theme,
+            &src.id,
+            src.prepared,
+            src.conflict_on_disk,
+            host,
+        ),
+        None => {
+            let k = &theme.kit;
+            col()
+                .key("viewer-unavailable")
+                .w_full()
+                .h_full()
+                .center()
+                .fill(theme.preview_bg)
+                .child(
+                    text(format!("{} can't be read", note.display()))
+                        .font(k.ty.ui)
+                        .color(k.c.text_faint),
+                )
+        }
     }
 }
 

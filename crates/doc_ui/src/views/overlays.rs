@@ -13,12 +13,14 @@ use crate::views::welcome::vault_display_path;
 /// Most rows a palette list shows.
 const PALETTE_ROWS: usize = 18;
 
-pub fn push_overlays(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) {
+/// Push the open overlays. `window_h` is the height of the window they are drawn in (in
+/// points), so tall overlays fit small extra windows.
+pub fn push_overlays(s: &AppState, theme: &EditorTheme, window_h: f32, layer: &mut Vec<El>) {
     if let Some(mode) = s.palette {
-        layer.push(palette_overlay(s, mode, theme));
+        layer.push(palette_overlay(s, mode, theme, window_h));
     }
     if s.plugin_manager_open {
-        layer.push(plugin_manager_modal(s, theme));
+        layer.push(plugin_manager_modal(s, theme, window_h));
     }
     if s.new_item_dialog.is_some() {
         layer.push(new_item_modal(s, theme));
@@ -31,7 +33,13 @@ pub fn push_overlays(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) {
     }
 }
 
-fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme) -> El {
+/// The tallest an overlay card may be in a window `window_h` points tall: `preferred`, or
+/// less so it keeps `margin` points free around it (never below a usable minimum).
+fn fit_height(preferred: f32, window_h: f32, margin: f32) -> f32 {
+    preferred.min(window_h - margin).max(160.0)
+}
+
+fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_h: f32) -> El {
     let k = &theme.kit;
     let c = &k.c;
 
@@ -325,7 +333,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme) -> El {
             .key("palette-card")
             .w(560.0)
             .max_w_full()
-            .max_h(440.0)
+            .max_h(fit_height(440.0, window_h, 48.0))
             .radius(12.0)
             .fill(c.surface_raised)
             .border(1.0, c.border_base)
@@ -340,7 +348,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme) -> El {
                 col()
                     .key("palette-list-scroll")
                     .w_full()
-                    .max_h(340.0)
+                    .max_h(fit_height(340.0, window_h, 148.0))
                     .min_h(0.0)
                     .scroll(ScrollSpec {
                         stick_bottom: false,
@@ -711,7 +719,7 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
         .child(card)
 }
 
-fn plugin_manager_modal(s: &AppState, theme: &EditorTheme) -> El {
+fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
     let k = &theme.kit;
     let c = &k.c;
     let plugins = s.plugins.list_plugins();
@@ -779,18 +787,26 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme) -> El {
         .justify_between()
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .gap(10.0)
         .child(
+            // The title gives way (and truncates) so the buttons stay on screen in a narrow
+            // window.
             row()
                 .gap(8.0)
                 .center_y()
+                .shrink()
+                .min_w(0.0)
                 .child(icon(&icons::PLUG, 16.0).color(theme.accent))
                 .child(
                     col()
                         .gap(1.0)
+                        .shrink()
+                        .min_w(0.0)
                         .child(
                             text("Installed Plugins (Wasm Sandbox)")
                                 .font(k.ty.body_medium)
-                                .color(c.text_base),
+                                .color(c.text_base)
+                                .truncate(),
                         )
                         .child(
                             text(format!(
@@ -799,7 +815,8 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme) -> El {
                                 plugins.len()
                             ))
                             .font(k.ty.small)
-                            .color(c.text_muted),
+                            .color(c.text_muted)
+                            .truncate(),
                         ),
                 ),
         )
@@ -958,7 +975,7 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme) -> El {
             .key("plugin-manager-card")
             .w(640.0)
             .max_w_full()
-            .max_h(520.0)
+            .max_h(fit_height(520.0, window_h, 48.0))
             .radius(12.0)
             .fill(c.surface_raised)
             .border(1.0, c.border_base)
@@ -967,7 +984,7 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme) -> El {
                 col()
                     .key("plugin-manager-scroll")
                     .w_full()
-                    .max_h(420.0)
+                    .max_h(fit_height(420.0, window_h, 148.0))
                     .min_h(0.0)
                     .scroll(ScrollSpec {
                         stick_bottom: false,

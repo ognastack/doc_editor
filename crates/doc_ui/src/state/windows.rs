@@ -53,7 +53,8 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         | OPEN_PLUGIN_MANAGER
         | RELOAD_PLUGINS
         | TRUST_VAULT_PLUGINS
-        | REVOKE_VAULT_TRUST => CommandTarget::Anywhere,
+        | REVOKE_VAULT_TRUST
+        | OPEN_NOTE_WINDOW => CommandTarget::Anywhere,
         // The quick switcher, find, new note/folder, formatting, the agent and search panes,
         // closing a tab, and plugin commands (which act on the active note).
         _ => CommandTarget::MainWindow,
@@ -302,7 +303,7 @@ impl AppState {
             return true;
         }
         match &entry.content {
-            WindowContent::Probe { .. } => false,
+            WindowContent::NoteViewer { .. } | WindowContent::Probe { .. } => false,
         }
     }
 }

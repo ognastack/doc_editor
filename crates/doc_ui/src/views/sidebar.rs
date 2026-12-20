@@ -250,59 +250,71 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     let new_folder_parent = parent_for_new;
     let rename_id = target_id.clone();
     let copy_id = target_id.clone();
+    let window_id = target_id.clone();
     let trash_id = target_id;
 
-    let panel = context_menu(
+    let mut item_menu = context_menu(
         "vault-tree-item-menu",
         panel,
         s.tree_menu.as_ref().map(|(_, p)| *p),
-    )
-    .item(
-        MenuItem::new("New Note Here").on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
-            s.tree_menu = None;
-            s.open_new_item_dialog(NewItemKind::Note, new_note_parent.clone());
-            tx.focus("new-item-input", false);
-        }),
-    )
-    .item(
-        MenuItem::new("New Folder Here").on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
-            s.tree_menu = None;
-            s.open_new_item_dialog(NewItemKind::Folder, new_folder_parent.clone());
-            tx.focus("new-item-input", false);
-        }),
-    )
-    .item(
-        MenuItem::new("Rename").on_select_tx(move |s: &mut AppState, _| {
-            s.tree_menu = None;
-            if let Some(node) = s.file_tree.get(&rename_id) {
-                let name = node.name.clone();
-                if node.dir {
-                    s.file_tree.begin_edit(&rename_id, name);
-                } else {
-                    s.file_tree.begin_edit_stem(&rename_id, name);
+    );
+    if !is_dir {
+        item_menu = item_menu
+            .item(MenuItem::new("Open in New Window").on_select_tx(
+                move |s: &mut AppState, _: &mut Tx| {
+                    s.tree_menu = None;
+                    s.open_note_window(&PathBuf::from(&window_id));
+                },
+            ))
+            .separator();
+    }
+    let panel = item_menu
+        .item(
+            MenuItem::new("New Note Here").on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
+                s.tree_menu = None;
+                s.open_new_item_dialog(NewItemKind::Note, new_note_parent.clone());
+                tx.focus("new-item-input", false);
+            }),
+        )
+        .item(MenuItem::new("New Folder Here").on_select_tx(
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.tree_menu = None;
+                s.open_new_item_dialog(NewItemKind::Folder, new_folder_parent.clone());
+                tx.focus("new-item-input", false);
+            },
+        ))
+        .item(
+            MenuItem::new("Rename").on_select_tx(move |s: &mut AppState, _| {
+                s.tree_menu = None;
+                if let Some(node) = s.file_tree.get(&rename_id) {
+                    let name = node.name.clone();
+                    if node.dir {
+                        s.file_tree.begin_edit(&rename_id, name);
+                    } else {
+                        s.file_tree.begin_edit_stem(&rename_id, name);
+                    }
                 }
-            }
-        }),
-    )
-    .item(
-        MenuItem::new("Copy Relative Path").on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
-            tx.copy(&copy_id);
-            s.tree_menu = None;
-            s.set_status(format!("Copied {copy_id}"));
-        }),
-    )
-    .item(
-        MenuItem::new("Move to Trash").on_select_tx(move |s: &mut AppState, _| {
-            s.tree_menu = None;
-            s.delete_confirm = Some(PathBuf::from(&trash_id));
-        }),
-    )
-    .on_close(|s: &mut AppState| s.tree_menu = None)
-    .build(k, layer)
-    .w_full()
-    .h_full()
-    .grow(1.0)
-    .min_h(0.0);
+            }),
+        )
+        .item(MenuItem::new("Copy Relative Path").on_select_tx(
+            move |s: &mut AppState, tx: &mut Tx| {
+                tx.copy(&copy_id);
+                s.tree_menu = None;
+                s.set_status(format!("Copied {copy_id}"));
+            },
+        ))
+        .item(
+            MenuItem::new("Move to Trash").on_select_tx(move |s: &mut AppState, _| {
+                s.tree_menu = None;
+                s.delete_confirm = Some(PathBuf::from(&trash_id));
+            }),
+        )
+        .on_close(|s: &mut AppState| s.tree_menu = None)
+        .build(k, layer)
+        .w_full()
+        .h_full()
+        .grow(1.0)
+        .min_h(0.0);
 
     context_menu("vault-tree-bg-menu", panel, s.tree_bg_menu)
         .item(
