@@ -37,8 +37,7 @@ impl AppState {
                 return;
             }
             if command_target(command_id) == CommandTarget::MainWindow {
-                self.pending_main_command = Some(command_id.to_owned());
-                tx.focus_window(MAIN_WINDOW);
+                self.run_in_main_window(command_id, tx);
                 return;
             }
         }

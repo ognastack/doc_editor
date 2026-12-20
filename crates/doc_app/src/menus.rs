@@ -36,12 +36,17 @@ impl MenuInputs {
         Self {
             recent: s.kernel.config.recent_vaults.clone(),
             open_vault: s.kernel.vault_root().map(PathBuf::from),
-            windows: s
-                .windows
-                .entries()
-                .iter()
-                .map(|e| (e.key.clone(), s.window_title(&e.key)))
-                .collect(),
+            // macOS lists windows in its Window menu itself (see `window_items`); skipping them
+            // there keeps a title change from rebuilding the whole menu.
+            windows: if cfg!(target_os = "macos") {
+                Vec::new()
+            } else {
+                s.windows
+                    .entries()
+                    .iter()
+                    .map(|e| (e.key.clone(), s.window_title(&e.key)))
+                    .collect()
+            },
         }
     }
 }

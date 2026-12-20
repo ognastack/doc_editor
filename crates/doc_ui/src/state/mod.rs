@@ -194,7 +194,7 @@ pub struct AppState {
     pub window_save_due: Option<Instant>,
     /// A command run from an extra window that needs the main window's UI; it runs there once
     /// the main window has focus (see `state::windows`).
-    pub pending_main_command: Option<String>,
+    pub pending_main_command: Option<(String, Instant)>,
 
     // Status message
     pub status_message: Option<(String, Instant)>,
@@ -594,10 +594,9 @@ impl AppState {
         changed
     }
 
+    /// Record the open vault's session in the config, and write the config to disk when
+    /// `persist_enabled` (tests and scenes keep it in memory only).
     pub fn save_current_session(&mut self) {
-        if !self.persist_enabled {
-            return;
-        }
         if let Some(root) = self.kernel.vault_root().map(Path::to_path_buf) {
             let session = VaultSession {
                 open_tabs: self

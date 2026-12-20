@@ -106,7 +106,9 @@ impl WindowContent {
     /// Initial logical size of a new window showing this content.
     pub fn default_size(&self) -> (f32, f32) {
         match self {
-            WindowContent::Probe { .. } => (560.0, 420.0),
+            // Room for the largest overlay (the plugin manager, 640×520), which does not yet
+            // shrink to fit a small window.
+            WindowContent::Probe { .. } => (720.0, 580.0),
         }
     }
 
@@ -152,7 +154,7 @@ pub fn moved_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 }
 
 /// A window's place on the desktop, saved with the vault session so it reopens there
-/// (a serializable copy of the fields of `rune::WindowPlacement` that matter for reopening).
+/// (a serializable copy of `rune::WindowPlacement`, which is not serde).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SavedPlacement {
     pub position: (i32, i32),
@@ -163,6 +165,15 @@ pub struct SavedPlacement {
     pub maximized: bool,
     #[serde(default)]
     pub full_screen: bool,
+    /// The normal frame of a maximized or minimized window, where the system records one
+    /// (Windows). Rune reopens a window at this frame before `position`/`content_size`, so
+    /// dropping it would reopen a window that was minimized at its minimized frame.
+    #[serde(default)]
+    pub restore: Option<((i32, i32), (u32, u32))>,
+    #[serde(default)]
+    pub display: Option<((i32, i32), (u32, u32))>,
+    #[serde(default)]
+    pub work_area: Option<((i32, i32), (u32, u32))>,
 }
 
 impl From<rune::WindowPlacement> for SavedPlacement {
@@ -174,6 +185,9 @@ impl From<rune::WindowPlacement> for SavedPlacement {
             scale: p.scale,
             maximized: p.maximized,
             full_screen: p.full_screen,
+            restore: p.restore,
+            display: p.display,
+            work_area: p.work_area,
         }
     }
 }
@@ -186,8 +200,12 @@ impl From<SavedPlacement> for rune::WindowPlacement {
             content_size: p.content_size,
             scale: p.scale,
             maximized: p.maximized,
+            // A window is never reopened minimized.
+            minimized: false,
             full_screen: p.full_screen,
-            ..Default::default()
+            restore: p.restore,
+            display: p.display,
+            work_area: p.work_area,
         }
     }
 }
@@ -211,6 +229,8 @@ pub struct WindowEntry {
     pub handle: Option<rune::WindowHandle>,
     /// The title last sent to the native window, to send it only when it changes.
     pub shown_title: Option<String>,
+    /// Open without taking focus (windows restored with a vault stay behind the main window).
+    pub open_inactive: bool,
 }
 
 /// A change to native windows that needs a `Tx`, queued until the next poll in a window.
@@ -236,13 +256,17 @@ impl WindowRegistry {
     }
 
     /// Record a window gaining or losing focus. Returns whether the focused window changed.
+    ///
+    /// The last window to gain focus stays the focused one while the app is in the background
+    /// (a blur alone changes nothing), so switching to another app and back keeps overlays
+    /// where they were. Focus reported by a window the registry no longer knows (one that
+    /// is closing) is ignored, so overlays always have a window to draw in.
     pub fn set_focus(&mut self, key: &str, focused: bool) -> bool {
-        let before = self.focused().to_owned();
-        if focused {
-            self.focused = Some(key.to_owned());
-        } else if self.focused.as_deref() == Some(key) {
-            self.focused = None;
+        if !focused || (key != MAIN_WINDOW && self.get(key).is_none()) {
+            return false;
         }
+        let before = self.focused().to_owned();
+        self.focused = (key != MAIN_WINDOW).then(|| key.to_owned());
         before != self.focused()
     }
 
@@ -283,6 +307,7 @@ impl WindowRegistry {
             placement,
             handle: None,
             shown_title: None,
+            open_inactive: false,
         });
         self.requests.push(WindowRequest::Open(key.clone()));
         key
@@ -299,6 +324,11 @@ impl WindowRegistry {
             self.focused = None;
         }
         Some(self.entries.remove(idx))
+    }
+
+    /// Whether `key` is the window with focus.
+    pub fn is_focused(&self, key: &str) -> bool {
+        self.focused() == key
     }
 
     /// Remove every window of `scope`, returning them.
@@ -390,6 +420,9 @@ mod tests {
         let w = reg.open(probe("A", None), None);
         assert!(reg.set_focus(&w, true));
         assert_eq!(reg.focused(), w);
+        // Switching to another app (a blur alone) keeps it.
+        assert!(!reg.set_focus(&w, false));
+        assert_eq!(reg.focused(), w);
         // Main gaining focus moves it there; a stale blur from `w` changes nothing.
         assert!(reg.set_focus(MAIN_WINDOW, true));
         assert!(!reg.set_focus(&w, false));
@@ -397,6 +430,9 @@ mod tests {
         // Removing the focused window falls back to main.
         reg.set_focus(&w, true);
         reg.remove(&w);
+        assert_eq!(reg.focused(), MAIN_WINDOW);
+        // A late focus event from the removed window is ignored.
+        assert!(!reg.set_focus(&w, true));
         assert_eq!(reg.focused(), MAIN_WINDOW);
     }
 
@@ -459,8 +495,11 @@ mod tests {
             content_position: (10, 48),
             content_size: (800, 600),
             scale: 2.0,
-            maximized: false,
+            maximized: true,
             full_screen: false,
+            restore: Some(((5, 5), (700, 500))),
+            display: None,
+            work_area: None,
         });
         let saved = reg.saved_vault_windows();
         assert_eq!(saved.len(), 1);

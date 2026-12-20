@@ -34,6 +34,9 @@ pub fn window_spec(entry: &WindowEntry, title: &str) -> SharedWindowSpec<AppStat
     if let Some(placement) = entry.placement {
         spec = spec.window_placement(placement.into());
     }
+    if entry.open_inactive {
+        spec = spec.open_inactive();
+    }
     spec
 }
 
@@ -104,7 +107,7 @@ fn probe_view(
 fn secondary_poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
     s.flush_window_requests(tx);
     s.sync_window_title(tx);
-    false
+    s.poll_window_save()
 }
 
 fn secondary_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {

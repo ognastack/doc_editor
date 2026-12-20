@@ -16,6 +16,11 @@ use crate::windows::{
 /// How long after the last move or resize a window's new place is saved.
 const PLACEMENT_SAVE_DELAY: Duration = Duration::from_millis(600);
 
+/// How long a command handed from an extra window to the main window waits for the main
+/// window to take focus. Activation can be refused (Wayland only asks for attention); the
+/// command must not then run whenever the user next clicks the main window.
+const PENDING_MAIN_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Where a command runs when it is issued in an extra window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommandTarget {
@@ -77,26 +82,47 @@ impl AppState {
 
     /// Close an extra window from app code (a command, a menu).
     pub fn close_window(&mut self, key: &str) {
-        if let Some(entry) = self.windows.remove(key) {
+        if let Some(entry) = self.forget_window(key) {
             close_native(&entry);
             self.save_current_session();
+        }
+    }
+
+    /// Remove a window from the registry. Menus and the palette open in it close: focus
+    /// falls back to the main window, and their inputs belonged to the closing window.
+    fn forget_window(&mut self, key: &str) -> Option<WindowEntry> {
+        let was_focused = self.windows.is_focused(key);
+        let entry = self.windows.remove(key)?;
+        if was_focused {
+            self.close_transient_overlays();
+        }
+        Some(entry)
+    }
+
+    /// Close windows the registry already removed, closing overlays if one had focus.
+    fn close_removed(&mut self, focused_before: &str, removed: Vec<WindowEntry>) {
+        if removed.iter().any(|e| e.key == focused_before) {
+            self.close_transient_overlays();
+        }
+        for entry in &removed {
+            close_native(entry);
         }
     }
 
     /// Close every window that belongs to the open vault (the vault is being left). The
     /// session must have been saved before, so they reopen with the vault.
     pub(crate) fn close_vault_windows(&mut self) {
-        for entry in self.windows.remove_scope(WindowScope::Vault) {
-            close_native(&entry);
-        }
+        let focused = self.windows.focused().to_owned();
+        let removed = self.windows.remove_scope(WindowScope::Vault);
+        self.close_removed(&focused, removed);
     }
 
     /// Tell every window about a rename or removal; windows that can no longer show their
     /// content close.
     pub fn notify_windows(&mut self, event: WindowEvent) {
-        for entry in self.windows.apply_event(&event) {
-            close_native(&entry);
-        }
+        let focused = self.windows.focused().to_owned();
+        let removed = self.windows.apply_event(&event);
+        self.close_removed(&focused, removed);
     }
 
     /// Carry out window changes that need a `Tx` (opening, focusing). Called from `poll` in
@@ -110,6 +136,7 @@ impl AppState {
                         continue;
                     };
                     let spec = crate::views::window::window_spec(entry, &title);
+                    entry.open_inactive = false;
                     entry.handle = Some(tx.open_shared_window(spec));
                     entry.shown_title = Some(title);
                 }
@@ -148,15 +175,26 @@ impl AppState {
         if self.windows.set_focus(&key, focused) {
             self.close_transient_overlays();
         }
-        if focused
+        if !focused {
+            return;
+        }
+        // A handed-over command runs only if the main window is what took focus, soon after.
+        if let Some((command, asked_at)) = self.pending_main_command.take()
             && key == MAIN_WINDOW
-            && let Some(command) = self.pending_main_command.take()
+            && asked_at.elapsed() <= PENDING_MAIN_COMMAND_TIMEOUT
         {
             self.execute_command(&command, tx);
         }
     }
 
-    fn close_transient_overlays(&mut self) {
+    /// Hand a command from an extra window to the main window: it runs once the main window
+    /// has focus (see [`Self::window_focus_changed`]).
+    pub(crate) fn run_in_main_window(&mut self, command_id: &str, tx: &mut Tx) {
+        self.pending_main_command = Some((command_id.to_owned(), Instant::now()));
+        tx.focus_window(MAIN_WINDOW);
+    }
+
+    pub(crate) fn close_transient_overlays(&mut self) {
         self.close_palette();
         self.vault_menu_open = false;
         self.tree_menu = None;
@@ -172,7 +210,7 @@ impl AppState {
     /// longer part of the vault's session.
     pub fn window_close_requested(&mut self, tx: &mut Tx) {
         let key = tx_window(tx).to_owned();
-        if self.windows.remove(&key).is_some() {
+        if self.forget_window(&key).is_some() {
             self.save_current_session();
         }
     }
@@ -181,15 +219,15 @@ impl AppState {
     /// so quitting keeps the windows in the session and they reopen next time.
     pub fn window_closed(&mut self, tx: &mut Tx) {
         let key = tx_window(tx).to_owned();
-        self.windows.remove(&key);
+        self.forget_window(&key);
     }
 
-    /// An extra window could not be opened.
+    /// An extra window could not be opened. The session is not saved, so a passing failure
+    /// (at launch, say) does not drop the window from the vault for good.
     pub fn window_open_failed(&mut self, reason: &str, tx: &mut Tx) {
         let key = tx_window(tx).to_owned();
-        if self.windows.remove(&key).is_some() {
+        if self.forget_window(&key).is_some() {
             self.set_status(format!("Could not open window: {reason}"));
-            self.save_current_session();
         }
     }
 
@@ -204,7 +242,9 @@ impl AppState {
     }
 
     /// Save the session once window moves have settled. Returns whether anything was saved.
-    pub(crate) fn poll_window_save(&mut self) -> bool {
+    /// Runs from every window's poll: the `wake_after` scheduled on a move wakes the window
+    /// that moved, not the main one.
+    pub fn poll_window_save(&mut self) -> bool {
         match self.window_save_due {
             Some(due) if Instant::now() >= due => {
                 self.window_save_due = None;
@@ -239,7 +279,10 @@ impl AppState {
             {
                 continue;
             }
-            self.windows.open(window.content, window.placement);
+            let key = self.windows.open(window.content, window.placement);
+            if let Some(entry) = self.windows.get_mut(&key) {
+                entry.open_inactive = true;
+            }
         }
     }
 
@@ -324,6 +367,9 @@ mod tests {
             scale: 1.0,
             maximized: false,
             full_screen: false,
+            restore: None,
+            display: None,
+            work_area: None,
         });
         let mut saved = s.saved_windows_json();
         assert_eq!(saved.len(), 1);
@@ -454,5 +500,208 @@ mod vault_tests {
         s.commit_tree_rename("Plan.md", "Roadmap.md");
         assert_eq!(s.windows.get(&key).unwrap().content, probe("Roadmap.md"));
         assert!(s.window_title(&key).starts_with("Probe: Roadmap"));
+    }
+}
+
+/// Regression tests driving the window hooks through a Rune runtime, so `Tx::window_key`
+/// names the window as it does in the app.
+#[cfg(test)]
+mod hook_tests {
+    use doc_storage::config::{AppConfig, VaultSession};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime, el};
+
+    use super::*;
+    use crate::state::PaletteMode;
+
+    fn state() -> AppState {
+        let mut s = AppState::with_config(
+            AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s
+    }
+
+    fn probe() -> WindowContent {
+        WindowContent::Probe {
+            label: "P".into(),
+            note: None,
+        }
+    }
+
+    /// Run `f` as a handler in window `key`.
+    fn in_window(s: &mut AppState, key: &str, f: impl FnOnce(&mut AppState, &mut Tx)) {
+        let taken = std::mem::replace(s, state());
+        let mut rt = Runtime::new(taken, |_, _| el(), (200.0, 100.0), Env::default());
+        rt.set_window_key(Some(key));
+        rt.update(f);
+        *s = rt.state;
+    }
+
+    #[test]
+    fn switching_apps_keeps_overlays_in_the_extra_window() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
+        s.palette = Some(PaletteMode::CommandPalette);
+        s.plugin_manager_open = true;
+        // The app is deactivated: the window blurs and no window gains focus.
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(false, tx));
+        assert!(s.palette.is_some());
+        assert!(s.shows_overlays_in(&key));
+        assert!(!s.shows_overlays_in(MAIN_WINDOW));
+    }
+
+    #[test]
+    fn closing_the_focused_window_closes_its_palette() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
+        s.palette = Some(PaletteMode::CommandPalette);
+        s.plugin_manager_open = true;
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::CLOSE_ACTIVE_TAB, tx)
+        });
+        assert!(s.windows.is_empty());
+        assert!(
+            s.palette.is_none(),
+            "the palette belonged to the closed window"
+        );
+        // A modal is not tied to a window: it moves to the main window.
+        assert!(s.plugin_manager_open);
+        assert!(s.shows_overlays_in(MAIN_WINDOW));
+    }
+
+    #[test]
+    fn late_focus_from_a_closed_window_is_ignored() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        s.close_window(&key);
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
+        assert!(s.shows_overlays_in(MAIN_WINDOW));
+    }
+
+    #[test]
+    fn handed_over_commands_run_only_when_main_takes_focus_soon() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
+        });
+        assert!(s.pending_main_command.is_some());
+        // Focus went elsewhere first: the command is dropped, not kept for later.
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
+        assert!(s.pending_main_command.is_none());
+        in_window(&mut s, MAIN_WINDOW, |s, tx| {
+            s.window_focus_changed(true, tx)
+        });
+        assert!(!s.backlinks_open);
+
+        // A stale command does not run.
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
+        });
+        if let Some((_, at)) = &mut s.pending_main_command {
+            *at -= PENDING_MAIN_COMMAND_TIMEOUT * 2;
+        }
+        in_window(&mut s, MAIN_WINDOW, |s, tx| {
+            s.window_focus_changed(true, tx)
+        });
+        assert!(!s.backlinks_open);
+
+        // A fresh one runs in the main window.
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
+        });
+        in_window(&mut s, MAIN_WINDOW, |s, tx| {
+            s.window_focus_changed(true, tx)
+        });
+        assert!(
+            s.backlinks_open,
+            "the agent panel opened in the main window"
+        );
+    }
+
+    #[test]
+    fn escape_in_an_extra_window_leaves_the_main_find_bar() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        s.find_open = true;
+        s.vault_menu_open = true;
+        let ev = KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        };
+        in_window(&mut s, &key, |s, tx| {
+            crate::shortcuts::on_key_capture(s, &ev, tx);
+        });
+        assert!(s.find_open);
+        assert!(s.vault_menu_open);
+        in_window(&mut s, MAIN_WINDOW, |s, tx| {
+            crate::shortcuts::on_key_capture(s, &ev, tx);
+        });
+        assert!(!s.vault_menu_open);
+    }
+
+    #[test]
+    fn a_failed_open_keeps_the_window_in_the_session() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("A.md"), "# A").unwrap();
+        let mut s = state();
+        s.open_vault_path(dir.path().to_path_buf());
+        let key = s.open_window(probe());
+        let root = s.kernel.vault_root().unwrap().to_path_buf();
+        assert_eq!(s.kernel.config.session_for(&root).windows.len(), 1);
+        in_window(&mut s, &key, |s, tx| s.window_open_failed("no display", tx));
+        assert!(s.windows.is_empty());
+        assert_eq!(s.kernel.config.session_for(&root).windows.len(), 1);
+    }
+
+    #[test]
+    fn windows_survive_a_vault_round_trip_through_the_session() {
+        let a = tempfile::TempDir::new().unwrap();
+        let b = tempfile::TempDir::new().unwrap();
+        std::fs::write(a.path().join("Plan.md"), "# Plan").unwrap();
+        std::fs::write(b.path().join("Other.md"), "# Other").unwrap();
+        let mut s = state();
+        s.open_vault_path(a.path().to_path_buf());
+        let content = WindowContent::Probe {
+            label: "P".into(),
+            note: Some("Plan.md".into()),
+        };
+        let key = s.open_window(content.clone());
+        // A move settles and is saved by the moved window's own poll.
+        s.windows.get_mut(&key).unwrap().placement = Some(crate::windows::SavedPlacement {
+            position: (40, 50),
+            content_position: (40, 78),
+            content_size: (700, 500),
+            scale: 1.0,
+            maximized: false,
+            full_screen: false,
+            restore: None,
+            display: None,
+            work_area: None,
+        });
+        s.window_save_due = Some(Instant::now());
+        assert!(s.poll_window_save());
+
+        s.open_vault_path(b.path().to_path_buf());
+        assert!(s.windows.is_empty());
+        let session: VaultSession = s
+            .kernel
+            .config
+            .session_for(&std::fs::canonicalize(a.path()).unwrap());
+        assert_eq!(session.windows.len(), 1);
+
+        s.open_vault_path(a.path().to_path_buf());
+        assert_eq!(s.windows.entries().len(), 1);
+        let restored = &s.windows.entries()[0];
+        assert_eq!(restored.content, content);
+        assert_eq!(restored.placement.unwrap().position, (40, 50));
+        assert!(
+            restored.open_inactive,
+            "restored windows stay behind the main window"
+        );
     }
 }
