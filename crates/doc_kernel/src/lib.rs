@@ -1,5 +1,6 @@
 pub mod agent_fs;
 pub mod buffers;
+pub mod clip;
 pub mod commands;
 pub mod events;
 pub mod index;
@@ -12,6 +13,10 @@ pub mod workspace;
 
 pub use agent_fs::{AgentFsError, AgentWrite, simplify_verbatim};
 pub use buffers::{AUTOSAVE_DEBOUNCE, BufferManager, DocumentBuffer};
+pub use clip::{
+    ClipFailure, DownloadedClip, SavedClip, SourceEntry, cite_link, clip_address,
+    download_clipping, download_clipping_cancellable,
+};
 pub use commands::{CommandDescriptor, CommandOwner, CommandRegistry, core_commands};
 pub use events::EventBus;
 pub use index::{BacklinkEntry, NoteProperties, OutgoingLink, VaultIndex};

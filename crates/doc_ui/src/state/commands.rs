@@ -18,6 +18,7 @@ impl AppState {
 
     pub fn close_palette(&mut self) {
         self.palette = None;
+        self.source_picker_cache.replace(None);
         self.palette_selected = 0;
     }
 
@@ -91,6 +92,9 @@ impl AppState {
             core_commands::NEW_NOTE_FROM_TEMPLATE => self.open_template_picker(None, tx),
             core_commands::OPEN_DAILY_NOTE => self.open_daily_note(),
             core_commands::QUICK_CAPTURE => self.open_quick_capture(),
+            core_commands::CLIP_WEB_PAGE => self.open_clip_dialog(tx),
+            core_commands::PASTE_AS_CLIPPING => self.paste_as_clipping(tx),
+            core_commands::CITE_SOURCE => self.open_source_picker(tx),
             core_commands::NEW_FOLDER => {
                 if self.has_vault() {
                     self.open_new_item_dialog(NewItemKind::Folder, None);

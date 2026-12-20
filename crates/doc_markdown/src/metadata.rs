@@ -249,7 +249,14 @@ fn parse_yaml_scalar(raw: &str) -> serde_json::Value {
     if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
         || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
     {
-        return serde_json::Value::String(unquote_yaml(trimmed).to_string());
+        let inner = unquote_yaml(trimmed);
+        // In single quotes YAML writes a quote as `''`.
+        let text = if trimmed.starts_with('\'') {
+            inner.replace("''", "'")
+        } else {
+            inner.to_string()
+        };
+        return serde_json::Value::String(text);
     }
     match trimmed {
         "true" | "True" | "TRUE" => return serde_json::Value::Bool(true),
@@ -275,15 +282,16 @@ fn normalize_tag(raw: &str) -> Option<String> {
     if cleaned.is_empty() {
         return None;
     }
+    // A letter first, then letters, digits, `-`, `_` and `/` (any script: `café`, `日本`).
     let first = cleaned.chars().next()?;
-    if !first.is_ascii_alphabetic() {
+    if !first.is_alphabetic() {
         return None;
     }
     if cleaned
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/'))
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/'))
     {
-        Some(cleaned.to_ascii_lowercase())
+        Some(cleaned.to_lowercase())
     } else {
         None
     }

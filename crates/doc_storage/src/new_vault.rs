@@ -216,13 +216,32 @@ pub fn starter_note(name: &str) -> String {
          `Templates/`, and you can edit them or add your own)\n\
          - [ ] Open today's note with `Cmd/Ctrl+Shift+D`, and capture a thought from \
          anywhere with `Cmd/Ctrl+Shift+Space`\n\
+         - [ ] Clip a web page into [[{SOURCES_STEM}]] with `Cmd/Ctrl+Shift+L`, and cite \
+         it in a note with **Cite Source…**\n\
          - [ ] Run any command from the command palette (`Cmd/Ctrl+P`)\n\
          \n\
          Switch between vaults with `Cmd/Ctrl+Shift+O`. You can rename or delete this note \
          whenever you like.\n",
-        STARTER_STEM = "Welcome"
+        STARTER_STEM = "Welcome",
+        SOURCES_STEM = "Sources",
     )
 }
+
+/// The starter vault's list of web clippings (`Sources.md`).
+pub const SOURCES_NOTE: &str = "Sources.md";
+
+/// The text of [`SOURCES_NOTE`]: a live table of the source notes.
+pub const SOURCES_NOTE_TEXT: &str = "# Sources\n\
+\n\
+Web pages you clip with **Clip Web Page…** (`Cmd/Ctrl+Shift+L`) or **Paste as Clipping** \
+are saved as notes in `Sources/`, with the page's address, author and dates as properties. \
+Use **Cite Source…** to link to one from any note.\n\
+\n\
+```table\n\
+from: Sources, #source\n\
+columns: name, site, author, clipped\n\
+sort: clipped desc\n\
+```\n";
 
 /// Example note templates, as (file name, text): put in the templates folder of a new starter
 /// vault, or of any vault on request. Placeholders are those of `doc_markdown::template`.
@@ -271,6 +290,7 @@ pub fn create_vault(parent: &Path, name: &str, template: VaultTemplate) -> Resul
     let filled = fs::create_dir(root.join(NEW_VAULT_MARKER)).and_then(|()| {
         if template == VaultTemplate::Starter {
             atomic_write(&root.join(STARTER_NOTE), starter_note(name).as_bytes())?;
+            atomic_write(&root.join(SOURCES_NOTE), SOURCES_NOTE_TEXT.as_bytes())?;
             let templates = root.join(STARTER_TEMPLATES_FOLDER);
             fs::create_dir(&templates)?;
             for (file, text) in EXAMPLE_TEMPLATES {
@@ -403,8 +423,10 @@ mod tests {
         let note = fs::read_to_string(root.join(STARTER_NOTE)).unwrap();
         assert!(note.starts_with("# Thesis\n"));
         assert!(root.join(NEW_VAULT_MARKER).is_dir());
-        // The welcome note, the marker and the example templates.
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        // The welcome note, the sources note, the marker and the example templates.
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 4);
+        let sources = fs::read_to_string(root.join(SOURCES_NOTE)).unwrap();
+        assert!(sources.contains("```table\nfrom: Sources, #source\n"));
         assert_eq!(
             fs::read_dir(root.join(STARTER_TEMPLATES_FOLDER))
                 .unwrap()

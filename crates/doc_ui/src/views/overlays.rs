@@ -29,6 +29,9 @@ pub fn push_overlays(s: &AppState, theme: &EditorTheme, window: (f32, f32), laye
     if s.new_vault_dialog.is_some() {
         layer.push(crate::views::new_vault::new_vault_modal(s, theme, window_h));
     }
+    if s.clip_dialog.is_some() {
+        layer.push(crate::views::clip::clip_modal(s, theme));
+    }
     if s.delete_confirm.is_some() {
         layer.push(delete_confirm_modal(s, theme));
     }
@@ -61,6 +64,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         PaletteMode::CommandPalette => "Run a command…",
         PaletteMode::VaultSwitcher => "Switch to a recent vault…",
         PaletteMode::TemplatePicker => "New note from template…",
+        PaletteMode::SourcePicker => "Cite a source…",
     };
 
     let input = TextInput::new(&s.palette_query)
@@ -70,6 +74,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             PaletteMode::CommandPalette => &icons::COMMAND,
             PaletteMode::VaultSwitcher => &icons::FOLDER_OPEN,
             PaletteMode::TemplatePicker => &icons::FILE_PLUS,
+            PaletteMode::SourcePicker => &icons::LINK,
         })
         .clear_button()
         .on_edit(|s: &mut AppState| &mut s.palette_query)
@@ -251,6 +256,9 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         }
         PaletteMode::TemplatePicker => {
             items_col = template_picker_rows(s, theme, items_col);
+        }
+        PaletteMode::SourcePicker => {
+            items_col = source_picker_rows(s, theme, items_col);
         }
         PaletteMode::VaultSwitcher => {
             let vaults = rank_vault_roots(&s.recent_vaults, &s.palette_query.text);
@@ -537,6 +545,82 @@ fn template_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) ->
     items_col
 }
 
+/// "Cite Source…" rows: each source's title, with its site and clipped date.
+fn source_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let sources = s.source_picker_items();
+    if sources.is_empty() {
+        let hint = if s.palette_query.text.trim().is_empty() {
+            "No sources yet. Clip a web page (Clip Web Page…) to add one."
+        } else {
+            "No source matches"
+        };
+        return items_col.child(
+            row()
+                .px(10.0)
+                .py(8.0)
+                .child(text(hint).font(k.ty.small).color(c.text_faint)),
+        );
+    }
+    for (idx, source) in sources.into_iter().enumerate() {
+        let selected = idx == s.palette_selected;
+        let host = source
+            .url
+            .as_deref()
+            .and_then(|u| u.split_once("://"))
+            .map(|(_, rest)| rest.split('/').next().unwrap_or(rest).to_owned());
+        let detail = [host, source.clipped.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let r = row()
+            .key(format!("src-item-{idx}"))
+            .w_full()
+            .px(10.0)
+            .py(8.0)
+            .radius(7.0)
+            .fill(if selected {
+                theme.accent.alpha(0.18)
+            } else {
+                rune::Color::TRANSPARENT
+            })
+            .center_y()
+            .gap(10.0)
+            .child(icon(&icons::FILE_TEXT, 14.0).color(if selected {
+                theme.accent
+            } else {
+                c.icon_muted
+            }))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(
+                        text(source.title.clone())
+                            .font(k.ty.ui_medium)
+                            .color(c.text_base)
+                            .truncate(),
+                    )
+                    .child(
+                        text(if detail.is_empty() {
+                            source.path.display().to_string()
+                        } else {
+                            detail
+                        })
+                        .font(k.ty.small)
+                        .color(c.text_faint)
+                        .truncate(),
+                    ),
+            )
+            .on_press(move |s: &mut AppState| s.cite_source(&source));
+        items_col = items_col.child(k.interactive(r));
+    }
+    items_col
+}
+
 fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let total = match mode {
         PaletteMode::QuickSwitcher => {
@@ -554,6 +638,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
             .len()
             .min(18),
         PaletteMode::TemplatePicker => template_picker_row_count(s),
+        PaletteMode::SourcePicker => s.source_picker_items().len(),
         // Recent vaults, then "New vault…" and "Open folder as vault…".
         PaletteMode::VaultSwitcher => {
             rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
@@ -619,6 +704,12 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                         }
                         None if show_example_templates_row(s) => s.create_example_templates(tx),
                         None => {}
+                    }
+                }
+                PaletteMode::SourcePicker => {
+                    if let Some(source) = s.source_picker_items().get(s.palette_selected) {
+                        let source = source.clone();
+                        s.cite_source(&source);
                     }
                 }
                 PaletteMode::VaultSwitcher => {

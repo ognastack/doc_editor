@@ -12,6 +12,9 @@ pub mod core_commands {
     pub const NEW_NOTE_FROM_TEMPLATE: &str = "core.file.new_from_template";
     pub const OPEN_DAILY_NOTE: &str = "core.file.daily_note";
     pub const QUICK_CAPTURE: &str = "core.capture.quick";
+    pub const CLIP_WEB_PAGE: &str = "core.capture.clip_web_page";
+    pub const PASTE_AS_CLIPPING: &str = "core.capture.paste_clipping";
+    pub const CITE_SOURCE: &str = "core.edit.cite_source";
     pub const CLOSE_ACTIVE_TAB: &str = "core.file.close_tab";
     pub const SAVE_ACTIVE_NOTE: &str = "core.file.save";
     pub const RELOAD_ACTIVE_FROM_DISK: &str = "core.file.reload_from_disk";
@@ -133,6 +136,19 @@ impl CommandRegistry {
                 "File",
                 shift_primary!("Space"),
             ),
+            (
+                core_commands::CLIP_WEB_PAGE,
+                "Clip Web Page…",
+                "File",
+                shift_primary!("L"),
+            ),
+            (
+                core_commands::PASTE_AS_CLIPPING,
+                "Paste as Clipping",
+                "File",
+                "",
+            ),
+            (core_commands::CITE_SOURCE, "Cite Source…", "Edit", ""),
             (
                 core_commands::SWITCH_VAULT,
                 "Switch Vault…",

@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod clip;
 pub mod editor_ops;
 pub mod fence;
 pub mod metadata;
@@ -12,6 +13,11 @@ pub use bridge::{
     parse_wikilinks, prepare_for_preview, scroll_fraction_to_source_line, slugify_heading,
     source_line_to_scroll_fraction, toggle_checkbox_from_prepared_offset,
     toggle_checkbox_in_source,
+};
+pub use clip::{
+    CLIP_KIND_EXCERPT, CLIP_KIND_KEY, ClipError, ClipSource, Clipping, MAX_CLIP_DEPTH,
+    MAX_CLIP_HTML, SOURCE_URL_KEY, clean_tag, clip_file_stem, clip_page, clip_selection,
+    source_note, source_tag, text_to_html,
 };
 pub use metadata::{NoteMetadata, frontmatter_end_offset, parse_note_metadata, parse_tags};
 pub use pipeline::{

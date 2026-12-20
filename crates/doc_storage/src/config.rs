@@ -142,6 +142,19 @@ pub struct NotePreferences {
     pub inbox_note: PathBuf,
     #[serde(default)]
     pub capture_target: CaptureTarget,
+    /// Folder web clippings are saved in.
+    #[serde(default = "default_sources_folder")]
+    pub sources_folder: PathBuf,
+    /// Tag every clipping gets, so a table can list them (`from: #source`).
+    #[serde(default = "default_sources_tag")]
+    pub sources_tag: String,
+}
+
+fn default_sources_folder() -> PathBuf {
+    PathBuf::from("Sources")
+}
+fn default_sources_tag() -> String {
+    "source".into()
 }
 
 fn default_templates_folder() -> PathBuf {
@@ -169,6 +182,8 @@ impl Default for NotePreferences {
             daily_template: default_daily_template(),
             inbox_note: default_inbox_note(),
             capture_target: CaptureTarget::default(),
+            sources_folder: default_sources_folder(),
+            sources_tag: default_sources_tag(),
         }
     }
 }

@@ -146,6 +146,17 @@ fn menu_items(inputs: &MenuInputs) -> Vec<MenuItem<AppState>> {
         switch = switch.key_equivalent(shortcut);
     }
 
+    let mut clip = MenuItem::new("Clip Web Page…", |s: &mut AppState, tx| {
+        tx.focus_window(MAIN_WINDOW);
+        s.execute_command(core_commands::CLIP_WEB_PAGE, tx)
+    })
+    .id("clip-web-page")
+    .enabled(inputs.open_vault.is_some())
+    .keys_first();
+    if let Ok(shortcut) = "mod+shift+l".parse::<Shortcut>() {
+        clip = clip.key_equivalent(shortcut);
+    }
+
     let mut items = vec![
         MenuItem::new("New Note from Template…", |s: &mut AppState, tx| {
             tx.focus_window(MAIN_WINDOW);
@@ -161,6 +172,22 @@ fn menu_items(inputs: &MenuInputs) -> Vec<MenuItem<AppState>> {
         .id("daily-note")
         .enabled(inputs.open_vault.is_some())
         .menu("File"),
+        MenuItem::separator().menu("File"),
+        clip.menu("File"),
+        MenuItem::new("Paste as Clipping", |s: &mut AppState, tx| {
+            tx.focus_window(MAIN_WINDOW);
+            s.execute_command(core_commands::PASTE_AS_CLIPPING, tx)
+        })
+        .id("paste-clipping")
+        .enabled(inputs.open_vault.is_some())
+        .menu("File"),
+        MenuItem::new("Cite Source…", |s: &mut AppState, tx| {
+            tx.focus_window(MAIN_WINDOW);
+            s.execute_command(core_commands::CITE_SOURCE, tx)
+        })
+        .id("cite-source")
+        .enabled(inputs.open_vault.is_some())
+        .menu("Edit"),
         MenuItem::separator().menu("File"),
         MenuItem::new("New Vault…", |s: &mut AppState, tx| {
             s.execute_command(core_commands::NEW_VAULT, tx)

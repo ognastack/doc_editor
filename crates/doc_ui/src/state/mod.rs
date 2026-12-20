@@ -1,5 +1,6 @@
 mod agent;
 mod capture;
+pub mod clip;
 mod commands;
 mod find;
 pub mod images;
@@ -64,6 +65,8 @@ pub enum PaletteMode {
     VaultSwitcher,
     /// The vault's templates, for "New Note from Template…" (`Cmd/Ctrl+Shift+N`).
     TemplatePicker,
+    /// Source notes, for "Cite Source…".
+    SourcePicker,
 }
 
 /// A vault change waiting for the user to confirm stopping the running agent.
@@ -155,6 +158,12 @@ pub struct AppState {
     pub new_item_dialog: Option<NewItemPrompt>,
     /// The "New Vault…" dialog, while open (`state::new_vault`).
     pub new_vault_dialog: Option<NewVaultDialog>,
+    /// "Clip Web Page…" or "Paste as Clipping", while open (`state::clip`).
+    pub clip_dialog: Option<clip::ClipDialog>,
+    /// Downloads a page for Clip Web Page (tests put a stand-in here).
+    pub clip_fetch: clip::ClipFetch,
+    /// The source notes, read once while the Cite Source picker is open.
+    pub source_picker_cache: RefCell<Option<Vec<doc_kernel::SourceEntry>>>,
     pub delete_confirm: Option<PathBuf>,
 
     // Rune per-tab UI adapters keyed by buffer ID (`normalize_slash_path`)
@@ -279,6 +288,9 @@ impl AppState {
             tree_bg_menu: None,
             new_item_dialog: None,
             new_vault_dialog: None,
+            clip_dialog: None,
+            clip_fetch: doc_kernel::download_clipping_cancellable,
+            source_picker_cache: RefCell::new(None),
             delete_confirm: None,
             tab_views: HashMap::new(),
             tab_drag: TabDragState::new(),
@@ -536,6 +548,9 @@ impl AppState {
             changed = true;
         }
         if self.poll_agent() {
+            changed = true;
+        }
+        if self.poll_clip() {
             changed = true;
         }
         if !self.agent_detection_done && self.login_path.get().is_some() {
