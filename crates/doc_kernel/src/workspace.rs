@@ -30,8 +30,9 @@ pub struct DiskSyncOutcome {
     /// modified), so views showing them outside the buffers can refresh.
     pub changed_paths: Vec<PathBuf>,
     /// Notes that appeared on disk and were not known before (a new file, or the new name of
-    /// a file renamed outside the app).
-    pub created_paths: Vec<PathBuf>,
+    /// a file renamed outside the app, which the watcher reports as a modification), with the
+    /// hash of their content.
+    pub created_paths: Vec<(PathBuf, [u8; 32])>,
     pub status_message: Option<String>,
 }
 
@@ -390,8 +391,8 @@ impl WorkspaceKernel {
     }
 
     /// Replace a note's text. An open buffer takes it as an edit (autosaved like typing);
-    /// otherwise it is written to disk and recorded as the app's own save, so the watcher does
-    /// not report it back as an outside change.
+    /// otherwise it is written to disk, and the watcher reports it in
+    /// [`DiskSyncOutcome::changed_paths`] like any other change to a note with no buffer.
     pub fn write_note_text(&mut self, rel_path: &Path, content: &str) -> Result<()> {
         if let Some(idx) = self.buffers.position_by_path(rel_path) {
             self.replace_buffer_content(idx, content.to_owned());
@@ -400,8 +401,7 @@ impl WorkspaceKernel {
         let Some(store) = self.store.clone() else {
             return Err(doc_storage::StorageError::NotFound(rel_path.to_path_buf()));
         };
-        let hash = store.write_note(rel_path, content)?;
-        self.sync_tracker.record_saved(rel_path.to_path_buf(), hash);
+        store.write_note(rel_path, content)?;
         self.index.upsert_note(rel_path.to_path_buf(), content);
         self.events.emit(PluginEvent::NoteSaved {
             rel_path: normalize_slash_path(rel_path),
@@ -543,14 +543,19 @@ impl WorkspaceKernel {
                 // silently drop the external change.
                 DiskEvent::Created(rel) | DiskEvent::Modified(rel) => {
                     // Atomic saves replace existing notes; only a previously unknown note
-                    // changes the file tree.
-                    if is_created && !self.index.contains_note(&rel) {
+                    // changes the file tree. A rename's new name arrives as `Modified`
+                    // (`rename(2)` is a name change to the watcher), so both kinds count.
+                    let is_new = !self.index.contains_note(&rel);
+                    if is_created && is_new {
                         outcome.tree_changed = true;
-                        outcome.created_paths.push(rel.clone());
                     }
                     let Ok((disk_content, disk_hash)) = store.read_note(&rel) else {
                         continue;
                     };
+                    if is_new {
+                        outcome.tree_changed = true;
+                        outcome.created_paths.push((rel.clone(), disk_hash));
+                    }
                     if let Some(idx) = self.buffers.position_by_path(&rel) {
                         let has_unsaved = self.buffers.buffers[idx].dirty;
                         match self
@@ -701,7 +706,38 @@ mod tests {
             outcome.changed_paths,
             vec![PathBuf::from("Closed.md"), PathBuf::from("New.md")]
         );
-        assert_eq!(outcome.created_paths, vec![PathBuf::from("New.md")]);
+        assert_eq!(
+            outcome.created_paths,
+            vec![(PathBuf::from("New.md"), doc_storage::content_hash("# New"))]
+        );
+    }
+
+    #[test]
+    fn a_rename_outside_the_app_reports_the_new_name_as_created() {
+        let store = Arc::new(MemoryStore::with_notes("V", [("Plan.md", "# Plan")]).unwrap());
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store.clone(), None).unwrap();
+        store
+            .write_note(Path::new("Archive/Plan.md"), "# Plan")
+            .unwrap();
+        store.trash_entry(Path::new("Plan.md")).unwrap();
+        // What the watcher sends for `rename(Plan.md, Archive/Plan.md)`.
+        let outcome = kernel.apply_disk_events_with(
+            vec![
+                DiskEvent::Removed(PathBuf::from("Plan.md")),
+                DiskEvent::Modified(PathBuf::from("Archive/Plan.md")),
+            ],
+            |_| None,
+        );
+        assert_eq!(outcome.removed_paths, vec![PathBuf::from("Plan.md")]);
+        assert_eq!(
+            outcome.created_paths,
+            vec![(
+                PathBuf::from("Archive/Plan.md"),
+                doc_storage::content_hash("# Plan")
+            )]
+        );
+        assert!(outcome.tree_changed);
     }
 
     #[test]

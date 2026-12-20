@@ -54,6 +54,8 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         | RELOAD_PLUGINS
         | TRUST_VAULT_PLUGINS
         | REVOKE_VAULT_TRUST
+        // Opens the main window's active note; run from a viewer it still means that note
+        // (the viewer's own note is already in a window).
         | OPEN_NOTE_WINDOW => CommandTarget::Anywhere,
         // The quick switcher, find, new note/folder, formatting, the agent and search panes,
         // closing a tab, and plugin commands (which act on the active note).

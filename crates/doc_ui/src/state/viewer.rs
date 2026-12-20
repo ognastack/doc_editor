@@ -112,6 +112,8 @@ impl AppState {
             .viewed_notes()
             .into_iter()
             .filter(|n| self.kernel.buffers.position_by_path(n).is_none())
+            // A note that is gone (or never was one) is not read again on every poll.
+            .filter(|n| self.kernel.index.contains_note(n))
             .collect();
         let wanted_ids: Vec<String> = wanted.iter().map(|n| normalize_slash_path(n)).collect();
         let before = self.viewer_docs.len();
@@ -139,11 +141,21 @@ impl AppState {
         true
     }
 
-    /// Re-read cached viewer notes that changed on disk.
-    pub(crate) fn reload_viewer_docs(&mut self, changed: &[PathBuf]) {
+    /// Re-read cached viewer notes that changed on disk. With `prepare` false only the text
+    /// is refreshed: the caller re-prepares every preview next (`refresh_all_previews`).
+    pub(crate) fn reload_viewer_docs(&mut self, changed: &[PathBuf], prepare: bool) {
         for note in changed {
-            if self.viewer_docs.contains_key(&normalize_slash_path(note)) {
+            let id = normalize_slash_path(note);
+            if !self.viewer_docs.contains_key(&id) {
+                continue;
+            }
+            if prepare {
                 self.load_viewer_doc(note);
+            } else if let Some(store) = self.kernel.store.clone()
+                && let Ok((content, _)) = store.read_note(note)
+                && let Some(doc) = self.viewer_docs.get_mut(&id)
+            {
+                doc.content = content;
             }
         }
     }
@@ -175,42 +187,52 @@ impl AppState {
     }
 
     /// Notes removed on disk in one batch of watcher events, with the notes that appeared in
-    /// it. A viewed note that "vanished" while a new note with exactly its text appeared was
-    /// renamed or moved outside the app (by the agent, a sync client, `git mv`): its windows
-    /// follow it; other removals then close them as usual.
-    pub(crate) fn follow_outside_renames(&mut self, removed: &[PathBuf], created: &[PathBuf]) {
+    /// it and their content hashes. A viewed note that "vanished" while a new note with
+    /// exactly its text appeared was renamed or moved outside the app (by the agent, `mv`,
+    /// `git mv`): its windows follow it; other removals then close them as usual.
+    ///
+    /// Only unambiguous matches count: the text must not be blank, no other vanished viewed
+    /// note may have the same text, exactly one new note may match, and no window may
+    /// already show it. So two notes made from the same template never swap places.
+    pub(crate) fn follow_outside_renames(
+        &mut self,
+        removed: &[PathBuf],
+        created: &[(PathBuf, [u8; 32])],
+    ) {
         if removed.is_empty() || created.is_empty() {
             return;
         }
-        let Some(store) = self.kernel.store.clone() else {
-            return;
-        };
-        let affected: Vec<PathBuf> = self
+        let vanished: Vec<(PathBuf, [u8; 32])> = self
             .windows
             .entries()
             .iter()
             .filter_map(|e| e.content.note().map(Path::to_path_buf))
             .filter(|n| removed.iter().any(|r| n.starts_with(r)))
+            .filter_map(|n| {
+                let text = self.shown_note_text(&n)?;
+                (!text.trim().is_empty()).then(|| (n, doc_storage::content_hash(&text)))
+            })
             .collect();
-        let mut created_text: Option<Vec<(PathBuf, String)>> = None;
-        for note in affected {
-            let Some(text) = self.shown_note_text(&note) else {
+        for (note, hash) in &vanished {
+            if vanished.iter().filter(|(_, h)| h == hash).count() > 1 {
+                continue;
+            }
+            let mut matches = created.iter().filter(|(_, h)| h == hash);
+            let (Some((to, _)), None) = (matches.next(), matches.next()) else {
                 continue;
             };
-            let candidates = created_text.get_or_insert_with(|| {
-                created
-                    .iter()
-                    .filter_map(|c| store.read_note(c).ok().map(|(t, _)| (c.clone(), t)))
-                    .collect()
-            });
-            let mut matches = candidates.iter().filter(|(_, t)| *t == text);
-            if let (Some((to, _)), None) = (matches.next(), matches.next()) {
-                let to = to.clone();
-                self.notify_windows(WindowEvent::Renamed {
-                    from: note.clone(),
-                    to,
-                });
+            if self
+                .windows
+                .entries()
+                .iter()
+                .any(|e| e.content.note() == Some(to))
+            {
+                continue;
             }
+            self.notify_windows(WindowEvent::Renamed {
+                from: note.clone(),
+                to: to.clone(),
+            });
         }
     }
 
@@ -252,6 +274,11 @@ impl AppState {
 
     /// Point viewer `key` at `note`, or focus the window that already shows it.
     fn show_note_in_window(&mut self, key: &str, note: &Path, tx: &mut Tx) {
+        // Link URLs can name any path; a viewer only ever shows notes of this vault.
+        if !self.kernel.index.contains_note(note) {
+            self.set_status(format!("Not a note in this vault: {}", note.display()));
+            return;
+        }
         let content = WindowContent::NoteViewer {
             note: note.to_path_buf(),
         };
@@ -310,13 +337,35 @@ impl AppState {
                 }
                 self.schedule_plugins_after_edit();
             }
-            None => match self.kernel.write_note_text(note, &updated) {
-                Ok(()) => {
+            None => {
+                // The copy may be older than the file (the watcher reports changes after a
+                // short delay): never write a toggle over an edit made outside the app.
+                let on_disk = self
+                    .kernel
+                    .store
+                    .as_ref()
+                    .and_then(|st| st.read_note(note).ok())
+                    .map(|(text, _)| text);
+                if on_disk.as_deref() != Some(raw.as_str()) {
                     self.load_viewer_doc(note);
-                    self.sync_plugins_after_change();
+                    self.set_status(format!(
+                        "{} changed on disk; the checkbox was not changed. Try again.",
+                        note.display()
+                    ));
+                    return;
                 }
-                Err(e) => self.set_status(format!("Could not save {}: {e}", note.display())),
-            },
+                self.write_viewer_toggle(note, &updated);
+            }
+        }
+    }
+
+    fn write_viewer_toggle(&mut self, note: &Path, updated: &str) {
+        match self.kernel.write_note_text(note, updated) {
+            Ok(()) => {
+                self.load_viewer_doc(note);
+                self.sync_plugins_after_change();
+            }
+            Err(e) => self.set_status(format!("Could not save {}: {e}", note.display())),
         }
     }
 }
@@ -518,8 +567,16 @@ mod tests {
         s.toggle_viewer_checkbox(Path::new(note), &md, &map, offset);
     }
 
+    /// Feed the app the events the disk watcher sends, as `poll` would.
+    fn disk_events(s: &mut AppState, events: Vec<doc_storage::watcher::DiskEvent>) {
+        let outcome = s.kernel.apply_disk_events_with(events, |_| None);
+        s.apply_disk_outcome(outcome);
+        s.sync_viewer_docs();
+    }
+
     #[test]
     fn viewers_follow_notes_renamed_outside_the_app() {
+        use doc_storage::watcher::DiskEvent;
         let dir = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "# Plan\nbody")]);
         let mut s = state_in(&dir);
         let key = s.open_note_window(Path::new("Plan.md")).unwrap();
@@ -529,19 +586,112 @@ mod tests {
             dir.path().join("Archive/Plan.md"),
         )
         .unwrap();
-        s.follow_outside_renames(
-            &[PathBuf::from("Plan.md")],
-            &[PathBuf::from("Archive/Plan.md")],
+        // `rename(2)` reaches the app as a removal plus a modification of the new name.
+        disk_events(
+            &mut s,
+            vec![
+                DiskEvent::Removed(PathBuf::from("Plan.md")),
+                DiskEvent::Modified(PathBuf::from("Archive/Plan.md")),
+                DiskEvent::TreeChanged,
+            ],
         );
         assert_eq!(viewer_note(&s, &key), PathBuf::from("Archive/Plan.md"));
+        assert!(s.viewer_source(Path::new("Archive/Plan.md")).is_some());
 
-        // A removal with no matching new note leaves the window to close as removed.
+        // A removal with no new note of the same text closes the window.
+        std::fs::remove_file(dir.path().join("Archive/Plan.md")).unwrap();
         std::fs::write(dir.path().join("Other.md"), "# Something else").unwrap();
-        s.follow_outside_renames(
-            &[PathBuf::from("Archive/Plan.md")],
-            &[PathBuf::from("Other.md")],
+        disk_events(
+            &mut s,
+            vec![
+                DiskEvent::Removed(PathBuf::from("Archive/Plan.md")),
+                DiskEvent::Created(PathBuf::from("Other.md")),
+            ],
         );
-        assert_eq!(viewer_note(&s, &key), PathBuf::from("Archive/Plan.md"));
+        assert!(s.windows.get(&key).is_none());
+    }
+
+    #[test]
+    fn notes_with_the_same_text_are_not_taken_for_a_rename() {
+        use doc_storage::watcher::DiskEvent;
+        let template = "# Daily\n- [ ] ";
+        let dir = vault(&[("Welcome.md", "# Welcome"), ("Mon.md", template)]);
+        let mut s = state_in(&dir);
+        let key = s.open_note_window(Path::new("Mon.md")).unwrap();
+        // Mon.md goes; two notes with its text appear (a branch switch, say).
+        std::fs::remove_file(dir.path().join("Mon.md")).unwrap();
+        std::fs::write(dir.path().join("Tue.md"), template).unwrap();
+        std::fs::write(dir.path().join("Wed.md"), template).unwrap();
+        disk_events(
+            &mut s,
+            vec![
+                DiskEvent::Removed(PathBuf::from("Mon.md")),
+                DiskEvent::Created(PathBuf::from("Tue.md")),
+                DiskEvent::Created(PathBuf::from("Wed.md")),
+            ],
+        );
+        assert!(
+            s.windows.get(&key).is_none(),
+            "an ambiguous match closes the window"
+        );
+
+        // A blank note is never matched either.
+        std::fs::write(dir.path().join("Empty.md"), "").unwrap();
+        disk_events(&mut s, vec![DiskEvent::Created(PathBuf::from("Empty.md"))]);
+        let key = s.open_note_window(Path::new("Empty.md")).unwrap();
+        std::fs::rename(dir.path().join("Empty.md"), dir.path().join("Blank.md")).unwrap();
+        disk_events(
+            &mut s,
+            vec![
+                DiskEvent::Removed(PathBuf::from("Empty.md")),
+                DiskEvent::Modified(PathBuf::from("Blank.md")),
+            ],
+        );
+        assert!(s.windows.get(&key).is_none());
+    }
+
+    #[test]
+    fn viewer_links_only_open_notes_of_the_vault() {
+        let dir = vault(&[
+            ("Welcome.md", "# Welcome"),
+            ("A.md", "# A"),
+            ("data.txt", "- [ ] x"),
+        ]);
+        let mut s = state_in(&dir);
+        let a = s.open_note_window(Path::new("A.md")).unwrap();
+        for url in ["vault://note/data.txt", "vault://note/Missing.md"] {
+            in_window(&mut s, &a, |s, tx| s.handle_viewer_link(&a, url, tx));
+            assert_eq!(viewer_note(&s, &a), PathBuf::from("A.md"), "{url}");
+        }
+        assert!(!s.viewer_docs.contains_key("data.txt"));
+    }
+
+    #[test]
+    fn a_checkbox_never_overwrites_an_outside_edit() {
+        let dir = vault(&[
+            ("Welcome.md", "# Welcome"),
+            ("Tasks.md", "# Tasks\n- [ ] one"),
+        ]);
+        let mut s = state_in(&dir);
+        s.open_note_window(Path::new("Tasks.md"));
+        // Edited outside the app; the watcher has not reported it yet.
+        let outside = "# Tasks\n- [ ] one\n- [ ] added outside";
+        std::fs::write(dir.path().join("Tasks.md"), outside).unwrap();
+        toggle_first_task(&mut s, "Tasks.md");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Tasks.md")).unwrap(),
+            outside
+        );
+        assert_eq!(
+            s.viewer_docs["Tasks.md"].content, outside,
+            "the viewer reloads"
+        );
+        // Toggling again, on the fresh copy, works.
+        toggle_first_task(&mut s, "Tasks.md");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Tasks.md")).unwrap(),
+            "# Tasks\n- [x] one\n- [ ] added outside"
+        );
     }
 
     #[test]
@@ -550,7 +700,7 @@ mod tests {
         let mut s = state_in(&dir);
         s.open_note_window(Path::new("Plan.md"));
         std::fs::write(dir.path().join("Plan.md"), "# Plan v2").unwrap();
-        s.reload_viewer_docs(&[PathBuf::from("Plan.md")]);
+        s.reload_viewer_docs(&[PathBuf::from("Plan.md")], true);
         assert_eq!(s.viewer_docs["Plan.md"].content, "# Plan v2");
     }
 }

@@ -524,13 +524,53 @@ impl AppState {
 
         // 2. Drain disk watcher events
         let outcome = self.kernel.drain_disk_events_with(|_| None);
+        if self.apply_disk_outcome(outcome) {
+            changed = true;
+        }
+
+        // 3. Drain background full-text vault search results
+        if let Some(rx) = &self.vault_search_rx {
+            let mut latest = None;
+            while let Ok(item) = rx.try_recv() {
+                latest = Some(item);
+            }
+            if let Some((gen_id, results)) = latest
+                && gen_id == self.vault_search_gen
+            {
+                self.vault_search_results = results;
+                self.vault_search_in_flight = false;
+                changed = true;
+            }
+        }
+
+        if self.poll_window_save() {
+            changed = true;
+        }
+        if self.sync_viewer_docs() {
+            changed = true;
+        }
+
+        if let Some((_, ts)) = &self.status_message
+            && ts.elapsed() > Duration::from_secs(4)
+        {
+            self.status_message = None;
+            changed = true;
+        }
+
+        changed
+    }
+
+    /// Bring buffers, previews, windows and plugins up to date with a batch of changes the
+    /// disk watcher reported. Returns whether anything changed.
+    pub(crate) fn apply_disk_outcome(&mut self, outcome: doc_kernel::DiskSyncOutcome) -> bool {
         if outcome.tree_changed
             || !outcome.reloaded_paths.is_empty()
             || !outcome.conflict_paths.is_empty()
             || !outcome.removed_paths.is_empty()
             || !outcome.changed_paths.is_empty()
         {
-            self.reload_viewer_docs(&outcome.changed_paths);
+            // A tree change re-prepares every preview below; only refresh the text here then.
+            self.reload_viewer_docs(&outcome.changed_paths, !outcome.tree_changed);
             self.follow_outside_renames(&outcome.removed_paths, &outcome.created_paths);
             for rel in &outcome.reloaded_paths {
                 let id = normalize_slash_path(rel);
@@ -571,39 +611,9 @@ impl AppState {
                 self.set_status(msg);
             }
             self.sync_plugins_after_change();
-            changed = true;
+            return true;
         }
-
-        // 3. Drain background full-text vault search results
-        if let Some(rx) = &self.vault_search_rx {
-            let mut latest = None;
-            while let Ok(item) = rx.try_recv() {
-                latest = Some(item);
-            }
-            if let Some((gen_id, results)) = latest
-                && gen_id == self.vault_search_gen
-            {
-                self.vault_search_results = results;
-                self.vault_search_in_flight = false;
-                changed = true;
-            }
-        }
-
-        if self.poll_window_save() {
-            changed = true;
-        }
-        if self.sync_viewer_docs() {
-            changed = true;
-        }
-
-        if let Some((_, ts)) = &self.status_message
-            && ts.elapsed() > Duration::from_secs(4)
-        {
-            self.status_message = None;
-            changed = true;
-        }
-
-        changed
+        false
     }
 
     /// Record the open vault's session in the config, and write the config to disk when

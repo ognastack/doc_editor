@@ -97,6 +97,14 @@ pub fn note_preview_view(
 
                 let link_host = host.clone();
                 let task_host = host.clone();
+                // The link handler captures its host, so tell the Markdown cache what it
+                // depends on; chunks with links then stay memoised.
+                let link_key = match &host {
+                    PreviewHost::Main => "main".to_owned(),
+                    PreviewHost::Viewer { window, note } => {
+                        format!("{window}:{}", note.display())
+                    }
+                };
                 let md = Markdown::new(markdown.clone())
                     .key(format!("preview-md-{id}-{seg_idx}"))
                     .style(style)
@@ -136,6 +144,7 @@ pub fn note_preview_view(
                         }
                         Some(url.to_owned())
                     })
+                    .on_link_key(link_key)
                     .on_link_tx(move |s: &mut AppState, url, tx| match &link_host {
                         PreviewHost::Main => s.handle_preview_link(url, tx),
                         PreviewHost::Viewer { window, .. } => s.handle_viewer_link(window, url, tx),

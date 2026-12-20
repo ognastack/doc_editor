@@ -33,10 +33,11 @@ pub fn push_overlays(s: &AppState, theme: &EditorTheme, window_h: f32, layer: &m
     }
 }
 
-/// The tallest an overlay card may be in a window `window_h` points tall: `preferred`, or
-/// less so it keeps `margin` points free around it (never below a usable minimum).
-fn fit_height(preferred: f32, window_h: f32, margin: f32) -> f32 {
-    preferred.min(window_h - margin).max(160.0)
+/// The tallest an overlay part may be in a window `window_h` points tall: `preferred`, or
+/// less so it keeps `margin` points free (for the backdrop's padding, and for a card's
+/// header when sizing its list), never below `floor`.
+fn fit_height(preferred: f32, window_h: f32, margin: f32, floor: f32) -> f32 {
+    preferred.min(window_h - margin).max(floor)
 }
 
 fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_h: f32) -> El {
@@ -333,7 +334,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             .key("palette-card")
             .w(560.0)
             .max_w_full()
-            .max_h(fit_height(440.0, window_h, 48.0))
+            .max_h(fit_height(440.0, window_h, 48.0, 120.0))
             .radius(12.0)
             .fill(c.surface_raised)
             .border(1.0, c.border_base)
@@ -348,7 +349,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 col()
                     .key("palette-list-scroll")
                     .w_full()
-                    .max_h(fit_height(340.0, window_h, 148.0))
+                    .max_h(fit_height(340.0, window_h, 120.0, 48.0))
                     .min_h(0.0)
                     .scroll(ScrollSpec {
                         stick_bottom: false,
@@ -975,7 +976,7 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El 
             .key("plugin-manager-card")
             .w(640.0)
             .max_w_full()
-            .max_h(fit_height(520.0, window_h, 48.0))
+            .max_h(fit_height(520.0, window_h, 48.0, 120.0))
             .radius(12.0)
             .fill(c.surface_raised)
             .border(1.0, c.border_base)
@@ -984,7 +985,7 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El 
                 col()
                     .key("plugin-manager-scroll")
                     .w_full()
-                    .max_h(fit_height(420.0, window_h, 148.0))
+                    .max_h(fit_height(420.0, window_h, 148.0, 48.0))
                     .min_h(0.0)
                     .scroll(ScrollSpec {
                         stick_bottom: false,
