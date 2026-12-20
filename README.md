@@ -12,6 +12,8 @@ Every note is a plain `.md` file stored directly in any local folder ("vault") w
 - **Multi-Tab Split Workspace:** Reorderable document tabs, draggable split panes, instant **Editor / Split / Preview** switcher, and **Dark / Light** theme toggle.
 - **Markdown Source Editor:** Rope-backed `rune_kit::CodeEditor` with Markdown + nested fenced code highlighting, distinct `[[wikilink]]` tinting, formatting shortcuts (`Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+Shift+C`), smart list continuation on `Enter`, `Tab`/`Shift+Tab` indenting, and in-document **Find & Replace** (`Cmd+F` / `Cmd+H`).
 - **Live Rune GPU Preview:** Powered by `rune_kit::Markdown` — CommonMark & GFM tables, syntax-highlighted code blocks, inline & display LaTeX math, native Mermaid diagrams (`rune-mermaid`), local images (`ImageCache`), selectable text, clickable `[[wikilinks]]` (creating missing notes on click), interactive checkboxes synced directly to source, and bidirectional synchronized scrolling.
+- **Note Viewer Windows:** Open a note's live preview in its own window — drag its tab off the tab strip, right-click it in the file tree ▸ **Open in New Window**, `Cmd/Ctrl`+click a `[[wikilink]]`, or run **View: Open Note in New Window**. A viewer follows the note's tab as you type (or reads it from disk when no tab is open), follows renames — including a note renamed or moved outside the app (not yet a whole folder renamed outside it) — and closes when the note goes to the Trash. Links in a viewer open in that viewer (`Cmd/Ctrl`+click for another), checkboxes change that note, and viewers reopen with their vault where you left them.
+- **Plugin Windows:** Plugins can declare a `window` UI slot and open it in its own window (try the sample **Reading Stats** plugin's **Open Reading Stats Window** command, or **Open in Window** in its inspector tab). Plugin windows reopen with their vault, wait while the plugin isn't active (an untrusted vault, a plugin that failed to load), and close when the plugin is disabled or removed.
 - **Obsidian-Style Navigation & Links:**
   - **Quick Switcher (`Cmd+O`)**: Fuzzy-find notes or create a new note instantly.
   - **Command Palette (`Cmd+P`)**: Fuzzy-search all app commands and shortcuts.
@@ -68,7 +70,7 @@ Doc Editor is structured into **5 strict, acyclic layers** so the storage backen
 - **Layer 3 — Headless Backend Kernel (`crates/doc_kernel/`):** UI-free `WorkspaceKernel`, `BufferManager`, incremental `VaultIndex`, `SearchService`, dynamic string-ID `CommandRegistry`, `EventBus`, `SlotRegistry`, and the `PluginRuntime` trait.
 - **Layer 4 — Sandboxed Wasm Plugin System (`crates/doc_plugin_api/`, `crates/doc_plugin_host/`, `crates/doc_plugin_sdk/`):** Versioned `plugin.json` manifest & capability enforcer, declarative `UiNode` schema, fuel-metered & memory-capped `wasmi` runtime, fault isolation, and guest Rust SDK. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Agent client (`crates/doc_agent/`):** ACP client for external coding-agent CLIs: process + JSON-RPC over stdio (reader/driver threads, never blocking the UI), presets, transcript and change-log models. The kernel serves its vault-confined file access (`doc_kernel::agent_fs`).
-- **Layer 5 — Rune GPU Renderer & App Shell (`crates/doc_ui/`, `crates/doc_app/`):** Native Rune views, Dark/Light `EditorTheme`, declarative `UiNode` → Rune widget renderer, Plugin Manager modal, and thin `doc-editor` native binary entrypoint.
+- **Layer 5 — Rune GPU Renderer & App Shell (`crates/doc_ui/`, `crates/doc_app/`):** Native Rune views, Dark/Light `EditorTheme`, declarative `UiNode` → Rune widget renderer, Plugin Manager modal, a generic multi-window system (`doc_ui::windows`: every extra window is a `WindowContent` kind in a registry; opening/focusing, closing with the vault, following renames and removals, saving positions in the vault session and the Window menu are shared), and thin `doc-editor` native binary entrypoint.
 - **Examples & Fixtures:** `examples/plugins/reading_stats/` (reference Wasm plugin) and `fixtures/demo_vault/` (sample vault with bundled `reading-stats` Wasm plugin, tables, syntax highlighting, math, Mermaid diagrams, local images, checkboxes, and `[[wikilinks]]`).
 
 ## Running & Testing
@@ -87,7 +89,9 @@ cargo test --workspace
 cargo run -p doc_app -- --snap target/split.png --scene split-dark --size 1360x860 --scale 2
 ```
 
-Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`, `vault-menu`, `vault-switcher`, `vault-switcher-filtered`, `vault-change-confirm`, `vault-closed`.
+Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`, `vault-menu`, `vault-switcher`, `vault-switcher-filtered`, `vault-change-confirm`, `vault-closed`, `window-probe`, `window-probe-modal`, `note-viewer`, `note-viewer-light`, `plugin-window`.
+
+Scenes that open an extra window can capture it with `--window win-1` (the first extra window's key).
 
 ## Multi-Platform CI & Releases (GitHub Actions)
 

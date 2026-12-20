@@ -1,16 +1,20 @@
 use std::path::{Path, PathBuf};
 
+use doc_kernel::CommandOwner;
 use doc_markdown::{PreparedDocument, prepare_document_transformed};
 use doc_plugin_api::{PluginEffect, PluginResponse};
 use doc_storage::normalize_slash_path;
 use rune::Tx;
 
+use super::windows::{PendingMain, tx_window};
 use super::{AppState, NoteJump};
+use crate::windows::MAIN_WINDOW;
 
 impl AppState {
     pub fn sync_plugins_after_change(&mut self) {
         self.plugins.dispatch_events(&mut self.kernel);
         self.plugins.refresh_slots(&mut self.kernel);
+        self.sync_plugin_windows();
     }
 
     /// Debounced, non-blocking plugin sync used on the hot typing path.
@@ -97,7 +101,15 @@ impl AppState {
             self.plugins
                 .handle_ui_action(plugin_id, slot_id, action_id, payload, &mut self.kernel)
         {
-            self.apply_plugin_response(resp, tx);
+            self.apply_plugin_response(Some(plugin_id), resp, tx);
+        }
+    }
+
+    /// The plugin that owns command `command_id`, if a plugin does.
+    pub(super) fn command_plugin(&self, command_id: &str) -> Option<String> {
+        match &self.kernel.commands.get(command_id)?.owner {
+            CommandOwner::Plugin(id) => Some(id.clone()),
+            CommandOwner::Core => None,
         }
     }
 
@@ -132,7 +144,14 @@ impl AppState {
             .unwrap_or(false)
     }
 
-    pub(super) fn apply_plugin_response(&mut self, resp: PluginResponse, tx: &mut Tx) {
+    /// Apply what a plugin asked for. `plugin_id` is the plugin that answered; effects that
+    /// act on a plugin's own contributions (`OpenWindow`) are ignored without it.
+    pub(super) fn apply_plugin_response(
+        &mut self,
+        plugin_id: Option<&str>,
+        resp: PluginResponse,
+        tx: &mut Tx,
+    ) {
         match resp {
             PluginResponse::CommandResult { message, effects } => {
                 if let Some(msg) = message {
@@ -141,11 +160,21 @@ impl AppState {
                 for effect in effects {
                     match effect {
                         PluginEffect::OpenNote { rel_path, line } => {
-                            self.open_note_and_scroll(
-                                Path::new(&rel_path),
-                                line.map(NoteJump::Line),
-                                tx,
-                            );
+                            let jump = line.map(NoteJump::Line);
+                            if tx_window(tx) == MAIN_WINDOW {
+                                self.open_note_and_scroll(Path::new(&rel_path), jump, tx);
+                            } else {
+                                // From another window: the note opens in the main window's
+                                // editor. Scrolling needs the main window's own Tx, so the
+                                // jump runs there once it has focus.
+                                self.open_note(Path::new(&rel_path), jump);
+                                match line {
+                                    Some(line) => {
+                                        self.run_in_main_window(PendingMain::ScrollToLine(line), tx)
+                                    }
+                                    None => tx.focus_window(MAIN_WINDOW),
+                                }
+                            }
                         }
                         PluginEffect::InsertText { text } => {
                             self.insert_text_in_active(&text);
@@ -156,6 +185,14 @@ impl AppState {
                         PluginEffect::RefreshSlots => {
                             self.plugins.refresh_slots(&mut self.kernel);
                         }
+                        PluginEffect::OpenWindow { slot_id } => match plugin_id {
+                            Some(pid) => {
+                                self.open_plugin_window(pid, &slot_id);
+                            }
+                            None => {
+                                self.set_status("Plugin error: window request without a plugin")
+                            }
+                        },
                     }
                 }
             }
@@ -175,5 +212,7 @@ impl AppState {
             }
         }
         self.plugins.refresh_slots(&mut self.kernel);
+        // A command may have changed the plugin's registrations, or faulted it.
+        self.sync_plugin_windows();
     }
 }

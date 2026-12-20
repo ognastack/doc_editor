@@ -1,7 +1,8 @@
-//! Native File menu entries for vaults: Open Vault…, Switch Vault…, Open Recent ▸ and
-//! Close Vault.
+//! Native menu entries: vaults in the File menu (Open Vault…, Switch Vault…, Open Recent ▸,
+//! Close Vault) and the open windows in the Window menu.
 //!
-//! The menu is rebuilt from `poll` whenever the recent-vault list or the open vault change.
+//! The menu is rebuilt from `poll` whenever the recent-vault list, the open vault or the
+//! open windows change.
 //! Noticing a change only compares lists in memory; folders are checked on disk (to hide
 //! vaults that are gone) only while rebuilding, so a vault on an offline share cannot stall
 //! every frame.
@@ -11,7 +12,8 @@ use std::sync::{Mutex, OnceLock};
 
 use doc_kernel::core_commands;
 use doc_ui::AppState;
-use rune::{AppHandle, MenuItem, Shortcut};
+use doc_ui::MAIN_WINDOW;
+use rune::{AppHandle, MenuItem, Shortcut, Tx};
 
 /// Most recent vaults listed under File ▸ Open Recent.
 const MENU_RECENT_VAULTS: usize = 10;
@@ -25,6 +27,8 @@ static INSTALLED: Mutex<Option<MenuInputs>> = Mutex::new(None);
 struct MenuInputs {
     recent: Vec<PathBuf>,
     open_vault: Option<PathBuf>,
+    /// Extra windows as (key, title).
+    windows: Vec<(String, String)>,
 }
 
 impl MenuInputs {
@@ -32,6 +36,17 @@ impl MenuInputs {
         Self {
             recent: s.kernel.config.recent_vaults.clone(),
             open_vault: s.kernel.vault_root().map(PathBuf::from),
+            // macOS lists windows in its Window menu itself (see `window_items`); skipping them
+            // there keeps a title change from rebuilding the whole menu.
+            windows: if cfg!(target_os = "macos") {
+                Vec::new()
+            } else {
+                s.windows
+                    .entries()
+                    .iter()
+                    .map(|e| (e.key.clone(), s.window_title(&e.key)))
+                    .collect()
+            },
         }
     }
 }
@@ -130,7 +145,7 @@ fn menu_items(inputs: &MenuInputs) -> Vec<MenuItem<AppState>> {
         switch = switch.key_equivalent(shortcut);
     }
 
-    vec![
+    let mut items = vec![
         MenuItem::new("Open Vault…", |s: &mut AppState, tx| {
             s.execute_command(core_commands::OPEN_VAULT, tx)
         })
@@ -146,7 +161,36 @@ fn menu_items(inputs: &MenuInputs) -> Vec<MenuItem<AppState>> {
             .id("vault-close")
             .enabled(inputs.open_vault.is_some())
             .menu("File"),
-    ]
+    ];
+    items.extend(window_items(&inputs.windows));
+    items
+}
+
+/// Window menu entries that bring a window to the front. macOS lists the app's windows in
+/// its Window menu itself, so there they would only repeat it.
+fn window_items(windows: &[(String, String)]) -> Vec<MenuItem<AppState>> {
+    if cfg!(target_os = "macos") || windows.is_empty() {
+        return Vec::new();
+    }
+    let mut items = vec![
+        MenuItem::separator().menu("Window"),
+        MenuItem::new("Main Window", |_: &mut AppState, tx: &mut Tx| {
+            tx.focus_window(MAIN_WINDOW)
+        })
+        .id("window-main")
+        .menu("Window"),
+    ];
+    for (key, title) in windows {
+        let target = key.clone();
+        items.push(
+            MenuItem::with_action(title.clone(), move |_: &mut AppState, tx: &mut Tx| {
+                tx.focus_window(target.clone())
+            })
+            .id(format!("window-{key}"))
+            .menu("Window"),
+        );
+    }
+    items
 }
 
 #[cfg(test)]

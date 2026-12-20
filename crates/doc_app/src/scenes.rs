@@ -2,7 +2,10 @@ use std::path::Path;
 
 use doc_plugin_host::PluginManager;
 use doc_storage::config::{ThemeMode, ViewMode};
-use doc_ui::{AppState, InspectorTab, PaletteMode, SidebarMode, VaultChange, find_demo_vault_dir};
+use doc_ui::{
+    AppState, InspectorTab, PaletteMode, SidebarMode, VaultChange, WindowContent,
+    find_demo_vault_dir, windows::WindowRegistry,
+};
 use rune::TextEdit;
 
 fn load_demo_vault(s: &mut AppState) {
@@ -354,6 +357,49 @@ pub fn scene_vault_closed(s: &mut AppState) {
     s.close_vault();
 }
 
+/// The demo vault with a probe window on Welcome.md (capture it with `--window win-1`).
+pub fn scene_window_probe(s: &mut AppState) {
+    vault_scene_base(s);
+    // Start from no windows, so the probe is `win-1` whatever the user's last vault restored.
+    s.windows = WindowRegistry::default();
+    s.open_window(WindowContent::Probe {
+        label: "Probe window".into(),
+        note: Some("Welcome.md".into()),
+    });
+}
+
+/// The probe window with a modal open. Modals are drawn in the window with focus; in a
+/// headless run that is the window being captured, so `--window win-1` shows the modal in
+/// the probe window and a capture of the main window shows it there.
+pub fn scene_window_probe_modal(s: &mut AppState) {
+    scene_window_probe(s);
+    s.plugin_manager_open = true;
+}
+
+/// A viewer window on a note with no open tab (read from disk); capture with `--window win-1`.
+pub fn scene_note_viewer(s: &mut AppState) {
+    vault_scene_base(s);
+    s.windows = WindowRegistry::default();
+    s.open_note_window(Path::new("Design/Renderer.md"));
+}
+
+/// A viewer window on the note open in the active tab, in the light theme.
+pub fn scene_note_viewer_light(s: &mut AppState) {
+    vault_scene_base(s);
+    s.kernel.config.theme = ThemeMode::Light;
+    s.windows = WindowRegistry::default();
+    s.open_note_window(Path::new("Welcome.md"));
+}
+
+/// The sample plugin's window slot, following the active note; capture with `--window win-1`.
+pub fn scene_plugin_window(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.open_note(Path::new("Welcome.md"), None);
+    s.windows = WindowRegistry::default();
+    s.open_plugin_window("reading-stats", "stats-window");
+}
+
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("agent-setup", scene_agent_setup),
     ("agent-session", scene_agent_session),
@@ -377,4 +423,9 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("vault-switcher-filtered", scene_vault_switcher_filtered),
     ("vault-change-confirm", scene_vault_change_confirm),
     ("vault-closed", scene_vault_closed),
+    ("window-probe", scene_window_probe),
+    ("window-probe-modal", scene_window_probe_modal),
+    ("note-viewer", scene_note_viewer),
+    ("note-viewer-light", scene_note_viewer_light),
+    ("plugin-window", scene_plugin_window),
 ];

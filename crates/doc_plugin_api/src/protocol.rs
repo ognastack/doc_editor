@@ -50,6 +50,10 @@ pub enum PluginEffect {
         message: String,
     },
     RefreshSlots,
+    /// Open (or focus) a window showing one of this plugin's `window` slots.
+    OpenWindow {
+        slot_id: String,
+    },
 }
 
 /// Lifecycle events broadcast from `doc_kernel` to subscribed plugins.

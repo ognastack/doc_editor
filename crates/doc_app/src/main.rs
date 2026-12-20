@@ -9,7 +9,9 @@ mod scenes;
 use std::path::PathBuf;
 
 use doc_plugin_host::{PluginManager, ThreadedPluginRuntime};
-use doc_ui::{AppState, app_view, on_key_capture, on_open_files};
+use doc_ui::{
+    AppState, app_view, main_window_focus, main_window_poll, on_key_capture, on_open_files,
+};
 use rune::{App, AppSpec, Chrome, Tx, Waker};
 
 /// Close button's top-left in window points: vertically centred in the 42 pt top bar
@@ -36,8 +38,9 @@ fn setup(s: &mut AppState, wake: Waker) {
     menus::sync(s);
 }
 
-fn poll(s: &mut AppState, _t: f64, _tx: &mut Tx) -> bool {
+fn poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
     let changed = s.poll();
+    main_window_poll(s, tx);
     menus::sync(s);
     changed
 }
@@ -64,6 +67,7 @@ fn main() {
             drag_regions: false,
         })
         .on_key_capture(on_key_capture)
+        .on_focus(main_window_focus)
         .on_open_files(on_open_files)
         .run();
 }

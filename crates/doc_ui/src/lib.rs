@@ -4,6 +4,7 @@ pub mod shortcuts;
 pub mod state;
 pub mod theme;
 pub mod views;
+pub mod windows;
 
 pub use shortcuts::{on_key_capture, on_open_files};
 pub use state::{
@@ -13,3 +14,5 @@ pub use state::{
 pub use theme::EditorTheme;
 pub use views::shell::app_view;
 pub use views::welcome::find_demo_vault_dir;
+pub use views::window::{main_window_focus, main_window_poll};
+pub use windows::{MAIN_WINDOW, WindowContent, WindowEvent, WindowScope};

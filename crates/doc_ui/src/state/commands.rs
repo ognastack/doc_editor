@@ -3,7 +3,9 @@ use doc_markdown::editor_ops::Selection;
 use doc_storage::config::ViewMode;
 use rune::{TextEdit, Tx};
 
+use super::windows::{CommandTarget, PendingMain, command_target, tx_window};
 use super::{AppState, InspectorTab, NewItemKind, PaletteMode, SidebarMode};
+use crate::windows::MAIN_WINDOW;
 
 impl AppState {
     pub fn open_palette(&mut self, mode: PaletteMode, tx: &mut Tx) {
@@ -23,7 +25,30 @@ impl AppState {
         self.kernel.quick_switch(&self.palette_query.text)
     }
 
+    /// Run a command in the window whose `Tx` this is.
+    ///
+    /// In an extra window the window's content may handle the command itself; otherwise it
+    /// runs here if it only changes app state, or is handed to the main window (which is
+    /// focused, then runs it) if it needs the main window's UI.
     pub fn execute_command(&mut self, command_id: &str, tx: &mut Tx) {
+        let window = tx_window(tx).to_owned();
+        if window != MAIN_WINDOW {
+            if self.window_command(&window, command_id, tx) {
+                return;
+            }
+            // Plugin commands run where they were asked for: their effects (inserting text,
+            // opening a note or a plugin window) already reach the right window.
+            if command_target(command_id) == CommandTarget::MainWindow
+                && self.command_plugin(command_id).is_none()
+            {
+                self.run_in_main_window(PendingMain::Command(command_id.to_owned()), tx);
+                return;
+            }
+        }
+        self.run_command(command_id, tx);
+    }
+
+    fn run_command(&mut self, command_id: &str, tx: &mut Tx) {
         match command_id {
             core_commands::OPEN_VAULT => {
                 let options = rune::FileDialogOptions {
@@ -52,6 +77,7 @@ impl AppState {
                 }
             }
             core_commands::CLOSE_VAULT => self.request_close_vault(),
+            core_commands::OPEN_NOTE_WINDOW => self.open_active_note_window(),
             core_commands::NEW_NOTE => {
                 if self.has_vault() {
                     self.open_new_item_dialog(NewItemKind::Note, None);
@@ -176,8 +202,9 @@ impl AppState {
                 self.set_current_vault_trusted(false);
             }
             other => {
+                let owner = self.command_plugin(other);
                 if let Some(resp) = self.plugins.execute_command(other, &mut self.kernel) {
-                    self.apply_plugin_response(resp, tx);
+                    self.apply_plugin_response(owner.as_deref(), resp, tx);
                 }
             }
         }

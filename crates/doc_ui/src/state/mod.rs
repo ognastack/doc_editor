@@ -4,8 +4,13 @@ mod find;
 pub mod images;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 mod plugin_bridge;
+mod plugin_windows;
 mod scroll;
 mod vault_ops;
+mod viewer;
+pub use viewer::{ViewerDoc, ViewerSource};
+mod windows;
+pub use windows::PendingMain;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -187,6 +192,20 @@ pub struct AppState {
     /// Login-shell `PATH`, resolved once in the background (GUI launches get a minimal `PATH`).
     pub login_path: agent::LoginPath,
 
+    // Extra native windows
+    pub windows: crate::windows::WindowRegistry,
+    /// When to save the session after a window moved (moves arrive in bursts while dragging).
+    pub window_save_due: Option<Instant>,
+    /// Work from an extra window that needs the main window's UI (a command, a scroll); it
+    /// runs there once the main window has focus (see `state::windows`).
+    pub pending_main_command: Option<(PendingMain, Instant)>,
+    /// Saved windows of plugins that are not active right now (vault not trusted yet, the
+    /// plugin failed to load or faulted). They stay in the session and reopen once the plugin
+    /// is active again (see `state::plugin_windows`).
+    pub held_plugin_windows: Vec<crate::windows::SavedWindow>,
+    /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
+    pub viewer_docs: viewer::ViewerDocs,
+
     // Status message
     pub status_message: Option<(String, Instant)>,
 
@@ -263,6 +282,11 @@ impl AppState {
             agent: AgentPanel::default(),
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
+            windows: crate::windows::WindowRegistry::default(),
+            window_save_due: None,
+            pending_main_command: None,
+            held_plugin_windows: Vec::new(),
+            viewer_docs: HashMap::new(),
             status_message: None,
             persist_enabled: true,
         };
@@ -434,6 +458,7 @@ impl AppState {
         for i in 0..count {
             self.prepare_buffer_at(i);
         }
+        self.reprepare_viewer_docs();
     }
 
     pub fn flush_active_if_dirty(&mut self) {
@@ -472,6 +497,8 @@ impl AppState {
         }
 
         if self.plugins.poll_async_updates(&mut self.kernel) {
+            // A background render may have faulted a plugin that has windows.
+            self.sync_plugin_windows();
             changed = true;
         }
         if self.poll_agent() {
@@ -506,11 +533,54 @@ impl AppState {
 
         // 2. Drain disk watcher events
         let outcome = self.kernel.drain_disk_events_with(|_| None);
+        if self.apply_disk_outcome(outcome) {
+            changed = true;
+        }
+
+        // 3. Drain background full-text vault search results
+        if let Some(rx) = &self.vault_search_rx {
+            let mut latest = None;
+            while let Ok(item) = rx.try_recv() {
+                latest = Some(item);
+            }
+            if let Some((gen_id, results)) = latest
+                && gen_id == self.vault_search_gen
+            {
+                self.vault_search_results = results;
+                self.vault_search_in_flight = false;
+                changed = true;
+            }
+        }
+
+        if self.poll_window_save() {
+            changed = true;
+        }
+        if self.sync_viewer_docs() {
+            changed = true;
+        }
+
+        if let Some((_, ts)) = &self.status_message
+            && ts.elapsed() > Duration::from_secs(4)
+        {
+            self.status_message = None;
+            changed = true;
+        }
+
+        changed
+    }
+
+    /// Bring buffers, previews, windows and plugins up to date with a batch of changes the
+    /// disk watcher reported. Returns whether anything changed.
+    pub(crate) fn apply_disk_outcome(&mut self, outcome: doc_kernel::DiskSyncOutcome) -> bool {
         if outcome.tree_changed
             || !outcome.reloaded_paths.is_empty()
             || !outcome.conflict_paths.is_empty()
             || !outcome.removed_paths.is_empty()
+            || !outcome.changed_paths.is_empty()
         {
+            // A tree change re-prepares every preview below; only refresh the text here then.
+            self.reload_viewer_docs(&outcome.changed_paths, !outcome.tree_changed);
+            self.follow_outside_renames(&outcome.removed_paths, &outcome.created_paths);
             for rel in &outcome.reloaded_paths {
                 let id = normalize_slash_path(rel);
                 if let Some(idx) = self.kernel.buffers.position_by_id(&id) {
@@ -532,42 +602,32 @@ impl AppState {
                 self.rebuild_file_tree();
                 self.refresh_all_previews();
             }
+            // Some editors and sync clients save by removing and re-creating a file; only a
+            // note still gone after the whole batch closes its windows.
+            let gone: Vec<PathBuf> = outcome
+                .removed_paths
+                .iter()
+                .filter(|rel| !self.kernel.index.contains_note(rel))
+                .cloned()
+                .collect();
+            if !gone.is_empty() {
+                for rel in gone {
+                    self.notify_windows(crate::windows::WindowEvent::Removed { path: rel });
+                }
+                self.save_current_session();
+            }
             if let Some(msg) = outcome.status_message {
                 self.set_status(msg);
             }
             self.sync_plugins_after_change();
-            changed = true;
+            return true;
         }
-
-        // 3. Drain background full-text vault search results
-        if let Some(rx) = &self.vault_search_rx {
-            let mut latest = None;
-            while let Ok(item) = rx.try_recv() {
-                latest = Some(item);
-            }
-            if let Some((gen_id, results)) = latest
-                && gen_id == self.vault_search_gen
-            {
-                self.vault_search_results = results;
-                self.vault_search_in_flight = false;
-                changed = true;
-            }
-        }
-
-        if let Some((_, ts)) = &self.status_message
-            && ts.elapsed() > Duration::from_secs(4)
-        {
-            self.status_message = None;
-            changed = true;
-        }
-
-        changed
+        false
     }
 
+    /// Record the open vault's session in the config, and write the config to disk when
+    /// `persist_enabled` (tests and scenes keep it in memory only).
     pub fn save_current_session(&mut self) {
-        if !self.persist_enabled {
-            return;
-        }
         if let Some(root) = self.kernel.vault_root().map(Path::to_path_buf) {
             let session = VaultSession {
                 open_tabs: self
@@ -583,6 +643,7 @@ impl AppState {
                 split_ratio: self.split_ratio,
                 backlinks_open: self.backlinks_open,
                 backlinks_ratio: self.backlinks_ratio,
+                windows: self.saved_windows_json(),
             };
             self.kernel.config.save_session(&root, session);
             self.persist_config();

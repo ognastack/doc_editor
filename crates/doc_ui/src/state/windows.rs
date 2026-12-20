@@ -1,0 +1,748 @@
+//! Drives native windows from the pure [`WindowRegistry`](crate::windows::WindowRegistry):
+//! opening and focusing through a `Tx`, closing, focus tracking, following renames and
+//! removals, titles, placement, and saving/restoring with the vault session.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use doc_kernel::core_commands;
+use rune::{Tx, WindowPlacement};
+
+use super::AppState;
+use crate::windows::{
+    MAIN_WINDOW, SavedWindow, WindowContent, WindowEntry, WindowEvent, WindowRequest, WindowScope,
+};
+
+/// How long after the last move or resize a window's new place is saved.
+const PLACEMENT_SAVE_DELAY: Duration = Duration::from_millis(600);
+
+/// How long a command handed from an extra window to the main window waits for the main
+/// window to take focus. Activation can be refused (Wayland only asks for attention); the
+/// command must not then run whenever the user next clicks the main window.
+const PENDING_MAIN_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Where a command runs when it is issued in an extra window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommandTarget {
+    /// Runs where it was issued: it changes app or vault state, not one window's UI.
+    Anywhere,
+    /// Needs the main window's UI (the editor, the sidebar, a dialog that edits notes): it
+    /// runs in the main window once that window has focus.
+    MainWindow,
+}
+
+/// Which window a command belongs to when no extra window handles it itself.
+/// Work an extra window hands to the main window because it needs that window's own `Tx`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingMain {
+    /// A command that needs the main window's UI (see [`command_target`]).
+    Command(String),
+    /// Scroll the active editor to a 1-based line (a note a plugin opened from its window).
+    ScrollToLine(usize),
+}
+
+pub(crate) fn command_target(command_id: &str) -> CommandTarget {
+    use core_commands::*;
+    match command_id {
+        OPEN_VAULT
+        | SWITCH_VAULT
+        | CLOSE_VAULT
+        | SAVE_ACTIVE_NOTE
+        | OVERWRITE_ACTIVE_TO_DISK
+        | RELOAD_ACTIVE_FROM_DISK
+        | CYCLE_VIEW_MODE
+        | VIEW_EDITOR
+        | VIEW_SPLIT
+        | VIEW_PREVIEW
+        | TOGGLE_SIDEBAR
+        | TOGGLE_BACKLINKS
+        | STOP_AGENT
+        | TOGGLE_THEME
+        | OPEN_COMMAND_PALETTE
+        | OPEN_PLUGIN_MANAGER
+        | RELOAD_PLUGINS
+        | TRUST_VAULT_PLUGINS
+        | REVOKE_VAULT_TRUST
+        // Opens the main window's active note; run from a viewer it still means that note
+        // (the viewer's own note is already in a window).
+        | OPEN_NOTE_WINDOW => CommandTarget::Anywhere,
+        // The quick switcher, find, new note/folder, formatting, the agent and search panes,
+        // closing a tab, and plugin commands (which act on the active note).
+        _ => CommandTarget::MainWindow,
+    }
+}
+
+/// The window a `Tx` belongs to (the main window when the runtime does not say).
+pub fn tx_window(tx: &Tx) -> &str {
+    tx.window_key().unwrap_or(MAIN_WINDOW)
+}
+
+/// Close a native window the registry has already forgotten.
+fn close_native(entry: &WindowEntry) {
+    if let Some(handle) = &entry.handle {
+        handle.close();
+    }
+}
+
+impl AppState {
+    /// Open a window showing `content`, or focus the one that already shows it. Returns its key.
+    pub fn open_window(&mut self, content: WindowContent) -> String {
+        let key = self.windows.open(content, None);
+        self.save_current_session();
+        key
+    }
+
+    /// Close an extra window from app code (a command, a menu).
+    pub fn close_window(&mut self, key: &str) {
+        if let Some(entry) = self.forget_window(key) {
+            close_native(&entry);
+            self.save_current_session();
+        }
+    }
+
+    /// Close an extra window without saving the session; returns what it showed.
+    pub(super) fn close_window_quietly(&mut self, key: &str) -> Option<WindowEntry> {
+        let entry = self.forget_window(key)?;
+        close_native(&entry);
+        Some(entry)
+    }
+
+    /// Remove a window from the registry. Menus and the palette open in it close: focus
+    /// falls back to the main window, and their inputs belonged to the closing window.
+    fn forget_window(&mut self, key: &str) -> Option<WindowEntry> {
+        let was_focused = self.windows.is_focused(key);
+        let entry = self.windows.remove(key)?;
+        if was_focused {
+            self.close_transient_overlays();
+        }
+        Some(entry)
+    }
+
+    /// Close windows the registry already removed, closing overlays if one had focus.
+    fn close_removed(&mut self, focused_before: &str, removed: Vec<WindowEntry>) {
+        if removed.iter().any(|e| e.key == focused_before) {
+            self.close_transient_overlays();
+        }
+        for entry in &removed {
+            close_native(entry);
+        }
+    }
+
+    /// Close every window that belongs to the open vault (the vault is being left). The
+    /// session must have been saved before, so they reopen with the vault.
+    pub(crate) fn close_vault_windows(&mut self) {
+        let focused = self.windows.focused().to_owned();
+        let removed = self.windows.remove_scope(WindowScope::Vault);
+        self.held_plugin_windows.clear();
+        self.close_removed(&focused, removed);
+    }
+
+    /// Tell every window about a rename or removal; windows that can no longer show their
+    /// content close.
+    pub fn notify_windows(&mut self, event: WindowEvent) {
+        let focused = self.windows.focused().to_owned();
+        let removed = self.windows.apply_event(&event);
+        self.close_removed(&focused, removed);
+    }
+
+    /// Carry out window changes that need a `Tx` (opening, focusing). Called from `poll` in
+    /// every window, so a window asked for anywhere opens within the turn.
+    pub fn flush_window_requests(&mut self, tx: &mut Tx) {
+        for request in self.windows.take_requests() {
+            match request {
+                WindowRequest::Open(key) => {
+                    let title = self.window_title(&key);
+                    let Some(entry) = self.windows.get_mut(&key) else {
+                        continue;
+                    };
+                    let spec = crate::views::window::window_spec(entry, &title);
+                    entry.open_inactive = false;
+                    entry.handle = Some(tx.open_shared_window(spec));
+                    entry.shown_title = Some(title);
+                }
+                WindowRequest::Focus(key) => tx.focus_window(key),
+            }
+        }
+    }
+
+    /// The title `key`'s window should have now.
+    pub fn window_title(&self, key: &str) -> String {
+        let vault = self.has_vault().then(|| self.kernel.vault_name());
+        match self.windows.get(key) {
+            Some(entry) => {
+                let slot_title = match &entry.content {
+                    WindowContent::PluginSlot { plugin_id, slot_id } => self
+                        .kernel
+                        .slots
+                        .find(plugin_id, slot_id)
+                        .map(|slot| slot.title.as_str()),
+                    _ => None,
+                };
+                entry.content.title(vault.as_deref(), slot_title)
+            }
+            None => "Doc Editor".into(),
+        }
+    }
+
+    /// Send the window its title if it changed (a rename, a vault rename). Call with the
+    /// window's own `Tx`: Rune sets the title of the window a handler runs in.
+    pub fn sync_window_title(&mut self, tx: &mut Tx) {
+        let key = tx_window(tx).to_owned();
+        let title = self.window_title(&key);
+        if let Some(entry) = self.windows.get_mut(&key)
+            && entry.shown_title.as_deref() != Some(title.as_str())
+        {
+            tx.set_title(title.clone());
+            entry.shown_title = Some(title);
+        }
+    }
+
+    /// A window gained or lost keyboard focus. Menus and the palette belong to the window
+    /// they were opened in, so they close when focus moves to another window; a command
+    /// waiting for the main window runs once it has focus.
+    pub fn window_focus_changed(&mut self, focused: bool, tx: &mut Tx) {
+        let key = tx_window(tx).to_owned();
+        if self.windows.set_focus(&key, focused) {
+            self.close_transient_overlays();
+        }
+        if !focused {
+            return;
+        }
+        // Handed-over work runs only if the main window is what took focus, soon after.
+        if let Some((work, asked_at)) = self.pending_main_command.take()
+            && key == MAIN_WINDOW
+            && asked_at.elapsed() <= PENDING_MAIN_COMMAND_TIMEOUT
+        {
+            match work {
+                PendingMain::Command(command) => self.execute_command(&command, tx),
+                PendingMain::ScrollToLine(line) => self.scroll_active_to_line(line, tx),
+            }
+        }
+    }
+
+    /// Hand work from an extra window to the main window: it runs once the main window has
+    /// focus (see [`Self::window_focus_changed`]).
+    pub(crate) fn run_in_main_window(&mut self, work: PendingMain, tx: &mut Tx) {
+        self.pending_main_command = Some((work, Instant::now()));
+        tx.focus_window(MAIN_WINDOW);
+    }
+
+    pub(crate) fn close_transient_overlays(&mut self) {
+        self.close_palette();
+        self.vault_menu_open = false;
+        self.tree_menu = None;
+        self.tree_bg_menu = None;
+    }
+
+    /// Whether overlays (palette, dialogs) are drawn in `window`: they follow keyboard focus.
+    pub fn shows_overlays_in(&self, window: &str) -> bool {
+        self.windows.focused() == window
+    }
+
+    /// The user closed an extra window (its close button, Cmd/Ctrl+W, the menu). It is no
+    /// longer part of the vault's session.
+    pub fn window_close_requested(&mut self, tx: &mut Tx) {
+        let key = tx_window(tx).to_owned();
+        if self.forget_window(&key).is_some() {
+            self.save_current_session();
+        }
+    }
+
+    /// An extra window closed for any reason, quitting included. Forget it without saving,
+    /// so quitting keeps the windows in the session and they reopen next time.
+    pub fn window_closed(&mut self, tx: &mut Tx) {
+        let key = tx_window(tx).to_owned();
+        self.forget_window(&key);
+    }
+
+    /// An extra window could not be opened. The session is not saved, so a passing failure
+    /// (at launch, say) does not drop the window from the vault for good.
+    pub fn window_open_failed(&mut self, reason: &str, tx: &mut Tx) {
+        let key = tx_window(tx).to_owned();
+        if self.forget_window(&key).is_some() {
+            self.set_status(format!("Could not open window: {reason}"));
+        }
+    }
+
+    /// An extra window moved or resized: remember where, and save soon after it settles.
+    pub fn window_placement_changed(&mut self, placement: WindowPlacement, tx: &mut Tx) {
+        let key = tx_window(tx).to_owned();
+        if let Some(entry) = self.windows.get_mut(&key) {
+            entry.placement = Some(placement.into());
+            self.window_save_due = Some(Instant::now() + PLACEMENT_SAVE_DELAY);
+            tx.wake_after(PLACEMENT_SAVE_DELAY + Duration::from_millis(50));
+        }
+    }
+
+    /// Save the session once window moves have settled. Returns whether anything was saved.
+    /// Runs from every window's poll: the `wake_after` scheduled on a move wakes the window
+    /// that moved, not the main one.
+    pub fn poll_window_save(&mut self) -> bool {
+        match self.window_save_due {
+            Some(due) if Instant::now() >= due => {
+                self.window_save_due = None;
+                self.save_current_session();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The vault's windows for its saved session.
+    pub(crate) fn saved_windows_json(&self) -> Vec<serde_json::Value> {
+        self.windows
+            .saved_vault_windows()
+            .iter()
+            .chain(&self.held_plugin_windows)
+            .filter_map(|w| serde_json::to_value(w).ok())
+            .collect()
+    }
+
+    /// Reopen the windows saved with the vault that was just opened. Entries this version
+    /// cannot read, and windows whose note no longer exists, are skipped.
+    pub(crate) fn restore_vault_windows(&mut self, saved: &[serde_json::Value]) {
+        for value in saved {
+            let Ok(window) = serde_json::from_value::<SavedWindow>(value.clone()) else {
+                continue;
+            };
+            if window.content.scope() != WindowScope::Vault {
+                continue;
+            }
+            if let Some(note) = window.content.note()
+                && !self.note_exists(note)
+            {
+                continue;
+            }
+            // Plugins are loaded before windows are restored, so their state is known.
+            if matches!(window.content, WindowContent::PluginSlot { .. }) {
+                self.restore_plugin_window(window);
+                continue;
+            }
+            let key = self.windows.open(window.content, window.placement);
+            if let Some(entry) = self.windows.get_mut(&key) {
+                entry.open_inactive = true;
+            }
+        }
+    }
+
+    fn note_exists(&self, rel: &Path) -> bool {
+        self.kernel.index.contains_note(rel)
+    }
+
+    /// Run a command issued in the extra window `key`. Returns whether the window handled
+    /// it; otherwise it runs as an app command (see [`command_target`]).
+    pub(crate) fn window_command(&mut self, key: &str, command_id: &str, _tx: &mut Tx) -> bool {
+        let Some(entry) = self.windows.get(key) else {
+            return false;
+        };
+        // Cmd/Ctrl+W closes the window, whatever it shows.
+        if command_id == core_commands::CLOSE_ACTIVE_TAB {
+            self.close_window(key);
+            return true;
+        }
+        match &entry.content {
+            WindowContent::NoteViewer { .. }
+            | WindowContent::Probe { .. }
+            | WindowContent::PluginSlot { .. } => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use doc_storage::config::AppConfig;
+
+    use super::*;
+    use crate::windows::SavedPlacement;
+
+    fn state() -> AppState {
+        let mut s = AppState::with_config(
+            AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s
+    }
+
+    fn probe(note: Option<&str>) -> WindowContent {
+        WindowContent::Probe {
+            label: "Probe".into(),
+            note: note.map(PathBuf::from),
+        }
+    }
+
+    #[test]
+    fn app_commands_run_anywhere_and_editor_commands_go_to_main() {
+        assert_eq!(
+            command_target(core_commands::TOGGLE_THEME),
+            CommandTarget::Anywhere
+        );
+        assert_eq!(
+            command_target(core_commands::SWITCH_VAULT),
+            CommandTarget::Anywhere
+        );
+        assert_eq!(
+            command_target(core_commands::OPEN_QUICK_SWITCHER),
+            CommandTarget::MainWindow
+        );
+        assert_eq!(
+            command_target(core_commands::FORMAT_BOLD),
+            CommandTarget::MainWindow
+        );
+        assert_eq!(
+            command_target("some-plugin.command"),
+            CommandTarget::MainWindow
+        );
+    }
+
+    #[test]
+    fn saved_windows_round_trip_and_skip_unknown_entries() {
+        let mut s = state();
+        let key = s.open_window(probe(None));
+        s.windows.get_mut(&key).unwrap().placement = Some(SavedPlacement {
+            position: (1, 2),
+            content_position: (1, 30),
+            content_size: (640, 480),
+            scale: 1.0,
+            maximized: false,
+            full_screen: false,
+            restore: None,
+            display: None,
+            work_area: None,
+        });
+        let mut saved = s.saved_windows_json();
+        assert_eq!(saved.len(), 1);
+        // A window kind from a newer version, and garbage, are skipped.
+        saved.push(serde_json::json!({"content": {"kind": "from_the_future"}}));
+        saved.push(serde_json::json!(42));
+
+        let mut t = state();
+        t.restore_vault_windows(&saved);
+        assert_eq!(t.windows.entries().len(), 1);
+        let restored = &t.windows.entries()[0];
+        assert_eq!(restored.content, probe(None));
+        assert_eq!(restored.placement.unwrap().content_size, (640, 480));
+    }
+
+    #[test]
+    fn windows_for_missing_notes_are_not_restored() {
+        let mut s = state();
+        s.open_window(probe(Some("Gone.md")));
+        let saved = s.saved_windows_json();
+        let mut t = state();
+        t.restore_vault_windows(&saved);
+        assert!(t.windows.is_empty());
+    }
+
+    #[test]
+    fn overlays_follow_focus() {
+        let mut s = state();
+        assert!(s.shows_overlays_in(MAIN_WINDOW));
+        let key = s.open_window(probe(None));
+        s.windows.set_focus(&key, true);
+        assert!(s.shows_overlays_in(&key));
+        assert!(!s.shows_overlays_in(MAIN_WINDOW));
+    }
+}
+
+#[cfg(test)]
+mod vault_tests {
+    use std::path::{Path, PathBuf};
+
+    use doc_storage::config::{AppConfig, VaultSession};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn vault(notes: &[&str]) -> TempDir {
+        let dir = TempDir::new().unwrap();
+        for note in notes {
+            std::fs::write(dir.path().join(note), format!("# {note}")).unwrap();
+        }
+        dir
+    }
+
+    fn probe(note: &str) -> WindowContent {
+        WindowContent::Probe {
+            label: "Probe".into(),
+            note: Some(PathBuf::from(note)),
+        }
+    }
+
+    /// A state whose config already holds a session for `root` with these windows.
+    fn state_with_saved_windows(root: &Path, windows: &[WindowContent]) -> AppState {
+        let mut config = AppConfig::default();
+        let canonical = std::fs::canonicalize(root).unwrap();
+        config.save_session(
+            &canonical,
+            VaultSession {
+                windows: windows
+                    .iter()
+                    .map(|c| {
+                        serde_json::to_value(SavedWindow {
+                            content: c.clone(),
+                            placement: None,
+                        })
+                        .unwrap()
+                    })
+                    .collect(),
+                ..VaultSession::default()
+            },
+        );
+        let mut s = AppState::with_config(config, Box::new(doc_kernel::NoopPluginRuntime));
+        s.persist_enabled = false;
+        s
+    }
+
+    #[test]
+    fn vault_windows_reopen_with_the_vault_and_close_when_it_is_left() {
+        let a = vault(&["Welcome.md", "Plan.md"]);
+        let b = vault(&["Other.md"]);
+        let mut s = state_with_saved_windows(a.path(), &[probe("Plan.md"), probe("Gone.md")]);
+
+        s.open_vault_path(a.path().to_path_buf());
+        // Gone.md is not in the vault, so only Plan.md's window comes back.
+        let keys: Vec<String> = s.windows.entries().iter().map(|e| e.key.clone()).collect();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(s.windows.get(&keys[0]).unwrap().content, probe("Plan.md"));
+        assert!(
+            s.windows
+                .take_requests()
+                .contains(&WindowRequest::Open(keys[0].clone()))
+        );
+
+        s.open_vault_path(b.path().to_path_buf());
+        assert!(s.windows.is_empty(), "leaving a vault closes its windows");
+
+        s.close_vault();
+        assert!(s.windows.is_empty());
+    }
+
+    #[test]
+    fn closing_the_vault_closes_its_windows() {
+        let a = vault(&["Welcome.md"]);
+        let mut s = state_with_saved_windows(a.path(), &[probe("Welcome.md")]);
+        s.open_vault_path(a.path().to_path_buf());
+        assert_eq!(s.windows.entries().len(), 1);
+        s.close_vault();
+        assert!(s.windows.is_empty());
+    }
+
+    #[test]
+    fn renaming_a_note_retitles_its_window() {
+        let a = vault(&["Welcome.md", "Plan.md"]);
+        let mut s = state_with_saved_windows(a.path(), &[]);
+        s.open_vault_path(a.path().to_path_buf());
+        let key = s.open_window(probe("Plan.md"));
+        assert!(s.window_title(&key).starts_with("Probe: Plan"));
+
+        s.commit_tree_rename("Plan.md", "Roadmap.md");
+        assert_eq!(s.windows.get(&key).unwrap().content, probe("Roadmap.md"));
+        assert!(s.window_title(&key).starts_with("Probe: Roadmap"));
+    }
+}
+
+/// Regression tests driving the window hooks through a Rune runtime, so `Tx::window_key`
+/// names the window as it does in the app.
+#[cfg(test)]
+mod hook_tests {
+    use doc_storage::config::{AppConfig, VaultSession};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime, el};
+
+    use super::*;
+    use crate::state::PaletteMode;
+
+    fn state() -> AppState {
+        let mut s = AppState::with_config(
+            AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s
+    }
+
+    fn probe() -> WindowContent {
+        WindowContent::Probe {
+            label: "P".into(),
+            note: None,
+        }
+    }
+
+    /// Run `f` as a handler in window `key`.
+    fn in_window(s: &mut AppState, key: &str, f: impl FnOnce(&mut AppState, &mut Tx)) {
+        let taken = std::mem::replace(s, state());
+        let mut rt = Runtime::new(taken, |_, _| el(), (200.0, 100.0), Env::default());
+        rt.set_window_key(Some(key));
+        rt.update(f);
+        *s = rt.state;
+    }
+
+    #[test]
+    fn switching_apps_keeps_overlays_in_the_extra_window() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
+        s.palette = Some(PaletteMode::CommandPalette);
+        s.plugin_manager_open = true;
+        // The app is deactivated: the window blurs and no window gains focus.
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(false, tx));
+        assert!(s.palette.is_some());
+        assert!(s.shows_overlays_in(&key));
+        assert!(!s.shows_overlays_in(MAIN_WINDOW));
+    }
+
+    #[test]
+    fn closing_the_focused_window_closes_its_palette() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
+        s.palette = Some(PaletteMode::CommandPalette);
+        s.plugin_manager_open = true;
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::CLOSE_ACTIVE_TAB, tx)
+        });
+        assert!(s.windows.is_empty());
+        assert!(
+            s.palette.is_none(),
+            "the palette belonged to the closed window"
+        );
+        // A modal is not tied to a window: it moves to the main window.
+        assert!(s.plugin_manager_open);
+        assert!(s.shows_overlays_in(MAIN_WINDOW));
+    }
+
+    #[test]
+    fn late_focus_from_a_closed_window_is_ignored() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        s.close_window(&key);
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
+        assert!(s.shows_overlays_in(MAIN_WINDOW));
+    }
+
+    #[test]
+    fn handed_over_commands_run_only_when_main_takes_focus_soon() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
+        });
+        assert!(s.pending_main_command.is_some());
+        // Focus went elsewhere first: the command is dropped, not kept for later.
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
+        assert!(s.pending_main_command.is_none());
+        in_window(&mut s, MAIN_WINDOW, |s, tx| {
+            s.window_focus_changed(true, tx)
+        });
+        assert!(!s.backlinks_open);
+
+        // A stale command does not run.
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
+        });
+        if let Some((_, at)) = &mut s.pending_main_command {
+            *at -= PENDING_MAIN_COMMAND_TIMEOUT * 2;
+        }
+        in_window(&mut s, MAIN_WINDOW, |s, tx| {
+            s.window_focus_changed(true, tx)
+        });
+        assert!(!s.backlinks_open);
+
+        // A fresh one runs in the main window.
+        in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
+        });
+        in_window(&mut s, MAIN_WINDOW, |s, tx| {
+            s.window_focus_changed(true, tx)
+        });
+        assert!(
+            s.backlinks_open,
+            "the agent panel opened in the main window"
+        );
+    }
+
+    #[test]
+    fn escape_in_an_extra_window_leaves_the_main_find_bar() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        s.find_open = true;
+        s.vault_menu_open = true;
+        let ev = KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        };
+        in_window(&mut s, &key, |s, tx| {
+            crate::shortcuts::on_key_capture(s, &ev, tx);
+        });
+        assert!(s.find_open);
+        assert!(s.vault_menu_open);
+        in_window(&mut s, MAIN_WINDOW, |s, tx| {
+            crate::shortcuts::on_key_capture(s, &ev, tx);
+        });
+        assert!(!s.vault_menu_open);
+    }
+
+    #[test]
+    fn a_failed_open_keeps_the_window_in_the_session() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("A.md"), "# A").unwrap();
+        let mut s = state();
+        s.open_vault_path(dir.path().to_path_buf());
+        let key = s.open_window(probe());
+        let root = s.kernel.vault_root().unwrap().to_path_buf();
+        assert_eq!(s.kernel.config.session_for(&root).windows.len(), 1);
+        in_window(&mut s, &key, |s, tx| s.window_open_failed("no display", tx));
+        assert!(s.windows.is_empty());
+        assert_eq!(s.kernel.config.session_for(&root).windows.len(), 1);
+    }
+
+    #[test]
+    fn windows_survive_a_vault_round_trip_through_the_session() {
+        let a = tempfile::TempDir::new().unwrap();
+        let b = tempfile::TempDir::new().unwrap();
+        std::fs::write(a.path().join("Plan.md"), "# Plan").unwrap();
+        std::fs::write(b.path().join("Other.md"), "# Other").unwrap();
+        let mut s = state();
+        s.open_vault_path(a.path().to_path_buf());
+        let content = WindowContent::Probe {
+            label: "P".into(),
+            note: Some("Plan.md".into()),
+        };
+        let key = s.open_window(content.clone());
+        // A move settles and is saved by the moved window's own poll.
+        s.windows.get_mut(&key).unwrap().placement = Some(crate::windows::SavedPlacement {
+            position: (40, 50),
+            content_position: (40, 78),
+            content_size: (700, 500),
+            scale: 1.0,
+            maximized: false,
+            full_screen: false,
+            restore: None,
+            display: None,
+            work_area: None,
+        });
+        s.window_save_due = Some(Instant::now());
+        assert!(s.poll_window_save());
+
+        s.open_vault_path(b.path().to_path_buf());
+        assert!(s.windows.is_empty());
+        let session: VaultSession = s
+            .kernel
+            .config
+            .session_for(&std::fs::canonicalize(a.path()).unwrap());
+        assert_eq!(session.windows.len(), 1);
+
+        s.open_vault_path(a.path().to_path_buf());
+        assert_eq!(s.windows.entries().len(), 1);
+        let restored = &s.windows.entries()[0];
+        assert_eq!(restored.content, content);
+        assert_eq!(restored.placement.unwrap().position, (40, 50));
+        assert!(
+            restored.open_inactive,
+            "restored windows stay behind the main window"
+        );
+    }
+}

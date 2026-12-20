@@ -4,6 +4,7 @@ use doc_kernel::core_commands;
 use rune::{Key, KeyEvent, Tx};
 
 use crate::state::AppState;
+use crate::windows::MAIN_WINDOW;
 
 #[cfg(target_os = "macos")]
 macro_rules! primary {
@@ -67,11 +68,14 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.vault_change_confirm = None;
             return true;
         }
-        if s.vault_menu_open {
+        // The vault menu and the find bar are main-window UI: Escape in an extra window
+        // leaves them alone.
+        let in_main = tx.window_key().is_none_or(|k| k == MAIN_WINDOW);
+        if in_main && s.vault_menu_open {
             s.vault_menu_open = false;
             return true;
         }
-        if s.find_open {
+        if in_main && s.find_open {
             s.find_open = false;
             return true;
         }
@@ -108,7 +112,9 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Command('w') if !ev.mods.shift && !ev.mods.alt => {
-            if !s.kernel.buffers.buffers.is_empty() {
+            // In an extra window Cmd/Ctrl+W closes the window.
+            let extra_window = tx.window_key().is_some_and(|k| k != MAIN_WINDOW);
+            if extra_window || !s.kernel.buffers.buffers.is_empty() {
                 s.execute_command(core_commands::CLOSE_ACTIVE_TAB, tx);
                 true
             } else {

@@ -61,6 +61,9 @@ fn handle(req: PluginRequest) -> PluginResponse {
             if command_id == "reading-stats.insert-summary" {
                 return build_insert_summary_response(active_note.as_ref());
             }
+            if command_id == "reading-stats.open-window" {
+                return open_window_response();
+            }
             PluginResponse::Error {
                 message: format!("unknown command: {command_id}"),
             }
@@ -88,6 +91,7 @@ fn handle(req: PluginRequest) -> PluginResponse {
         } => match slot_id.as_str() {
             "stats-inspector" => render_inspector_slot(active_note.as_ref(), vault_note_count),
             "reading-pill" => render_status_pill(active_note.as_ref()),
+            "stats-window" => render_window_slot(active_note.as_ref(), vault_note_count),
             _ => PluginResponse::SlotContent { node: None },
         },
 
@@ -97,6 +101,7 @@ fn handle(req: PluginRequest) -> PluginResponse {
             ..
         } => match action_id.as_str() {
             "insert_summary" => build_insert_summary_response(active_note.as_ref()),
+            "open_window" => open_window_response(),
             _ => PluginResponse::Ok,
         },
 
@@ -129,6 +134,78 @@ fn build_insert_summary_response(note: Option<&NoteSnapshot>) -> PluginResponse 
     PluginResponse::CommandResult {
         message: Some("Inserted reading time summary".into()),
         effects: vec![PluginEffect::InsertText { text: snippet }],
+    }
+}
+
+/// Ask the editor to open (or focus) this plugin's `stats-window` slot in its own window.
+fn open_window_response() -> PluginResponse {
+    PluginResponse::CommandResult {
+        message: None,
+        effects: vec![PluginEffect::OpenWindow {
+            slot_id: "stats-window".into(),
+        }],
+    }
+}
+
+/// The `stats-window` slot: the active note's numbers, laid out for a window of its own.
+/// It follows whichever note is active in the main window.
+fn render_window_slot(note: Option<&NoteSnapshot>, vault_note_count: usize) -> PluginResponse {
+    let vault_card = UiNode::Card {
+        title: Some("Vault".into()),
+        accent: Some(BadgeTone::Neutral),
+        children: vec![UiNode::kv("Notes", vault_note_count.to_string())],
+    };
+    let Some(note) = note else {
+        return PluginResponse::SlotContent {
+            node: Some(UiNode::Col {
+                gap: Some(12.0),
+                children: vec![
+                    UiNode::text("Open a note to see its reading stats.", TextTone::Muted),
+                    vault_card,
+                ],
+            }),
+        };
+    };
+    let m = compute_metrics(&note.content);
+    let mut note_children = vec![
+        UiNode::row(vec![
+            UiNode::badge(
+                format!("~{} min read", m.reading_minutes),
+                BadgeTone::Accent,
+            ),
+            UiNode::badge(format!("{} words", m.words), BadgeTone::Neutral),
+        ]),
+        UiNode::Divider,
+        UiNode::kv("Characters", m.chars.to_string()),
+        UiNode::kv("Lines", m.lines.to_string()),
+        UiNode::kv("Headings", m.headings.to_string()),
+        UiNode::kv("Backlinks", note.backlink_count.to_string()),
+        UiNode::kv("Outgoing links", note.outgoing_link_count.to_string()),
+    ];
+    if m.tasks_total > 0 {
+        note_children.push(UiNode::Progress {
+            value: m.tasks_done as f32 / m.tasks_total as f32,
+            label: Some(format!("Checklist ({}/{})", m.tasks_done, m.tasks_total)),
+        });
+    }
+    PluginResponse::SlotContent {
+        node: Some(UiNode::Col {
+            gap: Some(12.0),
+            children: vec![
+                UiNode::Card {
+                    title: Some(note.title.clone()),
+                    accent: Some(BadgeTone::Accent),
+                    children: note_children,
+                },
+                vault_card,
+                UiNode::Button {
+                    label: "Insert Reading Summary".into(),
+                    action_id: "insert_summary".into(),
+                    payload: None,
+                    primary: Some(true),
+                },
+            ],
+        }),
     }
 }
 
@@ -278,6 +355,12 @@ fn render_inspector_slot(note: Option<&NoteSnapshot>, vault_note_count: usize) -
                 action_id: "insert_summary".into(),
                 payload: None,
                 primary: Some(true),
+            },
+            UiNode::Button {
+                label: "Open in Window".into(),
+                action_id: "open_window".into(),
+                payload: None,
+                primary: Some(false),
             },
             UiNode::text(
                 "Powered by reading-stats.wasm (wasmi sandbox)",
