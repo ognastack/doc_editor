@@ -12,6 +12,7 @@ Every note is a plain `.md` file stored directly in any local folder ("vault") w
 - **Templates:** **New Note from Template…** (`Cmd/Ctrl+Shift+N`, **File ▸ New Note from Template…**, or right-click in the file tree) lists the notes in `Templates/`, asks for a name, and fills the template in. Placeholders follow Obsidian's: `{{title}}`, `{{date}}`, `{{time}}`, `{{date:dddd, MMMM D, YYYY}}` (Moment.js format tokens) and `{{cursor}}` (where the cursor lands). A `template-folder: Meetings` line in a template's front matter files new notes there (and is left out of them). New vaults started with a welcome note come with Meeting, Competitor, Research Question and Daily templates; any vault can add them from the empty picker. A note is never overwritten.
 - **Today's Note:** **Open Today's Note** (`Cmd/Ctrl+Shift+D`, **File ▸ Open Today's Note**) opens the note for today’s date in `Daily/` (for example `Daily/2026-12-20.md`), made the first time from `Templates/Daily.md` if there is one.
 - **Quick Capture:** `Cmd/Ctrl+Shift+Space` — from any app, while Doc Editor is running — opens a small capture window. Type a thought, a quote or a link and press `Cmd/Ctrl+Return`: it is added to `Inbox.md` as a timestamped list item (`- 14:32 …`), and the window closes. `Esc` closes it and keeps the draft. With no vault open it captures into the last one. Where the desktop doesn't allow a system-wide shortcut (or another app holds it), the shortcut still works inside the app, and **Quick Capture…** is in the command palette.
+- **Property Tables:** A ```` ```table ```` block shows a live table of notes and their front-matter properties (see [Property Tables](#property-tables)). Run **Insert Property Table** from the command palette for a starter block.
 - **Vault File Tree & CRUD:** Virtualized folder tree with live filtering, inline rename, create note/folder, and safe deletion to the OS Trash.
 - **Multi-Tab Split Workspace:** Reorderable document tabs, draggable split panes, instant **Editor / Split / Preview** switcher, and **Dark / Light** theme toggle.
 - **Markdown Source Editor:** Rope-backed `rune_kit::CodeEditor` with Markdown + nested fenced code highlighting, distinct `[[wikilink]]` tinting, formatting shortcuts (`Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+Shift+C`), smart list continuation on `Enter`, `Tab`/`Shift+Tab` indenting, and in-document **Find & Replace** (`Cmd+F` / `Cmd+H`).
@@ -24,6 +25,32 @@ Every note is a plain `.md` file stored directly in any local folder ("vault") w
   - **Global Vault Search (`Cmd+Shift+F`)**: Background full-text search across all `.md` files with click-to-jump line results.
   - **Backlinks Inspector (`Cmd+Shift+B`)**: Collapsible right panel displaying Linked Mentions (with line snippets) and Outgoing Links.
 - **Safe Auto-Save & Disk Sync:** 500ms debounced auto-save with BLAKE3 hash deduplication so self-writes never trigger reload loops, automatic reloading of external edits, and a non-intrusive conflict banner if a file changes on disk while you have unsaved edits.
+
+### Property Tables
+
+Give notes properties in their front matter, and a ```` ```table ```` block in any note lists them:
+
+````markdown
+```table
+from: Competitors, #competitor
+columns: name, website, segment, pricing
+where: status != closed and pricing exists
+sort: pricing desc
+limit: 50
+```
+````
+
+Every setting is optional, and each goes on its own line:
+
+| Setting | Meaning |
+| :--- | :--- |
+| `from:` | Folders (with their subfolders) and `#tags` (with nested tags), comma-separated; a note in any of them is in. Leave it out (or empty) for the whole vault. The templates folder is left out unless `from:` names it. |
+| `columns:` | Properties to show, in order. Besides properties: `name` (a link to the note), `folder`, `tags` and `modified` (when the note last changed); these names always mean the built-in column, not a property of the same name. Leave it out for `name` and every property the notes have. |
+| `where:` | Conditions joined with `and`: `=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `exists`, `empty`. Numbers compare as numbers; other values compare as text, ignoring case, so dates written `YYYY-MM-DD` (zero-padded) compare in date order, and a bare date like `2026-12-20` matches date-times on that day (`modified = 2026-12-20`). A number and a text never pass `<` or `>`. On a list (such as tags), `=` and `contains` hold when any item matches. A note without the property passes only `!=` and `empty`. |
+| `sort:` | One property, then `asc` (default) or `desc`. Numbers sort before text. Notes without it go last. Otherwise notes are in path order. |
+| `limit:` | Most rows shown (default 500); the table says how many more match. |
+
+Quote names and values with spaces (`"due date" < 2026-03-01`, `stage = "in review"`). A table updates as you edit the notes it lists, and a mistake in a query shows in the preview with its line. The built-in `table` block comes before plugins' blocks of the same name.
 
 ### Note Settings
 
@@ -109,7 +136,7 @@ cargo test --workspace
 cargo run -p doc_app -- --snap target/split.png --scene split-dark --size 1360x860 --scale 2
 ```
 
-Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`, `vault-menu`, `vault-switcher`, `vault-switcher-filtered`, `vault-change-confirm`, `vault-closed`, `window-probe`, `window-probe-modal`, `note-viewer`, `note-viewer-light`, `plugin-window`, `template-picker`, `note-from-template`, `quick-capture`, `new-vault`, `new-vault-error`.
+Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`, `vault-menu`, `vault-switcher`, `vault-switcher-filtered`, `vault-change-confirm`, `vault-closed`, `window-probe`, `window-probe-modal`, `note-viewer`, `note-viewer-light`, `plugin-window`, `template-picker`, `note-from-template`, `quick-capture`, `property-table`, `new-vault`, `new-vault-error`.
 
 Scenes that open an extra window can capture it with `--window win-1` (the first extra window's key).
 

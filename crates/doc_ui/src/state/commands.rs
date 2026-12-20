@@ -193,6 +193,7 @@ impl AppState {
             core_commands::FORMAT_ITALIC => self.apply_format_wrap("*"),
             core_commands::FORMAT_INLINE_CODE => self.apply_format_wrap("`"),
             core_commands::FORMAT_LINK => self.apply_insert_link(),
+            core_commands::INSERT_PROPERTY_TABLE => self.insert_property_table(),
             core_commands::OPEN_PLUGIN_MANAGER => {
                 self.plugin_manager_open = true;
             }

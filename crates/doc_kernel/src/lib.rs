@@ -4,6 +4,7 @@ pub mod commands;
 pub mod events;
 pub mod index;
 pub mod notes;
+pub mod query;
 pub mod runtime;
 pub mod search;
 pub mod slots;
@@ -13,8 +14,9 @@ pub use agent_fs::{AgentFsError, AgentWrite, simplify_verbatim};
 pub use buffers::{AUTOSAVE_DEBOUNCE, BufferManager, DocumentBuffer};
 pub use commands::{CommandDescriptor, CommandOwner, CommandRegistry, core_commands};
 pub use events::EventBus;
-pub use index::{BacklinkEntry, OutgoingLink, VaultIndex};
+pub use index::{BacklinkEntry, NoteProperties, OutgoingLink, VaultIndex};
 pub use notes::{CaptureOutcome, CreatedFromTemplate};
+pub use query::TableRows;
 pub use runtime::{NoopPluginRuntime, PluginRuntime};
 pub use search::{
     FileSearchResult, QuickSwitchItem, SearchMatchLine, fuzzy_match_notes, fuzzy_score,

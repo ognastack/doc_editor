@@ -62,8 +62,10 @@ impl AppState {
         self.close_palette();
         let parent = self.template_parent_dir.take();
         self.open_new_item_dialog(NewItemKind::Note, parent);
+        let folder = self.kernel.template_folder(template).map(PathBuf::from);
         if let Some(prompt) = &mut self.new_item_dialog {
             prompt.template = Some(template.to_path_buf());
+            prompt.template_folder = folder;
         }
         tx.focus("new-item-input", false);
     }
@@ -71,10 +73,10 @@ impl AppState {
     /// Where a note made from `template` goes, for the name prompt: the template's own folder,
     /// else the folder it was asked for.
     pub fn template_destination(&self, prompt: &NewItemPrompt) -> Option<PathBuf> {
-        let template = prompt.template.as_ref()?;
-        self.kernel
-            .template_folder(template)
-            .map(PathBuf::from)
+        prompt.template.as_ref()?;
+        prompt
+            .template_folder
+            .clone()
             .or_else(|| prompt.parent_dir.clone())
     }
 
@@ -83,24 +85,22 @@ impl AppState {
     pub fn create_example_templates(&mut self, tx: &mut Tx) {
         let folder = self.kernel.config.notes.templates_folder.clone();
         let mut made = 0;
+        let mut failed: Option<String> = None;
         for (file, text) in EXAMPLE_TEMPLATES {
             let path = folder.join(file);
-            if self.kernel.index.contains_note(&path) {
+            if self.kernel.index.find_note_ignoring_case(&path).is_some() {
                 continue;
             }
+            // One that can't be made (a name clash, say) doesn't stop the rest.
             match self.kernel.create_note(&path, text) {
                 Ok(_) => made += 1,
-                Err(e) => {
-                    self.set_status(format!("Could not create {}: {e}", path.display()));
-                    return;
-                }
+                Err(e) => failed = Some(format!("Could not create {}: {e}", path.display())),
             }
         }
         self.rebuild_file_tree();
-        self.set_status(format!(
-            "Added {made} example template(s) to {}/",
-            folder.display()
-        ));
+        self.set_status(failed.unwrap_or_else(|| {
+            format!("Added {made} example template(s) to {}/", folder.display())
+        }));
         let parent = self.template_parent_dir.clone();
         self.open_template_picker(parent, tx);
     }

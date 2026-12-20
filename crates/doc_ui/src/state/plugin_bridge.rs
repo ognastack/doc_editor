@@ -1,7 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use doc_kernel::CommandOwner;
-use doc_markdown::{PreparedDocument, prepare_document_transformed};
+use doc_markdown::PreparedDocument;
 use doc_plugin_api::{PluginEffect, PluginResponse};
 use doc_storage::normalize_slash_path;
 use rune::Tx;
@@ -25,36 +25,21 @@ impl AppState {
         }
     }
 
+    /// `content`'s preview: plugins' markdown transforms, then the kernel's pipeline with
+    /// plugins' block renderers after the built-in blocks.
     pub fn prepare_document_for(&mut self, rel_path: &Path, content: &str) -> PreparedDocument {
         let slash = normalize_slash_path(rel_path);
         let transformed = self
             .plugins
             .transform_markdown(&slash, content, &self.kernel);
-        let root_buf = self
-            .kernel
-            .vault_root()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let note_dir = rel_path
-            .parent()
-            .map(|p| root_buf.join(p))
-            .unwrap_or_else(|| root_buf.clone());
-
         let kernel_ref = &self.kernel;
         let plugins_mut = &mut *self.plugins;
-        prepare_document_transformed(
-            content,
-            &transformed,
-            &note_dir,
-            &root_buf,
-            |target| kernel_ref.index.resolve_wikilink(target),
-            |block| plugins_mut.render_block(block, &slash, kernel_ref),
-        )
+        kernel_ref.prepare_transformed_with(rel_path, content, &transformed, |block| {
+            plugins_mut.render_block(block, &slash, kernel_ref)
+        })
     }
 
-    /// Re-run the Markdown preparation pipeline for buffer `idx` by borrowing its content
-    /// directly via disjoint field borrows (`&self.kernel` + `&mut self.plugins`) with zero
-    /// extra document text clones.
+    /// Re-run the preview of the open note at `idx` (see [`Self::prepare_document_for`]).
     pub fn prepare_buffer_at(&mut self, idx: usize) {
         let Some(prepared) = ({
             let kernel_ref = &self.kernel;
@@ -62,22 +47,10 @@ impl AppState {
             kernel_ref.buffers.buffers.get(idx).map(|buf| {
                 let slash = &buf.id;
                 let transformed = plugins_mut.transform_markdown(slash, &buf.content, kernel_ref);
-                let root_buf = kernel_ref
-                    .vault_root()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| PathBuf::from("."));
-                let note_dir = buf
-                    .rel_path
-                    .parent()
-                    .map(|p| root_buf.join(p))
-                    .unwrap_or_else(|| root_buf.clone());
-
-                prepare_document_transformed(
+                kernel_ref.prepare_transformed_with(
+                    &buf.rel_path,
                     &buf.content,
                     &transformed,
-                    &note_dir,
-                    &root_buf,
-                    |target| kernel_ref.index.resolve_wikilink(target),
                     |block| plugins_mut.render_block(block, slash, kernel_ref),
                 )
             })

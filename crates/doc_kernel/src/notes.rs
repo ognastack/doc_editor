@@ -18,6 +18,8 @@ pub struct CreatedFromTemplate {
     pub path: PathBuf,
     /// Byte offset of the template's `{{cursor}}` in the new note.
     pub cursor: Option<usize>,
+    /// False when the note was already there (today's note, opened again).
+    pub created: bool,
 }
 
 /// What a capture was added to.
@@ -31,12 +33,49 @@ pub struct CaptureOutcome {
 impl WorkspaceKernel {
     /// The vault's templates: notes in the templates folder (and below it), sorted by path.
     pub fn list_templates(&self) -> Vec<PathBuf> {
-        let folder = &self.config.notes.templates_folder;
+        let folder =
+            normalize_safe_rel_path(&self.config.notes.templates_folder).unwrap_or_default();
         self.index
             .all_notes()
             .into_iter()
-            .filter(|p| p.starts_with(folder))
+            .filter(|p| p.starts_with(&folder))
             .collect()
+    }
+
+    /// `rel_path` as a note path: made safe, with `.md` added when it has none.
+    fn note_path(rel_path: &Path) -> Result<PathBuf> {
+        let mut path = normalize_safe_rel_path(rel_path)?;
+        if !is_markdown_path(&path) {
+            path.as_mut_os_string().push(".md");
+        }
+        Ok(path)
+    }
+
+    /// The note already at `path`, if the index has it (ignoring case, as macOS and Windows
+    /// do).
+    fn existing_note(&self, path: &Path) -> Option<PathBuf> {
+        self.index.find_note_ignoring_case(path)
+    }
+
+    /// Create `path` with `text`, or, when a file is already there that the index doesn't
+    /// have yet (a sync client wrote it, or it differs only in case), index it and use it.
+    /// Returns the path and whether it was created.
+    fn create_or_adopt(&mut self, path: &Path, text: &str) -> Result<(PathBuf, bool)> {
+        match self.create_note(path, text) {
+            Ok(created) => Ok((created, true)),
+            Err(StorageError::AlreadyExists(existing)) => {
+                let store = self
+                    .store
+                    .clone()
+                    .ok_or_else(|| StorageError::NotFound(existing.clone()))?;
+                let (content, hash) = store.read_note(&existing)?;
+                self.sync_tracker.record_saved(existing.clone(), hash);
+                self.index.upsert_note(existing.clone(), &content);
+                self.refresh_file_list()?;
+                Ok((existing, false))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// The folder `template` puts its notes in (its `template-folder:`), if it names one.
@@ -75,19 +114,28 @@ impl WorkspaceKernel {
             return Err(StorageError::InvalidName(String::new()));
         }
         let source = self.current_text(template)?;
-        let title = note_title(Path::new(name));
+        // "Release 1.2" is titled "Release 1.2", not "Release 1" (its file is `Release 1.2.md`).
+        let title = note_title(&Self::note_path(Path::new(name))?);
         let RenderedTemplate {
             text,
             cursor,
             folder,
         } = render_template(&source, &TemplateContext { title, now });
         let dir = match (&folder, parent_dir) {
+            // `template-folder: .` (or `/`) is the vault root.
+            (Some(folder), _) if folder.trim().trim_matches(['.', '/']).is_empty() => {
+                PathBuf::new()
+            }
             (Some(folder), _) => normalize_safe_rel_path(Path::new(folder))?,
             (None, Some(dir)) => dir.to_path_buf(),
             (None, None) => PathBuf::new(),
         };
         let path = self.create_note(&dir.join(name), &text)?;
-        Ok(CreatedFromTemplate { path, cursor })
+        Ok(CreatedFromTemplate {
+            path,
+            cursor,
+            created: true,
+        })
     }
 
     /// Where today's daily note is (or would be).
@@ -107,9 +155,13 @@ impl WorkspaceKernel {
     /// Today's daily note, created from the daily template (or a bare heading) if it is not
     /// there yet. Returns its path and, when it was just created, the template's cursor.
     pub fn ensure_daily_note(&mut self, now: NaiveDateTime) -> Result<CreatedFromTemplate> {
-        let path = normalize_safe_rel_path(&self.daily_note_path(now))?;
-        if self.index.contains_note(&path) {
-            return Ok(CreatedFromTemplate { path, cursor: None });
+        let path = Self::note_path(&self.daily_note_path(now))?;
+        if let Some(path) = self.existing_note(&path) {
+            return Ok(CreatedFromTemplate {
+                path,
+                cursor: None,
+                created: false,
+            });
         }
         let template = self.config.notes.daily_template.clone();
         let source = if self.index.contains_note(&template) {
@@ -119,10 +171,11 @@ impl WorkspaceKernel {
         };
         let title = note_title(&path);
         let rendered = render_template(&source, &TemplateContext { title, now });
-        let path = self.create_note(&path, &rendered.text)?;
+        let (path, created) = self.create_or_adopt(&path, &rendered.text)?;
         Ok(CreatedFromTemplate {
             path,
-            cursor: rendered.cursor,
+            cursor: rendered.cursor.filter(|_| created),
+            created,
         })
     }
 
@@ -136,34 +189,46 @@ impl WorkspaceKernel {
         let entry = capture_entry(text, now);
         let (path, created) = match self.config.notes.capture_target {
             doc_storage::config::CaptureTarget::DailyNote => {
-                let existed = self.index.contains_note(&self.daily_note_path(now));
-                (self.ensure_daily_note(now)?.path, !existed)
+                let daily = self.ensure_daily_note(now)?;
+                (daily.path, daily.created)
             }
             doc_storage::config::CaptureTarget::Inbox => {
-                let path = normalize_safe_rel_path(&self.config.notes.inbox_note.clone())?;
-                if self.index.contains_note(&path) {
-                    (path, false)
-                } else {
-                    let title = note_title(&path);
-                    (self.create_note(&path, &format!("# {title}\n"))?, true)
+                let path = Self::note_path(&self.config.notes.inbox_note.clone())?;
+                match self.existing_note(&path) {
+                    Some(path) => (path, false),
+                    None => {
+                        let title = note_title(&path);
+                        self.create_or_adopt(&path, &format!("# {title}\n"))?
+                    }
                 }
             }
         };
         let mut content = self.current_text(&path)?;
+        // Keep a note's line endings.
+        let nl = if content.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
         if !content.is_empty() && !content.ends_with('\n') {
-            content.push('\n');
+            content.push_str(nl);
         }
         // A list right after a heading or paragraph needs a blank line to be a list.
-        let last_line = content.trim_end_matches('\n').lines().last().unwrap_or("");
+        let last_line = content
+            .trim_end_matches(['\r', '\n'])
+            .lines()
+            .last()
+            .unwrap_or("");
         if !last_line.is_empty()
             // A list item, or a continuation line of one.
             && !last_line.trim_start().starts_with("- ")
             && !last_line.starts_with(char::is_whitespace)
             && !content.ends_with("\n\n")
+            && !content.ends_with("\r\n\r\n")
         {
-            content.push('\n');
+            content.push_str(nl);
         }
-        content.push_str(&entry);
+        content.push_str(&entry.replace('\n', nl));
         self.write_note_text(&path, &content)?;
         Ok(CaptureOutcome { path, created })
     }
@@ -352,6 +417,87 @@ mod tests {
         assert_eq!(
             text(&store, "Daily/2026-12-20.md"),
             "# Sunday, December 20, 2026\n\n- 11:05 idea\n"
+        );
+    }
+
+    #[test]
+    fn an_inbox_named_without_md_takes_every_capture() {
+        let (mut k, store) = kernel(&[]);
+        k.config.notes.inbox_note = "Inbox".into();
+        let first = k.append_capture("one", at(9, 0)).unwrap();
+        let second = k.append_capture("two", at(9, 1)).unwrap();
+        assert_eq!(
+            (first.path.clone(), first.created),
+            ("Inbox.md".into(), true)
+        );
+        assert_eq!((second.path, second.created), ("Inbox.md".into(), false));
+        assert_eq!(
+            text(&store, "Inbox.md"),
+            "# Inbox\n\n- 09:00 one\n- 09:01 two\n"
+        );
+    }
+
+    #[test]
+    fn notes_on_disk_but_not_indexed_or_in_another_case_are_used() {
+        let (mut k, store) = kernel(&[("inbox.md", "# mine\n")]);
+        // The index has `inbox.md`; the default inbox is `Inbox.md`.
+        let out = k.append_capture("x", at(9, 0)).unwrap();
+        assert_eq!((out.path, out.created), ("inbox.md".into(), false));
+        // A sync client wrote today's note before the watcher saw it.
+        store
+            .write_note(Path::new("Daily/2026-12-20.md"), "# synced\n")
+            .unwrap();
+        assert!(!k.index.contains_note(Path::new("Daily/2026-12-20.md")));
+        let daily = k.ensure_daily_note(at(9, 0)).unwrap();
+        assert_eq!((daily.created, daily.cursor), (false, None));
+        assert_eq!(text(&store, "Daily/2026-12-20.md"), "# synced\n");
+        assert!(k.index.contains_note(Path::new("Daily/2026-12-20.md")));
+    }
+
+    #[test]
+    fn titles_keep_dots_and_dot_folders_work() {
+        let (mut k, store) = kernel(&[
+            ("Templates/Release.md", "# {{title}}\n"),
+            (
+                "Templates/Root.md",
+                "---\ntemplate-folder: .\n---\n# {{title}}\n",
+            ),
+        ]);
+        let made = k
+            .create_note_from_template(
+                Path::new("Templates/Release.md"),
+                "Release 1.2",
+                None,
+                at(9, 0),
+            )
+            .unwrap();
+        assert_eq!(made.path, PathBuf::from("Release 1.2.md"));
+        assert_eq!(text(&store, "Release 1.2.md"), "# Release 1.2\n");
+        let root = k
+            .create_note_from_template(
+                Path::new("Templates/Root.md"),
+                "Top",
+                Some(Path::new("Deep")),
+                at(9, 0),
+            )
+            .unwrap();
+        assert_eq!(root.path, PathBuf::from("Top.md"));
+
+        k.config.notes.templates_folder = "./Templates".into();
+        assert_eq!(k.list_templates().len(), 2);
+        k.config.notes.daily_folder = "./Daily".into();
+        k.config.notes.capture_target = CaptureTarget::DailyNote;
+        assert!(k.append_capture("a", at(9, 0)).unwrap().created);
+        assert!(!k.append_capture("b", at(9, 1)).unwrap().created);
+    }
+
+    #[test]
+    fn a_capture_keeps_the_notes_line_endings() {
+        let (mut k, store) = kernel(&[("Inbox.md", "# Inbox\r\n")]);
+        k.append_capture("first\nsecond", at(9, 0)).unwrap();
+        assert_eq!(
+            text(&store, "Inbox.md"),
+            "# Inbox\r\n\r\n- 09:00 first\r\n  second\r\n"
         );
     }
 }

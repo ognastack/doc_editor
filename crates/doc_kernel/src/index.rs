@@ -3,6 +3,7 @@ use doc_storage::{Result, VaultStore, normalize_slash_path, note_title};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutgoingLink {
@@ -36,7 +37,11 @@ struct NoteEntry {
     tags: HashSet<String>,
     /// Parsed YAML frontmatter properties for this note.
     frontmatter: BTreeMap<String, serde_json::Value>,
-    /// Hash of the indexed text, to recognise the note under a new name.
+    /// When the note last changed: its file time when the index was built, then the time of
+    /// the last upsert that changed its text.
+    modified: Option<SystemTime>,
+    /// Hash of the indexed text: tells a real change from a re-read, and recognises the
+    /// note under a new name.
     content_hash: [u8; 32],
 }
 
@@ -65,6 +70,24 @@ pub struct VaultIndex {
     backlinks: HashMap<PathBuf, Vec<BacklinkEntry>>,
     /// Reverse tag index: lowercase tag -> set of notes containing that tag.
     by_tag: HashMap<String, HashSet<PathBuf>>,
+    /// Goes up whenever a note is added, removed or renamed, or its properties or tags change;
+    /// see [`VaultIndex::properties_generation`].
+    properties_generation: u64,
+    /// Goes up when a note's `modified` time moves to another minute; see
+    /// [`VaultIndex::modified_generation`].
+    modified_generation: u64,
+}
+
+/// What a property table can see of one indexed note.
+#[derive(Debug, Clone, Copy)]
+pub struct NoteProperties<'a> {
+    pub rel_path: &'a Path,
+    /// File stem.
+    pub title: &'a str,
+    /// Lowercase, without `#`; from front matter and the body.
+    pub tags: &'a HashSet<String>,
+    pub frontmatter: &'a BTreeMap<String, serde_json::Value>,
+    pub modified: Option<SystemTime>,
 }
 
 impl VaultIndex {
@@ -73,11 +96,16 @@ impl VaultIndex {
         let files = store.list_markdown_files()?;
         for rel_path in files {
             if let Ok((content, _)) = store.read_note(&rel_path) {
-                index.insert_note_raw(rel_path, &content);
+                let modified = store.modified_time(&rel_path);
+                index.insert_note_raw(rel_path.clone(), &content);
+                if let Some(entry) = index.notes.get_mut(&rel_path) {
+                    entry.modified = modified;
+                }
             }
         }
         index.rebuild_lookup_maps();
         index.rebuild_all_backlinks();
+        index.properties_generation = 1;
         Ok(index)
     }
 
@@ -89,6 +117,14 @@ impl VaultIndex {
     ///   unresolved links pointing to this new note become live immediately.
     pub fn upsert_note(&mut self, rel_path: PathBuf, content: &str) {
         let existed = self.notes.contains_key(&rel_path);
+        let before = self
+            .notes
+            .get(&rel_path)
+            .map(|n| (n.tags.clone(), n.frontmatter.clone()));
+        let old_time = self
+            .notes
+            .get(&rel_path)
+            .map(|n| (n.content_hash, n.modified));
         if existed {
             self.remove_note_edges(&rel_path);
             self.remove_note_tags(&rel_path);
@@ -101,6 +137,27 @@ impl VaultIndex {
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
         }
+        let after = self.notes.get(&rel_path).map(|n| (&n.tags, &n.frontmatter));
+        if before.as_ref().map(|(t, f)| (t, f)) != after {
+            self.properties_generation += 1;
+        }
+        if let Some(entry) = self.notes.get_mut(&rel_path) {
+            match old_time {
+                // Read again unchanged (opening a note, a self-write): the time stays.
+                Some((hash, time)) if hash == entry.content_hash => entry.modified = time,
+                _ => {
+                    let now = SystemTime::now();
+                    let minute = |t: Option<SystemTime>| {
+                        t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() / 60)
+                    };
+                    if minute(old_time.and_then(|(_, t)| t)) != minute(Some(now)) {
+                        self.modified_generation += 1;
+                    }
+                    entry.modified = Some(now);
+                }
+            }
+        }
     }
 
     pub fn remove_note(&mut self, rel_path: &Path) {
@@ -109,6 +166,7 @@ impl VaultIndex {
             self.notes.remove(rel_path);
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
+            self.properties_generation += 1;
         }
     }
 
@@ -123,6 +181,7 @@ impl VaultIndex {
             self.apply_note_tags(&new_path);
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
+            self.properties_generation += 1;
         }
     }
 
@@ -146,6 +205,7 @@ impl VaultIndex {
             return moved;
         }
         for (old, new) in &moved {
+            self.remove_note_tags(old);
             if let Some(mut entry) = self.notes.remove(old) {
                 entry.slash_lower = normalize_slash_path(new).to_lowercase();
                 entry.title = note_title(new);
@@ -153,9 +213,11 @@ impl VaultIndex {
                 entry.rel_path = new.clone();
                 self.notes.insert(new.clone(), entry);
             }
+            self.apply_note_tags(new);
         }
         self.rebuild_lookup_maps();
         self.rebuild_all_backlinks();
+        self.properties_generation += 1;
         moved
     }
 
@@ -171,10 +233,12 @@ impl VaultIndex {
             return removed;
         }
         for p in &removed {
+            self.remove_note_tags(p);
             self.notes.remove(p);
         }
         self.rebuild_lookup_maps();
         self.rebuild_all_backlinks();
+        self.properties_generation += 1;
         removed
     }
 
@@ -186,6 +250,42 @@ impl VaultIndex {
                 .cmp(&normalize_slash_path(b).to_lowercase())
         });
         paths
+    }
+
+    /// Every indexed note's properties, in no particular order.
+    pub fn note_properties(&self) -> impl Iterator<Item = NoteProperties<'_>> {
+        self.notes.values().map(|n| NoteProperties {
+            rel_path: &n.rel_path,
+            title: &n.title,
+            tags: &n.tags,
+            frontmatter: &n.frontmatter,
+            modified: n.modified,
+        })
+    }
+
+    /// A counter that changes when a note's `modified` time moves to a new minute (the
+    /// precision the `modified` column shows), so tables using it redraw at most once a minute
+    /// per note while it is being typed in.
+    pub fn modified_generation(&self) -> u64 {
+        self.modified_generation
+    }
+
+    /// A counter that changes whenever what a property table could show changes: a note added,
+    /// removed or renamed, or a note's properties or tags edited. Editing only a note's text
+    /// leaves it alone, so typing doesn't re-run every table.
+    pub fn properties_generation(&self) -> u64 {
+        self.properties_generation
+    }
+
+    /// The indexed note at `rel_path` ignoring case (`inbox.md` for `Inbox.md`), the exact
+    /// path first.
+    pub fn find_note_ignoring_case(&self, rel_path: &Path) -> Option<PathBuf> {
+        if self.notes.contains_key(rel_path) {
+            return Some(rel_path.to_path_buf());
+        }
+        self.by_slash_lower
+            .get(&normalize_slash_path(rel_path).to_lowercase())
+            .cloned()
     }
 
     pub fn contains_note(&self, rel_path: &Path) -> bool {
@@ -383,6 +483,7 @@ impl VaultIndex {
             resolved_targets: HashSet::new(),
             tags,
             frontmatter: metadata.frontmatter,
+            modified: None,
             content_hash: doc_storage::content_hash(content),
         };
         self.notes.insert(rel_path, entry);

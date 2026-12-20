@@ -3,6 +3,7 @@ pub mod editor_ops;
 pub mod fence;
 pub mod metadata;
 pub mod pipeline;
+pub mod query;
 pub mod template;
 
 pub use bridge::{
@@ -16,6 +17,12 @@ pub use metadata::{NoteMetadata, frontmatter_end_offset, parse_note_metadata, pa
 pub use pipeline::{
     BlockReplacement, FencedCodeBlock, PreparedDocument, PreviewSegment, parse_fenced_blocks,
     prepare_document, prepare_document_transformed, toggle_checkbox_in_segment,
+};
+pub use query::{
+    BUILTIN_COLUMNS, Condition, DEFAULT_ROW_LIMIT, Op, QueryError, SortKey, Source,
+    TABLE_BLOCK_LANG, TABLE_BLOCK_SNIPPET, TableQuery, compare_text, has_table_block,
+    insert_table_block, note_link_cell, parse_table_query, query_error_markdown, table_blocks_use,
+    table_cell, table_markdown, value_text,
 };
 pub use template::{
     RenderedTemplate, TEMPLATE_FOLDER_KEY, TemplateContext, format_moment, render_template,

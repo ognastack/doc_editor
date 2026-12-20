@@ -224,12 +224,6 @@ pub fn starter_note(name: &str) -> String {
     )
 }
 
-/// Create a vault called `name` inside `parent` and return its folder.
-///
-/// `parent` is created if missing (the default location may not exist yet). The vault's own
-/// folder must not exist: an existing folder is refused with [`StorageError::AlreadyExists`]
-/// whatever it holds, so nothing is ever written into it. If writing the starter note fails,
-/// the new folder is removed again.
 /// Example note templates, as (file name, text): put in the templates folder of a new starter
 /// vault, or of any vault on request. Placeholders are those of `doc_markdown::template`.
 pub const EXAMPLE_TEMPLATES: &[(&str, &str)] = &[
@@ -254,6 +248,12 @@ pub const EXAMPLE_TEMPLATES: &[(&str, &str)] = &[
 /// Folder the example templates go in when a vault is created (the default templates folder).
 pub const STARTER_TEMPLATES_FOLDER: &str = "Templates";
 
+/// Create a vault called `name` inside `parent` and return its folder.
+///
+/// `parent` is created if missing (the default location may not exist yet). The vault's own
+/// folder must not exist: an existing folder is refused with [`StorageError::AlreadyExists`]
+/// whatever it holds, so nothing is ever written into it. If writing the starter note fails,
+/// the new folder is removed again.
 pub fn create_vault(parent: &Path, name: &str, template: VaultTemplate) -> Result<PathBuf> {
     let name = validate_vault_name(name).map_err(|e| StorageError::InvalidName(e.to_string()))?;
     fs::create_dir_all(parent)?;

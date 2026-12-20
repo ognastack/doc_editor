@@ -8,6 +8,7 @@ mod new_vault;
 mod plugin_bridge;
 mod plugin_windows;
 mod scroll;
+mod tables;
 mod templates;
 mod vault_ops;
 pub use new_vault::NewVaultDialog;
@@ -101,6 +102,8 @@ pub struct NewItemPrompt {
     pub error: Option<String>,
     /// The template a new note starts from ("New Note from Template…").
     pub template: Option<PathBuf>,
+    /// That template's `template-folder:`, read once when it was picked.
+    pub template_folder: Option<PathBuf>,
 }
 
 /// Pure Rune presentation state attached to an open [`DocumentBuffer`] in `WorkspaceKernel`.
@@ -224,6 +227,9 @@ pub struct AppState {
     pub template_parent_dir: Option<PathBuf>,
     /// A fixed time for templates and daily notes, in tests and snapshot scenes.
     pub clock_override: Option<chrono::NaiveDateTime>,
+    /// The index's `(properties_generation, modified_generation)` that open property tables
+    /// were last drawn from.
+    pub tables_generation: (u64, u64),
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
 
@@ -313,6 +319,7 @@ impl AppState {
             capture_error: None,
             template_parent_dir: None,
             clock_override: None,
+            tables_generation: (0, 0),
             viewer_docs: HashMap::new(),
             status_message: None,
             persist_enabled: true,
@@ -583,6 +590,9 @@ impl AppState {
             changed = true;
         }
         if self.sync_viewer_docs() {
+            changed = true;
+        }
+        if self.refresh_property_tables() {
             changed = true;
         }
 
