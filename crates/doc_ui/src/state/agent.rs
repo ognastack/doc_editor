@@ -19,6 +19,7 @@ use doc_markdown::editor_ops::{byte_offset_to_line_col, snap_char_boundary};
 use rune::TextEdit;
 
 use super::AppState;
+use crate::windows::WindowEvent;
 
 /// Id of the user-defined command preset.
 pub const CUSTOM_PRESET: &str = "custom";
@@ -452,11 +453,18 @@ impl AppState {
                 }
                 if change.before.is_none() {
                     // Created by the agent and now in the Trash: same cleanup as a manual delete.
+                    self.notify_windows(WindowEvent::Removed {
+                        path: rel.to_path_buf(),
+                    });
+                    self.sync_viewer_docs();
                     let id = doc_storage::normalize_slash_path(rel);
                     self.tab_views.remove(&id);
                     self.recompute_find_matches();
                     self.sync_plugins_after_change();
                     self.save_current_session();
+                } else {
+                    // Restored on disk: a viewer without a tab shows the restored text.
+                    self.reload_viewer_docs(&[rel.to_path_buf()], true);
                 }
                 self.agent.changes.mark_reverted(rel);
                 self.rebuild_file_tree();

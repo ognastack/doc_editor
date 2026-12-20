@@ -68,7 +68,9 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         // (the viewer's own note is already in a window).
         | OPEN_NOTE_WINDOW => CommandTarget::Anywhere,
         // The quick switcher, find, new note/folder, formatting, the agent and search panes,
-        // closing a tab, and plugin commands (which act on the active note).
+        // closing a tab, and any ID not listed. Plugin commands land here too, but
+        // `execute_command` runs them in the window that asked: their effects already reach
+        // the right window.
         _ => CommandTarget::MainWindow,
     }
 }
@@ -416,6 +418,8 @@ mod tests {
             command_target(core_commands::FORMAT_BOLD),
             CommandTarget::MainWindow
         );
+        // Unknown IDs default to the main window (a registered plugin command is exempted
+        // by `execute_command`, not here).
         assert_eq!(
             command_target("some-plugin.command"),
             CommandTarget::MainWindow

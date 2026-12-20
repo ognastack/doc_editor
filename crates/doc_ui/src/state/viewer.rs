@@ -462,6 +462,33 @@ mod tests {
     }
 
     #[test]
+    fn reverting_an_agent_change_updates_or_closes_viewers() {
+        let dir = vault(&[
+            ("Welcome.md", "# Welcome"),
+            ("Edited.md", "# After"),
+            ("Created.md", "# New"),
+        ]);
+        let mut s = state_in(&dir);
+        s.agent.changes.record(
+            Path::new("Edited.md"),
+            Some("# Before".into()),
+            "# After".into(),
+        );
+        s.agent
+            .changes
+            .record(Path::new("Created.md"), None, "# New".into());
+        s.open_note_window(Path::new("Edited.md")).unwrap();
+        let created = s.open_note_window(Path::new("Created.md")).unwrap();
+
+        s.agent_revert_change(Path::new("Edited.md"));
+        assert_eq!(s.viewer_docs["Edited.md"].content, "# Before");
+
+        s.agent_revert_change(Path::new("Created.md"));
+        assert!(s.windows.get(&created).is_none());
+        assert!(!s.viewer_docs.contains_key("Created.md"));
+    }
+
+    #[test]
     fn notes_outside_the_vault_do_not_open_a_viewer() {
         let dir = vault(&[("Welcome.md", "# Welcome")]);
         let mut s = state_in(&dir);
