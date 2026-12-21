@@ -1,8 +1,8 @@
 use doc_kernel::core_commands;
-use rune::{El, Key, KeyEvent, Span, TextHighlight, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, ScrollPos, ScrollSpec, Span, TextHighlight, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, CodeEditor, ControlSize, IconButton, IconButtonVariant, TextInput,
-    glyphs,
+    Button, ButtonVariant, CodeEditor, ControlSize, IconButton, IconButtonVariant, ScrollBar,
+    TextInput, glyphs,
 };
 
 use crate::icons;
@@ -63,7 +63,9 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
         .language("markdown")
         .wrap(true)
         .tab_width(2)
-        .scroll_bar(true)
+        // The editor only makes its own scroll viewport when given a fixed height; the pane's
+        // height is not known here, so the viewport below owns scrolling instead.
+        .internal_scroll(false)
         .plain()
         .placeholder("Start writing Markdown… Use [[Note Name]] to link notes.")
         .spans(wikilink_spans)
@@ -79,9 +81,23 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
             s.sync_preview_from_editor(tx);
         })
         .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| handle_editor_key(s, ev, tx))
-        .build(k)
+        .build(k);
+
+    // Fills the pane and scrolls the editor inside it. Its offset feeds the editor's layout
+    // handle (which line is at the top) and keeps the preview beside it in step.
+    let editor = col()
+        .key(EDITOR_SCROLL_KEY)
+        .w_full()
         .grow(1.0)
-        .min_h(0.0);
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            s.editor_scrolled(pos.offset, tx);
+        })
+        .child(editor)
+        .scroll_bar(k);
 
     let mut root = col()
         .key("editor-pane")
@@ -96,6 +112,9 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
 
     root.child(editor)
 }
+
+/// The editor pane's scroll viewport (see [`AppState::scroll_active_to_line`]).
+pub const EDITOR_SCROLL_KEY: &str = "doc-editor-scroll";
 
 fn handle_editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
@@ -314,4 +333,54 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
     }
 
     bar
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::EDITOR_SCROLL_KEY;
+    use crate::state::AppState;
+    use crate::views::shell::app_view;
+
+    fn rect(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element {key}"))
+            .rect
+    }
+
+    #[test]
+    fn a_long_note_scrolls_inside_the_editor_pane() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let long: String = (1..=400).map(|i| format!("Line {i}\n")).collect();
+        std::fs::write(dir.path().join("Long.md"), long).unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s.open_note(std::path::Path::new("Long.md"), None);
+
+        let (w, h) = (1000.0, 700.0);
+        let mut rt = Runtime::new(s, app_view, (w, h), Env::default());
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        // The viewport fits in the window; the text inside it is far taller.
+        let viewport = rect(&rt, EDITOR_SCROLL_KEY);
+        assert!(viewport[1] + viewport[3] <= h + 0.5, "{viewport:?}");
+        let editor = rect(&rt, "doc-editor");
+        assert!(editor[3] > viewport[3] * 3.0, "{editor:?} {viewport:?}");
+
+        // Going to a line far down scrolls the editor there.
+        rt.update(|s, tx| s.scroll_active_to_line(300, tx));
+        for i in 0..5 {
+            rt.frame(0.1 + i as f64 * 0.016);
+        }
+        let moved = rect(&rt, "doc-editor");
+        assert!(moved[1] < editor[1] - 1000.0, "{moved:?} {editor:?}");
+    }
 }

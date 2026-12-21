@@ -56,14 +56,32 @@ impl AppState {
             return;
         };
         let line_0 = line_1_based.saturating_sub(1);
-        view.layout_handle
-            .scroll_to_anchor(tx, "doc-editor/scroll", SourceAnchor::at_line(line_0));
+        view.layout_handle.scroll_to_anchor(
+            tx,
+            crate::views::editor_pane::EDITOR_SCROLL_KEY,
+            SourceAnchor::at_line(line_0),
+        );
 
         let frac = source_line_to_scroll_fraction(line_1_based, total);
         let max_preview = view.preview_scroll_max.max(0.0);
         if max_preview > 0.0 {
             view.last_scroll_driver = Some((ScrollDriver::Editor, Instant::now()));
             tx.scroll_to_y("doc-preview-scroll", frac * max_preview);
+        }
+    }
+
+    /// The editor's scroll viewport moved: note where, and bring the preview along.
+    pub fn editor_scrolled(&mut self, offset: [f32; 2], tx: &mut Tx) {
+        let Some(id) = self.active_buffer().map(|b| b.id.clone()) else {
+            return;
+        };
+        let Some(view) = self.tab_views.get_mut(&id) else {
+            return;
+        };
+        let old = view.layout_handle.scroll_offset();
+        view.layout_handle.set_scroll_offset(offset);
+        if (old[1] - offset[1]).abs() > 0.5 {
+            self.sync_preview_from_editor(tx);
         }
     }
 
@@ -120,7 +138,7 @@ impl AppState {
         view.last_scroll_driver = Some((ScrollDriver::Preview, Instant::now()));
         view.layout_handle.scroll_to_anchor(
             tx,
-            "doc-editor/scroll",
+            crate::views::editor_pane::EDITOR_SCROLL_KEY,
             SourceAnchor::at_line(line_1.saturating_sub(1)),
         );
     }
