@@ -156,6 +156,7 @@ impl AppState {
         self.vault_search_in_flight = false;
         // A clip downloading for the old vault must not land in the new one.
         self.clip_dialog = None;
+        self.graph_panel = super::graph::GraphPanel::default();
         self.source_picker_cache.replace(None);
         // "Clipped to …" and the like name notes of the previous vault.
         self.status_message = None;
@@ -514,25 +515,30 @@ impl AppState {
                     self.open_note_and_scroll(&rel_path, jump, tx);
                 }
                 VaultLinkAction::CreateNote { target, heading } => {
-                    let clean_name = target.trim();
-                    if clean_name.is_empty() {
-                        return;
-                    }
-                    let initial = format!("# {}\n\n", note_title(Path::new(clean_name)));
-                    match self.kernel.create_note(Path::new(clean_name), &initial) {
-                        Ok(created) => {
-                            self.rebuild_file_tree();
-                            self.refresh_all_previews();
-                            self.open_note_and_scroll(&created, heading.map(NoteJump::Heading), tx);
-                            self.set_status(format!("Created {}", created.display()));
-                        }
-                        Err(e) => self.set_status(format!("Could not create note: {e}")),
-                    }
+                    self.create_note_from_link(&target, heading, tx);
                 }
             }
             return;
         }
         self.open_external_link(url, tx);
+    }
+
+    /// Create the note a `[[link]]` names and open it (clicking a link to a missing note).
+    pub fn create_note_from_link(&mut self, target: &str, heading: Option<String>, tx: &mut Tx) {
+        let clean_name = target.trim();
+        if clean_name.is_empty() {
+            return;
+        }
+        let initial = format!("# {}\n\n", note_title(Path::new(clean_name)));
+        match self.kernel.create_note(Path::new(clean_name), &initial) {
+            Ok(created) => {
+                self.rebuild_file_tree();
+                self.refresh_all_previews();
+                self.open_note_and_scroll(&created, heading.map(NoteJump::Heading), tx);
+                self.set_status(format!("Created {}", created.display()));
+            }
+            Err(e) => self.set_status(format!("Could not create note: {e}")),
+        }
     }
 
     /// Open a web or mail link from a note in the system browser; refuse other schemes.

@@ -115,6 +115,17 @@ pub fn scene_backlinks(s: &mut AppState) {
     s.open_note(Path::new("Welcome.md"), None);
 }
 
+pub fn scene_graph_local(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.view_mode = ViewMode::Editor;
+    s.sidebar_open = false;
+    s.open_note(Path::new("Welcome.md"), None);
+    s.open_graph_tab();
+    s.set_graph_depth(2);
+    s.settle_graph_now();
+}
+
 pub fn scene_mermaid(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
@@ -639,6 +650,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("command-palette", scene_command_palette),
     ("vault-search", scene_vault_search),
     ("backlinks", scene_backlinks),
+    ("graph-local", scene_graph_local),
     ("mermaid", scene_mermaid),
     ("local-image", scene_local_image),
     ("plugin-inspector", scene_plugin_inspector),
