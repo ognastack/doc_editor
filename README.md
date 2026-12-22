@@ -4,6 +4,63 @@ A native, GPU-rendered Obsidian-style Markdown editor built in Rust with **[`ano
 
 Every note is a plain `.md` file stored directly in any local folder ("vault") with live side-by-side GPU-accelerated preview, `[[wikilinks]]`, backlinks, fuzzy Quick Switcher, Command Palette, full-text vault search, and debounced auto-save with live disk watching.
 
+
+![Doc Editor: the Markdown source beside its live preview](docs/screenshots/split-dark.png)
+
+## A Tour
+
+Each picture below is rendered headlessly from one of the app's built-in scenes (`--snap OUT.png --scene NAME`, see [Running & Testing](#running--testing)), using the demo vault in `fixtures/demo_vault`.
+
+### Write and preview
+
+| | |
+|---|---|
+| ![Light theme](docs/screenshots/split-light.png) | ![Mermaid diagrams in the preview](docs/screenshots/mermaid.png) |
+| **Editor and live preview**, in dark or light. Wikilinks, tables, checkboxes, code and math render as you type. | **Diagrams and images.** Mermaid diagrams and local pictures render natively in the preview. |
+
+### Find your way
+
+| | |
+|---|---|
+| ![Command palette](docs/screenshots/command-palette.png) | ![Vault search](docs/screenshots/vault-search.png) |
+| **Command palette** (`Cmd/Ctrl+P`): every command, by name. | **Vault search** (`Cmd/Ctrl+Shift+F`): full text across every note, with the line it matched. |
+| ![Backlinks](docs/screenshots/backlinks.png) | ![A note in its own window](docs/screenshots/note-viewer.png) |
+| **Backlinks** (`Cmd/Ctrl+Shift+B`): who links here, and where this note links. | **Note windows**: any note's preview in a window of its own, following edits and renames. |
+
+### See how things connect
+
+| | |
+|---|---|
+| ![The open note's graph](docs/screenshots/graph-local.png) | ![The whole vault's graph](docs/screenshots/graph-vault.png) |
+| **Graph tab**: the open note's links, one or two steps out. Notes, missing notes, web sites, tags and sources; click to open, drag to pin. | **Vault graph** (`Cmd/Ctrl+Shift+G`): every note in its own window, with filters and search. |
+
+### Research and capture
+
+| | |
+|---|---|
+| ![Property table](docs/screenshots/property-table.png) | ![Clipping a web page](docs/screenshots/clip-web-page.png) |
+| **Property tables**: a live table of notes and their front-matter properties, filtered and sorted. | **Web clipping**: save a page's article as a source note, with its address, author and dates. |
+| ![Sources](docs/screenshots/sources-table.png) | ![Templates](docs/screenshots/template-picker.png) |
+| **Sources**: every clipped page, ready to cite from the note you're writing. | **Templates**: new notes from `Templates/`, with Obsidian-style placeholders. |
+
+### Every file in the vault
+
+| | |
+|---|---|
+| ![A CSV file as a table](docs/screenshots/file-table.png) | ![Code, highlighted](docs/screenshots/file-code.png) |
+| **Tables**: CSV and TSV files as a grid. | **Text and code**: highlighted, read-only. |
+| ![An image](docs/screenshots/file-image.png) | |
+| **Images and PDFs** (rendered pages on macOS, text everywhere), with Open in Default App and Copy Link. | |
+
+### Extend it
+
+| | |
+|---|---|
+| ![Plugin blocks](docs/screenshots/plugin-blocks.png) | ![A coding agent](docs/screenshots/agent-session.png) |
+| **Plugins** (sandboxed WebAssembly) render blocks in notes, panels and windows. | **Coding agents** over ACP work in the vault beside you, asking for permission when they need it. |
+| ![New vault](docs/screenshots/new-vault.png) | |
+| **Vaults** are plain folders: one per project, made or switched in a few clicks. | |
+
 ## Features
 
 - **Plain `.md` Vaults:** Open any local folder as a vault via native OS sheets (`tx.open_folder`). Settings & session state are stored cleanly in OS Application Support without polluting your notes folder.
