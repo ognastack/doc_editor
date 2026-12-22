@@ -305,7 +305,14 @@ fn probe_view(
 fn secondary_poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
     s.flush_window_requests(tx);
     s.sync_window_title(tx);
-    s.poll_window_save()
+    // The vault graph moves and rebuilds from its own window's poll, so its wakes reach the
+    // window that draws it.
+    let graph = s
+        .windows
+        .get(crate::state::tx_window(tx))
+        .is_some_and(|e| e.content == WindowContent::VaultGraph)
+        && s.poll_graph_in(crate::state::graph::GraphWhich::Vault, tx);
+    s.poll_window_save() | graph
 }
 
 fn secondary_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {

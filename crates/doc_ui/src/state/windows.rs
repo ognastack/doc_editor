@@ -119,6 +119,10 @@ impl AppState {
     fn forget_window(&mut self, key: &str) -> Option<WindowEntry> {
         let was_focused = self.windows.is_focused(key);
         let entry = self.windows.remove(key)?;
+        if entry.content == WindowContent::VaultGraph {
+            // A press or hover over the closed window's canvas will never finish.
+            self.vault_graph.forget_pointer();
+        }
         if was_focused {
             self.close_transient_overlays();
         }

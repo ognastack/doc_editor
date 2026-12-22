@@ -157,7 +157,7 @@ impl AppState {
         // A clip downloading for the old vault must not land in the new one.
         self.clip_dialog = None;
         self.graph_panel = super::graph::GraphPanel::default();
-        self.vault_graph = super::graph::GraphPanel::default();
+        self.vault_graph = super::graph::GraphPanel::for_vault();
         self.source_picker_cache.replace(None);
         // "Clipped to …" and the like name notes of the previous vault.
         self.status_message = None;

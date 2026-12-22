@@ -143,10 +143,12 @@ impl Layout {
         // A graph that only gained or lost a few nodes settles from where it was; a layout
         // still settling keeps its heat.
         let fresh = n - known.min(n);
+        // The floor shrinks for big graphs, where one changed note shouldn't shake them all.
+        let floor = (0.3 * (300.0 / n.max(1) as f32).min(1.0)).max(0.08);
         let heat = if known == 0 {
             1.0
         } else {
-            (0.3 + fresh as f32 / n.max(1) as f32).min(1.0)
+            (floor + fresh as f32 / n.max(1) as f32).min(1.0)
         };
         self.heat = self.heat.max(heat);
         if self.remembered.len() > 4 * n.max(256) {
@@ -178,8 +180,9 @@ impl Layout {
         } else {
             let positions: Vec<[f32; 2]> = self.bodies.iter().map(|b| b.pos).collect();
             let tree = QuadTree::build(&positions);
+            let mut stack = Vec::with_capacity(64);
             for (i, f) in force.iter_mut().enumerate() {
-                let [fx, fy] = tree.push_on(i, positions[i]);
+                let [fx, fy] = tree.push_on(i, positions[i], &mut stack);
                 f[0] += fx;
                 f[1] += fy;
             }
@@ -195,8 +198,18 @@ impl Layout {
             force[b][0] -= dx * pull;
             force[b][1] -= dy * pull;
         }
-        for (b, f) in self.bodies.iter_mut().zip(&force) {
+        for ((b, f), id) in self.bodies.iter_mut().zip(&force).zip(&self.ids) {
             if b.pinned {
+                b.vel = [0.0; 2];
+                continue;
+            }
+            if !(f[0].is_finite()
+                && f[1].is_finite()
+                && b.pos[0].is_finite()
+                && b.pos[1].is_finite())
+            {
+                // Never let a bad number spread: put the node back near the middle.
+                b.pos = jitter(id, LINK_DISTANCE);
                 b.vel = [0.0; 2];
                 continue;
             }
@@ -324,29 +337,53 @@ struct Cell {
 const NO_CHILD: u32 = u32::MAX;
 /// Nodes closer than this share a leaf (stops endless splitting of nodes on one spot).
 const MIN_CELL: f32 = 0.5;
+/// However the nodes lie, the tree is never deeper than this.
+const MAX_DEPTH: u32 = 48;
+/// The tree's square never reaches further than this from the middle.
+const MAX_EXTENT: f32 = 1.0e7;
 
 impl QuadTree {
     fn build(positions: &[[f32; 2]]) -> Self {
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for p in positions {
+        for p in positions
+            .iter()
+            .filter(|p| p[0].is_finite() && p[1].is_finite())
+        {
             x0 = x0.min(p[0]);
             y0 = y0.min(p[1]);
             x1 = x1.max(p[0]);
             y1 = y1.max(p[1]);
         }
-        let size = (x1 - x0).max(y1 - y0).max(1.0) * 1.001;
+        let mut size = (x1 - x0).max(y1 - y0).max(1.0) * 1.001;
+        if !(size.is_finite() && x0.is_finite() && y0.is_finite()) || size > MAX_EXTENT {
+            // Huge or broken positions: a bounded square (nodes outside it land in edge
+            // cells, and splitting still ends at the depth cap).
+            x0 = x0.clamp(-MAX_EXTENT, MAX_EXTENT);
+            y0 = y0.clamp(-MAX_EXTENT, MAX_EXTENT);
+            if !x0.is_finite() {
+                x0 = -MAX_EXTENT;
+            }
+            if !y0.is_finite() {
+                y0 = -MAX_EXTENT;
+            }
+            size = MAX_EXTENT * 2.0;
+        }
         let mut tree = QuadTree {
             cells: vec![Cell::new([x0, y0, size])],
         };
         for (i, &p) in positions.iter().enumerate() {
-            tree.insert(0, i, p, positions);
+            if p[0].is_finite() && p[1].is_finite() {
+                tree.insert(0, i, p, positions);
+            }
         }
         tree
     }
 
     fn insert(&mut self, cell: usize, node: usize, p: [f32; 2], positions: &[[f32; 2]]) {
         let mut cell = cell;
+        let mut depth = 0;
         loop {
+            depth += 1;
             let c = &mut self.cells[cell];
             let n = c.count;
             c.center = [
@@ -359,7 +396,7 @@ impl QuadTree {
                 c.node = node;
                 return;
             }
-            if is_leaf && c.square[2] <= MIN_CELL {
+            if is_leaf && (c.square[2] <= MIN_CELL || depth >= MAX_DEPTH) {
                 // Too small to split: the nodes share this leaf.
                 return;
             }
@@ -398,9 +435,10 @@ impl QuadTree {
     }
 
     /// The push on node `i` at `p` from every other node.
-    fn push_on(&self, i: usize, p: [f32; 2]) -> [f32; 2] {
+    fn push_on(&self, i: usize, p: [f32; 2], stack: &mut Vec<usize>) -> [f32; 2] {
         let mut force = [0.0f32; 2];
-        let mut stack = vec![0usize];
+        stack.clear();
+        stack.push(0);
         while let Some(ci) = stack.pop() {
             let c = &self.cells[ci];
             if c.count == 0.0 {
@@ -629,7 +667,7 @@ mod tests {
                     exact[1] += f[1];
                 }
             }
-            let approx = tree.push_on(i, positions[i]);
+            let approx = tree.push_on(i, positions[i], &mut Vec::new());
             worst = worst.max(dist(exact, approx));
             scale = scale.max(exact[0].hypot(exact[1]));
         }
@@ -654,6 +692,27 @@ mod tests {
             l.positions()
                 .iter()
                 .all(|p| p[0].is_finite() && p[1].is_finite())
+        );
+    }
+
+    #[test]
+    fn huge_and_broken_positions_never_hang_or_spread() {
+        let ids: Vec<String> = (0..400).map(|i| format!("n{i}")).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let edges: Vec<(usize, usize)> = (1..400).map(|i| (0, i)).collect();
+        let mut l = Layout::default();
+        l.set_graph(&refs, &edges, Some(0));
+        l.bodies[5].pos = [3e38, 0.0];
+        l.bodies[6].pos = [-3e38, 0.0];
+        l.bodies[7].pos = [f32::NAN, 1.0];
+        for _ in 0..3 {
+            l.step();
+        }
+        assert!(
+            l.bodies
+                .iter()
+                .all(|b| b.pos[0].is_finite() && b.pos[1].is_finite()),
+            "every node ends up somewhere real"
         );
     }
 

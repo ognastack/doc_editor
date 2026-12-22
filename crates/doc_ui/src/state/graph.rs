@@ -23,6 +23,8 @@ pub const REBUILD_DELAY: Duration = Duration::from_millis(300);
 const STEPS_PER_FRAME: usize = 3;
 /// A frame's layout work stops after this, whatever the steps left.
 const STEP_BUDGET: Duration = Duration::from_millis(4);
+/// Graphs bigger than this take a layout step every other frame.
+const STEP_EVERY_OTHER_FRAME_ABOVE: usize = 3000;
 /// Above this many nodes only the open note's and the focused node's names are shown, and
 /// the rest of the view is rebuilt every few frames while the graph moves, not every frame.
 pub const ALL_LABELS_UP_TO: usize = 30;
@@ -80,6 +82,14 @@ pub struct GraphPanel {
     frames_since_labels: u32,
     /// The vault graph's search box.
     pub search: TextEdit,
+    /// A node brought to the middle that is kept there while the layout still moves, until
+    /// the user pans or zooms.
+    pub follow: Option<String>,
+    /// How far fitting may zoom in: the normal size for the side panel, more for the
+    /// roomy vault window.
+    pub max_fit_zoom: f32,
+    /// Above [`STEP_EVERY_OTHER_FRAME_ABOVE`] nodes, the layout steps on alternate frames.
+    skip_step: bool,
     /// The canvas's size as last drawn, for gestures that don't report it (pinch).
     pub canvas_size: Rc<Cell<[f32; 2]>>,
     /// What the drawing reads when it is redrawn without the view being rebuilt: node
@@ -115,6 +125,9 @@ impl Default for GraphPanel {
             pointer: None,
             frames_since_labels: 0,
             search: TextEdit::new(""),
+            follow: None,
+            max_fit_zoom: 1.0,
+            skip_step: false,
             canvas_size: Rc::new(Cell::new([0.0; 2])),
             live: Rc::default(),
         }
@@ -122,6 +135,14 @@ impl Default for GraphPanel {
 }
 
 impl GraphPanel {
+    /// The vault window's panel: it has room to zoom small vaults in further.
+    pub fn for_vault() -> Self {
+        Self {
+            max_fit_zoom: 1.6,
+            ..Self::default()
+        }
+    }
+
     pub fn redraw(&self) {
         {
             let mut live = self.live.borrow_mut();
@@ -201,6 +222,7 @@ impl GraphPanel {
     /// Zoom by `factor` about canvas point `at`, which stays put.
     pub fn zoom_about(&mut self, factor: f32, at: [f32; 2], size: [f32; 2]) {
         self.auto_fit = false;
+        self.follow = None;
         let before = self.to_graph(at, size);
         self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         let after = self.to_screen(before, size);
@@ -212,6 +234,7 @@ impl GraphPanel {
     /// Fit the whole graph in view again, and keep it fitted as it settles.
     pub fn reset_view(&mut self) {
         self.auto_fit = true;
+        self.follow = None;
         if !self.fit() {
             self.pan = [0.0; 2];
             self.zoom = 1.0;
@@ -240,7 +263,9 @@ impl GraphPanel {
         let margin_y = (h * 0.06).clamp(10.0, 28.0);
         let fit_w = (w - margin_left - margin_right).max(20.0) / (x1 - x0).max(1.0);
         let fit_h = (h - 2.0 * margin_y).max(20.0) / (y1 - y0).max(1.0);
-        let zoom = fit_w.min(fit_h).clamp(MIN_ZOOM, 1.0);
+        let zoom = fit_w
+            .min(fit_h)
+            .clamp(MIN_ZOOM, self.max_fit_zoom.max(MIN_ZOOM));
         // The box's middle, nudged left by half the label room difference.
         let mid = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
         let pan = [
@@ -294,6 +319,7 @@ impl GraphPanel {
             self.auto_fit = true;
             self.selected = None;
             self.hover = None;
+            self.follow = None;
         }
         self.graph = graph;
         self.built = Some(built);
@@ -308,11 +334,29 @@ impl GraphPanel {
             return;
         };
         self.selected = Some(node.id.clone());
-        let p = self.layout.position(idx);
+        self.follow = Some(node.id.clone());
         self.auto_fit = false;
         self.zoom = self.zoom.max(0.6);
-        self.pan = [-p[0] * self.zoom, -p[1] * self.zoom];
-        self.redraw();
+        self.recenter(idx);
+    }
+
+    /// Slide the view so node `idx` is in the middle.
+    fn recenter(&mut self, idx: usize) {
+        let p = self.layout.position(idx);
+        let pan = [-p[0] * self.zoom, -p[1] * self.zoom];
+        if (pan[0] - self.pan[0]).abs() > 0.25 || (pan[1] - self.pan[1]).abs() > 0.25 {
+            self.pan = pan;
+            self.redraw();
+        }
+    }
+
+    /// Forget the pointer and any press: the canvas went away (its window closed).
+    pub fn forget_pointer(&mut self) {
+        self.drag = None;
+        self.pointer = None;
+        if self.hover.take().is_some() {
+            self.redraw();
+        }
     }
 
     /// The picked tag, if the selection is one.
@@ -328,6 +372,7 @@ impl GraphPanel {
             depth: self.depth,
             filter: self.filter.clone(),
             zoom: self.zoom,
+            max_fit_zoom: self.max_fit_zoom,
             rev: self.rev.clone(),
             pointer: self.pointer,
             canvas_size: self.canvas_size.clone(),
@@ -399,6 +444,12 @@ impl AppState {
         local | vault
     }
 
+    /// Poll one graph from the window that draws it, so its wakes go to that window (a
+    /// window that is hidden or covered doesn't run, and shouldn't hold the other back).
+    pub fn poll_graph_in(&mut self, which: GraphWhich, tx: &mut Tx) -> bool {
+        self.poll_one_graph(which, tx)
+    }
+
     /// What `which` should show now, or `None` when it isn't showing.
     fn graph_wanted(&self, which: GraphWhich) -> Option<Result<BuiltFor, ()>> {
         let generation = self.kernel.graph_generation();
@@ -421,14 +472,17 @@ impl AppState {
                 PathBuf::new()
             }
         };
+        let same_center = panel.built.as_ref().is_some_and(|b| b.center == center);
         Some(Ok(BuiltFor {
             generation,
             center,
             depth: panel.depth,
             filter: panel.filter.clone(),
             tag: match which {
-                GraphWhich::Local => panel.picked_tag(),
-                GraphWhich::Vault => None,
+                // A tag picked around another note goes with that note: it is dropped when
+                // the note changes, so it isn't built in for one frame first.
+                GraphWhich::Local if same_center => panel.picked_tag(),
+                _ => None,
             },
         }))
     }
@@ -488,12 +542,22 @@ impl AppState {
         }
         let panel = self.graph_mut(which);
         if !panel.layout.is_still() {
+            // A very big graph steps every other frame, so the window stays responsive.
+            panel.skip_step = panel.layout.len() > STEP_EVERY_OTHER_FRAME_ABOVE && !panel.skip_step;
             let started = Instant::now();
             for _ in 0..STEPS_PER_FRAME {
+                if panel.skip_step {
+                    break;
+                }
                 panel.layout.step();
                 if started.elapsed() >= STEP_BUDGET {
                     break;
                 }
+            }
+            if let Some(idx) = panel.follow.as_deref().and_then(|id| panel.graph.node(id))
+                && panel.drag.is_none()
+            {
+                panel.recenter(idx);
             }
             if panel.drag.is_none()
                 && let Some((at, size)) = panel.pointer
@@ -576,16 +640,19 @@ impl AppState {
             .enumerate()
             .filter_map(|(i, n)| {
                 let label = n.label.to_lowercase();
+                // Tags read "#name": "name" finds them as well.
+                let label = label.strip_prefix('#').map(str::to_owned).unwrap_or(label);
+                let query = query.strip_prefix('#').unwrap_or(&query);
                 let rank = if label == query {
                     0
-                } else if label.starts_with(&query) {
+                } else if label.starts_with(query) {
                     1
-                } else if label.contains(&query) {
+                } else if label.contains(query) {
                     2
                 } else if n
                     .path
                     .as_ref()
-                    .is_some_and(|p| p.to_string_lossy().to_lowercase().contains(&query))
+                    .is_some_and(|p| p.to_string_lossy().to_lowercase().contains(query))
                 {
                     3
                 } else {
@@ -606,6 +673,15 @@ impl AppState {
 
     /// Pick the best search match and bring it to the middle of the vault graph.
     pub fn vault_graph_find(&mut self) -> bool {
+        if self.vault_graph.search.text.trim().is_empty() {
+            // The search was cleared: let go of what it found.
+            let panel = &mut self.vault_graph;
+            panel.follow = None;
+            if panel.selected.take().is_some() {
+                panel.redraw();
+            }
+            return false;
+        }
         let Some(&idx) = self.vault_graph_matches(1).first() else {
             return false;
         };
@@ -661,6 +737,7 @@ impl AppState {
         match panel.drag.clone() {
             Some(GraphDrag::Pan { start_pan }) => {
                 panel.auto_fit = false;
+                panel.follow = None;
                 panel.pan = [start_pan[0] + travel[0], start_pan[1] + travel[1]];
             }
             Some(GraphDrag::Node { id, grab }) => {
@@ -765,6 +842,10 @@ impl AppState {
                         self.open_note_window(path);
                     } else {
                         self.open_note_and_scroll(path, None, tx);
+                        if which == GraphWhich::Vault {
+                            // The note opens in the main window: bring it forward.
+                            tx.focus_window(crate::windows::MAIN_WINDOW);
+                        }
                     }
                 }
                 if which == GraphWhich::Vault {
@@ -1285,6 +1366,64 @@ mod tests {
             rt.state.kernel.graph_generation(),
             "not rebuilt while closed"
         );
+    }
+
+    #[test]
+    fn a_picked_tag_is_not_built_around_the_next_note() {
+        let (_dir, mut rt) = app();
+        rt.update(|s, _| {
+            s.kernel
+                .index
+                .upsert_note("Tagged.md".into(), "#research elsewhere");
+        });
+        run(&mut rt);
+        let tag = rt.state.graph_panel.graph.node("tag:research").unwrap();
+        rt.update(|s, tx| s.activate_graph_node(GraphWhich::Local, tag, tx));
+        run(&mut rt);
+        assert!(rt.state.graph_panel.built.as_ref().unwrap().tag.is_some());
+        rt.update(|s, tx| {
+            s.open_note(Path::new("Far.md"), None);
+            s.poll_graph(tx);
+        });
+        assert_eq!(
+            rt.state.graph_panel.built.as_ref().unwrap().tag,
+            None,
+            "the first build around the new note leaves the old tag out"
+        );
+    }
+
+    #[test]
+    fn vault_search_finds_tags_by_name_follows_and_lets_go_when_cleared() {
+        let (_dir, mut rt) = app();
+        rt.update(|s, _| s.open_vault_graph());
+        rt.update(|s, tx| {
+            s.poll_graph(tx);
+            s.vault_graph.search = TextEdit::new("research");
+            assert!(s.vault_graph_find());
+        });
+        assert_eq!(
+            rt.state.vault_graph.selected.as_deref(),
+            Some("tag:research"),
+            "\"research\" is the tag's exact name"
+        );
+        assert_eq!(rt.state.vault_graph.follow.as_deref(), Some("tag:research"));
+        // While the layout moves, the found node stays in the middle.
+        rt.update(|s, tx| {
+            s.vault_graph.layout.reheat(1.0);
+            s.poll_graph(tx);
+        });
+        let panel = &rt.state.vault_graph;
+        let idx = panel.graph.node("tag:research").unwrap();
+        let p = panel.layout.position(idx);
+        assert!((panel.pan[0] + p[0] * panel.zoom).abs() < 0.5);
+        assert!((panel.pan[1] + p[1] * panel.zoom).abs() < 0.5);
+
+        rt.update(|s, _| {
+            s.vault_graph.search = TextEdit::new("");
+            s.vault_graph_find();
+        });
+        assert_eq!(rt.state.vault_graph.selected, None);
+        assert_eq!(rt.state.vault_graph.follow, None);
     }
 
     #[test]

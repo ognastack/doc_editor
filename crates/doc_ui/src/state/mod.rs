@@ -17,7 +17,7 @@ pub use new_vault::NewVaultDialog;
 mod viewer;
 pub use viewer::{ViewerDoc, ViewerSource};
 mod windows;
-pub use windows::PendingMain;
+pub use windows::{PendingMain, tx_window};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -292,7 +292,7 @@ impl AppState {
             backlinks_ratio: 0.78,
             inspector_tab: InspectorTab::Backlinks,
             graph_panel: graph::GraphPanel::default(),
-            vault_graph: graph::GraphPanel::default(),
+            vault_graph: graph::GraphPanel::for_vault(),
             file_tree: TreeModel::new().key("vault-tree"),
             file_tree_rev: 0,
             tree_filter: TextEdit::new(""),

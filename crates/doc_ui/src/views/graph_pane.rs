@@ -582,7 +582,13 @@ pub fn vault_graph_view(s: &AppState, theme: &EditorTheme) -> El {
             if ev.key == rune::Key::Enter {
                 // Enter opens what was found.
                 if let Some(&idx) = s.vault_graph_matches(1).first() {
-                    s.activate_graph_node(GraphWhich::Vault, idx, tx);
+                    let is_tag = s.vault_graph.graph.nodes[idx].kind == GraphNodeKind::Tag;
+                    if is_tag {
+                        // The search already picked it; activating would un-pick it.
+                        s.vault_graph.center_on(idx);
+                    } else {
+                        s.activate_graph_node(GraphWhich::Vault, idx, tx);
+                    }
                 }
                 return true;
             }

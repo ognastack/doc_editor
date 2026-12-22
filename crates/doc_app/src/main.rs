@@ -40,7 +40,7 @@ fn setup(s: &mut AppState, wake: Waker) {
 }
 
 fn poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
-    let changed = s.poll() | s.poll_graph(tx);
+    let changed = s.poll() | s.poll_graph_in(doc_ui::state::graph::GraphWhich::Local, tx);
     main_window_poll(s, tx);
     menus::sync(s);
     changed
