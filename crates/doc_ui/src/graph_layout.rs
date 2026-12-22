@@ -23,6 +23,11 @@ const VELOCITY_KEEP: f32 = 0.6;
 const COOLING: f32 = 0.03;
 /// Below this heat the layout is still.
 const STILL: f32 = 0.004;
+/// Above this many nodes repulsion is approximated (Barnes–Hut).
+const EXACT_REPULSION_UP_TO: usize = 300;
+/// Barnes–Hut accuracy: a group of nodes this many times further away than it is wide
+/// pushes as one.
+const THETA: f32 = 0.9;
 
 /// One node's place in the layout.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,6 +49,8 @@ pub struct Layout {
     heat: f32,
     /// Places of nodes no longer in the graph, kept in case they come back.
     remembered: HashMap<String, Body>,
+    /// The node held at the middle, by id.
+    anchor_id: Option<String>,
 }
 
 impl Layout {
@@ -53,55 +60,65 @@ impl Layout {
         for (id, body) in self.ids.drain(..).zip(self.bodies.drain(..)) {
             self.remembered.insert(id, body);
         }
-        let mut degree = vec![0usize; ids.len()];
+        // The old anchor is free again; nodes the user pinned stay pinned.
+        let new_anchor_id = anchor.and_then(|a| ids.get(a)).map(|s| (*s).to_owned());
+        if let Some(old) = self.anchor_id.take()
+            && Some(&old) != new_anchor_id.as_ref()
+            && let Some(b) = self.remembered.get_mut(&old)
+        {
+            b.pinned = false;
+        }
+        let n = ids.len();
+        let mut degree = vec![0usize; n];
+        let mut adjacent: Vec<Vec<usize>> = vec![Vec::new(); n];
         for &(a, b) in edges {
             degree[a] += 1;
             degree[b] += 1;
+            adjacent[a].push(b);
+            adjacent[b].push(a);
         }
         let mut bodies: Vec<Option<Body>> = ids
             .iter()
             .map(|id| self.remembered.get(*id).copied())
             .collect();
         let known = bodies.iter().filter(|b| b.is_some()).count();
-        // New nodes start beside a placed neighbour, in order, so a new branch grows from
-        // where it joins; nodes with no placed neighbour start on a spiral by id.
-        let spread = 30.0 * (ids.len() as f32).sqrt().max(1.0);
+        // New nodes start beside a placed neighbour, spreading out from what is placed (a
+        // breadth-first walk, so each node and edge is looked at once); a part of the graph
+        // with nothing placed starts from a spot on a spiral picked by its first node's id.
+        let spread = 30.0 * (n as f32).sqrt().max(1.0);
+        let mut queue: std::collections::VecDeque<usize> =
+            (0..n).filter(|&i| bodies[i].is_some()).collect();
+        let mut next_unplaced = 0usize;
         loop {
-            let mut placed_any = false;
-            for &(a, b) in edges {
-                for (from, to) in [(a, b), (b, a)] {
-                    if bodies[to].is_none()
-                        && let Some(near) = bodies[from]
-                    {
+            while let Some(from) = queue.pop_front() {
+                let near = bodies[from].expect("queued nodes are placed").pos;
+                for &to in &adjacent[from] {
+                    if bodies[to].is_none() {
                         let [jx, jy] = jitter(ids[to], LINK_DISTANCE * 0.6);
                         bodies[to] = Some(Body {
-                            pos: [near.pos[0] + jx, near.pos[1] + jy],
+                            pos: [near[0] + jx, near[1] + jy],
                             vel: [0.0; 2],
                             pinned: false,
                         });
-                        placed_any = true;
+                        queue.push_back(to);
                     }
                 }
             }
-            if !placed_any {
-                match bodies.iter().position(Option::is_none) {
-                    Some(i) => {
-                        bodies[i] = Some(Body {
-                            pos: jitter(ids[i], spread),
-                            vel: [0.0; 2],
-                            pinned: false,
-                        });
-                    }
-                    None => break,
-                }
+            while next_unplaced < n && bodies[next_unplaced].is_some() {
+                next_unplaced += 1;
             }
+            if next_unplaced == n {
+                break;
+            }
+            bodies[next_unplaced] = Some(Body {
+                pos: jitter(ids[next_unplaced], spread),
+                vel: [0.0; 2],
+                pinned: false,
+            });
+            queue.push_back(next_unplaced);
         }
         self.bodies = bodies.into_iter().map(|b| b.expect("placed")).collect();
-        for b in &mut self.bodies {
-            // An anchor from an earlier graph is free again unless it is the anchor now.
-            b.pinned = false;
-        }
-        if let Some(a) = anchor.filter(|&a| a < ids.len()) {
+        if let Some(a) = anchor.filter(|&a| a < n) {
             // A new anchor that was already placed: move everything so it is the middle,
             // rather than pulling it there through its neighbours.
             let [ox, oy] = self.bodies[a].pos;
@@ -119,17 +136,20 @@ impl Layout {
                 pinned: true,
             };
         }
+        self.anchor_id = new_anchor_id.filter(|_| anchor.is_some_and(|a| a < n));
         self.ids = ids.iter().map(|s| (*s).to_owned()).collect();
         self.edges = edges.to_vec();
         self.degree = degree;
-        // A graph that only gained or lost a few nodes settles from where it was.
-        let fresh = ids.len() - known.min(ids.len());
-        self.heat = if known == 0 {
+        // A graph that only gained or lost a few nodes settles from where it was; a layout
+        // still settling keeps its heat.
+        let fresh = n - known.min(n);
+        let heat = if known == 0 {
             1.0
         } else {
-            (0.3 + fresh as f32 / ids.len().max(1) as f32).min(1.0)
+            (0.3 + fresh as f32 / n.max(1) as f32).min(1.0)
         };
-        if self.remembered.len() > 4 * ids.len().max(256) {
+        self.heat = self.heat.max(heat);
+        if self.remembered.len() > 4 * n.max(256) {
             self.remembered.clear();
         }
     }
@@ -142,27 +162,26 @@ impl Layout {
         let n = self.bodies.len();
         let heat = self.heat;
         let mut force = vec![[0.0f32; 2]; n];
-        // Repulsion between every pair (fine for the hundreds of nodes a local graph has).
-        for i in 0..n {
-            for j in i + 1..n {
-                let (pi, pj) = (self.bodies[i].pos, self.bodies[j].pos);
-                let (mut dx, mut dy) = (pj[0] - pi[0], pj[1] - pi[1]);
-                let mut d2 = dx * dx + dy * dy;
-                if d2 > CHARGE_RANGE * CHARGE_RANGE {
-                    continue;
+        // Repulsion: every pair for a small graph, a Barnes–Hut tree (far groups of nodes push
+        // as one) for a big one, so a step stays about n log n.
+        if n <= EXACT_REPULSION_UP_TO {
+            for i in 0..n {
+                for j in i + 1..n {
+                    let (pi, pj) = (self.bodies[i].pos, self.bodies[j].pos);
+                    let [fx, fy] = push_between(pi, pj, i * 7 + j * 13);
+                    force[i][0] += fx;
+                    force[i][1] += fy;
+                    force[j][0] -= fx;
+                    force[j][1] -= fy;
                 }
-                if d2 < 1.0 {
-                    // Two nodes on one spot: part them in a direction fixed by their order.
-                    let angle = (i * 7 + j * 13) as f32;
-                    dx = angle.cos();
-                    dy = angle.sin();
-                    d2 = 1.0;
-                }
-                let push = CHARGE / d2;
-                force[i][0] -= dx * push;
-                force[i][1] -= dy * push;
-                force[j][0] += dx * push;
-                force[j][1] += dy * push;
+            }
+        } else {
+            let positions: Vec<[f32; 2]> = self.bodies.iter().map(|b| b.pos).collect();
+            let tree = QuadTree::build(&positions);
+            for (i, f) in force.iter_mut().enumerate() {
+                let [fx, fy] = tree.push_on(i, positions[i]);
+                f[0] += fx;
+                f[1] += fy;
             }
         }
         for &(a, b) in &self.edges {
@@ -257,6 +276,188 @@ impl Layout {
                 r[3].max(p[1]),
             ]
         }))
+    }
+}
+
+/// The push node `a` gets from node `b` (and `b` the opposite): along the line between them,
+/// `CHARGE / distance`, none beyond [`CHARGE_RANGE`]. Two nodes on one spot part in a
+/// direction fixed by `salt`.
+fn push_between(a: [f32; 2], b: [f32; 2], salt: usize) -> [f32; 2] {
+    let (mut dx, mut dy) = (b[0] - a[0], b[1] - a[1]);
+    let mut d2 = dx * dx + dy * dy;
+    if d2 > CHARGE_RANGE * CHARGE_RANGE {
+        return [0.0; 2];
+    }
+    if d2 < 1e-6 {
+        // On one spot: no direction to push along, so pick one.
+        let angle = salt as f32;
+        dx = angle.cos();
+        dy = angle.sin();
+        d2 = 1.0;
+    } else if d2 < 1.0 {
+        // Very close: the push tops out at a distance of 1.
+        let d = d2.sqrt();
+        dx /= d;
+        dy /= d;
+        d2 = 1.0;
+    }
+    let push = CHARGE / d2;
+    [-dx * push, -dy * push]
+}
+
+/// A Barnes–Hut quadtree over node positions: each cell knows how many nodes it holds and
+/// their middle, so a far cell pushes as one node of that weight.
+struct QuadTree {
+    cells: Vec<Cell>,
+}
+
+struct Cell {
+    /// `[x, y, size]` of the square.
+    square: [f32; 3],
+    count: f32,
+    center: [f32; 2],
+    /// The one node in a leaf; `usize::MAX` for an inner cell or an empty one.
+    node: usize,
+    children: [u32; 4],
+}
+
+const NO_CHILD: u32 = u32::MAX;
+/// Nodes closer than this share a leaf (stops endless splitting of nodes on one spot).
+const MIN_CELL: f32 = 0.5;
+
+impl QuadTree {
+    fn build(positions: &[[f32; 2]]) -> Self {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in positions {
+            x0 = x0.min(p[0]);
+            y0 = y0.min(p[1]);
+            x1 = x1.max(p[0]);
+            y1 = y1.max(p[1]);
+        }
+        let size = (x1 - x0).max(y1 - y0).max(1.0) * 1.001;
+        let mut tree = QuadTree {
+            cells: vec![Cell::new([x0, y0, size])],
+        };
+        for (i, &p) in positions.iter().enumerate() {
+            tree.insert(0, i, p, positions);
+        }
+        tree
+    }
+
+    fn insert(&mut self, cell: usize, node: usize, p: [f32; 2], positions: &[[f32; 2]]) {
+        let mut cell = cell;
+        loop {
+            let c = &mut self.cells[cell];
+            let n = c.count;
+            c.center = [
+                (c.center[0] * n + p[0]) / (n + 1.0),
+                (c.center[1] * n + p[1]) / (n + 1.0),
+            ];
+            c.count += 1.0;
+            let is_leaf = c.children == [NO_CHILD; 4];
+            if is_leaf && n == 0.0 {
+                c.node = node;
+                return;
+            }
+            if is_leaf && c.square[2] <= MIN_CELL {
+                // Too small to split: the nodes share this leaf.
+                return;
+            }
+            if is_leaf {
+                // Move the node already here down a level first.
+                let old = c.node;
+                c.node = usize::MAX;
+                if old != usize::MAX {
+                    let child = self.child_for(cell, positions[old]);
+                    let ch = &mut self.cells[child];
+                    ch.count = 1.0;
+                    ch.center = positions[old];
+                    ch.node = old;
+                }
+            }
+            cell = self.child_for(cell, p);
+        }
+    }
+
+    /// The child of `cell` holding `p`, made if missing.
+    fn child_for(&mut self, cell: usize, p: [f32; 2]) -> usize {
+        let [x, y, size] = self.cells[cell].square;
+        let half = size / 2.0;
+        let q = usize::from(p[0] >= x + half) + 2 * usize::from(p[1] >= y + half);
+        if self.cells[cell].children[q] == NO_CHILD {
+            let square = [
+                x + if q & 1 == 1 { half } else { 0.0 },
+                y + if q & 2 == 2 { half } else { 0.0 },
+                half,
+            ];
+            self.cells.push(Cell::new(square));
+            let idx = (self.cells.len() - 1) as u32;
+            self.cells[cell].children[q] = idx;
+        }
+        self.cells[cell].children[q] as usize
+    }
+
+    /// The push on node `i` at `p` from every other node.
+    fn push_on(&self, i: usize, p: [f32; 2]) -> [f32; 2] {
+        let mut force = [0.0f32; 2];
+        let mut stack = vec![0usize];
+        while let Some(ci) = stack.pop() {
+            let c = &self.cells[ci];
+            if c.count == 0.0 {
+                continue;
+            }
+            let is_leaf = c.children == [NO_CHILD; 4];
+            let [x, y, size] = c.square;
+            let holds_p = p[0] >= x && p[0] <= x + size && p[1] >= y && p[1] <= y + size;
+            if is_leaf {
+                // A leaf: its node (or the few nodes sharing a tiny one), less `i` if it is
+                // one of them.
+                let (weight, center) = if c.node == i || (holds_p && c.count > 1.0) {
+                    let w = c.count - 1.0;
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let center = [
+                        (c.center[0] * c.count - p[0]) / w,
+                        (c.center[1] * c.count - p[1]) / w,
+                    ];
+                    (w, center)
+                } else {
+                    (c.count, c.center)
+                };
+                let [fx, fy] = push_between(p, center, i * 7 + ci * 13);
+                force[0] += fx * weight;
+                force[1] += fy * weight;
+                continue;
+            }
+            let (dx, dy) = (c.center[0] - p[0], c.center[1] - p[1]);
+            let d = (dx * dx + dy * dy).sqrt();
+            if !holds_p && d > 0.0 && size / d < THETA {
+                let [fx, fy] = push_between(p, c.center, ci);
+                force[0] += fx * c.count;
+                force[1] += fy * c.count;
+            } else {
+                stack.extend(
+                    c.children
+                        .iter()
+                        .filter(|&&k| k != NO_CHILD)
+                        .map(|&k| k as usize),
+                );
+            }
+        }
+        force
+    }
+}
+
+impl Cell {
+    fn new(square: [f32; 3]) -> Self {
+        Cell {
+            square,
+            count: 0.0,
+            center: [0.0; 2],
+            node: usize::MAX,
+            children: [NO_CHILD; 4],
+        }
     }
 }
 
@@ -382,5 +583,90 @@ mod tests {
         l.set_graph(&["only"], &[], Some(0));
         l.settle(100);
         assert_eq!(l.bounds(), Some([0.0, 0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn pins_outlive_a_rebuild_and_a_moved_anchor_is_freed() {
+        let (ids, edges) = star(6);
+        let mut l = Layout::default();
+        l.set_graph(&refs(&ids), &edges, Some(0));
+        l.settle(2000);
+        l.pin(3, [200.0, 50.0]);
+        // The same graph again (something elsewhere changed): the pin holds.
+        l.set_graph(&refs(&ids), &edges, Some(0));
+        assert!(l.is_pinned(3));
+        assert_eq!(l.position(3), [200.0, 50.0]);
+        // Another anchor: the old one is free, the user's pin still holds.
+        l.set_graph(&refs(&ids), &edges, Some(1));
+        assert!(!l.is_pinned(0));
+        assert!(l.is_pinned(1) && l.is_pinned(3));
+    }
+
+    #[test]
+    fn a_rebuild_never_cools_a_layout_still_settling() {
+        let (ids, edges) = star(8);
+        let mut l = Layout::default();
+        l.set_graph(&refs(&ids), &edges, Some(0));
+        let heat = l.heat;
+        l.set_graph(&refs(&ids), &edges, Some(0));
+        assert!(l.heat >= heat);
+    }
+
+    #[test]
+    fn a_big_graph_steps_fast_with_the_tree_and_pushes_like_exact() {
+        // Barnes–Hut's push is close to every-pair's.
+        let n = 400;
+        let positions: Vec<[f32; 2]> = (0..n).map(|i| jitter(&format!("n{i}"), 250.0)).collect();
+        let tree = QuadTree::build(&positions);
+        let mut worst = 0.0f32;
+        let mut scale = 0.0f32;
+        for i in (0..n).step_by(37) {
+            let mut exact = [0.0f32; 2];
+            for j in 0..n {
+                if j != i {
+                    let f = push_between(positions[i], positions[j], 0);
+                    exact[0] += f[0];
+                    exact[1] += f[1];
+                }
+            }
+            let approx = tree.push_on(i, positions[i]);
+            worst = worst.max(dist(exact, approx));
+            scale = scale.max(exact[0].hypot(exact[1]));
+        }
+        assert!(worst <= scale * 0.15 + 1.0, "off by {worst} of {scale}");
+
+        // A 3,000-note tag hub (depth 2 around a busy tag) settles, finite, without
+        // freezing: each step is far from every-pair's 3,000² work.
+        let (ids, edges) = star(3000);
+        let mut l = Layout::default();
+        l.set_graph(&refs(&ids), &edges, Some(0));
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            l.step();
+        }
+        let per_step = started.elapsed() / 10;
+        assert!(
+            per_step
+                < std::time::Duration::from_millis(if cfg!(debug_assertions) { 250 } else { 8 }),
+            "{per_step:?} a step"
+        );
+        assert!(
+            l.positions()
+                .iter()
+                .all(|p| p[0].is_finite() && p[1].is_finite())
+        );
+    }
+
+    #[test]
+    fn placing_a_long_chain_is_linear() {
+        // Edges listed far end first: the old repeat-until-placed loop was quadratic here.
+        let n = 20_000;
+        let ids: Vec<String> = (0..n).map(|i| format!("n{i}")).collect();
+        let edges: Vec<(usize, usize)> = (1..n).rev().map(|i| (i - 1, i)).collect();
+        let mut l = Layout::default();
+        let started = std::time::Instant::now();
+        l.set_graph(&refs(&ids), &edges, Some(0));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(l.len(), n);
     }
 }

@@ -154,6 +154,13 @@ impl VaultGraph {
     /// The part of the graph within `depth` edges of `center` (either way), with the edges
     /// among those nodes. Empty when `center` isn't in the graph.
     pub fn local(&self, center: &str, depth: usize) -> VaultGraph {
+        self.local_around(center, depth, &[])
+    }
+
+    /// [`Self::local`], plus each node in `also` that is in it and that node's neighbours
+    /// (a tag picked in the local graph shows all its notes). A kept web link always brings
+    /// its site, so an expanded site can be grouped again from the local graph.
+    pub fn local_around(&self, center: &str, depth: usize, also: &[&str]) -> VaultGraph {
         let Some(start) = self.node(center) else {
             return VaultGraph::default();
         };
@@ -169,6 +176,22 @@ impl VaultGraph {
                 if !keep[m] {
                     keep[m] = true;
                     queue.push_back((m, d + 1));
+                }
+            }
+        }
+        for id in also {
+            if let Some(n) = self.node(id).filter(|&n| keep[n]) {
+                for &m in &adjacent[n] {
+                    keep[m] = true;
+                }
+            }
+        }
+        for n in 0..self.nodes.len() {
+            if keep[n] && self.nodes[n].kind == GraphNodeKind::WebLink {
+                for &m in &adjacent[n] {
+                    if self.nodes[m].kind == GraphNodeKind::Site {
+                        keep[m] = true;
+                    }
                 }
             }
         }
@@ -455,11 +478,23 @@ impl WorkspaceKernel {
     /// The open note's neighbourhood: everything within `depth` edges of `rel_path`, with
     /// what `filter` asks for. The note itself is always in it, even with no links.
     pub fn local_graph(&self, rel_path: &Path, depth: usize, filter: &GraphFilter) -> VaultGraph {
+        self.local_graph_around(rel_path, depth, filter, &[])
+    }
+
+    /// [`Self::local_graph`] that also shows the neighbours of the nodes in `also`
+    /// ([`VaultGraph::local_around`]).
+    pub fn local_graph_around(
+        &self,
+        rel_path: &Path,
+        depth: usize,
+        filter: &GraphFilter,
+        also: &[&str],
+    ) -> VaultGraph {
         let all = self.vault_graph(&GraphFilter {
             orphans: true,
             ..filter.clone()
         });
-        all.local(&VaultGraph::note_id(rel_path), depth)
+        all.local_around(&VaultGraph::note_id(rel_path), depth, also)
     }
 }
 
@@ -743,5 +778,29 @@ mod tests {
         assert_eq!(g.nodes.len(), 1000 + 30 + 41 + 20);
         assert!(took < std::time::Duration::from_secs(2), "{took:?}");
         eprintln!("1000-note graph: {took:?}, {} edges", g.edges.len());
+    }
+
+    #[test]
+    fn a_local_graph_keeps_expanded_sites_and_picked_tags_neighbours() {
+        let kernel = kernel(&[
+            ("Hub.md", "#t https://site.example/a https://site.example/b"),
+            ("Other.md", "#t"),
+            ("Third.md", "#t"),
+        ]);
+        let mut filter = GraphFilter {
+            tags: true,
+            web: true,
+            ..GraphFilter::default()
+        };
+        filter.expanded_sites.insert("site.example".into());
+        let g = kernel.local_graph(Path::new("Hub.md"), 1, &filter);
+        assert!(
+            g.node("site:site.example").is_some(),
+            "the site stays to group it again"
+        );
+        assert!(g.node("url:https://site.example/a").is_some());
+        assert!(g.node("note:Other.md").is_none());
+        let g = kernel.local_graph_around(Path::new("Hub.md"), 1, &filter, &["tag:t"]);
+        assert!(g.node("note:Other.md").is_some() && g.node("note:Third.md").is_some());
     }
 }

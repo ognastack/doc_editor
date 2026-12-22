@@ -23,7 +23,8 @@ written.
   - source: opens the source note.
 - **Hover** dims everything but the node and its neighbours and shows its full name.
 - **Pan** by dragging the background; **zoom** with pinch or Cmd/Ctrl+wheel; **drag a node**
-  to pin it (double-click to unpin).
+  to pin it (Alt+click, or the toolbar's Unpin, lets it go; a double-click would open
+  the node first).
 - **Filters** in the vault graph: show or hide each kind of node, hide notes with no links,
   and a search box that finds a node and centres on it.
 
@@ -76,7 +77,8 @@ Same layering as the rest of the app: storage → markdown → kernel → plugin
   centre) with no rune types, so it can be tested on its own.
   - It steps a few times per frame and cools until still, then stops waking the app, so an
     idle graph costs nothing.
-  - Above about 500 nodes it switches to a Barnes–Hut quadtree.
+  - Above 300 nodes it switches to a Barnes–Hut quadtree (done in phase 2: a tag hub
+    two steps out can bring thousands of notes into the local graph).
   - New nodes start beside a neighbour. Each node's starting spot comes from its id, so
     the same vault lays out the same way.
   - Positions are kept by id when the graph is rebuilt, so the picture doesn't jump when

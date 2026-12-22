@@ -1,6 +1,6 @@
 //! The local graph tab: the open note, what it links to and what links to it, drawn as dots
-//! and lines. Hover lights up a node's neighbours; click opens; drag pans or moves a node;
-//! scroll pans; pinch or Cmd/Ctrl+scroll zooms.
+//! and lines. Hover lights up a node's neighbours; click opens; drag pans or moves and pins a
+//! node (Alt+click lets it go); scroll pans; pinch or Cmd/Ctrl+scroll zooms.
 
 use doc_kernel::{GraphEdgeKind, GraphNodeKind};
 use rune::{Color, El, LineCap, Phase, Shape, Tx, col, icon, row, text};
@@ -8,21 +8,18 @@ use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::icons;
 use crate::state::AppState;
+use crate::state::graph::LiveView;
 use crate::theme::EditorTheme;
 
 /// Key of the graph's drawing area.
 pub const GRAPH_CANVAS_KEY: &str = "graph-canvas";
-/// With up to this many nodes every label shows; above it, only the open note's and those
-/// around the node under the pointer.
-const ALL_LABELS_UP_TO: usize = 30;
 const LABEL_CHARS: usize = 28;
 /// The footer under the canvas: name, kind and address of the node pointed at.
 const FOOTER_HEIGHT: f32 = 58.0;
 
-/// One node as the drawing needs it.
+/// One node as the drawing needs it (its place comes from [`LiveView`]).
 #[derive(Clone, Copy)]
 struct DrawNode {
-    pos: [f32; 2],
     radius: f32,
     kind: GraphNodeKind,
     color: Color,
@@ -67,20 +64,28 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
                 .key("graph-reset-view"),
         );
 
+    // Let pinned nodes go (Alt+click lets one go).
+    let toolbar = if s.graph_has_pins() {
+        toolbar.child(
+            Button::new("Unpin")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.graph_unpin_all())
+                .build(k)
+                .key("graph-unpin-all"),
+        )
+    } else {
+        toolbar
+    };
+
     if s.active_buffer().is_none() {
-        return col()
-            .key("graph-pane")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(toolbar)
-            .child(
-                col().w_full().padding(16.0).child(
-                    text("Open a note to see how it connects")
-                        .font(k.ty.text_small)
-                        .color(c.text_faint),
-                ),
-            );
+        return col().key("graph-pane").w_full().grow(1.0).min_h(0.0).child(
+            col().w_full().padding(16.0).child(
+                text("Open a note to see how it connects")
+                    .font(k.ty.text_small)
+                    .color(c.text_faint),
+            ),
+        );
     }
 
     let colors = NodeColors {
@@ -93,19 +98,32 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
         bg: theme.sidebar_bg,
     };
     let focus = panel.focus();
-    let lit_set: Option<Vec<usize>> = focus.map(|f| {
-        let mut v = panel.adjacency.get(f).cloned().unwrap_or_default();
-        v.push(f);
+    let lit_set: Option<Vec<bool>> = focus.map(|f| {
+        let mut v = vec![false; panel.graph.nodes.len()];
+        for &m in panel
+            .adjacency
+            .get(f)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            v[m] = true;
+        }
+        if let Some(x) = v.get_mut(f) {
+            *x = true;
+        }
         v
     });
-    let is_lit = |i: usize| lit_set.as_ref().is_none_or(|v| v.contains(&i));
+    let is_lit = |i: usize| {
+        lit_set
+            .as_ref()
+            .is_none_or(|v| v.get(i).copied().unwrap_or(false))
+    };
     let nodes: Vec<DrawNode> = panel
         .graph
         .nodes
         .iter()
         .enumerate()
         .map(|(i, n)| DrawNode {
-            pos: panel.layout.position(i),
             radius: panel.radius(i),
             kind: n.kind,
             color: colors.of(n.kind),
@@ -125,6 +143,7 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
         .collect();
     let (pan, zoom, dimmed) = (panel.pan, panel.zoom, focus.is_some());
     let size_cell = panel.canvas_size.clone();
+    let live = panel.live.clone();
     let accent = theme.accent;
 
     let mut canvas = col()
@@ -133,10 +152,23 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
         .grow(1.0)
         .min_h(120.0)
         .clip_rounded(0.0)
-        .shape_with_rev(panel.rev.clone(), move |size, _scale, shape| {
+        .label(format!(
+            "Connections of {}",
+            s.active_buffer()
+                .map(|b| b.title.as_str())
+                .unwrap_or("the open note")
+        ))
+        .shape_with_live(&panel.rev, move |size, _scale, shape| {
             size_cell.set(size);
             draw(
-                shape, size, pan, zoom, &nodes, &edges, dimmed, &colors, accent,
+                shape,
+                size,
+                &live.borrow(),
+                &nodes,
+                &edges,
+                dimmed,
+                &colors,
+                accent,
             )
         })
         .on_pointer_move_local(|s: &mut AppState, ev: rune::PointerEvent, _tx: &mut Tx| {
@@ -151,23 +183,39 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
         .on_drag(|s: &mut AppState, d: &mut rune::Drag, tx: &mut Tx| {
             let (at, size) = ([d.x, d.y], [d.w, d.h]);
             match d.phase {
-                Phase::Down => {
-                    if d.clicks == 2 {
-                        s.graph_unpin_at(at, size);
-                    } else {
-                        s.graph_press(at, size);
-                    }
-                }
+                Phase::Down => s.graph_press(at, size),
                 Phase::Move => s.graph_drag(at, [d.dx, d.dy], size),
-                Phase::Up => s.graph_release([d.dx, d.dy], tx),
+                Phase::Up => s.graph_release(at, [d.dx, d.dy], size, d.cancelled(), tx),
             }
         })
         .on_wheel(|s: &mut AppState, ev: rune::WheelEvent, _tx: &mut Tx| {
             let panel = &mut s.graph_panel;
+            if ev.mods.cmd || ev.mods.ctrl {
+                // Cmd+scroll zooms (the system turns Ctrl+scroll into a pinch, but not Cmd).
+                let size = panel.canvas_size.get();
+                panel.zoom_about((1.0 + ev.dy / 200.0).clamp(0.5, 2.0), [ev.x, ev.y], size);
+                return true;
+            }
+            // A notched wheel moves a line's worth, not half the graph.
+            let (dx, dy) = match (ev.notch, ev.ticks) {
+                (true, Some(t)) => (ev.dx.clamp(-40.0, 40.0), t * 40.0),
+                _ => (ev.dx, ev.dy),
+            };
             panel.auto_fit = false;
-            panel.pan = [panel.pan[0] + ev.dx, panel.pan[1] + ev.dy];
+            panel.pan = [panel.pan[0] + dx, panel.pan[1] + dy];
             panel.redraw();
             true
+        })
+        .on_layout_tx(|s: &mut AppState, rect: [f32; 4], tx: &mut Tx| {
+            // A new size (first layout, a dragged splitter): fit again at once, with the
+            // labels, rather than a frame later or at the next unrelated event.
+            let panel = &s.graph_panel;
+            if panel.canvas_size.get() != [rect[2], rect[3]] {
+                panel.canvas_size.set([rect[2], rect[3]]);
+                if panel.auto_fit {
+                    tx.request_poll();
+                }
+            }
         })
         .on_magnify(|s: &mut AppState, ev: rune::MagnifyEvent, _tx: &mut Tx| {
             let size = s.graph_panel.canvas_size.get();
@@ -181,10 +229,10 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
         .nodes
         .iter()
         .position(|n| n.path.as_deref() == s.active_buffer().map(|b| b.rel_path.as_path()));
-    let many = panel.graph.nodes.len() > ALL_LABELS_UP_TO;
+    let many = panel.crowded();
     for (i, node) in panel.graph.nodes.iter().enumerate() {
         let wanted = if many {
-            Some(i) == center_idx || lit_set.as_ref().is_some_and(|v| v.contains(&i))
+            Some(i) == center_idx || Some(i) == focus
         } else {
             true
         };
@@ -200,21 +248,51 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
             node.label.clone()
         };
         let strong = Some(i) == focus || Some(i) == center_idx;
+        let label_el = text(label)
+            .key(format!("graph-label-{i}"))
+            .font(if strong {
+                k.ty.small_medium
+            } else {
+                k.ty.small
+            })
+            .color(if is_lit(i) {
+                if strong { c.text_base } else { c.text_muted }
+            } else {
+                fade(c.text_faint, 0.5)
+            });
+        // The open note's and the focused node's names sit on a patch of background, so they
+        // stay readable over a dense tangle of lines.
+        let label_el = if strong {
+            label_el
+                .fill(fade(theme.sidebar_bg, 0.85))
+                .px(3.0)
+                .radius(3.0)
+        } else {
+            label_el
+        };
         canvas = canvas.child(
-            text(label)
-                .key(format!("graph-label-{i}"))
-                .font(if strong {
-                    k.ty.small_medium
-                } else {
-                    k.ty.small
-                })
-                .color(if is_lit(i) {
-                    if strong { c.text_base } else { c.text_muted }
-                } else {
-                    c.text_faint.alpha(0.5)
-                })
+            label_el
                 .absolute_frac(0.5, 0.5)
                 .offset(pan[0] + p[0] * zoom + r + 3.0, pan[1] + p[1] * zoom - 7.0),
+        );
+    }
+
+    if panel.graph.nodes.is_empty() && panel.layout.is_still() {
+        canvas = canvas.child(
+            text("This note isn't in the vault's index yet")
+                .font(k.ty.small)
+                .color(c.text_faint)
+                .absolute_frac(0.5, 0.5)
+                .offset(-110.0, -8.0),
+        );
+    }
+    if panel.graph.nodes.len() == 1 {
+        canvas = canvas.child(
+            text("No links yet: link a note with [[ ]] or add a #tag")
+                .font(k.ty.small)
+                .color(c.text_faint)
+                .absolute_frac(0.5, 0.5)
+                .offset(-120.0, 24.0),
         );
     }
 
@@ -244,7 +322,7 @@ fn node_footer(s: &AppState, idx: Option<usize>, theme: &EditorTheme) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted);
     let Some(node) = idx.and_then(|i| s.graph_panel.graph.nodes.get(i)) else {
         return frame.child(
-            text("Point at a dot to see what it is. Click to open; drag to move.")
+            text("Point at a dot to see what it is. Click to open; drag to move and pin.")
                 .font(k.ty.small)
                 .color(c.text_faint)
                 .wrap(),
@@ -278,7 +356,16 @@ fn node_footer(s: &AppState, idx: Option<usize>, theme: &EditorTheme) -> El {
                         .truncate(),
                 ),
         )
-        .child(text(what).font(k.ty.small).color(c.text_faint));
+        .child(
+            text(if idx.is_some_and(|i| s.graph_panel.is_user_pinned(i)) {
+                format!("{what} · pinned (Alt+click lets go)")
+            } else {
+                what.to_owned()
+            })
+            .font(k.ty.small)
+            .color(c.text_faint)
+            .truncate(),
+        );
     if let Some(d) = detail {
         footer = footer.child(text(d).font(k.ty.small).color(c.text_muted).truncate());
     }
@@ -308,6 +395,12 @@ impl NodeColors {
     }
 }
 
+/// `color` at `factor` of its own opacity (`Color::alpha` replaces opacity, which would
+/// make an already faint colour stronger).
+fn fade(color: Color, factor: f32) -> Color {
+    color.alpha(color.a * factor)
+}
+
 fn circle(shape: Shape, c: [f32; 2], r: f32, color: Color) -> Shape {
     shape.rounded_rect([c[0] - r, c[1] - r, 2.0 * r, 2.0 * r], r, color)
 }
@@ -316,14 +409,15 @@ fn circle(shape: Shape, c: [f32; 2], r: f32, color: Color) -> Shape {
 fn draw(
     mut shape: Shape,
     size: [f32; 2],
-    pan: [f32; 2],
-    zoom: f32,
+    live: &LiveView,
     nodes: &[DrawNode],
     edges: &[(usize, usize, GraphEdgeKind, bool)],
     dimmed: bool,
     colors: &NodeColors,
     accent: Color,
 ) -> Shape {
+    let (pan, zoom) = (live.pan, live.zoom);
+    let pos = |i: usize| live.positions.get(i).copied().unwrap_or_default();
     let at = |p: [f32; 2]| {
         [
             size[0] / 2.0 + pan[0] + p[0] * zoom,
@@ -332,33 +426,33 @@ fn draw(
     };
     let node_scale = zoom.sqrt();
     for &(a, b, kind, touches) in edges {
-        let (Some(na), Some(nb)) = (nodes.get(a), nodes.get(b)) else {
+        if a >= nodes.len() || b >= nodes.len() {
             continue;
-        };
+        }
         let base = match kind {
-            GraphEdgeKind::Tagged | GraphEdgeKind::Web => colors.edge.alpha(0.55),
+            GraphEdgeKind::Tagged | GraphEdgeKind::Web => fade(colors.edge, 0.55),
             _ => colors.edge,
         };
         let color = if touches {
-            accent.alpha(0.8)
+            fade(accent, 0.8)
         } else if dimmed {
-            base.alpha(0.25)
+            fade(base, 0.3)
         } else {
             base
         };
         let width = if touches { 1.6 } else { 1.0 };
-        shape = shape.line(at(na.pos), at(nb.pos), width, LineCap::Round, color);
+        shape = shape.line(at(pos(a)), at(pos(b)), width, LineCap::Round, color);
     }
-    for n in nodes {
-        let p = at(n.pos);
+    for (i, n) in nodes.iter().enumerate() {
+        let p = at(pos(i));
         let r = n.radius * node_scale;
         let color = if n.lit || !dimmed {
             n.color
         } else {
-            n.color.alpha(0.25)
+            fade(n.color, 0.25)
         };
         if n.center {
-            shape = circle(shape, p, r + 3.5, accent.alpha(0.35));
+            shape = circle(shape, p, r + 3.5, fade(accent, 0.35));
         }
         shape = match n.kind {
             GraphNodeKind::Note => circle(shape, p, r, color),
@@ -368,7 +462,7 @@ fn draw(
                 circle(s, p, r - 1.5, color)
             }
             GraphNodeKind::MissingNote => {
-                let s = circle(shape, p, r, color.alpha(color.a * 0.8));
+                let s = circle(shape, p, r, fade(color, 0.8));
                 circle(s, p, (r - 1.6).max(1.0), colors.bg)
             }
             GraphNodeKind::Site | GraphNodeKind::WebLink => {

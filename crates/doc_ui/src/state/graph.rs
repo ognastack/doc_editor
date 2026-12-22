@@ -11,18 +11,23 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use doc_kernel::{GraphFilter, GraphNodeKind, VaultGraph};
-use rune::Tx;
+use rune::{LiveRev, Tx};
 
 use super::{AppState, InspectorTab};
 use crate::graph_layout::Layout;
 
 /// How long the vault's connections must be still before the graph is rebuilt.
 pub const REBUILD_DELAY: Duration = Duration::from_millis(300);
-/// Layout steps per frame while it moves.
+/// Layout steps per frame while it moves, at most.
 const STEPS_PER_FRAME: usize = 3;
+/// A frame's layout work stops after this, whatever the steps left.
+const STEP_BUDGET: Duration = Duration::from_millis(4);
+/// Above this many nodes only the open note's and the focused node's names are shown, and
+/// the rest of the view is rebuilt every few frames while the graph moves, not every frame.
+pub const ALL_LABELS_UP_TO: usize = 30;
 /// A press that moves less than this (points) is a click.
 const CLICK_SLOP: f32 = 4.0;
-pub const MIN_ZOOM: f32 = 0.2;
+pub const MIN_ZOOM: f32 = 0.05;
 pub const MAX_ZOOM: f32 = 4.0;
 
 /// What the graph was last built for.
@@ -32,15 +37,17 @@ struct BuiltFor {
     center: PathBuf,
     depth: usize,
     filter: GraphFilter,
+    /// A picked tag whose notes are shown too.
+    tag: Option<String>,
 }
 
 /// A press on the graph being dragged.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum GraphDrag {
     /// The background: moves the view.
     Pan { start_pan: [f32; 2] },
-    /// A node: moves and pins it.
-    Node { idx: usize, grab: [f32; 2] },
+    /// A node: moves and pins it. By id, so a rebuild mid-drag keeps hold of it.
+    Node { id: String, grab: [f32; 2] },
 }
 
 /// The local graph's state.
@@ -63,10 +70,26 @@ pub struct GraphPanel {
     built: Option<BuiltFor>,
     /// A changed generation seen but not yet built, and since when.
     pending: Option<(u64, Instant)>,
-    /// Bumped whenever what is drawn changes, so the drawing is rebuilt.
-    pub rev: Rc<Cell<u64>>,
+    /// Bumped whenever what is drawn changes, so the drawing is rebuilt (and the window
+    /// repainted, without rebuilding the rest of the view).
+    pub rev: LiveRev,
+    /// Where the pointer last was over the canvas, to keep the hover right while nodes move.
+    pointer: Option<([f32; 2], [f32; 2])>,
+    /// Frames moved since the view was last rebuilt for new label places.
+    frames_since_labels: u32,
     /// The canvas's size as last drawn, for gestures that don't report it (pinch).
     pub canvas_size: Rc<Cell<[f32; 2]>>,
+    /// What the drawing reads when it is redrawn without the view being rebuilt: node
+    /// places and the view's pan and zoom, copied on every [`Self::redraw`].
+    pub live: Rc<std::cell::RefCell<LiveView>>,
+}
+
+/// The moving part of the drawing (see [`GraphPanel::live`]).
+#[derive(Debug, Clone, Default)]
+pub struct LiveView {
+    pub positions: Vec<[f32; 2]>,
+    pub pan: [f32; 2],
+    pub zoom: f32,
 }
 
 impl Default for GraphPanel {
@@ -85,15 +108,43 @@ impl Default for GraphPanel {
             drag: None,
             built: None,
             pending: None,
-            rev: Rc::new(Cell::new(0)),
+            rev: LiveRev::new(),
+            pointer: None,
+            frames_since_labels: 0,
             canvas_size: Rc::new(Cell::new([0.0; 2])),
+            live: Rc::default(),
         }
     }
 }
 
 impl GraphPanel {
     pub fn redraw(&self) {
-        self.rev.set(self.rev.get() + 1);
+        {
+            let mut live = self.live.borrow_mut();
+            live.positions.clear();
+            live.positions
+                .extend((0..self.layout.len()).map(|i| self.layout.position(i)));
+            live.pan = self.pan;
+            live.zoom = self.zoom;
+        }
+        self.rev.bump();
+    }
+
+    /// Whether `idx` is the open note, held in the middle.
+    pub fn is_center(&self, idx: usize) -> bool {
+        self.built.as_ref().is_some_and(|b| {
+            self.graph.nodes.get(idx).and_then(|n| n.path.as_ref()) == Some(&b.center)
+        })
+    }
+
+    /// Whether a node is pinned where the user dragged it (the open note doesn't count).
+    pub fn is_user_pinned(&self, idx: usize) -> bool {
+        self.layout.is_pinned(idx) && !self.is_center(idx)
+    }
+
+    /// Too many nodes to name them all.
+    pub fn crowded(&self) -> bool {
+        self.graph.nodes.len() > ALL_LABELS_UP_TO
     }
 
     /// A node's radius in graph units: bigger with more connections.
@@ -174,8 +225,15 @@ impl GraphPanel {
         if w < 40.0 || h < 40.0 {
             return false;
         }
-        // Labels sit to the right of their dots; leave room for them and the dots.
-        let (margin_left, margin_right, margin_y) = (24.0, 120.0, 28.0);
+        // Labels sit to the right of their dots; leave room for them and the dots (less in a
+        // narrow canvas, and little when most labels are hidden).
+        let margin_left = (w * 0.08).clamp(8.0, 24.0);
+        let margin_right = if self.crowded() {
+            margin_left
+        } else {
+            (w * 0.3).clamp(24.0, 120.0)
+        };
+        let margin_y = (h * 0.06).clamp(10.0, 28.0);
         let fit_w = (w - margin_left - margin_right).max(20.0) / (x1 - x0).max(1.0);
         let fit_h = (h - 2.0 * margin_y).max(20.0) / (y1 - y0).max(1.0);
         let zoom = fit_w.min(fit_h).clamp(MIN_ZOOM, 1.0);
@@ -197,14 +255,29 @@ impl GraphPanel {
     }
 
     fn rebuild(&mut self, graph: VaultGraph, built: BuiltFor) {
+        let same_note = self.built.as_ref().map(|b| &b.center) == Some(&built.center);
+        if same_note && graph == self.graph {
+            // Something elsewhere in the vault changed: nothing to redo here.
+            self.built = Some(built);
+            self.pending = None;
+            return;
+        }
         let center_id = VaultGraph::note_id(&built.center);
         let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
         let edges: Vec<(usize, usize)> = graph.edges.iter().map(|e| (e.from, e.to)).collect();
         self.layout.set_graph(&ids, &edges, graph.node(&center_id));
         self.adjacency = graph.adjacency();
-        // Indices are new: nothing may point into the old graph.
-        self.hover = None;
-        self.drag = None;
+        // Indices are new: carry the hover over by id (a drag is held by id already).
+        let hovered = self
+            .hover
+            .and_then(|i| self.graph.nodes.get(i))
+            .map(|n| n.id.clone());
+        self.hover = hovered.and_then(|id| graph.node(&id));
+        if let Some(GraphDrag::Node { id, .. }) = &self.drag
+            && graph.node(id).is_none()
+        {
+            self.drag = None;
+        }
         if self
             .selected
             .as_deref()
@@ -212,15 +285,21 @@ impl GraphPanel {
         {
             self.selected = None;
         }
-        if self.built.as_ref().map(|b| &b.center) != Some(&built.center) {
+        if !same_note {
             // Another note: fit it again.
             self.auto_fit = true;
             self.selected = None;
+            self.hover = None;
         }
         self.graph = graph;
         self.built = Some(built);
         self.pending = None;
         self.redraw();
+    }
+
+    /// The picked tag, if the selection is one.
+    fn picked_tag(&self) -> Option<String> {
+        self.selected.clone().filter(|id| id.starts_with("tag:"))
     }
 
     fn clear(&mut self) -> bool {
@@ -232,7 +311,9 @@ impl GraphPanel {
             filter: self.filter.clone(),
             zoom: self.zoom,
             rev: self.rev.clone(),
+            pointer: self.pointer,
             canvas_size: self.canvas_size.clone(),
+            live: self.live.clone(),
             ..Self::default()
         };
         self.redraw();
@@ -268,11 +349,17 @@ impl AppState {
             center: center.clone(),
             depth: panel.depth,
             filter: panel.filter.clone(),
+            tag: panel.picked_tag(),
         };
         let now = Instant::now();
         let rebuild = match &panel.built {
             None => true,
-            Some(b) if b.center != center || b.depth != panel.depth || b.filter != panel.filter => {
+            Some(b)
+                if b.center != wanted.center
+                    || b.depth != wanted.depth
+                    || b.filter != wanted.filter
+                    || b.tag != wanted.tag =>
+            {
                 true
             }
             Some(b) if b.generation != generation => match panel.pending {
@@ -295,20 +382,42 @@ impl AppState {
         };
         let mut changed = false;
         if rebuild {
-            let graph =
-                self.kernel
-                    .local_graph(&center, self.graph_panel.depth, &self.graph_panel.filter);
+            let tag = wanted.tag.clone();
+            let also: Vec<&str> = tag.iter().map(String::as_str).collect();
+            let graph = self.kernel.local_graph_around(
+                &center,
+                self.graph_panel.depth,
+                &self.graph_panel.filter,
+                &also,
+            );
             self.graph_panel.rebuild(graph, wanted);
             changed = true;
         }
         let panel = &mut self.graph_panel;
         if !panel.layout.is_still() {
+            let started = Instant::now();
             for _ in 0..STEPS_PER_FRAME {
                 panel.layout.step();
+                if started.elapsed() >= STEP_BUDGET {
+                    break;
+                }
+            }
+            if panel.drag.is_none()
+                && let Some((at, size)) = panel.pointer
+            {
+                // Nodes slide under a still pointer: keep the hover on what is under it.
+                panel.hover = panel.node_at(at, size);
             }
             panel.redraw();
             tx.wake_after(Duration::from_millis(16));
-            changed = true;
+            // The drawing follows on its own (`rev`); labels need the view rebuilt. With many
+            // nodes only a few are named, so they can lag a few frames.
+            panel.frames_since_labels += 1;
+            let every = if panel.crowded() { 4 } else { 1 };
+            if panel.frames_since_labels >= every || panel.layout.is_still() {
+                panel.frames_since_labels = 0;
+                changed = true;
+            }
         }
         if panel.auto_fit && panel.drag.is_none() {
             let before = panel.rev.get();
@@ -331,8 +440,12 @@ impl AppState {
             center: center.clone(),
             depth: panel.depth,
             filter: panel.filter.clone(),
+            tag: panel.picked_tag(),
         };
-        let graph = self.kernel.local_graph(&center, panel.depth, &panel.filter);
+        let also: Vec<&str> = built.tag.iter().map(String::as_str).collect();
+        let graph = self
+            .kernel
+            .local_graph_around(&center, panel.depth, &panel.filter, &also);
         self.graph_panel.rebuild(graph, built);
         self.graph_panel.layout.settle(5000);
         self.graph_panel.fit();
@@ -346,6 +459,7 @@ impl AppState {
     /// The pointer moved over the graph canvas (`[x, y]` in a canvas of `size`).
     pub fn graph_hover(&mut self, at: Option<([f32; 2], [f32; 2])>) {
         let panel = &mut self.graph_panel;
+        panel.pointer = at;
         if panel.drag.is_some() {
             return;
         }
@@ -360,14 +474,15 @@ impl AppState {
     pub fn graph_press(&mut self, at: [f32; 2], size: [f32; 2]) {
         let panel = &mut self.graph_panel;
         panel.drag = Some(match panel.node_at(at, size) {
-            Some(idx) => {
+            // The open note stays in the middle: dragging it moves the view.
+            Some(idx) if !panel.is_center(idx) => {
                 let p = panel.to_screen(panel.layout.position(idx), size);
                 GraphDrag::Node {
-                    idx,
+                    id: panel.graph.nodes[idx].id.clone(),
                     grab: [p[0] - at[0], p[1] - at[1]],
                 }
             }
-            None => GraphDrag::Pan {
+            _ => GraphDrag::Pan {
                 start_pan: panel.pan,
             },
         });
@@ -376,16 +491,23 @@ impl AppState {
     /// The press moved by `travel` and is now at `at`.
     pub fn graph_drag(&mut self, at: [f32; 2], travel: [f32; 2], size: [f32; 2]) {
         let panel = &mut self.graph_panel;
+        panel.pointer = Some((at, size));
         if travel[0].hypot(travel[1]) < CLICK_SLOP {
             return;
         }
-        match panel.drag {
+        match panel.drag.clone() {
             Some(GraphDrag::Pan { start_pan }) => {
                 panel.auto_fit = false;
                 panel.pan = [start_pan[0] + travel[0], start_pan[1] + travel[1]];
             }
-            Some(GraphDrag::Node { idx, grab }) => {
-                let p = panel.to_graph([at[0] + grab[0], at[1] + grab[1]], size);
+            Some(GraphDrag::Node { id, grab }) => {
+                let Some(idx) = panel.graph.node(&id) else {
+                    return;
+                };
+                // A node is kept inside the canvas, where it can be seen and grabbed again.
+                let x = (at[0] + grab[0]).clamp(8.0, (size[0] - 8.0).max(8.0));
+                let y = (at[1] + grab[1]).clamp(8.0, (size[1] - 8.0).max(8.0));
+                let p = panel.to_graph([x, y], size);
                 panel.auto_fit = false;
                 panel.layout.pin(idx, p);
                 panel.hover = Some(idx);
@@ -396,34 +518,72 @@ impl AppState {
         panel.redraw();
     }
 
-    /// The press came up. A press that hardly moved is a click on what it went down on.
-    pub fn graph_release(&mut self, travel: [f32; 2], tx: &mut Tx) {
+    /// The press came up at `at` (or was cancelled). A press that hardly moved is a click on
+    /// what it went down on: Alt+click lets a pinned node go, a plain click opens it.
+    pub fn graph_release(
+        &mut self,
+        at: [f32; 2],
+        travel: [f32; 2],
+        size: [f32; 2],
+        cancelled: bool,
+        tx: &mut Tx,
+    ) {
         let Some(drag) = self.graph_panel.drag.take() else {
             return;
         };
-        if travel[0].hypot(travel[1]) >= CLICK_SLOP {
+        let panel = &mut self.graph_panel;
+        let inside = at[0] >= 0.0 && at[1] >= 0.0 && at[0] <= size[0] && at[1] <= size[1];
+        if !inside {
+            // The hover-off that came during the drag was held back: let it go now.
+            panel.pointer = None;
+            if panel.hover.take().is_some() {
+                panel.redraw();
+            }
+        }
+        if cancelled || travel[0].hypot(travel[1]) >= CLICK_SLOP {
             return;
         }
-        if let GraphDrag::Node { idx, .. } = drag {
-            self.activate_graph_node(idx, tx);
-        }
-    }
-
-    /// Unpin a node (double-click).
-    pub fn graph_unpin_at(&mut self, at: [f32; 2], size: [f32; 2]) {
-        let panel = &mut self.graph_panel;
-        if let Some(idx) = panel.node_at(at, size) {
-            // The open note stays in the middle.
-            let is_center = panel
-                .built
-                .as_ref()
-                .is_some_and(|b| panel.graph.nodes[idx].path.as_ref() == Some(&b.center));
-            if !is_center {
+        let GraphDrag::Node { id, .. } = drag else {
+            // A click on the background lets a picked tag or site go.
+            if panel.selected.take().is_some() {
+                panel.redraw();
+            }
+            return;
+        };
+        let Some(idx) = panel.graph.node(&id) else {
+            return;
+        };
+        if tx.mods().alt {
+            if panel.is_user_pinned(idx) {
                 panel.layout.unpin(idx);
                 panel.layout.reheat(0.3);
                 panel.redraw();
             }
+            return;
         }
+        self.activate_graph_node(idx, tx);
+    }
+
+    /// Let every node the user pinned go.
+    pub fn graph_unpin_all(&mut self) {
+        let panel = &mut self.graph_panel;
+        let mut any = false;
+        for i in 0..panel.layout.len() {
+            if panel.is_user_pinned(i) {
+                panel.layout.unpin(i);
+                any = true;
+            }
+        }
+        if any {
+            panel.layout.reheat(0.3);
+            panel.redraw();
+        }
+    }
+
+    /// Whether any node is pinned where the user dragged it.
+    pub fn graph_has_pins(&self) -> bool {
+        let panel = &self.graph_panel;
+        (0..panel.layout.len()).any(|i| panel.is_user_pinned(i))
     }
 
     /// Clicking a node: open the note or page it stands for, create a missing note, expand a
@@ -460,6 +620,7 @@ impl AppState {
                     expanded.insert(site);
                 }
                 self.graph_panel.selected = Some(node.id.clone());
+                self.graph_panel.redraw();
             }
             GraphNodeKind::Tag => {
                 let panel = &mut self.graph_panel;
@@ -729,5 +890,139 @@ mod tests {
             assert!(!s.poll_graph(tx));
         });
         assert_eq!(rt.state.graph_panel.rev.get(), before);
+    }
+
+    fn canvas_rect(rt: &Runtime<AppState>) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(GRAPH_CANVAS_KEY))
+            .expect("graph canvas drawn")
+            .rect
+    }
+
+    #[test]
+    fn a_cancelled_press_opens_nothing_and_the_open_note_cannot_be_dragged_off() {
+        let (_dir, mut rt) = app();
+        run(&mut rt);
+        let [_, _, w, h] = canvas_rect(&rt);
+        let alpha = rt.state.graph_panel.graph.node("note:Alpha.md").unwrap();
+        let p = {
+            let panel = &rt.state.graph_panel;
+            panel.to_screen(panel.layout.position(alpha), [w, h])
+        };
+        rt.update(|s, tx| {
+            s.graph_press(p, [w, h]);
+            s.graph_release(p, [0.0, 0.0], [w, h], true, tx);
+        });
+        assert_eq!(
+            rt.state.active_buffer().unwrap().rel_path,
+            Path::new("Hub.md")
+        );
+
+        // Dragging the open note pans the view; the note stays in the middle.
+        let hub = rt.state.graph_panel.graph.node("note:Hub.md").unwrap();
+        let p = {
+            let panel = &rt.state.graph_panel;
+            panel.to_screen(panel.layout.position(hub), [w, h])
+        };
+        let pan = rt.state.graph_panel.pan;
+        rt.update(|s, tx| {
+            s.graph_press(p, [w, h]);
+            s.graph_drag([p[0] + 50.0, p[1]], [50.0, 0.0], [w, h]);
+            s.graph_release([p[0] + 50.0, p[1]], [50.0, 0.0], [w, h], false, tx);
+        });
+        let panel = &rt.state.graph_panel;
+        assert_eq!(panel.layout.position(hub), [0.0, 0.0]);
+        assert_eq!(panel.pan, [pan[0] + 50.0, pan[1]]);
+    }
+
+    #[test]
+    fn a_dragged_pin_survives_rebuilds_and_alt_click_lets_it_go_without_opening() {
+        let (_dir, mut rt) = app();
+        run(&mut rt);
+        let [_, _, w, h] = canvas_rect(&rt);
+        let beta = rt.state.graph_panel.graph.node("note:Beta.md").unwrap();
+        let p = {
+            let panel = &rt.state.graph_panel;
+            panel.to_screen(panel.layout.position(beta), [w, h])
+        };
+        // Drag Beta far outside the canvas: it stops at the edge, and the hover goes.
+        rt.update(|s, tx| {
+            s.graph_press(p, [w, h]);
+            s.graph_drag([-600.0, p[1]], [-600.0 - p[0], 0.0], [w, h]);
+            s.graph_release([-600.0, p[1]], [-600.0 - p[0], 0.0], [w, h], false, tx);
+        });
+        {
+            let panel = &rt.state.graph_panel;
+            assert!(panel.is_user_pinned(beta));
+            assert_eq!(panel.hover, None);
+            let at = panel.to_screen(panel.layout.position(beta), [w, h]);
+            assert!(at[0] >= 7.0, "kept in view: {at:?}");
+        }
+        assert!(rt.state.graph_has_pins());
+
+        // Another note gets a link: the graph rebuilds, the pin holds.
+        rt.update(|s, tx| {
+            s.kernel
+                .index
+                .upsert_note("Alpha.md".into(), "Back to [[Hub]] and [[Beta]].");
+            s.poll_graph(tx);
+        });
+        std::thread::sleep(REBUILD_DELAY + Duration::from_millis(20));
+        run(&mut rt);
+        assert!(
+            !rt.state.graph_panel.graph.edges.is_empty()
+                && rt.state.graph_panel.built.as_ref().unwrap().generation
+                    == rt.state.kernel.graph_generation(),
+            "rebuilt"
+        );
+        let beta = rt.state.graph_panel.graph.node("note:Beta.md").unwrap();
+        assert!(rt.state.graph_panel.is_user_pinned(beta));
+
+        // Unpin lets every pin go; nothing opened along the way.
+        rt.update(|s, _| s.graph_unpin_all());
+        assert!(!rt.state.graph_has_pins());
+        assert_eq!(
+            rt.state.active_buffer().unwrap().rel_path,
+            Path::new("Hub.md")
+        );
+    }
+
+    #[test]
+    fn a_site_can_be_grouped_again_and_a_tag_brings_its_notes_at_one_step() {
+        let (_dir, mut rt) = app();
+        rt.update(|s, _| {
+            s.kernel
+                .index
+                .upsert_note("Tagged.md".into(), "#research elsewhere");
+        });
+        run(&mut rt);
+        assert!(!ids(&rt.state).contains(&"note:Tagged.md".to_string()));
+
+        // Pick the tag: its other notes come in.
+        let tag = rt.state.graph_panel.graph.node("tag:research").unwrap();
+        rt.update(|s, tx| s.activate_graph_node(tag, tx));
+        run(&mut rt);
+        assert!(ids(&rt.state).contains(&"note:Tagged.md".to_string()));
+
+        // Expand the site, then group it again from the same graph.
+        let site = rt
+            .state
+            .graph_panel
+            .graph
+            .node("site:site.example")
+            .unwrap();
+        rt.update(|s, tx| s.activate_graph_node(site, tx));
+        run(&mut rt);
+        let site = rt
+            .state
+            .graph_panel
+            .graph
+            .node("site:site.example")
+            .expect("an expanded site stays, to group it again");
+        assert!(ids(&rt.state).contains(&"url:https://site.example/a".to_string()));
+        rt.update(|s, tx| s.activate_graph_node(site, tx));
+        run(&mut rt);
+        assert!(!ids(&rt.state).contains(&"url:https://site.example/a".to_string()));
     }
 }

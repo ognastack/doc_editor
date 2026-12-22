@@ -20,6 +20,9 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
             .key("inspector-tabs-header")
             .w_full()
             .h(36.0)
+            // More tabs than room (plugin tabs): scroll sideways rather than cut them off.
+            .scroll_x()
+            .scroll_x_wheel(true)
             .px(8.0)
             .gap(4.0)
             .center_y()
