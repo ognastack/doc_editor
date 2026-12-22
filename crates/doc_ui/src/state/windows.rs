@@ -146,6 +146,7 @@ impl AppState {
     /// Tell every window about a rename or removal; windows that can no longer show their
     /// content close.
     pub fn notify_windows(&mut self, event: WindowEvent) {
+        self.main_file_follows(&event);
         let focused = self.windows.focused().to_owned();
         let removed = self.windows.apply_event(&event);
         self.close_removed(&focused, removed);
@@ -373,7 +374,8 @@ impl AppState {
             WindowContent::NoteViewer { .. }
             | WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
-            | WindowContent::QuickCapture => false,
+            | WindowContent::QuickCapture
+            | WindowContent::FileViewer { .. } => false,
         }
     }
 }

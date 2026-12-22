@@ -133,6 +133,29 @@ pub fn scene_local_image(s: &mut AppState) {
     s.open_note(Path::new("Design/Renderer.md"), None);
 }
 
+/// A vault file that isn't a note, shown in place of the editor.
+fn show_file(s: &mut AppState, path: &str) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.view_mode = ViewMode::Split;
+    s.sidebar_open = true;
+    s.backlinks_open = false;
+    s.open_note(Path::new("Welcome.md"), None);
+    s.open_file(Path::new(path));
+}
+
+pub fn scene_file_table(s: &mut AppState) {
+    show_file(s, "Research/editors.csv");
+}
+
+pub fn scene_file_code(s: &mut AppState) {
+    show_file(s, "Scripts/word_count.py");
+}
+
+pub fn scene_file_image(s: &mut AppState) {
+    show_file(s, "Design/badge.svg");
+}
+
 pub fn scene_plugin_inspector(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
@@ -641,6 +664,9 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("backlinks", scene_backlinks),
     ("mermaid", scene_mermaid),
     ("local-image", scene_local_image),
+    ("file-table", scene_file_table),
+    ("file-code", scene_file_code),
+    ("file-image", scene_file_image),
     ("plugin-inspector", scene_plugin_inspector),
     ("plugin-blocks", scene_plugin_blocks),
     ("plugin-manager", scene_plugin_manager),

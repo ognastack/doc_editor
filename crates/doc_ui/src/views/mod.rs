@@ -2,6 +2,7 @@ pub mod agent_pane;
 pub mod backlinks_pane;
 pub mod clip;
 pub mod editor_pane;
+pub mod file_view;
 pub mod new_vault;
 pub mod overlays;
 pub mod preview_pane;

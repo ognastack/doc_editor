@@ -44,6 +44,9 @@ pub enum WindowContent {
     /// The quick-capture window: a draft that goes to the inbox (or today's note). It belongs
     /// to the app, not a vault, so it is never saved with a session.
     QuickCapture,
+    /// A vault file that isn't a note (an image, a PDF, a table…), read-only. It follows
+    /// renames and closes when the file goes to the Trash.
+    FileViewer { path: PathBuf },
     /// A minimal content kind that exercises the window machinery (tests and the
     /// `window-probe` headless scene). It optionally follows a note: renames retitle it and
     /// moving the note to the Trash closes it, as real note-based windows will.
@@ -99,6 +102,10 @@ impl WindowContent {
                 None => label.clone(),
             },
             WindowContent::QuickCapture => "Quick Capture".to_owned(),
+            WindowContent::FileViewer { path } => path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
         };
         match vault_name {
             Some(vault) if self.scope() == WindowScope::Vault => format!("{base} — {vault}"),
@@ -111,6 +118,7 @@ impl WindowContent {
     pub fn note(&self) -> Option<&Path> {
         match self {
             WindowContent::NoteViewer { note } => Some(note),
+            WindowContent::FileViewer { path } => Some(path),
             WindowContent::Probe { note, .. } => note.as_deref(),
             WindowContent::PluginSlot { .. } | WindowContent::QuickCapture => None,
         }
@@ -120,6 +128,7 @@ impl WindowContent {
         match self {
             // Plugins (and which ones are trusted) depend on the vault.
             WindowContent::NoteViewer { .. }
+            | WindowContent::FileViewer { .. }
             | WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. } => WindowScope::Vault,
             WindowContent::QuickCapture => WindowScope::App,
@@ -134,6 +143,7 @@ impl WindowContent {
             // Room for the largest overlay (the plugin manager, 640×520) at full size.
             WindowContent::Probe { .. } => (720.0, 580.0),
             WindowContent::QuickCapture => (480.0, 240.0),
+            WindowContent::FileViewer { .. } => (860.0, 720.0),
         }
     }
 
@@ -162,6 +172,7 @@ impl WindowContent {
     pub fn with_note(&self, note: PathBuf) -> WindowContent {
         match self {
             WindowContent::NoteViewer { .. } => WindowContent::NoteViewer { note },
+            WindowContent::FileViewer { .. } => WindowContent::FileViewer { path: note },
             WindowContent::Probe { label, .. } => WindowContent::Probe {
                 label: label.clone(),
                 note: Some(note),

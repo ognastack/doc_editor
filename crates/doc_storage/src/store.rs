@@ -48,6 +48,31 @@ pub trait VaultStore: Send + Sync {
     fn modified_time(&self, _rel_path: &Path) -> Option<std::time::SystemTime> {
         None
     }
+
+    /// Every visible file that isn't a note (images, PDFs, data files…), sorted as
+    /// [`Self::list_markdown_files`] is. Stores that only hold notes list none.
+    fn list_attachment_files(&self) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+
+    /// Read up to `limit` bytes of any vault file, path-checked as notes are. Returns the
+    /// bytes and the file's whole size (larger than the bytes when it was cut).
+    fn read_file_bytes(&self, rel_path: &Path, _limit: u64) -> Result<(Vec<u8>, u64)> {
+        Err(StorageError::NotFound(rel_path.to_path_buf()))
+    }
+
+    /// A vault file's size and when it last changed.
+    fn file_info(&self, rel_path: &Path) -> Option<FileInfo> {
+        let _ = rel_path;
+        None
+    }
+}
+
+/// What a store knows about a file without reading it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileInfo {
+    pub size: u64,
+    pub modified: Option<std::time::SystemTime>,
 }
 
 /// Capability-scoped wrapper around any [`VaultStore`] used when plugins access vault files.

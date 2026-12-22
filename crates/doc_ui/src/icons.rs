@@ -113,3 +113,21 @@ pub static SPARKLE: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M8 2.25l1.35 3.4 3.4 1.35-3.4 1.35L8 11.75 6.65 8.35 3.25 7l3.4-1.35L8 2.25Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/><path d="M12.5 10.5l.55 1.45 1.45.55-1.45.55-.55 1.45-.55-1.45-1.45-.55 1.45-.55.55-1.45Z" fill="currentColor"/>"#,
 };
+
+pub static IMAGE: Icon = Icon {
+    name: "doc-image",
+    view: 16.0,
+    body: r#"<rect x="2.25" y="3" width="11.5" height="10" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><circle cx="5.75" cy="6.25" r="1.1" stroke="currentColor" stroke-width="1.1" fill="none"/><path d="m2.5 11.5 3.2-3 2.3 2 2.2-2.4 3.3 3.4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static TABLE: Icon = Icon {
+    name: "doc-table",
+    view: 16.0,
+    body: r#"<rect x="2.25" y="3" width="11.5" height="10" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M2.25 6.5h11.5M2.25 9.75h11.5M6.5 3v10" stroke="currentColor" stroke-width="1.2" fill="none"/>"#,
+};
+
+pub static FILE: Icon = Icon {
+    name: "doc-file",
+    view: 16.0,
+    body: r#"<path d="M9 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V6L9 2Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M9 2v4h4" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#,
+};

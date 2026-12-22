@@ -156,6 +156,8 @@ impl AppState {
         self.vault_search_in_flight = false;
         // A clip downloading for the old vault must not land in the new one.
         self.clip_dialog = None;
+        self.main_file = None;
+        self.file_views.clear();
         self.source_picker_cache.replace(None);
         // "Clipped to …" and the like name notes of the previous vault.
         self.status_message = None;
@@ -316,7 +318,8 @@ impl AppState {
 
         let _ = self.kernel.refresh_file_list();
         self.file_tree_rev = self.kernel.vault_files_rev;
-        let files = self.kernel.vault_files.clone();
+        let mut files = self.kernel.vault_files.clone();
+        files.extend(self.kernel.attachment_files.iter().cloned());
         let mut dirs = Vec::new();
         if let Ok(nodes) = self.kernel.scan_tree() {
             collect_dir_paths(&nodes, &mut dirs);
@@ -371,6 +374,8 @@ impl AppState {
             return false;
         };
 
+        // A note goes back to the editor from a shown file.
+        self.main_file = None;
         if let Some(pos) = self.kernel.buffers.position_by_path(&clean) {
             self.kernel.buffers.active_index = Some(pos);
             let id = self.kernel.buffers.buffers[pos].id.clone();
@@ -453,6 +458,7 @@ impl AppState {
     pub fn select_tab(&mut self, id: &str) {
         self.flush_active_if_dirty();
         if self.kernel.buffers.select_by_id(id) {
+            self.main_file = None;
             if self.file_tree.contains(id) {
                 self.file_tree.select(id);
             }

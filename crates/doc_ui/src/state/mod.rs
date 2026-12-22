@@ -2,6 +2,7 @@ mod agent;
 mod capture;
 pub mod clip;
 mod commands;
+pub mod files;
 mod find;
 pub mod images;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
@@ -174,6 +175,12 @@ pub struct AppState {
     pub math: math::Client,
     pub images: Option<Arc<ImageCache>>,
     pub retained_images: Rc<RefCell<images::RetainedImages>>,
+    /// The vault file shown in the main area in place of the editor (not a note).
+    pub main_file: Option<PathBuf>,
+    /// Every shown file's preview: the main area's and each file window's.
+    pub file_views: HashMap<PathBuf, files::FileView>,
+    /// `vault_files_rev` when the shown files were last checked against the vault.
+    pub files_seen_rev: u64,
 
     // Find & replace in active note
     pub find_open: bool,
@@ -297,6 +304,9 @@ impl AppState {
             math: math::Client::default(),
             images: None,
             retained_images: Rc::new(RefCell::new(images::RetainedImages::default())),
+            main_file: None,
+            file_views: HashMap::new(),
+            files_seen_rev: 0,
             find_open: false,
             find_replace_open: false,
             find_query: TextEdit::new(""),
@@ -551,6 +561,9 @@ impl AppState {
             changed = true;
         }
         if self.poll_clip() {
+            changed = true;
+        }
+        if self.poll_files() {
             changed = true;
         }
         if !self.agent_detection_done && self.login_path.get().is_some() {
