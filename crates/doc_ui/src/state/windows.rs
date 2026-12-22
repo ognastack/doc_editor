@@ -356,7 +356,9 @@ impl AppState {
     }
 
     fn note_exists(&self, rel: &Path) -> bool {
+        // A file window's file isn't a note: it is in the vault's other files.
         self.kernel.index.contains_note(rel)
+            || self.kernel.attachment_files.iter().any(|p| p == rel)
     }
 
     /// Run a command issued in the extra window `key`. Returns whether the window handled

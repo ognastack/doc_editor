@@ -61,3 +61,30 @@ fallback for everything else.
 2. UI: tree, main-area viewer, window, scenes; headless tests for opening each kind and
    going back to a note.
 3. Adversarial review, fixes.
+
+## After review
+
+Two adversarial reviews (storage/kernel/state, and UI) found 18 issues; all were fixed:
+
+- **PDF text runs in a helper process.** A crafted PDF of a few hundred bytes overflowed the
+  parser's stack, which `catch_unwind` can't catch, and a small one inflated to gigabytes.
+  The app now runs itself as `--pdf-text-helper`, with a memory limit (unix) and a
+  20-second time limit. A crash or a runaway ends only the helper.
+- **Files are read on the worker, not the UI thread,** two at a time. Images aren't read
+  at all; the decoder reads them.
+- **Opening a file that is a pipe can't block.** The read checks for a regular file and
+  opens with `O_NONBLOCK`. Hidden paths (`.git`, `.doc-editor`) are refused.
+- **Tables are a grid of plain text cells** with windowed rows, not Markdown. Cells can't
+  become links, math or formatting.
+- **Text in Latin-1 (Windows-1252) or UTF-16 shows correctly.** This covers spreadsheet
+  exports.
+- **File windows follow renames,** close when their file is deleted outside the app, and
+  come back with the session.
+- **Edits on disk refresh shown files.** The watcher reports content changes only for files
+  on screen, so a busy database in the vault doesn't wake the app.
+- **Copy Link writes `[name](<path>)`.** The app opens such a link in the viewer.
+- **With a file shown:**
+  - Close closes the file, not the hidden note.
+  - Editor commands (find, view modes, formatting) bring the editor back first.
+  - The status bar describes the file.
+  - The trust banner stays.

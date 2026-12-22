@@ -437,6 +437,7 @@ dependencies = [
  "doc_plugin_host",
  "doc_storage",
  "doc_ui",
+ "libc",
  "rune",
 ]
 
@@ -449,6 +450,7 @@ dependencies = [
  "doc_plugin_api",
  "doc_storage",
  "doc_web",
+ "encoding_rs",
  "pdf-extract",
  "serde",
  "serde_json",

@@ -38,6 +38,8 @@ pub struct DiskSyncOutcome {
     /// a file renamed outside the app, which the watcher reports as a modification), with the
     /// hash of their content.
     pub created_paths: Vec<(PathBuf, [u8; 32])>,
+    /// Vault files that aren't notes (pictures, tables…) whose content changed on disk.
+    pub attachments_changed: Vec<PathBuf>,
     pub status_message: Option<String>,
 }
 
@@ -237,11 +239,29 @@ impl WorkspaceKernel {
             .store
             .as_ref()
             .ok_or_else(|| doc_storage::StorageError::NotFound(rel_path.to_path_buf()))?;
+        Self::read_attachment_from(store.as_ref(), rel_path)
+    }
+
+    /// Have the watcher report new content of these files that aren't notes (the ones on
+    /// screen), so their views can read them again.
+    pub fn watch_file_contents(&self, rel_paths: &[PathBuf]) {
+        if let Some(w) = &self.watcher {
+            w.set_shown_files(rel_paths);
+        }
+    }
+
+    /// [`Self::read_attachment`] from `store`, for a worker thread holding a clone of it.
+    pub fn read_attachment_from(
+        store: &dyn VaultStore,
+        rel_path: &Path,
+    ) -> Result<(crate::files::FileKind, Vec<u8>, u64)> {
         let kind = crate::files::classify(rel_path);
         let limit = kind.read_limit();
         if limit == 0 {
-            let size = store.file_info(rel_path).map(|i| i.size).unwrap_or(0);
-            return Ok((kind, Vec::new(), size));
+            let info = store
+                .file_info(rel_path)
+                .ok_or_else(|| doc_storage::StorageError::NotFound(rel_path.to_path_buf()))?;
+            return Ok((kind, Vec::new(), info.size));
         }
         let (bytes, size) = store.read_file_bytes(rel_path, limit)?;
         Ok((kind, bytes, size))
@@ -607,6 +627,11 @@ impl WorkspaceKernel {
                 // must go through the same open-buffer conflict logic; recording the disk hash as
                 // our own save here would make the follow-up `Modified` look like a self-write and
                 // silently drop the external change.
+                DiskEvent::Created(rel) | DiskEvent::Modified(rel)
+                    if !doc_storage::is_markdown_path(&rel) =>
+                {
+                    outcome.attachments_changed.push(rel);
+                }
                 DiskEvent::Created(rel) | DiskEvent::Modified(rel) => {
                     // Atomic saves replace existing notes; only a previously unknown note
                     // changes the file tree. A rename's new name arrives as `Modified`

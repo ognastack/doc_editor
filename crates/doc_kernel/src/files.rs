@@ -62,7 +62,9 @@ impl FileKind {
     pub fn read_limit(self) -> u64 {
         match self {
             FileKind::Text { .. } | FileKind::Table { .. } => TEXT_READ_LIMIT,
-            FileKind::Pdf | FileKind::Image => BINARY_READ_LIMIT,
+            FileKind::Pdf => BINARY_READ_LIMIT,
+            // The image decoder reads the file itself.
+            FileKind::Image => 0,
             // Unknown files are sniffed: they may be text.
             FileKind::Other => TEXT_READ_LIMIT,
             FileKind::Audio | FileKind::Video | FileKind::Archive | FileKind::Office => 0,
@@ -158,10 +160,39 @@ pub struct TextPreview {
     pub truncated: bool,
 }
 
-/// The text of `bytes` (read from a file of `total` bytes), invalid UTF-8 replaced, a byte
-/// order mark dropped, Windows line ends made plain.
+/// The text of a file known to hold text: UTF-8 (a character cut at the end of the read is
+/// fine), UTF-16 with a byte order mark, or else Windows-1252 (Latin-1), as spreadsheets
+/// often save. `None` when it has NUL bytes, so isn't text after all.
+pub fn decode_text(bytes: &[u8]) -> Option<String> {
+    if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(bytes)
+        && enc != encoding_rs::UTF_8
+    {
+        let (text, _) = enc.decode_without_bom_handling(&bytes[bom..]);
+        return Some(text.into_owned());
+    }
+    let head = &bytes[..bytes.len().min(8192)];
+    if head.contains(&0) {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some(text.to_owned()),
+        // Only a character cut by the read limit: drop it.
+        Err(e) if e.error_len().is_none() => {
+            Some(String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned())
+        }
+        Err(_) => {
+            let (text, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes);
+            Some(text.into_owned())
+        }
+    }
+}
+
+/// The text of `bytes` (read from a file of `total` bytes), decoded by [`decode_text`] (or
+/// as UTF-8 with bad bytes replaced), a byte order mark dropped, Windows line ends made
+/// plain.
 pub fn text_preview(bytes: &[u8], total: u64) -> TextPreview {
-    let mut text = String::from_utf8_lossy(bytes).into_owned();
+    let mut text =
+        decode_text(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned());
     if text.starts_with('\u{feff}') {
         text.drain(..'\u{feff}'.len_utf8());
     }
@@ -380,10 +411,22 @@ pub enum FilePreview {
 /// panics: a parser that fails (or panics on a broken file) gives [`FilePreview::Details`]
 /// with the reason.
 pub fn preview(kind: FileKind, bytes: &[u8], total: u64) -> FilePreview {
+    preview_with(kind, bytes, total, extract_pdf_text)
+}
+
+/// [`preview`], reading a PDF's text with `pdf_text`. PDF parsing can't be made safe in
+/// the app's own process (a crafted file can overflow the stack or inflate to gigabytes),
+/// so the app passes a reader that runs it in a helper process it can kill.
+pub fn preview_with(
+    kind: FileKind,
+    bytes: &[u8],
+    total: u64,
+    pdf_text: impl FnOnce(&[u8]) -> Result<Vec<String>, String>,
+) -> FilePreview {
     match kind {
         FileKind::Image => FilePreview::Image,
         FileKind::Text { language } => {
-            if looks_like_text(bytes) {
+            if decode_text(bytes).is_some() {
                 FilePreview::Text {
                     text: text_preview(bytes, total),
                     language,
@@ -395,7 +438,7 @@ pub fn preview(kind: FileKind, bytes: &[u8], total: u64) -> FilePreview {
             }
         }
         FileKind::Table { tab } => {
-            if !looks_like_text(bytes) {
+            if decode_text(bytes).is_none() {
                 return FilePreview::Details {
                     reason: Some("This file isn't text.".into()),
                 };
@@ -419,7 +462,7 @@ pub fn preview(kind: FileKind, bytes: &[u8], total: u64) -> FilePreview {
                     )),
                 };
             }
-            match pdf_pages(bytes) {
+            match pdf_text(bytes) {
                 Ok(mut pages) => {
                     let more_pages = pages.len() > MAX_PDF_PAGES;
                     pages.truncate(MAX_PDF_PAGES);
@@ -443,7 +486,10 @@ pub fn preview(kind: FileKind, bytes: &[u8], total: u64) -> FilePreview {
 }
 
 /// The text of each page of a PDF, tidied: runs of blank lines folded, trailing spaces cut.
-fn pdf_pages(bytes: &[u8]) -> Result<Vec<String>, String> {
+///
+/// Run this only where a crash or a runaway can be contained (a helper process with
+/// limits): `catch_unwind` catches the parser's panics but not a stack overflow.
+pub fn extract_pdf_text(bytes: &[u8]) -> Result<Vec<String>, String> {
     if !bytes.starts_with(b"%PDF-")
         && !bytes[..bytes.len().min(1024)]
             .windows(5)
@@ -542,6 +588,20 @@ mod tests {
 
     #[test]
     fn binary_is_not_text() {
+        assert_eq!(
+            decode_text(b"name,caf\xe9\n").as_deref(),
+            Some("name,caf\u{e9}\n")
+        );
+        assert_eq!(
+            decode_text(&[0xFF, 0xFE, b'h', 0, b'i', 0]).as_deref(),
+            Some("hi"),
+            "UTF-16 with a byte order mark"
+        );
+        assert_eq!(decode_text(b"a\0b"), None);
+        assert_eq!(
+            decode_text("caf\u{e9}".as_bytes()).as_deref(),
+            Some("caf\u{e9}")
+        );
         assert!(looks_like_text(b"hello"));
         assert!(!looks_like_text(b"PNG\0\x01"));
         assert!(!looks_like_text(&[

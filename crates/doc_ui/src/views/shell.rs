@@ -339,45 +339,40 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
     let k = &theme.kit;
     let c = &k.c;
 
-    // A vault file that isn't a note shows in place of the editor.
-    if let Some(path) = &s.main_file
-        && s.file_views.contains_key(path)
-    {
-        return col()
-            .key("center-doc-area")
-            .w_full()
-            .h_full()
-            .min_h(0.0)
-            .fill(c.bg_base)
-            .child(crate::views::file_view::file_view(
-                s,
-                path,
-                crate::views::file_view::FileViewPlace::Main,
-                theme,
-            ));
-    }
+    // A vault file that isn't a note shows in place of the editor (and its toolbar).
+    let shown_file = s
+        .main_file
+        .as_ref()
+        .filter(|p| s.file_views.contains_key(*p));
 
-    let header = note_toolbar_view(s, theme);
-
-    let panes = match s.view_mode() {
-        ViewMode::Editor => editor_pane_view(s, theme),
-        ViewMode::Preview => preview_pane_view(s, cx, theme),
-        ViewMode::Split => SplitPane::horizontal(
-            s.split_ratio,
-            editor_pane_view(s, theme),
-            preview_pane_view(s, cx, theme),
+    let panes = if let Some(path) = shown_file {
+        crate::views::file_view::file_view(
+            s,
+            path,
+            crate::views::file_view::FileViewPlace::Main,
+            theme,
         )
-        .key("editor-preview-split")
-        .min_sizes(240.0, 240.0)
-        .label("Resize editor and preview")
-        .on_change(|s: &mut AppState, r| {
-            s.split_ratio = r;
-        })
-        .on_double_press(|s: &mut AppState| {
-            s.split_ratio = 0.50;
-            s.save_current_session();
-        })
-        .build(k),
+    } else {
+        match s.view_mode() {
+            ViewMode::Editor => editor_pane_view(s, theme),
+            ViewMode::Preview => preview_pane_view(s, cx, theme),
+            ViewMode::Split => SplitPane::horizontal(
+                s.split_ratio,
+                editor_pane_view(s, theme),
+                preview_pane_view(s, cx, theme),
+            )
+            .key("editor-preview-split")
+            .min_sizes(240.0, 240.0)
+            .label("Resize editor and preview")
+            .on_change(|s: &mut AppState, r| {
+                s.split_ratio = r;
+            })
+            .on_double_press(|s: &mut AppState| {
+                s.split_ratio = 0.50;
+                s.save_current_session();
+            })
+            .build(k),
+        }
     };
 
     let mut area = col()
@@ -385,8 +380,10 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(c.bg_base)
-        .child(header);
+        .fill(c.bg_base);
+    if shown_file.is_none() {
+        area = area.child(note_toolbar_view(s, theme));
+    }
 
     let pending_trust_count = s
         .plugins
@@ -639,6 +636,27 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
                 .color(theme.accent)
                 .truncate(),
         );
+    }
+
+    // A shown file stands in for the editor: the note's counts and plugins' note figures
+    // would describe something not on screen.
+    if let Some(view) = s.main_file_view() {
+        let mut about = view.kind.label().to_owned();
+        if let Some(info) = view.info {
+            about = format!("{about} · {}", doc_kernel::files::human_size(info.size));
+        }
+        return row()
+            .key("status-bar")
+            .w_full()
+            .h(26.0)
+            .px(12.0)
+            .center_y()
+            .justify_between()
+            .gap(12.0)
+            .fill(theme.status_bg)
+            .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+            .child(left_group)
+            .child(text(about).font(k.ty.small).color(c.text_faint));
     }
 
     let mut right_group = row().gap(10.0).center_y();

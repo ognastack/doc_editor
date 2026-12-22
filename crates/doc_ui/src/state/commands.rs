@@ -50,6 +50,33 @@ impl AppState {
     }
 
     fn run_command(&mut self, command_id: &str, tx: &mut Tx) {
+        if self.main_file.is_some() {
+            match command_id {
+                // A shown file sits in place of the editor: closing closes it, not the note
+                // behind it.
+                core_commands::CLOSE_ACTIVE_TAB => {
+                    self.close_main_file();
+                    return;
+                }
+                // These act on the editor: bring it back first, so their effect is seen.
+                core_commands::OPEN_FIND
+                | core_commands::OPEN_FIND_REPLACE
+                | core_commands::CYCLE_VIEW_MODE
+                | core_commands::VIEW_EDITOR
+                | core_commands::VIEW_SPLIT
+                | core_commands::VIEW_PREVIEW
+                | core_commands::FORMAT_BOLD
+                | core_commands::FORMAT_ITALIC
+                | core_commands::FORMAT_INLINE_CODE
+                | core_commands::FORMAT_LINK
+                | core_commands::INSERT_PROPERTY_TABLE
+                | core_commands::CITE_SOURCE
+                | core_commands::PASTE_AS_CLIPPING
+                | core_commands::RELOAD_ACTIVE_FROM_DISK
+                | core_commands::OVERWRITE_ACTIVE_TO_DISK => self.close_main_file(),
+                _ => {}
+            }
+        }
         match command_id {
             core_commands::OPEN_VAULT => {
                 let options = rune::FileDialogOptions {

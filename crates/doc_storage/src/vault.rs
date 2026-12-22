@@ -48,6 +48,12 @@ pub struct LocalFsStore {
 /// Compatibility alias for local filesystem vaults.
 pub type Vault = LocalFsStore;
 
+/// `O_NONBLOCK`, for opening a file that might be a pipe without waiting.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const O_NONBLOCK: i32 = 0x0004;
+
 impl LocalFsStore {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root_path = root.as_ref();
@@ -272,12 +278,26 @@ impl LocalFsStore {
     /// Read up to `limit` bytes of a vault file (any kind); also returns its whole size.
     pub fn read_file_bytes(&self, rel_path: &Path, limit: u64) -> Result<(Vec<u8>, u64)> {
         use std::io::Read;
-        let abs = self.resolve_safe(rel_path)?;
-        let file = fs::File::open(&abs)?;
-        let size = file.metadata()?.len();
-        if !file.metadata()?.is_file() {
-            return Err(StorageError::NotFound(rel_path.to_path_buf()));
+        let abs = self.resolve_visible(rel_path)?;
+        let not_found = || StorageError::NotFound(rel_path.to_path_buf());
+        // Only a regular file: opening a pipe or a device would block, or never end.
+        if !fs::metadata(&abs)?.is_file() {
+            return Err(not_found());
         }
+        let mut open = fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Should the path have become a pipe since, opening it doesn't wait for a writer.
+            open.custom_flags(O_NONBLOCK);
+        }
+        let file = open.open(&abs)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(not_found());
+        }
+        let size = meta.len();
         let mut bytes = Vec::with_capacity(size.min(limit) as usize);
         file.take(limit).read_to_end(&mut bytes)?;
         Ok((bytes, size))
@@ -420,7 +440,7 @@ impl VaultStore for LocalFsStore {
     }
 
     fn file_info(&self, rel_path: &Path) -> Option<crate::store::FileInfo> {
-        let abs = LocalFsStore::resolve_safe(self, rel_path).ok()?;
+        let abs = LocalFsStore::resolve_visible(self, rel_path).ok()?;
         let meta = fs::metadata(abs).ok()?;
         meta.is_file().then(|| crate::store::FileInfo {
             size: meta.len(),

@@ -259,7 +259,7 @@ fn image_view(s: &AppState, view: &FileView, theme: &EditorTheme) -> El {
         return details_view(s, view, Some("Images can't be shown here."), theme);
     };
     // Kept across frames, as the preview keeps its images, so it doesn't reload each draw.
-    let key = format!("file-view:{}", abs.display());
+    let key = format!("file-view:{}:{}", view.version, abs.display());
     let retained = s.retained_images.borrow_mut().get(&key);
     let image = retained.unwrap_or_else(|| {
         let image = cache.file(&abs, 2048.0, 2.0);
@@ -279,10 +279,13 @@ fn image_view(s: &AppState, view: &FileView, theme: &EditorTheme) -> El {
         );
     }
     let checker = c.layer_01;
-    if view.actual_size {
-        let [w, h] = image.intrinsic_size().unwrap_or([0.0, 0.0]);
+    let path = view.rel_path.display();
+    // Until its size is known (still decoding), the picture is shown fitted.
+    if view.actual_size
+        && let Some([w, h]) = image.intrinsic_size()
+    {
         return col()
-            .key("file-image")
+            .key(format!("file-image-{path}"))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -294,7 +297,7 @@ fn image_view(s: &AppState, view: &FileView, theme: &EditorTheme) -> El {
             );
     }
     col()
-        .key("file-image")
+        .key(format!("file-image-{path}"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -354,73 +357,123 @@ fn text_view(
             theme,
         ));
     }
-    scroll_area("file-text".into()).child(content)
+    scroll_area(format!("file-text-{}", view.rel_path.display())).child(content)
 }
 
-/// A table cell as Markdown table text: pipes and backslashes escaped, never empty.
-fn cell(text: &str) -> String {
-    let t = text.trim();
-    if t.is_empty() {
-        return " ".into();
-    }
-    let mut out = String::with_capacity(t.len());
-    for ch in t.chars() {
-        match ch {
-            '|' => out.push_str("\\|"),
-            '\\' => out.push_str("\\\\"),
-            // Markdown would read these as formatting or HTML.
-            '*' | '_' | '`' | '<' | '[' | ']' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            c => out.push(c),
-        }
-    }
-    out
+/// Each column's width: enough for its longest cell among the first rows, within bounds.
+fn column_widths(table: &TablePreview) -> Vec<f32> {
+    (0..table.columns)
+        .map(|c| {
+            let chars = table
+                .rows
+                .iter()
+                .take(200)
+                .map(|r| r.get(c).map_or(0, |t| t.chars().count()))
+                .max()
+                .unwrap_or(0);
+            (chars as f32 * 7.4 + 24.0).clamp(64.0, 320.0)
+        })
+        .collect()
 }
 
-/// The table as a Markdown table, the first row its header.
-pub fn table_markdown(table: &TablePreview) -> String {
-    let mut out = String::new();
-    let Some(header) = table.rows.first() else {
-        return out;
-    };
-    let line = |cells: &[String]| {
-        let mut l = String::from("|");
-        for c in cells {
-            l.push(' ');
-            l.push_str(&cell(c));
-            l.push_str(" |");
-        }
-        l.push('\n');
-        l
-    };
-    out.push_str(&line(header));
-    out.push('|');
-    for _ in 0..table.columns {
-        out.push_str(" --- |");
-    }
-    out.push('\n');
-    for row in &table.rows[1..] {
-        out.push_str(&line(row));
-    }
-    out
-}
-
+/// The table as a grid of plain text cells: nothing in a cell is read as formatting, links
+/// or math. Rows are windowed, so a long table only lays out what is in view.
 fn table_view(view: &FileView, table: &TablePreview, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
     if table.rows.is_empty() {
         return message(view, "This table is empty.", theme);
     }
-    let style = theme.markdown_style(2.0, None).prose_width(f32::MAX);
-    let mut content = col().w_full().px(20.0).py(16.0).gap(10.0).child(
-        Markdown::new(table_markdown(table))
-            .key(format!("file-table-md-{}", view.rel_path.display()))
-            .style(style)
-            .selectable(true)
-            .scroll_wide(true)
-            .windowed(true)
-            .build(&theme.kit),
+    let widths = std::rc::Rc::new(column_widths(table));
+    let total: f32 = widths.iter().sum::<f32>() + 2.0;
+    let path = view.rel_path.clone();
+    let shown = path.display().to_string();
+    // Rows are built as they scroll into view, from the table kept in the state.
+    let fonts = (k.ty.small, k.ty.small_medium);
+    let colors = (
+        c.text_base,
+        c.text_muted,
+        c.border_muted,
+        c.layer_01,
+        c.layer_01.alpha(0.4),
     );
+    let count = table.rows.len();
+    let build = move |s: &AppState, i: usize| {
+        let (border, head_fill, stripe) = (colors.2, colors.3, colors.4);
+        let cells: &[String] = match s.file_views.get(&path).map(|v| &v.load) {
+            Some(FileLoad::Ready(FilePreview::Table { table, .. })) => {
+                table.rows.get(i).map(Vec::as_slice).unwrap_or(&[])
+            }
+            _ => &[],
+        };
+        let header = i == 0;
+        let mut r = row()
+            .w(total)
+            .min_h(30.0)
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], border);
+        if header {
+            r = r.fill(head_fill);
+        } else if i.is_multiple_of(2) {
+            r = r.fill(stripe);
+        }
+        let (font, color) = if header {
+            (fonts.1, colors.0)
+        } else {
+            (fonts.0, colors.1)
+        };
+        for (col_idx, w) in widths.iter().enumerate() {
+            let t = cells.get(col_idx).map(String::as_str).unwrap_or("");
+            r = r.child(
+                col().w(*w).px(10.0).py(6.0).child(
+                    text(t.to_owned())
+                        .font(font)
+                        .color(color)
+                        .truncate()
+                        .selectable(true),
+                ),
+            );
+        }
+        r
+    };
+    let grid = col()
+        .key(format!("file-table-{shown}"))
+        .w(total)
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            col()
+                .key("file-table-rows")
+                .w(total)
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    count,
+                    30.0,
+                    |_: &AppState, i| std::borrow::Cow::Owned(format!("file-table-row-{i}")),
+                    build,
+                ),
+        );
+
+    let mut content = col()
+        .key("file-table")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(20.0)
+        .py(16.0)
+        .gap(10.0)
+        .child(
+            col()
+                .key(format!("file-table-x-{shown}"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll_x()
+                .child(grid),
+        );
     let shown = table.rows.len().saturating_sub(1);
     let mut notes = Vec::new();
     if table.more_rows {
@@ -438,7 +491,7 @@ fn table_view(view: &FileView, table: &TablePreview, theme: &EditorTheme) -> El 
             theme,
         ));
     }
-    scroll_area("file-table".into()).child(content)
+    content
 }
 
 fn pdf_pages_view(view: &FileView, page_count: usize, theme: &EditorTheme) -> El {
@@ -467,7 +520,7 @@ fn pdf_pages_view(view: &FileView, page_count: usize, theme: &EditorTheme) -> El
             theme,
         ));
     }
-    scroll_area("file-pdf".into()).child(content)
+    scroll_area(format!("file-pdf-{}", view.rel_path.display())).child(content)
 }
 
 fn pdf_text_view(view: &FileView, pages: &[String], more: bool, theme: &EditorTheme) -> El {
@@ -522,7 +575,7 @@ fn pdf_text_view(view: &FileView, pages: &[String], more: bool, theme: &EditorTh
         ));
     }
     let _ = view;
-    scroll_area("file-pdf".into()).child(content)
+    scroll_area(format!("file-pdf-{}", view.rel_path.display())).child(content)
 }
 
 fn details_view(s: &AppState, view: &FileView, reason: Option<&str>, theme: &EditorTheme) -> El {
@@ -587,20 +640,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tables_become_markdown_safely() {
+    fn columns_fit_their_text_within_bounds() {
         let table = TablePreview {
             rows: vec![
-                vec!["a|b".into(), String::new()],
-                vec!["*x*".into(), "c:\\dir".into()],
+                vec!["a".into(), "a much longer heading".into()],
+                vec![String::new(), "x".repeat(400)],
             ],
             columns: 2,
             more_rows: false,
             more_columns: false,
         };
-        assert_eq!(
-            table_markdown(&table),
-            "| a\\|b |   |\n| --- | --- |\n| \\*x\\* | c:\\\\dir |\n"
-        );
+        let w = column_widths(&table);
+        assert_eq!(w[0], 64.0);
+        assert_eq!(w[1], 320.0);
     }
 
     #[test]

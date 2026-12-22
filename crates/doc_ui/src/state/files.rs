@@ -6,6 +6,7 @@
 //! [`AppState::poll_files`]. What to show comes from `doc_kernel::files`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
@@ -13,8 +14,17 @@ use doc_kernel::files::{self, FileKind, FilePreview};
 use doc_storage::{FileInfo, is_markdown_path};
 use rune::Tx;
 
+use doc_kernel::WorkspaceKernel;
+
 use super::AppState;
 use crate::windows::{WindowContent, moved_path};
+
+/// Reads a PDF's text (each page's). The app runs the parser in a helper process it can
+/// kill ([`doc_kernel::files::extract_pdf_text`] in-process is only for tests).
+pub type PdfTextReader = fn(&[u8]) -> Result<Vec<String>, String>;
+
+/// Preview workers running at most; more files opened meanwhile wait their turn.
+const MAX_WORKERS: usize = 2;
 
 /// PDF pages rendered as pictures (where the system can), at most, and how big.
 pub const MAX_PDF_PAGE_IMAGES: usize = 12;
@@ -41,7 +51,11 @@ pub struct FileView {
     pub actual_size: bool,
     /// Rendered PDF pages, where the system can render them.
     pub pages: Vec<rune::Pixels>,
+    /// Bumped on each read, so the image cache reads an edited picture again.
+    pub version: u64,
     rx: Option<Receiver<Loaded>>,
+    /// Waiting for a worker to be free.
+    queued: bool,
 }
 
 /// What the worker sends back.
@@ -97,6 +111,11 @@ impl AppState {
     /// Go back from a shown file to the editor.
     pub fn close_main_file(&mut self) {
         self.main_file = None;
+        if let Some(id) = self.active_buffer().map(|b| b.id.clone())
+            && self.file_tree.contains(&id)
+        {
+            self.file_tree.select(&id);
+        }
     }
 
     /// The file shown in the main area, when one is.
@@ -129,7 +148,8 @@ impl AppState {
             .and_then(|s| s.file_info(rel_path));
         let keep = self.file_views.get(rel_path);
         let (raw, actual_size) = keep.map(|v| (v.raw, v.actual_size)).unwrap_or_default();
-        let mut view = FileView {
+        self.file_view_version += 1;
+        let view = FileView {
             rel_path: rel_path.to_path_buf(),
             kind,
             info,
@@ -137,49 +157,90 @@ impl AppState {
             raw,
             actual_size,
             pages: Vec::new(),
+            version: self.file_view_version,
             rx: None,
+            queued: true,
         };
-        match self.kernel.read_attachment(rel_path) {
-            Err(e) => view.load = FileLoad::Failed(format!("This file couldn't be read: {e}")),
-            Ok((kind, bytes, total)) => {
-                let render_pages = kind == FileKind::Pdf
-                    && rune::PdfPreview::is_supported()
-                    && bytes.len() as u64 == total;
-                let work = move || {
-                    let preview = files::preview(kind, &bytes, total);
-                    let pages = if render_pages {
+        self.file_views.insert(rel_path.to_path_buf(), view);
+        self.start_file_workers();
+    }
+
+    /// Start reading queued files while fewer than [`MAX_WORKERS`] are busy.
+    fn start_file_workers(&mut self) {
+        let Some(store) = self.kernel.store.clone() else {
+            for view in self.file_views.values_mut().filter(|v| v.queued) {
+                view.queued = false;
+                view.load = FileLoad::Failed("No vault is open.".into());
+            }
+            return;
+        };
+        let pdf_text = self.pdf_text;
+        loop {
+            let busy = self.file_views.values().filter(|v| v.rx.is_some()).count();
+            if self.waker.is_some() && busy >= MAX_WORKERS {
+                return;
+            }
+            let Some(view) = self.file_views.values_mut().find(|v| v.queued) else {
+                return;
+            };
+            view.queued = false;
+            let rel = view.rel_path.clone();
+            let store = Arc::clone(&store);
+            // Reading and parsing both happen off the UI thread: a slow disk or a big file
+            // never holds up drawing.
+            let work = move || match WorkspaceKernel::read_attachment_from(store.as_ref(), &rel) {
+                Err(e) => Loaded {
+                    preview: FilePreview::Details {
+                        reason: Some(format!("This file couldn't be read: {e}")),
+                    },
+                    pages: Vec::new(),
+                },
+                Ok((kind, bytes, total)) => {
+                    let render_pages = kind == FileKind::Pdf
+                        && rune::PdfPreview::is_supported()
+                        && bytes.len() as u64 == total;
+                    let preview = files::preview_with(kind, &bytes, total, pdf_text);
+                    let pages = if render_pages && matches!(preview, FilePreview::Pdf { .. }) {
                         render_pdf_pages(bytes)
                     } else {
                         Vec::new()
                     };
                     Loaded { preview, pages }
-                };
-                match self.waker.clone() {
-                    None => {
-                        let loaded = work();
-                        view.finish(loaded);
-                    }
-                    Some(wake) => {
-                        let (send, rx) = mpsc::channel();
-                        let spawned =
-                            thread::Builder::new()
-                                .name("file-preview".into())
-                                .spawn(move || {
-                                    let _wake = WakeOnDrop(Some(wake));
-                                    let _ = send.send(work());
-                                });
-                        match spawned {
-                            Ok(_) => view.rx = Some(rx),
-                            Err(e) => {
-                                view.load =
-                                    FileLoad::Failed(format!("Could not start reading: {e}"))
-                            }
+                }
+            };
+            match self.waker.clone() {
+                None => view.finish(work()),
+                Some(wake) => {
+                    let (send, rx) = mpsc::channel();
+                    let spawned =
+                        thread::Builder::new()
+                            .name("file-preview".into())
+                            .spawn(move || {
+                                let _wake = WakeOnDrop(Some(wake));
+                                let _ = send.send(work());
+                            });
+                    match spawned {
+                        Ok(_) => view.rx = Some(rx),
+                        Err(e) => {
+                            view.load = FileLoad::Failed(format!("Could not start reading: {e}"))
                         }
                     }
                 }
             }
         }
-        self.file_views.insert(rel_path.to_path_buf(), view);
+    }
+
+    /// Files changed on disk: shown ones are read again.
+    pub(crate) fn reload_changed_files(&mut self, changed: &[PathBuf]) {
+        if changed.iter().any(|p| self.file_views.contains_key(p)) {
+            // A picture edited on disk is decoded again.
+            self.retained_images.borrow_mut().clear_files();
+        }
+        for rel in changed {
+            if self.file_views.contains_key(rel) {
+                self.load_file_view(rel);
+            }
+        }
     }
 
     /// Pick up finished previews, follow files that went away, and drop views nothing shows.
@@ -205,49 +266,91 @@ impl AppState {
                 }
             }
         }
-        // A file deleted outside the app: stop showing it in the main area.
+        // A file deleted (or renamed) outside the app: stop showing it, here and in windows.
         if self.files_seen_rev != self.kernel.vault_files_rev {
             self.files_seen_rev = self.kernel.vault_files_rev;
-            if let Some(main) = &self.main_file
-                && !self.kernel.attachment_files.iter().any(|p| p == main)
-            {
-                self.main_file = None;
+            let gone = |p: &PathBuf| !self.kernel.attachment_files.contains(p);
+            if self.main_file.as_ref().is_some_and(gone) {
+                self.close_main_file();
+                changed = true;
+            }
+            let gone_windows: Vec<PathBuf> = self
+                .shown_file_windows()
+                .into_iter()
+                .filter(|p| !self.kernel.attachment_files.contains(p))
+                .collect();
+            for path in gone_windows {
+                self.notify_windows(crate::windows::WindowEvent::Removed { path });
                 changed = true;
             }
         }
+        // A file window without a view (restored with the session, or renamed): read it.
+        let missing: Vec<PathBuf> = self
+            .shown_file_windows()
+            .into_iter()
+            .filter(|p| !self.file_views.contains_key(p))
+            .collect();
+        for path in missing {
+            self.load_file_view(&path);
+            changed = true;
+        }
         // Keep views only for what is shown.
         let shown: Vec<PathBuf> = self
-            .windows
+            .shown_file_windows()
+            .into_iter()
+            .chain(self.main_file.clone())
+            .collect();
+        let before = self.file_views.len();
+        self.file_views.retain(|p, _| shown.contains(p));
+        let mut paths: Vec<PathBuf> = self.file_views.keys().cloned().collect();
+        paths.sort();
+        if paths != self.watched_files {
+            self.kernel.watch_file_contents(&paths);
+            self.watched_files = paths;
+        }
+        if self.file_views.len() != before || self.file_views.values().any(|v| v.queued) {
+            // A worker may have been freed (a dropped view's result goes nowhere).
+            self.start_file_workers();
+        }
+        changed
+    }
+
+    /// The files shown in file windows.
+    fn shown_file_windows(&self) -> Vec<PathBuf> {
+        self.windows
             .entries()
             .iter()
             .filter_map(|e| match &e.content {
                 WindowContent::FileViewer { path } => Some(path.clone()),
                 _ => None,
             })
-            .chain(self.main_file.clone())
-            .collect();
-        self.file_views.retain(|p, _| shown.contains(p));
-        changed
+            .collect()
     }
 
-    /// A note or folder moved or went to the Trash: the main area's file follows.
+    /// A note or folder moved or went to the Trash: shown files follow (their windows
+    /// follow on their own).
     pub(crate) fn main_file_follows(&mut self, event: &crate::windows::WindowEvent) {
-        let Some(main) = &self.main_file else {
-            return;
-        };
         match event {
             crate::windows::WindowEvent::Renamed { from, to } => {
-                if let Some(moved) = moved_path(main, from, to) {
-                    let old = main.clone();
+                let moved: Vec<(PathBuf, PathBuf)> = self
+                    .file_views
+                    .keys()
+                    .filter_map(|p| moved_path(p, from, to).map(|m| (p.clone(), m)))
+                    .collect();
+                for (old, new) in moved {
                     if let Some(mut view) = self.file_views.remove(&old) {
-                        view.rel_path = moved.clone();
-                        self.file_views.insert(moved.clone(), view);
+                        view.rel_path = new.clone();
+                        self.file_views.insert(new, view);
                     }
-                    self.main_file = Some(moved);
+                }
+                if let Some(main) = &self.main_file
+                    && let Some(m) = moved_path(main, from, to)
+                {
+                    self.main_file = Some(m);
                 }
             }
             crate::windows::WindowEvent::Removed { path } => {
-                if main.starts_with(path) {
+                if self.main_file.as_ref().is_some_and(|m| m.starts_with(path)) {
                     self.main_file = None;
                 }
             }
@@ -321,31 +424,35 @@ fn render_pdf_pages(bytes: Vec<u8>) -> Vec<rune::PageImage> {
         .collect()
 }
 
-/// A Markdown link to a vault file, relative to the vault (spaces and brackets escaped), as
-/// an image for pictures.
+/// A Markdown link to a vault file, relative to the vault, as an image for pictures. The
+/// address is written as-is in `<…>`, which keeps spaces and brackets without encoding.
 pub fn file_link(rel_path: &Path) -> String {
     let path = doc_storage::normalize_slash_path(rel_path);
     let name = rel_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.clone());
-    let target: String = path
+    let text: String = name
         .chars()
-        .map(|c| match c {
-            ' ' => "%20".to_owned(),
-            '(' => "%28".to_owned(),
-            ')' => "%29".to_owned(),
-            '<' => "%3C".to_owned(),
-            '>' => "%3E".to_owned(),
-            c => c.to_string(),
+        .flat_map(|c| match c {
+            '[' | ']' | '\\' | '*' | '_' | '`' => vec!['\\', c],
+            c => vec![c],
         })
         .collect();
-    let text = name.replace('[', "\\[").replace(']', "\\]");
-    if files::classify(rel_path) == FileKind::Image {
-        format!("![{text}]({target})")
+    let target = if path.contains(['<', '>', '\n']) {
+        // `<…>` can't hold these: encode them instead.
+        path.replace('<', "%3C")
+            .replace('>', "%3E")
+            .replace('\n', "")
     } else {
-        format!("[{text}]({target})")
-    }
+        path
+    };
+    let bang = if files::classify(rel_path) == FileKind::Image {
+        "!"
+    } else {
+        ""
+    };
+    format!("{bang}[{text}](<{target}>)")
 }
 
 /// Paths shown by file windows, for tests.
@@ -469,7 +576,7 @@ mod tests {
                 ..
             })
         ));
-        assert!(keys(&rt).iter().any(|k| k == "file-text"));
+        assert!(keys(&rt).iter().any(|k| k.starts_with("file-text")));
         assert_eq!(
             ready(&mut rt, "img/dot.svg"),
             FileLoad::Ready(FilePreview::Image)
@@ -478,7 +585,7 @@ mod tests {
         assert!(
             keys(&rt)
                 .iter()
-                .any(|k| k == "file-image" || k == "file-details")
+                .any(|k| k.starts_with("file-image") || k == "file-details")
         );
         assert_eq!(
             ready(&mut rt, "talk.mp4"),
@@ -536,14 +643,100 @@ mod tests {
     }
 
     #[test]
+    fn a_window_keeps_its_file_through_a_rename_and_closes_when_it_is_deleted_outside() {
+        let (dir, mut rt) = app();
+        rt.update(|s, _| s.open_file_window(Path::new("code/main.rs")));
+        // Renamed as the app does it: on disk, then the windows told.
+        std::fs::rename(dir.path().join("code"), dir.path().join("src")).unwrap();
+        rt.update(|s, _| {
+            s.kernel.refresh_file_list().unwrap();
+            s.notify_windows(crate::windows::WindowEvent::Renamed {
+                from: "code".into(),
+                to: "src".into(),
+            });
+            s.poll_files();
+        });
+        let view = rt.state.file_views.get(Path::new("src/main.rs"));
+        assert!(
+            view.is_some_and(|v| v.rel_path == Path::new("src/main.rs")),
+            "the window's file moved with it"
+        );
+
+        // Deleted outside the app: its window closes.
+        std::fs::remove_file(dir.path().join("src/main.rs")).unwrap();
+        rt.update(|s, _| {
+            s.kernel.refresh_file_list().unwrap();
+            s.poll_files();
+        });
+        assert!(
+            !rt.state
+                .windows
+                .entries()
+                .iter()
+                .any(|e| matches!(e.content, WindowContent::FileViewer { .. }))
+        );
+    }
+
+    #[test]
+    fn closing_with_a_file_shown_closes_the_file_not_the_note() {
+        let (_dir, mut rt) = app();
+        rt.update(|s, _| s.open_file(Path::new("data/prices.csv")));
+        rt.update(|s, tx| s.execute_command(doc_kernel::core_commands::CLOSE_ACTIVE_TAB, tx));
+        assert!(rt.state.main_file.is_none());
+        assert_eq!(
+            rt.state.kernel.buffers.buffers.len(),
+            1,
+            "the note stays open"
+        );
+
+        // Find goes back to the editor.
+        rt.update(|s, _| s.open_file(Path::new("data/prices.csv")));
+        rt.update(|s, tx| s.execute_command(doc_kernel::core_commands::OPEN_FIND, tx));
+        assert!(rt.state.main_file.is_none());
+    }
+
+    #[test]
+    fn a_link_to_a_vault_file_shows_it_and_latin1_tables_read() {
+        let (dir, mut rt) = app();
+        std::fs::write(
+            dir.path().join("data/old.csv"),
+            b"name,city\nJos\xe9,M\xe1laga\n",
+        )
+        .unwrap();
+        rt.update(|s, tx| {
+            s.kernel.refresh_file_list().unwrap();
+            s.open_external_link("<data/old.csv>".trim_matches(['<', '>']), tx);
+        });
+        assert_eq!(
+            rt.state.main_file.as_deref(),
+            Some(Path::new("data/old.csv"))
+        );
+        match &rt.state.main_file_view().unwrap().load {
+            FileLoad::Ready(FilePreview::Table { table, .. }) => {
+                assert_eq!(table.rows[1], ["Jos\u{e9}", "M\u{e1}laga"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Encoded addresses from other tools work too.
+        rt.update(|s, tx| {
+            s.close_main_file();
+            s.open_external_link("code/main%2Ers", tx);
+        });
+        assert_eq!(
+            rt.state.main_file.as_deref(),
+            Some(Path::new("code/main.rs"))
+        );
+    }
+
+    #[test]
     fn links_to_files_paste_into_notes() {
         assert_eq!(
             file_link(Path::new("img/My chart (v2).png")),
-            "![My chart (v2).png](img/My%20chart%20%28v2%29.png)"
+            "![My chart (v2).png](<img/My chart (v2).png>)"
         );
         assert_eq!(
             file_link(Path::new("papers/[draft].pdf")),
-            "[\\[draft\\].pdf](papers/[draft].pdf)"
+            "[\\[draft\\].pdf](<papers/[draft].pdf>)"
         );
     }
 }
