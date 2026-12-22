@@ -113,3 +113,9 @@ pub static SPARKLE: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M8 2.25l1.35 3.4 3.4 1.35-3.4 1.35L8 11.75 6.65 8.35 3.25 7l3.4-1.35L8 2.25Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/><path d="M12.5 10.5l.55 1.45 1.45.55-1.45.55-.55 1.45-.55-1.45-1.45-.55 1.45-.55.55-1.45Z" fill="currentColor"/>"#,
 };
+
+pub static GRAPH: Icon = Icon {
+    name: "doc-graph",
+    view: 16.0,
+    body: r#"<path d="M5 5.5l5.5-1.5M5.2 6.6l1.9 4.6M11.6 5.4l-3 5.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/><circle cx="4" cy="5.5" r="2" stroke="currentColor" stroke-width="1.25" fill="none"/><circle cx="12" cy="4" r="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/><circle cx="8" cy="12.25" r="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/>"#,
+};

@@ -68,7 +68,9 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         // (the viewer's own note is already in a window).
         | OPEN_NOTE_WINDOW
         // Opens (or focuses) its own window; it never touches the active note.
-        | QUICK_CAPTURE => CommandTarget::Anywhere,
+        | QUICK_CAPTURE
+        // Opens (or focuses) the graph window.
+        | OPEN_VAULT_GRAPH => CommandTarget::Anywhere,
         // The quick switcher, find, new note/folder, formatting, the agent and search panes,
         // closing a tab, and any ID not listed. Plugin commands land here too, but
         // `execute_command` runs them in the window that asked: their effects already reach
@@ -117,6 +119,10 @@ impl AppState {
     fn forget_window(&mut self, key: &str) -> Option<WindowEntry> {
         let was_focused = self.windows.is_focused(key);
         let entry = self.windows.remove(key)?;
+        if entry.content == WindowContent::VaultGraph {
+            // A press or hover over the closed window's canvas will never finish.
+            self.vault_graph.forget_pointer();
+        }
         if was_focused {
             self.close_transient_overlays();
         }
@@ -373,7 +379,8 @@ impl AppState {
             WindowContent::NoteViewer { .. }
             | WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
-            | WindowContent::QuickCapture => false,
+            | WindowContent::QuickCapture
+            | WindowContent::VaultGraph => false,
         }
     }
 }

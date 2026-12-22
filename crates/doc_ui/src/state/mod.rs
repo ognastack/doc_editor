@@ -3,6 +3,7 @@ mod capture;
 pub mod clip;
 mod commands;
 mod find;
+pub mod graph;
 pub mod images;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 mod new_vault;
@@ -16,7 +17,7 @@ pub use new_vault::NewVaultDialog;
 mod viewer;
 pub use viewer::{ViewerDoc, ViewerSource};
 mod windows;
-pub use windows::PendingMain;
+pub use windows::{PendingMain, tx_window};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -54,7 +55,12 @@ pub enum SidebarMode {
 pub enum InspectorTab {
     Backlinks,
     Agent,
-    PluginSlot { plugin_id: String, slot_id: String },
+    /// The open note's local graph.
+    Graph,
+    PluginSlot {
+        plugin_id: String,
+        slot_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +153,10 @@ pub struct AppState {
     pub backlinks_open: bool,
     pub backlinks_ratio: f32,
     pub inspector_tab: InspectorTab,
+    /// The local graph tab's state.
+    pub graph_panel: graph::GraphPanel,
+    /// The whole vault's graph, shown in its own window.
+    pub vault_graph: graph::GraphPanel,
 
     // File tree
     pub file_tree: TreeModel<FileNode<()>>,
@@ -281,6 +291,8 @@ impl AppState {
             backlinks_open: false,
             backlinks_ratio: 0.78,
             inspector_tab: InspectorTab::Backlinks,
+            graph_panel: graph::GraphPanel::default(),
+            vault_graph: graph::GraphPanel::for_vault(),
             file_tree: TreeModel::new().key("vault-tree"),
             file_tree_rev: 0,
             tree_filter: TextEdit::new(""),

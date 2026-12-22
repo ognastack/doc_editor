@@ -383,21 +383,29 @@ mod tests {
     #[test]
     fn only_property_changes_move_the_generation() {
         let mut k = competitors();
-        let g = k.index.properties_generation();
+        let mut g = k.index.properties_generation();
+        let mut moved = |k: &WorkspaceKernel| {
+            let now = k.index.properties_generation();
+            let changed = now != g;
+            g = now;
+            changed
+        };
         k.index
             .upsert_note("Ideas.md".into(), "---\nstatus: open\n---\nmore words");
-        assert_eq!(k.index.properties_generation(), g, "body text alone");
+        assert!(!moved(&k), "body text alone");
         k.index
             .upsert_note("Ideas.md".into(), "---\nstatus: done\n---\nmore words");
-        assert_eq!(k.index.properties_generation(), g + 1, "a property");
+        assert!(moved(&k), "a property");
         k.index
             .upsert_note("Ideas.md".into(), "---\nstatus: done\n---\nmore #words");
-        assert_eq!(k.index.properties_generation(), g + 2, "a body tag");
+        assert!(moved(&k), "a body tag");
         k.index.upsert_note("New.md".into(), "x");
+        assert!(moved(&k), "a new note");
         k.index
             .rename_note(Path::new("New.md"), "Renamed.md".into());
+        assert!(moved(&k), "a rename");
         k.index.remove_note(Path::new("Renamed.md"));
-        assert_eq!(k.index.properties_generation(), g + 5);
+        assert!(moved(&k), "a removal");
     }
 
     #[test]

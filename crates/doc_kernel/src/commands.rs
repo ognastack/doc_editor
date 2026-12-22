@@ -12,6 +12,7 @@ pub mod core_commands {
     pub const NEW_NOTE_FROM_TEMPLATE: &str = "core.file.new_from_template";
     pub const OPEN_DAILY_NOTE: &str = "core.file.daily_note";
     pub const QUICK_CAPTURE: &str = "core.capture.quick";
+    pub const OPEN_VAULT_GRAPH: &str = "core.view.vault_graph";
     pub const CLIP_WEB_PAGE: &str = "core.capture.clip_web_page";
     pub const PASTE_AS_CLIPPING: &str = "core.capture.paste_clipping";
     pub const CITE_SOURCE: &str = "core.edit.cite_source";
@@ -135,6 +136,12 @@ impl CommandRegistry {
                 "Quick Capture…",
                 "File",
                 shift_primary!("Space"),
+            ),
+            (
+                core_commands::OPEN_VAULT_GRAPH,
+                "Open Vault Graph",
+                "View",
+                shift_primary!("G"),
             ),
             (
                 core_commands::CLIP_WEB_PAGE,
