@@ -131,3 +131,9 @@ pub static FILE: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M9 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V6L9 2Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M9 2v4h4" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#,
 };
+
+pub static GRAPH: Icon = Icon {
+    name: "doc-graph",
+    view: 16.0,
+    body: r#"<path d="M5 5.5l5.5-1.5M5.2 6.6l1.9 4.6M11.6 5.4l-3 5.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/><circle cx="4" cy="5.5" r="2" stroke="currentColor" stroke-width="1.25" fill="none"/><circle cx="12" cy="4" r="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/><circle cx="8" cy="12.25" r="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/>"#,
+};

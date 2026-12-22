@@ -47,6 +47,8 @@ pub enum WindowContent {
     /// A vault file that isn't a note (an image, a PDF, a table…), read-only. It follows
     /// renames and closes when the file goes to the Trash.
     FileViewer { path: PathBuf },
+    /// The whole vault's connection graph: every note and what it links to.
+    VaultGraph,
     /// A minimal content kind that exercises the window machinery (tests and the
     /// `window-probe` headless scene). It optionally follows a note: renames retitle it and
     /// moving the note to the Trash closes it, as real note-based windows will.
@@ -106,6 +108,7 @@ impl WindowContent {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string()),
+            WindowContent::VaultGraph => "Graph".to_owned(),
         };
         match vault_name {
             Some(vault) if self.scope() == WindowScope::Vault => format!("{base} — {vault}"),
@@ -120,7 +123,9 @@ impl WindowContent {
             WindowContent::NoteViewer { note } => Some(note),
             WindowContent::FileViewer { path } => Some(path),
             WindowContent::Probe { note, .. } => note.as_deref(),
-            WindowContent::PluginSlot { .. } | WindowContent::QuickCapture => None,
+            WindowContent::PluginSlot { .. }
+            | WindowContent::QuickCapture
+            | WindowContent::VaultGraph => None,
         }
     }
 
@@ -130,7 +135,8 @@ impl WindowContent {
             WindowContent::NoteViewer { .. }
             | WindowContent::FileViewer { .. }
             | WindowContent::Probe { .. }
-            | WindowContent::PluginSlot { .. } => WindowScope::Vault,
+            | WindowContent::PluginSlot { .. }
+            | WindowContent::VaultGraph => WindowScope::Vault,
             WindowContent::QuickCapture => WindowScope::App,
         }
     }
@@ -144,6 +150,7 @@ impl WindowContent {
             WindowContent::Probe { .. } => (720.0, 580.0),
             WindowContent::QuickCapture => (480.0, 240.0),
             WindowContent::FileViewer { .. } => (860.0, 720.0),
+            WindowContent::VaultGraph => (1040.0, 760.0),
         }
     }
 
@@ -178,7 +185,9 @@ impl WindowContent {
                 note: Some(note),
             },
             // Follows no note; `react` never asks for this.
-            WindowContent::PluginSlot { .. } | WindowContent::QuickCapture => self.clone(),
+            WindowContent::PluginSlot { .. }
+            | WindowContent::QuickCapture
+            | WindowContent::VaultGraph => self.clone(),
         }
     }
 }

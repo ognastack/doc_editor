@@ -133,7 +133,7 @@ fn has_tag(tags: &std::collections::HashSet<String>, tag: &str) -> bool {
 }
 
 /// A `clipped:` value as text: a string, or a number or date YAML read as something else.
-fn property_text(value: &serde_json::Value) -> Option<String> {
+pub(crate) fn property_text(value: &serde_json::Value) -> Option<String> {
     let text = match value {
         serde_json::Value::String(s) => s.trim().to_owned(),
         serde_json::Value::Number(n) => n.to_string(),
@@ -145,7 +145,7 @@ fn property_text(value: &serde_json::Value) -> Option<String> {
 impl WorkspaceKernel {
     /// Whether the note at `path` with `tags` is a source note: tagged with the sources tag
     /// (or one nested under it), or in the sources folder.
-    fn is_source(&self, path: &Path, tags: &std::collections::HashSet<String>) -> bool {
+    pub(crate) fn is_source(&self, path: &Path, tags: &std::collections::HashSet<String>) -> bool {
         let folder = normalize_slash_path(&self.config.notes.sources_folder)
             .trim_matches('/')
             .to_lowercase();

@@ -3,6 +3,7 @@ pub mod backlinks_pane;
 pub mod clip;
 pub mod editor_pane;
 pub mod file_view;
+pub mod graph_pane;
 pub mod new_vault;
 pub mod overlays;
 pub mod preview_pane;

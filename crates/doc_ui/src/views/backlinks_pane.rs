@@ -7,6 +7,7 @@ use crate::plugin_ui;
 use crate::state::{AppState, InspectorTab, NoteJump};
 use crate::theme::EditorTheme;
 use crate::views::agent_pane::agent_view;
+use crate::views::graph_pane::graph_view;
 
 pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
@@ -19,6 +20,9 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
             .key("inspector-tabs-header")
             .w_full()
             .h(36.0)
+            // More tabs than room (plugin tabs): scroll sideways rather than cut them off.
+            .scroll_x()
+            .scroll_x_wheel(true)
             .px(8.0)
             .gap(4.0)
             .center_y()
@@ -46,6 +50,25 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
                 .on_press(|s: &mut AppState| s.inspector_tab = InspectorTab::Backlinks)
                 .build(k)
                 .key("inspector-tab-backlinks"),
+        );
+
+        let is_graph = matches!(s.inspector_tab, InspectorTab::Graph);
+        tab_row = tab_row.child(
+            Button::new("Graph")
+                .variant(if is_graph {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .control_size(ControlSize::Small)
+                .leading(icon(&icons::GRAPH, 12.0).color(if is_graph {
+                    theme.accent
+                } else {
+                    c.icon_muted
+                }))
+                .on_press(|s: &mut AppState| s.open_graph_tab())
+                .build(k)
+                .key("inspector-tab-graph"),
         );
 
         let is_agent = matches!(s.inspector_tab, InspectorTab::Agent);
@@ -104,6 +127,17 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
         tab_row
     };
 
+    if matches!(s.inspector_tab, InspectorTab::Graph) {
+        return col()
+            .key("backlinks-pane")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .fill(theme.sidebar_bg)
+            .child(header)
+            .child(graph_view(s, theme));
+    }
+
     if matches!(s.inspector_tab, InspectorTab::Agent) {
         return col()
             .key("backlinks-pane")
@@ -139,7 +173,9 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
                 backlinks_content(s, theme)
             }
         }
-        InspectorTab::Backlinks | InspectorTab::Agent => backlinks_content(s, theme),
+        InspectorTab::Backlinks | InspectorTab::Agent | InspectorTab::Graph => {
+            backlinks_content(s, theme)
+        }
     };
 
     col()
