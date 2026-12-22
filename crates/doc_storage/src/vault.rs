@@ -48,6 +48,12 @@ pub struct LocalFsStore {
 /// Compatibility alias for local filesystem vaults.
 pub type Vault = LocalFsStore;
 
+/// `O_NONBLOCK`, for opening a file that might be a pipe without waiting.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+const O_NONBLOCK: i32 = 0x0004;
+
 impl LocalFsStore {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root_path = root.as_ref();
@@ -237,6 +243,66 @@ impl LocalFsStore {
         Ok(files)
     }
 
+    /// Every visible file that isn't a note, sorted case-insensitively.
+    pub fn list_attachment_files(&self) -> Result<Vec<PathBuf>> {
+        let mut files = Vec::new();
+        for entry in WalkDir::new(&self.root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
+                let name = e.file_name().to_string_lossy();
+                !should_ignore_entry(&name)
+            })
+        {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            if entry.file_type().is_file()
+                && !is_markdown_path(entry.path())
+                && let Ok(rel) = entry.path().strip_prefix(&self.root)
+            {
+                files.push(rel.to_path_buf());
+            }
+        }
+        files.sort_by(|a, b| {
+            a.to_string_lossy()
+                .to_lowercase()
+                .cmp(&b.to_string_lossy().to_lowercase())
+        });
+        Ok(files)
+    }
+
+    /// Read up to `limit` bytes of a vault file (any kind); also returns its whole size.
+    pub fn read_file_bytes(&self, rel_path: &Path, limit: u64) -> Result<(Vec<u8>, u64)> {
+        use std::io::Read;
+        let abs = self.resolve_visible(rel_path)?;
+        let not_found = || StorageError::NotFound(rel_path.to_path_buf());
+        // Only a regular file: opening a pipe or a device would block, or never end.
+        if !fs::metadata(&abs)?.is_file() {
+            return Err(not_found());
+        }
+        let mut open = fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Should the path have become a pipe since, opening it doesn't wait for a writer.
+            open.custom_flags(O_NONBLOCK);
+        }
+        let file = open.open(&abs)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(not_found());
+        }
+        let size = meta.len();
+        let mut bytes = Vec::with_capacity(size.min(limit) as usize);
+        file.take(limit).read_to_end(&mut bytes)?;
+        Ok((bytes, size))
+    }
+
     pub fn read_note(&self, rel_path: &Path) -> Result<(String, [u8; 32])> {
         let abs = self.resolve_visible(rel_path)?;
         if !abs.exists() {
@@ -363,6 +429,23 @@ impl VaultStore for LocalFsStore {
 
     fn list_markdown_files(&self) -> Result<Vec<PathBuf>> {
         LocalFsStore::list_markdown_files(self)
+    }
+
+    fn list_attachment_files(&self) -> Result<Vec<PathBuf>> {
+        LocalFsStore::list_attachment_files(self)
+    }
+
+    fn read_file_bytes(&self, rel_path: &Path, limit: u64) -> Result<(Vec<u8>, u64)> {
+        LocalFsStore::read_file_bytes(self, rel_path, limit)
+    }
+
+    fn file_info(&self, rel_path: &Path) -> Option<crate::store::FileInfo> {
+        let abs = LocalFsStore::resolve_visible(self, rel_path).ok()?;
+        let meta = fs::metadata(abs).ok()?;
+        meta.is_file().then(|| crate::store::FileInfo {
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        })
     }
 
     fn read_note(&self, rel_path: &Path) -> Result<(String, [u8; 32])> {
@@ -853,6 +936,34 @@ mod tests {
         assert_eq!(
             scoped.read_note(Path::new("Notes/ok.md")).unwrap().0,
             "fine"
+        );
+    }
+
+    #[test]
+    fn attachments_are_listed_read_with_a_limit_and_kept_inside_the_vault() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("img")).unwrap();
+        fs::create_dir_all(root.join(".hidden")).unwrap();
+        fs::write(root.join("Note.md"), "# Note").unwrap();
+        fs::write(root.join("img/Chart.PNG"), [1u8, 2, 3, 4, 5]).unwrap();
+        fs::write(root.join("data.csv"), "a,b\n1,2\n").unwrap();
+        fs::write(root.join(".hidden/secret.txt"), "x").unwrap();
+        let store = LocalFsStore::open(root).unwrap();
+        assert_eq!(
+            store.list_attachment_files().unwrap(),
+            [PathBuf::from("data.csv"), PathBuf::from("img/Chart.PNG")]
+        );
+        let (bytes, size) = store
+            .read_file_bytes(Path::new("img/Chart.PNG"), 3)
+            .unwrap();
+        assert_eq!((bytes, size), (vec![1, 2, 3], 5));
+        let info = VaultStore::file_info(&store, Path::new("data.csv")).unwrap();
+        assert_eq!(info.size, 8);
+        assert!(store.read_file_bytes(Path::new("../outside"), 10).is_err());
+        assert!(
+            store.read_file_bytes(Path::new("img"), 10).is_err(),
+            "a folder"
         );
     }
 }

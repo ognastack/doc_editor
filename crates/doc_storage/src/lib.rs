@@ -52,7 +52,7 @@ pub use new_vault::{
     STARTER_TEMPLATES_FOLDER, VaultNameError, VaultTemplate, canonical_or_nearest, create_vault,
     default_vault_parent, marked_vault_root, validate_vault_name,
 };
-pub use store::{ScopedVaultStore, VaultStore};
+pub use store::{FileInfo, ScopedVaultStore, VaultStore};
 pub use vault::{
     LocalFsStore, Vault, VaultNode, atomic_write, content_hash, implicit_vault_root_for_file,
     is_markdown_path, normalize_slash_path, note_title, should_ignore_entry, user_home_dir,

@@ -38,6 +38,8 @@ pub struct DiskSyncOutcome {
     /// a file renamed outside the app, which the watcher reports as a modification), with the
     /// hash of their content.
     pub created_paths: Vec<(PathBuf, [u8; 32])>,
+    /// Vault files that aren't notes (pictures, tables…) whose content changed on disk.
+    pub attachments_changed: Vec<PathBuf>,
     pub status_message: Option<String>,
 }
 
@@ -63,6 +65,9 @@ pub struct WorkspaceKernel {
     pub events: EventBus,
     pub slots: SlotRegistry,
     pub vault_files: Vec<PathBuf>,
+    /// Every other file in the vault (images, PDFs, data…), refreshed with `vault_files`
+    /// and counted in `vault_files_rev`.
+    pub attachment_files: Vec<PathBuf>,
     /// Bumped whenever `vault_files` actually changes, so views can rebuild lazily.
     pub vault_files_rev: u64,
     /// Drawn property tables (`query.rs`), valid while the index's generations stay put.
@@ -90,6 +95,7 @@ impl WorkspaceKernel {
             events: EventBus::default(),
             slots: SlotRegistry::default(),
             vault_files: Vec::new(),
+            attachment_files: Vec::new(),
             vault_files_rev: 0,
         }
     }
@@ -138,6 +144,11 @@ impl WorkspaceKernel {
         self.store = Some(store);
         self.index = index;
         self.vault_files = files;
+        self.attachment_files = self
+            .store
+            .as_ref()
+            .and_then(|s| s.list_attachment_files().ok())
+            .unwrap_or_default();
         self.vault_files_rev += 1;
         self.watcher = watcher;
         self.sync_tracker = SyncTracker::default();
@@ -189,6 +200,7 @@ impl WorkspaceKernel {
         self.store = None;
         self.index = VaultIndex::default();
         self.vault_files.clear();
+        self.attachment_files.clear();
         self.vault_files_rev += 1;
         self.watcher = None;
         self.sync_tracker = SyncTracker::default();
@@ -207,12 +219,52 @@ impl WorkspaceKernel {
     pub fn refresh_file_list(&mut self) -> Result<()> {
         if let Some(store) = &self.store {
             let files = store.list_markdown_files()?;
-            if files != self.vault_files {
+            let attachments = store.list_attachment_files()?;
+            if files != self.vault_files || attachments != self.attachment_files {
                 self.vault_files = files;
+                self.attachment_files = attachments;
                 self.vault_files_rev += 1;
             }
         }
         Ok(())
+    }
+
+    /// Read what a vault file's preview needs (up to its kind's limit): its kind, bytes and
+    /// whole size. Parse them with [`crate::files::preview`], off the UI thread for big ones.
+    pub fn read_attachment(
+        &self,
+        rel_path: &Path,
+    ) -> Result<(crate::files::FileKind, Vec<u8>, u64)> {
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| doc_storage::StorageError::NotFound(rel_path.to_path_buf()))?;
+        Self::read_attachment_from(store.as_ref(), rel_path)
+    }
+
+    /// Have the watcher report new content of these files that aren't notes (the ones on
+    /// screen), so their views can read them again.
+    pub fn watch_file_contents(&self, rel_paths: &[PathBuf]) {
+        if let Some(w) = &self.watcher {
+            w.set_shown_files(rel_paths);
+        }
+    }
+
+    /// [`Self::read_attachment`] from `store`, for a worker thread holding a clone of it.
+    pub fn read_attachment_from(
+        store: &dyn VaultStore,
+        rel_path: &Path,
+    ) -> Result<(crate::files::FileKind, Vec<u8>, u64)> {
+        let kind = crate::files::classify(rel_path);
+        let limit = kind.read_limit();
+        if limit == 0 {
+            let info = store
+                .file_info(rel_path)
+                .ok_or_else(|| doc_storage::StorageError::NotFound(rel_path.to_path_buf()))?;
+            return Ok((kind, Vec::new(), info.size));
+        }
+        let (bytes, size) = store.read_file_bytes(rel_path, limit)?;
+        Ok((kind, bytes, size))
     }
 
     /// Prepare a note's Markdown document using the active vault's wikilink index and optional
@@ -575,6 +627,11 @@ impl WorkspaceKernel {
                 // must go through the same open-buffer conflict logic; recording the disk hash as
                 // our own save here would make the follow-up `Modified` look like a self-write and
                 // silently drop the external change.
+                DiskEvent::Created(rel) | DiskEvent::Modified(rel)
+                    if !doc_storage::is_markdown_path(&rel) =>
+                {
+                    outcome.attachments_changed.push(rel);
+                }
                 DiskEvent::Created(rel) | DiskEvent::Modified(rel) => {
                     // Atomic saves replace existing notes; only a previously unknown note
                     // changes the file tree. A rename's new name arrives as `Modified`

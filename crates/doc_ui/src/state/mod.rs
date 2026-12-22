@@ -2,6 +2,7 @@ mod agent;
 mod capture;
 pub mod clip;
 mod commands;
+pub mod files;
 mod find;
 pub mod graph;
 pub mod images;
@@ -184,6 +185,18 @@ pub struct AppState {
     pub math: math::Client,
     pub images: Option<Arc<ImageCache>>,
     pub retained_images: Rc<RefCell<images::RetainedImages>>,
+    /// The vault file shown in the main area in place of the editor (not a note).
+    pub main_file: Option<PathBuf>,
+    /// Every shown file's preview: the main area's and each file window's.
+    pub file_views: HashMap<PathBuf, files::FileView>,
+    /// `vault_files_rev` when the shown files were last checked against the vault.
+    pub files_seen_rev: u64,
+    /// Counts file reads, so each read gets a fresh image (see `FileView::version`).
+    pub file_view_version: u64,
+    /// The shown files the watcher was last told about.
+    pub watched_files: Vec<PathBuf>,
+    /// How a PDF's text is read: the app sets a helper process (see `files::PdfTextReader`).
+    pub pdf_text: files::PdfTextReader,
 
     // Find & replace in active note
     pub find_open: bool,
@@ -309,6 +322,12 @@ impl AppState {
             math: math::Client::default(),
             images: None,
             retained_images: Rc::new(RefCell::new(images::RetainedImages::default())),
+            main_file: None,
+            file_views: HashMap::new(),
+            files_seen_rev: 0,
+            file_view_version: 0,
+            watched_files: Vec::new(),
+            pdf_text: doc_kernel::files::extract_pdf_text,
             find_open: false,
             find_replace_open: false,
             find_query: TextEdit::new(""),
@@ -565,6 +584,9 @@ impl AppState {
         if self.poll_clip() {
             changed = true;
         }
+        if self.poll_files() {
+            changed = true;
+        }
         if !self.agent_detection_done && self.login_path.get().is_some() {
             self.agent_refresh_detection();
             self.agent_detection_done = true;
@@ -641,7 +663,9 @@ impl AppState {
             || !outcome.conflict_paths.is_empty()
             || !outcome.removed_paths.is_empty()
             || !outcome.changed_paths.is_empty()
+            || !outcome.attachments_changed.is_empty()
         {
+            self.reload_changed_files(&outcome.attachments_changed);
             // A tree change re-prepares every preview below; only refresh the text here then.
             self.reload_viewer_docs(&outcome.changed_paths, !outcome.tree_changed);
             self.follow_outside_renames(

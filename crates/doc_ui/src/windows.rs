@@ -44,6 +44,9 @@ pub enum WindowContent {
     /// The quick-capture window: a draft that goes to the inbox (or today's note). It belongs
     /// to the app, not a vault, so it is never saved with a session.
     QuickCapture,
+    /// A vault file that isn't a note (an image, a PDF, a table…), read-only. It follows
+    /// renames and closes when the file goes to the Trash.
+    FileViewer { path: PathBuf },
     /// The whole vault's connection graph: every note and what it links to.
     VaultGraph,
     /// A minimal content kind that exercises the window machinery (tests and the
@@ -101,6 +104,10 @@ impl WindowContent {
                 None => label.clone(),
             },
             WindowContent::QuickCapture => "Quick Capture".to_owned(),
+            WindowContent::FileViewer { path } => path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
             WindowContent::VaultGraph => "Graph".to_owned(),
         };
         match vault_name {
@@ -114,6 +121,7 @@ impl WindowContent {
     pub fn note(&self) -> Option<&Path> {
         match self {
             WindowContent::NoteViewer { note } => Some(note),
+            WindowContent::FileViewer { path } => Some(path),
             WindowContent::Probe { note, .. } => note.as_deref(),
             WindowContent::PluginSlot { .. }
             | WindowContent::QuickCapture
@@ -125,6 +133,7 @@ impl WindowContent {
         match self {
             // Plugins (and which ones are trusted) depend on the vault.
             WindowContent::NoteViewer { .. }
+            | WindowContent::FileViewer { .. }
             | WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
             | WindowContent::VaultGraph => WindowScope::Vault,
@@ -140,6 +149,7 @@ impl WindowContent {
             // Room for the largest overlay (the plugin manager, 640×520) at full size.
             WindowContent::Probe { .. } => (720.0, 580.0),
             WindowContent::QuickCapture => (480.0, 240.0),
+            WindowContent::FileViewer { .. } => (860.0, 720.0),
             WindowContent::VaultGraph => (1040.0, 760.0),
         }
     }
@@ -169,6 +179,7 @@ impl WindowContent {
     pub fn with_note(&self, note: PathBuf) -> WindowContent {
         match self {
             WindowContent::NoteViewer { .. } => WindowContent::NoteViewer { note },
+            WindowContent::FileViewer { .. } => WindowContent::FileViewer { path: note },
             WindowContent::Probe { label, .. } => WindowContent::Probe {
                 label: label.clone(),
                 note: Some(note),

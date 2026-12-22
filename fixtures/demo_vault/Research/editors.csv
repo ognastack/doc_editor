@@ -1,0 +1,6 @@
+Editor,Storage,Links,Graph,Plugins,Offline,Price
+Doc Editor,Markdown files,Wikilinks,Yes,WASM,Yes,Free
+Wiki tool A,Database,Page links,No,JavaScript,Partly,Subscription
+Outliner B,Markdown files,Block refs,Yes,JavaScript,Yes,Free
+Notebook C,Cloud,Mentions,No,None,No,Freemium
+Writer D,Plain text,None,No,Scripts,Yes,One-off

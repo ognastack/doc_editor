@@ -201,7 +201,8 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     .on_open(|s: &mut AppState, id, _| {
         let is_dir = s.file_tree.get(id).map(|n| n.dir).unwrap_or(false);
         if !is_dir {
-            s.open_note(&PathBuf::from(id), None);
+            // Notes open in the editor; other files show in its place.
+            s.open_file(&PathBuf::from(id));
         }
     })
     .on_rename(|s: &mut AppState, id, new_name, _| {
@@ -264,7 +265,7 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
             .item(MenuItem::new("Open in New Window").on_select_tx(
                 move |s: &mut AppState, _: &mut Tx| {
                     s.tree_menu = None;
-                    s.open_note_window(&PathBuf::from(&window_id));
+                    s.open_file_window(&PathBuf::from(&window_id));
                 },
             ))
             .separator();

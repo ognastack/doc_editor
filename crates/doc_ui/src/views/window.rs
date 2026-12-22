@@ -16,6 +16,7 @@ use crate::plugin_ui;
 use crate::shortcuts::{self, primary};
 use crate::state::AppState;
 use crate::theme::EditorTheme;
+use crate::views::file_view::FileViewPlace;
 use crate::views::overlays::push_overlays;
 use crate::views::preview_pane::{PreviewHost, note_preview_view};
 use crate::windows::{MAIN_WINDOW, WindowContent, WindowEntry};
@@ -90,6 +91,9 @@ fn content_view(
             plugin_window_view(s, key, plugin_id, slot_id, theme)
         }
         WindowContent::QuickCapture => quick_capture_view(s, key, theme),
+        WindowContent::FileViewer { path } => {
+            crate::views::file_view::file_view(s, path, FileViewPlace::Window, theme)
+        }
         WindowContent::VaultGraph => crate::views::graph_pane::vault_graph_view(s, theme),
     }
 }

@@ -3,6 +3,7 @@ pub mod buffers;
 pub mod clip;
 pub mod commands;
 pub mod events;
+pub mod files;
 pub mod graph;
 pub mod index;
 pub mod notes;
@@ -20,6 +21,7 @@ pub use clip::{
 };
 pub use commands::{CommandDescriptor, CommandOwner, CommandRegistry, core_commands};
 pub use events::EventBus;
+pub use files::{FileKind, FilePreview, TablePreview, TextPreview};
 pub use graph::{GraphEdge, GraphEdgeKind, GraphFilter, GraphNode, GraphNodeKind, VaultGraph};
 pub use index::{
     BacklinkEntry, NoteConnections, NoteProperties, OutgoingLink, VaultIndex, WebLinkRef,

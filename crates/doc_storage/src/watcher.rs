@@ -3,8 +3,8 @@ use crate::vault::{is_markdown_path, should_ignore_entry};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,10 @@ impl SyncTracker {
 pub struct VaultWatcher {
     _watcher: RecommendedWatcher,
     rx: Receiver<DiskEvent>,
+    /// Files that aren't notes whose new content is reported (those on screen); other such
+    /// files only report being created, removed or renamed, so a busy one (a database, a
+    /// build output) doesn't wake the app.
+    shown: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
 impl VaultWatcher {
@@ -80,6 +84,8 @@ impl VaultWatcher {
         on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self> {
         let (raw_tx, raw_rx) = mpsc::channel::<notify::Result<Event>>();
+        let shown = Arc::new(Mutex::new(HashSet::new()));
+        let shown_for_loop = Arc::clone(&shown);
         let (out_tx, out_rx) = mpsc::channel::<DiskEvent>();
 
         let mut watcher = notify::recommended_watcher(move |res| {
@@ -89,12 +95,21 @@ impl VaultWatcher {
 
         thread::Builder::new()
             .name("vault-watcher-debounce".into())
-            .spawn(move || debounce_loop(vault_root, raw_rx, out_tx, on_wake))?;
+            .spawn(move || debounce_loop(vault_root, raw_rx, out_tx, on_wake, shown_for_loop))?;
 
         Ok(Self {
             _watcher: watcher,
             rx: out_rx,
+            shown,
         })
+    }
+
+    /// Report content changes of these files that aren't notes (vault-relative paths).
+    pub fn set_shown_files(&self, paths: &[PathBuf]) {
+        if let Ok(mut shown) = self.shown.lock() {
+            shown.clear();
+            shown.extend(paths.iter().cloned());
+        }
     }
 
     pub fn drain_events(&self) -> Vec<DiskEvent> {
@@ -125,7 +140,7 @@ struct PendingBatch {
 
 impl PendingBatch {
     /// Record one raw notify event. Returns `true` if it changed anything worth emitting.
-    fn record(&mut self, vault_root: &Path, event: &Event) -> bool {
+    fn record(&mut self, vault_root: &Path, event: &Event, shown: &HashSet<PathBuf>) -> bool {
         let mut relevant = false;
         for abs_path in &event.paths {
             let Ok(rel) = abs_path.strip_prefix(vault_root) else {
@@ -166,9 +181,25 @@ impl PendingBatch {
                     }
                     _ => {}
                 }
-            } else if matches!(event.kind, EventKind::Create(_) | EventKind::Remove(_)) {
-                self.tree_dirty = true;
-                relevant = true;
+            } else {
+                use notify::event::ModifyKind;
+                match event.kind {
+                    // A new, gone or renamed file changes the tree.
+                    EventKind::Create(_)
+                    | EventKind::Remove(_)
+                    | EventKind::Modify(ModifyKind::Name(_)) => {
+                        self.tree_dirty = true;
+                        relevant = true;
+                    }
+                    // New content of a file on screen: its view reads it again.
+                    EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Any)
+                        if shown.contains(&rel_buf) =>
+                    {
+                        self.modified.insert(rel_buf);
+                        relevant = true;
+                    }
+                    _ => {}
+                }
             }
         }
         if relevant {
@@ -208,6 +239,7 @@ fn debounce_loop(
     raw_rx: Receiver<notify::Result<Event>>,
     out_tx: Sender<DiskEvent>,
     on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    shown: Arc<Mutex<HashSet<PathBuf>>>,
 ) {
     let mut batch = PendingBatch::default();
 
@@ -220,7 +252,8 @@ fn debounce_loop(
 
         match raw_rx.recv_timeout(timeout) {
             Ok(Ok(event)) => {
-                batch.record(&vault_root, &event);
+                let shown = shown.lock().map(|s| s.clone()).unwrap_or_default();
+                batch.record(&vault_root, &event, &shown);
             }
             Ok(Err(_)) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -280,11 +313,16 @@ mod tests {
         // Constant churn of a non-Markdown file (e.g. an sqlite db) is not relevant
         let noise = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
             .add_path(root.join("cache.sqlite"));
-        assert!(!batch.record(&root, &noise));
+        assert!(!batch.record(&root, &noise, &HashSet::new()));
         assert!(batch.first_at.is_none());
+        // ...unless it is on screen: then its new content is reported.
+        let shown = HashSet::from([PathBuf::from("cache.sqlite")]);
+        let mut seen = PendingBatch::default();
+        assert!(seen.record(&root, &noise, &shown));
+        assert_eq!(seen.drain(), [DiskEvent::Modified("cache.sqlite".into())]);
 
         let created = Event::new(EventKind::Create(CreateKind::File)).add_path(root.join("New.md"));
-        assert!(batch.record(&root, &created));
+        assert!(batch.record(&root, &created, &HashSet::new()));
         let first = batch.first_at.unwrap();
 
         // Even if relevant events keep arriving faster than the debounce window,

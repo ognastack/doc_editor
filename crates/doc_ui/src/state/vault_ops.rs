@@ -156,6 +156,8 @@ impl AppState {
         self.vault_search_in_flight = false;
         // A clip downloading for the old vault must not land in the new one.
         self.clip_dialog = None;
+        self.main_file = None;
+        self.file_views.clear();
         self.graph_panel = super::graph::GraphPanel::default();
         self.vault_graph = super::graph::GraphPanel::for_vault();
         self.source_picker_cache.replace(None);
@@ -318,7 +320,8 @@ impl AppState {
 
         let _ = self.kernel.refresh_file_list();
         self.file_tree_rev = self.kernel.vault_files_rev;
-        let files = self.kernel.vault_files.clone();
+        let mut files = self.kernel.vault_files.clone();
+        files.extend(self.kernel.attachment_files.iter().cloned());
         let mut dirs = Vec::new();
         if let Ok(nodes) = self.kernel.scan_tree() {
             collect_dir_paths(&nodes, &mut dirs);
@@ -373,6 +376,8 @@ impl AppState {
             return false;
         };
 
+        // A note goes back to the editor from a shown file.
+        self.main_file = None;
         if let Some(pos) = self.kernel.buffers.position_by_path(&clean) {
             self.kernel.buffers.active_index = Some(pos);
             let id = self.kernel.buffers.buffers[pos].id.clone();
@@ -455,6 +460,7 @@ impl AppState {
     pub fn select_tab(&mut self, id: &str) {
         self.flush_active_if_dirty();
         if self.kernel.buffers.select_by_id(id) {
+            self.main_file = None;
             if self.file_tree.contains(id) {
                 self.file_tree.select(id);
             }
@@ -544,6 +550,11 @@ impl AppState {
 
     /// Open a web or mail link from a note in the system browser; refuse other schemes.
     pub fn open_external_link(&mut self, url: &str, tx: &mut Tx) {
+        if let Some(rel) = self.vault_file_for_link(url) {
+            // A link to a file in the vault (`[report](<data/report.pdf>)`): show it here.
+            self.open_file(&rel);
+            return;
+        }
         if is_safe_external_url(url) {
             let _ = tx.open_url(url);
         } else {
@@ -552,6 +563,26 @@ impl AppState {
                 "Link not opened: only http, https and mailto links open from notes ({shown})"
             ));
         }
+    }
+
+    /// The vault file a relative link names: beside the open note first, then from the
+    /// vault's top. `None` for web addresses and anything not in the vault.
+    fn vault_file_for_link(&self, url: &str) -> Option<PathBuf> {
+        if url.contains("://") || url.starts_with("mailto:") || url.starts_with('#') {
+            return None;
+        }
+        let url = url.split(['#', '?']).next().unwrap_or(url);
+        let decoded = percent_decode(url);
+        let rel = Path::new(decoded.trim_start_matches('/'));
+        let beside = self
+            .active_buffer()
+            .and_then(|b| b.rel_path.parent().map(|d| d.join(rel)));
+        let known = |p: &Path| {
+            let p = doc_storage::vault::normalize_safe_rel_path(p).ok()?;
+            (self.kernel.attachment_files.contains(&p) || self.kernel.vault_files.contains(&p))
+                .then_some(p)
+        };
+        beside.as_deref().and_then(known).or_else(|| known(rel))
     }
 
     pub fn toggle_preview_checkbox(
@@ -992,4 +1023,26 @@ mod tests {
             Some(PathBuf::from("Second.md"))
         );
     }
+}
+
+/// `%XX` escapes in a link address decoded (invalid ones kept as written).
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            let b = (h * 16 + l) as u8;
+            out.push(b);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

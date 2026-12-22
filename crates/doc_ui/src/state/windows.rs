@@ -152,6 +152,7 @@ impl AppState {
     /// Tell every window about a rename or removal; windows that can no longer show their
     /// content close.
     pub fn notify_windows(&mut self, event: WindowEvent) {
+        self.main_file_follows(&event);
         let focused = self.windows.focused().to_owned();
         let removed = self.windows.apply_event(&event);
         self.close_removed(&focused, removed);
@@ -361,7 +362,9 @@ impl AppState {
     }
 
     fn note_exists(&self, rel: &Path) -> bool {
+        // A file window's file isn't a note: it is in the vault's other files.
         self.kernel.index.contains_note(rel)
+            || self.kernel.attachment_files.iter().any(|p| p == rel)
     }
 
     /// Run a command issued in the extra window `key`. Returns whether the window handled
@@ -380,6 +383,7 @@ impl AppState {
             | WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
             | WindowContent::QuickCapture
+            | WindowContent::FileViewer { .. }
             | WindowContent::VaultGraph => false,
         }
     }
