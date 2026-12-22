@@ -118,6 +118,10 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.execute_command(core_commands::SWITCH_VAULT, tx);
             true
         }
+        Key::Command('g') if ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::OPEN_VAULT_GRAPH, tx);
+            true
+        }
         Key::Command('l') if ev.mods.shift && !ev.mods.alt => {
             s.execute_command(core_commands::CLIP_WEB_PAGE, tx);
             true

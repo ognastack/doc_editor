@@ -90,6 +90,7 @@ fn content_view(
             plugin_window_view(s, key, plugin_id, slot_id, theme)
         }
         WindowContent::QuickCapture => quick_capture_view(s, key, theme),
+        WindowContent::VaultGraph => crate::views::graph_pane::vault_graph_view(s, theme),
     }
 }
 

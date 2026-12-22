@@ -68,7 +68,9 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         // (the viewer's own note is already in a window).
         | OPEN_NOTE_WINDOW
         // Opens (or focuses) its own window; it never touches the active note.
-        | QUICK_CAPTURE => CommandTarget::Anywhere,
+        | QUICK_CAPTURE
+        // Opens (or focuses) the graph window.
+        | OPEN_VAULT_GRAPH => CommandTarget::Anywhere,
         // The quick switcher, find, new note/folder, formatting, the agent and search panes,
         // closing a tab, and any ID not listed. Plugin commands land here too, but
         // `execute_command` runs them in the window that asked: their effects already reach
@@ -373,7 +375,8 @@ impl AppState {
             WindowContent::NoteViewer { .. }
             | WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
-            | WindowContent::QuickCapture => false,
+            | WindowContent::QuickCapture
+            | WindowContent::VaultGraph => false,
         }
     }
 }

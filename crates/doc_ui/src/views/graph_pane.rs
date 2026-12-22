@@ -4,16 +4,20 @@
 
 use doc_kernel::{GraphEdgeKind, GraphNodeKind};
 use rune::{Color, El, LineCap, Phase, Shape, Tx, col, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize};
+use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 
 use crate::icons;
 use crate::state::AppState;
-use crate::state::graph::LiveView;
+use crate::state::graph::{GraphFilterKind, GraphPanel, GraphWhich, LiveView};
 use crate::theme::EditorTheme;
 
 /// Key of the graph's drawing area.
 pub const GRAPH_CANVAS_KEY: &str = "graph-canvas";
 const LABEL_CHARS: usize = 28;
+/// In a crowded graph, how many of the pointed-at node's neighbours are named.
+const NEIGHBOUR_LABELS: usize = 24;
+/// In a crowded graph with nothing pointed at, how many of the biggest hubs are named.
+const HUB_LABELS: usize = 12;
 /// The footer under the canvas: name, kind and address of the node pointed at.
 const FOOTER_HEIGHT: f32 = 58.0;
 
@@ -56,6 +60,14 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
         .child(depth_button(2, "2 steps"))
         .child(row().grow(1.0))
         .child(
+            Button::new("Vault")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.open_vault_graph())
+                .build(k)
+                .key("graph-open-vault"),
+        )
+        .child(
             Button::new("Fit")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
@@ -65,12 +77,12 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
         );
 
     // Let pinned nodes go (Alt+click lets one go).
-    let toolbar = if s.graph_has_pins() {
+    let toolbar = if s.graph_has_pins(GraphWhich::Local) {
         toolbar.child(
             Button::new("Unpin")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press(|s: &mut AppState| s.graph_unpin_all())
+                .on_press(|s: &mut AppState| s.graph_unpin_all(GraphWhich::Local))
                 .build(k)
                 .key("graph-unpin-all"),
         )
@@ -87,6 +99,15 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
             ),
         );
     }
+
+    graph_body(s, GraphWhich::Local, toolbar, theme)
+}
+
+/// The canvas, its labels and the footer, for either graph.
+fn graph_body(s: &AppState, which: GraphWhich, toolbar: El, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let panel = s.graph(which);
 
     let colors = NodeColors {
         note: theme.accent,
@@ -152,12 +173,15 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
         .grow(1.0)
         .min_h(120.0)
         .clip_rounded(0.0)
-        .label(format!(
-            "Connections of {}",
-            s.active_buffer()
-                .map(|b| b.title.as_str())
-                .unwrap_or("the open note")
-        ))
+        .label(match which {
+            GraphWhich::Local => format!(
+                "Connections of {}",
+                s.active_buffer()
+                    .map(|b| b.title.as_str())
+                    .unwrap_or("the open note")
+            ),
+            GraphWhich::Vault => "Connections between the vault's notes".to_owned(),
+        })
         .shape_with_live(&panel.rev, move |size, _scale, shape| {
             size_cell.set(size);
             draw(
@@ -171,45 +195,49 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
                 accent,
             )
         })
-        .on_pointer_move_local(|s: &mut AppState, ev: rune::PointerEvent, _tx: &mut Tx| {
-            s.graph_panel.canvas_size.set([ev.w, ev.h]);
-            s.graph_hover(Some(([ev.x, ev.y], [ev.w, ev.h])));
-        })
-        .on_hover_change(|s: &mut AppState, inside: bool, _tx: &mut Tx| {
+        .on_pointer_move_local(
+            move |s: &mut AppState, ev: rune::PointerEvent, _tx: &mut Tx| {
+                s.graph(which).canvas_size.set([ev.w, ev.h]);
+                s.graph_hover(which, Some(([ev.x, ev.y], [ev.w, ev.h])));
+            },
+        )
+        .on_hover_change(move |s: &mut AppState, inside: bool, _tx: &mut Tx| {
             if !inside {
-                s.graph_hover(None);
+                s.graph_hover(which, None);
             }
         })
-        .on_drag(|s: &mut AppState, d: &mut rune::Drag, tx: &mut Tx| {
+        .on_drag(move |s: &mut AppState, d: &mut rune::Drag, tx: &mut Tx| {
             let (at, size) = ([d.x, d.y], [d.w, d.h]);
             match d.phase {
-                Phase::Down => s.graph_press(at, size),
-                Phase::Move => s.graph_drag(at, [d.dx, d.dy], size),
-                Phase::Up => s.graph_release(at, [d.dx, d.dy], size, d.cancelled(), tx),
+                Phase::Down => s.graph_press(which, at, size),
+                Phase::Move => s.graph_drag(which, at, [d.dx, d.dy], size),
+                Phase::Up => s.graph_release(which, at, [d.dx, d.dy], size, d.cancelled(), tx),
             }
         })
-        .on_wheel(|s: &mut AppState, ev: rune::WheelEvent, _tx: &mut Tx| {
-            let panel = &mut s.graph_panel;
-            if ev.mods.cmd || ev.mods.ctrl {
-                // Cmd+scroll zooms (the system turns Ctrl+scroll into a pinch, but not Cmd).
-                let size = panel.canvas_size.get();
-                panel.zoom_about((1.0 + ev.dy / 200.0).clamp(0.5, 2.0), [ev.x, ev.y], size);
-                return true;
-            }
-            // A notched wheel moves a line's worth, not half the graph.
-            let (dx, dy) = match (ev.notch, ev.ticks) {
-                (true, Some(t)) => (ev.dx.clamp(-40.0, 40.0), t * 40.0),
-                _ => (ev.dx, ev.dy),
-            };
-            panel.auto_fit = false;
-            panel.pan = [panel.pan[0] + dx, panel.pan[1] + dy];
-            panel.redraw();
-            true
-        })
-        .on_layout_tx(|s: &mut AppState, rect: [f32; 4], tx: &mut Tx| {
+        .on_wheel(
+            move |s: &mut AppState, ev: rune::WheelEvent, _tx: &mut Tx| {
+                let panel = s.graph_mut(which);
+                if ev.mods.cmd || ev.mods.ctrl {
+                    // Cmd+scroll zooms (the system turns Ctrl+scroll into a pinch, but not Cmd).
+                    let size = panel.canvas_size.get();
+                    panel.zoom_about((1.0 + ev.dy / 200.0).clamp(0.5, 2.0), [ev.x, ev.y], size);
+                    return true;
+                }
+                // A notched wheel moves a line's worth, not half the graph.
+                let (dx, dy) = match (ev.notch, ev.ticks) {
+                    (true, Some(t)) => (ev.dx.clamp(-40.0, 40.0), t * 40.0),
+                    _ => (ev.dx, ev.dy),
+                };
+                panel.auto_fit = false;
+                panel.pan = [panel.pan[0] + dx, panel.pan[1] + dy];
+                panel.redraw();
+                true
+            },
+        )
+        .on_layout_tx(move |s: &mut AppState, rect: [f32; 4], tx: &mut Tx| {
             // A new size (first layout, a dragged splitter): fit again at once, with the
             // labels, rather than a frame later or at the next unrelated event.
-            let panel = &s.graph_panel;
+            let panel = s.graph(which);
             if panel.canvas_size.get() != [rect[2], rect[3]] {
                 panel.canvas_size.set([rect[2], rect[3]]);
                 if panel.auto_fit {
@@ -217,11 +245,14 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
                 }
             }
         })
-        .on_magnify(|s: &mut AppState, ev: rune::MagnifyEvent, _tx: &mut Tx| {
-            let size = s.graph_panel.canvas_size.get();
-            s.graph_panel.zoom_about(1.0 + ev.delta, [ev.x, ev.y], size);
-            true
-        });
+        .on_magnify(
+            move |s: &mut AppState, ev: rune::MagnifyEvent, _tx: &mut Tx| {
+                let panel = s.graph_mut(which);
+                let size = panel.canvas_size.get();
+                panel.zoom_about(1.0 + ev.delta, [ev.x, ev.y], size);
+                true
+            },
+        );
 
     // Labels: text placed from the canvas's middle, so they need no size.
     let center_idx = panel
@@ -230,12 +261,13 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
         .iter()
         .position(|n| n.path.as_deref() == s.active_buffer().map(|b| b.rel_path.as_path()));
     let many = panel.crowded();
+    let named = if many {
+        crowded_labels(panel, focus, center_idx)
+    } else {
+        Vec::new()
+    };
     for (i, node) in panel.graph.nodes.iter().enumerate() {
-        let wanted = if many {
-            Some(i) == center_idx || Some(i) == focus
-        } else {
-            true
-        };
+        let wanted = !many || named.get(i).copied().unwrap_or(false);
         if !wanted {
             continue;
         }
@@ -279,14 +311,17 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
 
     if panel.graph.nodes.is_empty() && panel.layout.is_still() {
         canvas = canvas.child(
-            text("This note isn't in the vault's index yet")
-                .font(k.ty.small)
-                .color(c.text_faint)
-                .absolute_frac(0.5, 0.5)
-                .offset(-110.0, -8.0),
+            text(match which {
+                GraphWhich::Local => "This note isn't in the vault's index yet",
+                GraphWhich::Vault => "Nothing to show: no notes match these filters",
+            })
+            .font(k.ty.small)
+            .color(c.text_faint)
+            .absolute_frac(0.5, 0.5)
+            .offset(-110.0, -8.0),
         );
     }
-    if panel.graph.nodes.len() == 1 {
+    if which == GraphWhich::Local && panel.graph.nodes.len() == 1 {
         canvas = canvas.child(
             text("No links yet: link a note with [[ ]] or add a #tag")
                 .font(k.ty.small)
@@ -305,11 +340,11 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
         .min_h(0.0)
         .child(toolbar)
         .child(canvas)
-        .child(node_footer(s, focus, theme))
+        .child(node_footer(s, which, focus, theme))
 }
 
 /// What the node under the pointer (or the chosen one) is, under the canvas.
-fn node_footer(s: &AppState, idx: Option<usize>, theme: &EditorTheme) -> El {
+fn node_footer(s: &AppState, which: GraphWhich, idx: Option<usize>, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
     let frame = col()
@@ -320,7 +355,7 @@ fn node_footer(s: &AppState, idx: Option<usize>, theme: &EditorTheme) -> El {
         .py(6.0)
         .gap(2.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted);
-    let Some(node) = idx.and_then(|i| s.graph_panel.graph.nodes.get(i)) else {
+    let Some(node) = idx.and_then(|i| s.graph(which).graph.nodes.get(i)) else {
         return frame.child(
             text("Point at a dot to see what it is. Click to open; drag to move and pin.")
                 .font(k.ty.small)
@@ -333,7 +368,7 @@ fn node_footer(s: &AppState, idx: Option<usize>, theme: &EditorTheme) -> El {
         GraphNodeKind::Source => ("Source", node.url.clone()),
         GraphNodeKind::MissingNote => ("Not written yet: click to create", None),
         GraphNodeKind::Site => (
-            if s.graph_panel.filter.expanded_sites.contains(&node.label) {
+            if s.graph(which).filter.expanded_sites.contains(&node.label) {
                 "Website: click to group its links"
             } else {
                 "Website: click to show its links"
@@ -357,7 +392,7 @@ fn node_footer(s: &AppState, idx: Option<usize>, theme: &EditorTheme) -> El {
                 ),
         )
         .child(
-            text(if idx.is_some_and(|i| s.graph_panel.is_user_pinned(i)) {
+            text(if idx.is_some_and(|i| s.graph(which).is_user_pinned(i)) {
                 format!("{what} · pinned (Alt+click lets go)")
             } else {
                 what.to_owned()
@@ -480,4 +515,169 @@ fn draw(
         };
     }
     shape
+}
+
+/// Which names to show when there are too many for all: the open note, the node pointed at
+/// and its neighbours (up to [`NEIGHBOUR_LABELS`]), and the best-connected hubs.
+fn crowded_labels(panel: &GraphPanel, focus: Option<usize>, center: Option<usize>) -> Vec<bool> {
+    let n = panel.graph.nodes.len();
+    let mut named = vec![false; n];
+    for i in [focus, center].into_iter().flatten() {
+        if i < n {
+            named[i] = true;
+        }
+    }
+    if let Some(f) = focus {
+        for &m in panel
+            .adjacency
+            .get(f)
+            .into_iter()
+            .flatten()
+            .take(NEIGHBOUR_LABELS)
+        {
+            named[m] = true;
+        }
+    }
+    if focus.is_none() {
+        let mut by_degree: Vec<usize> = (0..n).collect();
+        by_degree.sort_by_key(|&i| (std::cmp::Reverse(panel.graph.nodes[i].degree), i));
+        for &i in by_degree.iter().take(HUB_LABELS) {
+            if panel.graph.nodes[i].degree >= 3 {
+                named[i] = true;
+            }
+        }
+    }
+    named
+}
+
+/// The vault graph's window: search and filters over the whole vault's graph.
+pub fn vault_graph_view(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let panel = &s.vault_graph;
+    let filter = &panel.filter;
+    let toggle = |label: &'static str, on: bool, kind: GraphFilterKind, key: &'static str| {
+        Button::new(label)
+            .variant(if on {
+                ButtonVariant::Neutral
+            } else {
+                ButtonVariant::Ghost
+            })
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut AppState| s.toggle_vault_graph_filter(kind))
+            .build(k)
+            .key(key)
+    };
+    let matches = s.vault_graph_matches(1);
+    let search = TextInput::new(&panel.search)
+        .placeholder("Find a note, tag or site…")
+        .leading_icon(k.glyph.search)
+        .clear_button()
+        .width(Some(240.0))
+        .on_edit(|s: &mut AppState| &mut s.vault_graph.search)
+        .on_change(|s: &mut AppState, _tx: &mut Tx| {
+            s.vault_graph_find();
+        })
+        .on_key_preview(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+            if ev.key == rune::Key::Enter {
+                // Enter opens what was found.
+                if let Some(&idx) = s.vault_graph_matches(1).first() {
+                    s.activate_graph_node(GraphWhich::Vault, idx, tx);
+                }
+                return true;
+            }
+            false
+        })
+        .build(k)
+        .key("vault-graph-search");
+    let not_found = !panel.search.text.trim().is_empty() && matches.is_empty();
+    let mut toolbar = row()
+        .key("vault-graph-toolbar")
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(4.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .child(search);
+    if not_found {
+        toolbar = toolbar.child(text("No match").font(k.ty.small).color(c.text_faint));
+    }
+    toolbar = toolbar
+        .child(row().grow(1.0))
+        .child(text("Show").font(k.ty.small).color(c.text_faint).px(4.0))
+        .child(toggle(
+            "Tags",
+            filter.tags,
+            GraphFilterKind::Tags,
+            "vault-graph-tags",
+        ))
+        .child(toggle(
+            "Web",
+            filter.web,
+            GraphFilterKind::Web,
+            "vault-graph-web",
+        ))
+        .child(toggle(
+            "Sources",
+            filter.sources,
+            GraphFilterKind::Sources,
+            "vault-graph-sources",
+        ))
+        .child(toggle(
+            "Missing",
+            filter.missing_notes,
+            GraphFilterKind::MissingNotes,
+            "vault-graph-missing",
+        ))
+        .child(toggle(
+            "Unlinked",
+            filter.orphans,
+            GraphFilterKind::Orphans,
+            "vault-graph-orphans",
+        ));
+    if s.graph_has_pins(GraphWhich::Vault) {
+        toolbar = toolbar.child(
+            Button::new("Unpin")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.graph_unpin_all(GraphWhich::Vault))
+                .build(k)
+                .key("vault-graph-unpin"),
+        );
+    }
+    toolbar = toolbar.child(
+        Button::new("Fit")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(|s: &mut AppState| s.vault_graph.reset_view())
+            .build(k)
+            .key("vault-graph-fit"),
+    );
+    // A link each way between two notes is one connection.
+    let connections = panel
+        .graph
+        .edges
+        .iter()
+        .map(|e| (e.from.min(e.to), e.from.max(e.to)))
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let counts = format!(
+        "{} nodes · {} connections",
+        panel.graph.nodes.len(),
+        connections
+    );
+    col()
+        .key("vault-graph")
+        .w_full()
+        .h_full()
+        .fill(theme.sidebar_bg)
+        .child(graph_body(s, GraphWhich::Vault, toolbar, theme))
+        .child(
+            row()
+                .w_full()
+                .px(10.0)
+                .py(4.0)
+                .child(text(counts).font(k.ty.small).color(c.text_faint)),
+        )
 }

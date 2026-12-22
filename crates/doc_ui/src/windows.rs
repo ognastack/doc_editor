@@ -44,6 +44,8 @@ pub enum WindowContent {
     /// The quick-capture window: a draft that goes to the inbox (or today's note). It belongs
     /// to the app, not a vault, so it is never saved with a session.
     QuickCapture,
+    /// The whole vault's connection graph: every note and what it links to.
+    VaultGraph,
     /// A minimal content kind that exercises the window machinery (tests and the
     /// `window-probe` headless scene). It optionally follows a note: renames retitle it and
     /// moving the note to the Trash closes it, as real note-based windows will.
@@ -99,6 +101,7 @@ impl WindowContent {
                 None => label.clone(),
             },
             WindowContent::QuickCapture => "Quick Capture".to_owned(),
+            WindowContent::VaultGraph => "Graph".to_owned(),
         };
         match vault_name {
             Some(vault) if self.scope() == WindowScope::Vault => format!("{base} — {vault}"),
@@ -112,7 +115,9 @@ impl WindowContent {
         match self {
             WindowContent::NoteViewer { note } => Some(note),
             WindowContent::Probe { note, .. } => note.as_deref(),
-            WindowContent::PluginSlot { .. } | WindowContent::QuickCapture => None,
+            WindowContent::PluginSlot { .. }
+            | WindowContent::QuickCapture
+            | WindowContent::VaultGraph => None,
         }
     }
 
@@ -121,7 +126,8 @@ impl WindowContent {
             // Plugins (and which ones are trusted) depend on the vault.
             WindowContent::NoteViewer { .. }
             | WindowContent::Probe { .. }
-            | WindowContent::PluginSlot { .. } => WindowScope::Vault,
+            | WindowContent::PluginSlot { .. }
+            | WindowContent::VaultGraph => WindowScope::Vault,
             WindowContent::QuickCapture => WindowScope::App,
         }
     }
@@ -134,6 +140,7 @@ impl WindowContent {
             // Room for the largest overlay (the plugin manager, 640×520) at full size.
             WindowContent::Probe { .. } => (720.0, 580.0),
             WindowContent::QuickCapture => (480.0, 240.0),
+            WindowContent::VaultGraph => (1040.0, 760.0),
         }
     }
 
@@ -167,7 +174,9 @@ impl WindowContent {
                 note: Some(note),
             },
             // Follows no note; `react` never asks for this.
-            WindowContent::PluginSlot { .. } | WindowContent::QuickCapture => self.clone(),
+            WindowContent::PluginSlot { .. }
+            | WindowContent::QuickCapture
+            | WindowContent::VaultGraph => self.clone(),
         }
     }
 }

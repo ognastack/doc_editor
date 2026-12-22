@@ -104,13 +104,13 @@ Same layering as the rest of the app: storage → markdown → kernel → plugin
 1. **Data** (done): `parse_external_links`, external links in the index, `VaultGraph` with filters
    and local and vault queries. Tests for the parser cases, missing notes, sources, tags
    and generations.
-2. **Local graph**:
+2. **Local graph** (done):
    - the layout engine with tests for determinism, settling, and positions kept across
      rebuilds;
    - the graph view and the inspector tab;
    - hover, click to open and re-centre;
    - the `graph-local` scene.
-3. **Vault graph window**:
+3. **Vault graph window** (done):
    - `WindowContent::Graph`, saved with the session;
    - pan and zoom, node pinning, filters and search;
    - expanding websites;

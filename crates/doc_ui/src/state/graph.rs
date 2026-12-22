@@ -11,10 +11,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use doc_kernel::{GraphFilter, GraphNodeKind, VaultGraph};
-use rune::{LiveRev, Tx};
+use rune::{LiveRev, TextEdit, Tx};
 
 use super::{AppState, InspectorTab};
 use crate::graph_layout::Layout;
+use crate::windows::WindowContent;
 
 /// How long the vault's connections must be still before the graph is rebuilt.
 pub const REBUILD_DELAY: Duration = Duration::from_millis(300);
@@ -77,6 +78,8 @@ pub struct GraphPanel {
     pointer: Option<([f32; 2], [f32; 2])>,
     /// Frames moved since the view was last rebuilt for new label places.
     frames_since_labels: u32,
+    /// The vault graph's search box.
+    pub search: TextEdit,
     /// The canvas's size as last drawn, for gestures that don't report it (pinch).
     pub canvas_size: Rc<Cell<[f32; 2]>>,
     /// What the drawing reads when it is redrawn without the view being rebuilt: node
@@ -111,6 +114,7 @@ impl Default for GraphPanel {
             rev: LiveRev::new(),
             pointer: None,
             frames_since_labels: 0,
+            search: TextEdit::new(""),
             canvas_size: Rc::new(Cell::new([0.0; 2])),
             live: Rc::default(),
         }
@@ -297,6 +301,20 @@ impl GraphPanel {
         self.redraw();
     }
 
+    /// Pick node `idx` and slide the view so it is in the middle (the zoom stays, but no
+    /// further out than needed to read names).
+    pub fn center_on(&mut self, idx: usize) {
+        let Some(node) = self.graph.nodes.get(idx) else {
+            return;
+        };
+        self.selected = Some(node.id.clone());
+        let p = self.layout.position(idx);
+        self.auto_fit = false;
+        self.zoom = self.zoom.max(0.6);
+        self.pan = [-p[0] * self.zoom, -p[1] * self.zoom];
+        self.redraw();
+    }
+
     /// The picked tag, if the selection is one.
     fn picked_tag(&self) -> Option<String> {
         self.selected.clone().filter(|id| id.starts_with("tag:"))
@@ -321,10 +339,40 @@ impl GraphPanel {
     }
 }
 
+/// Which graph: the open note's, in the right-hand panel, or the whole vault's, in its own
+/// window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphWhich {
+    Local,
+    Vault,
+}
+
 impl AppState {
+    pub fn graph(&self, which: GraphWhich) -> &GraphPanel {
+        match which {
+            GraphWhich::Local => &self.graph_panel,
+            GraphWhich::Vault => &self.vault_graph,
+        }
+    }
+
+    pub fn graph_mut(&mut self, which: GraphWhich) -> &mut GraphPanel {
+        match which {
+            GraphWhich::Local => &mut self.graph_panel,
+            GraphWhich::Vault => &mut self.vault_graph,
+        }
+    }
+
     /// Whether the local graph is on screen.
     pub fn graph_tab_showing(&self) -> bool {
         self.backlinks_open && self.inspector_tab == InspectorTab::Graph
+    }
+
+    /// Whether the vault graph's window is open.
+    pub fn vault_graph_showing(&self) -> bool {
+        self.windows
+            .entries()
+            .iter()
+            .any(|e| e.content == WindowContent::VaultGraph)
     }
 
     /// Show the local graph tab.
@@ -333,24 +381,76 @@ impl AppState {
         self.inspector_tab = InspectorTab::Graph;
     }
 
-    /// Rebuild the local graph when it is out of date and move its layout on. Called at the
-    /// start of each frame; true when something to draw changed.
-    pub fn poll_graph(&mut self, tx: &mut Tx) -> bool {
-        if !self.graph_tab_showing() {
-            return false;
+    /// Open the vault graph's window (or bring it forward).
+    pub fn open_vault_graph(&mut self) {
+        if !self.has_vault() {
+            self.set_status("Open a vault to see its graph.");
+            return;
         }
-        let Some(center) = self.active_buffer().map(|b| b.rel_path.clone()) else {
-            return self.graph_panel.clear();
-        };
+        self.vault_graph.search.focused = true;
+        self.open_window(WindowContent::VaultGraph);
+    }
+
+    /// Rebuild each showing graph when it is out of date and move its layout on. Called at
+    /// the start of each frame; true when something to draw changed.
+    pub fn poll_graph(&mut self, tx: &mut Tx) -> bool {
+        let local = self.poll_one_graph(GraphWhich::Local, tx);
+        let vault = self.poll_one_graph(GraphWhich::Vault, tx);
+        local | vault
+    }
+
+    /// What `which` should show now, or `None` when it isn't showing.
+    fn graph_wanted(&self, which: GraphWhich) -> Option<Result<BuiltFor, ()>> {
         let generation = self.kernel.graph_generation();
-        let panel = &mut self.graph_panel;
-        let wanted = BuiltFor {
+        let panel = self.graph(which);
+        let center = match which {
+            GraphWhich::Local => {
+                if !self.graph_tab_showing() {
+                    return None;
+                }
+                match self.active_buffer() {
+                    Some(b) => b.rel_path.clone(),
+                    // Nothing to centre on: the graph is emptied.
+                    None => return Some(Err(())),
+                }
+            }
+            GraphWhich::Vault => {
+                if !self.vault_graph_showing() || !self.has_vault() {
+                    return None;
+                }
+                PathBuf::new()
+            }
+        };
+        Some(Ok(BuiltFor {
             generation,
-            center: center.clone(),
+            center,
             depth: panel.depth,
             filter: panel.filter.clone(),
-            tag: panel.picked_tag(),
+            tag: match which {
+                GraphWhich::Local => panel.picked_tag(),
+                GraphWhich::Vault => None,
+            },
+        }))
+    }
+
+    fn build_graph(&self, which: GraphWhich, wanted: &BuiltFor) -> VaultGraph {
+        match which {
+            GraphWhich::Local => {
+                let also: Vec<&str> = wanted.tag.iter().map(String::as_str).collect();
+                self.kernel
+                    .local_graph_around(&wanted.center, wanted.depth, &wanted.filter, &also)
+            }
+            GraphWhich::Vault => self.kernel.vault_graph(&wanted.filter),
+        }
+    }
+
+    fn poll_one_graph(&mut self, which: GraphWhich, tx: &mut Tx) -> bool {
+        let wanted = match self.graph_wanted(which) {
+            None => return false,
+            Some(Err(())) => return self.graph_mut(which).clear(),
+            Some(Ok(w)) => w,
         };
+        let panel = self.graph_mut(which);
         let now = Instant::now();
         let rebuild = match &panel.built {
             None => true,
@@ -362,8 +462,8 @@ impl AppState {
             {
                 true
             }
-            Some(b) if b.generation != generation => match panel.pending {
-                Some((g, since)) if g == generation => {
+            Some(b) if b.generation != wanted.generation => match panel.pending {
+                Some((g, since)) if g == wanted.generation => {
                     let waited = now.duration_since(since);
                     if waited >= REBUILD_DELAY {
                         true
@@ -373,7 +473,7 @@ impl AppState {
                     }
                 }
                 _ => {
-                    panel.pending = Some((generation, now));
+                    panel.pending = Some((wanted.generation, now));
                     tx.wake_after(REBUILD_DELAY);
                     false
                 }
@@ -382,18 +482,11 @@ impl AppState {
         };
         let mut changed = false;
         if rebuild {
-            let tag = wanted.tag.clone();
-            let also: Vec<&str> = tag.iter().map(String::as_str).collect();
-            let graph = self.kernel.local_graph_around(
-                &center,
-                self.graph_panel.depth,
-                &self.graph_panel.filter,
-                &also,
-            );
-            self.graph_panel.rebuild(graph, wanted);
+            let graph = self.build_graph(which, &wanted);
+            self.graph_mut(which).rebuild(graph, wanted);
             changed = true;
         }
-        let panel = &mut self.graph_panel;
+        let panel = self.graph_mut(which);
         if !panel.layout.is_still() {
             let started = Instant::now();
             for _ in 0..STEPS_PER_FRAME {
@@ -430,35 +523,99 @@ impl AppState {
     /// Build the local graph now and run its layout until still: for snapshots and tests,
     /// which show one frame.
     pub fn settle_graph_now(&mut self) {
-        let Some(center) = self.active_buffer().map(|b| b.rel_path.clone()) else {
-            self.graph_panel.clear();
-            return;
+        self.settle_one_graph_now(GraphWhich::Local);
+    }
+
+    /// [`Self::settle_graph_now`] for either graph.
+    pub fn settle_one_graph_now(&mut self, which: GraphWhich) {
+        let wanted = match self.graph_wanted(which) {
+            Some(Ok(w)) => w,
+            _ => {
+                self.graph_mut(which).clear();
+                return;
+            }
         };
-        let panel = &self.graph_panel;
-        let built = BuiltFor {
-            generation: self.kernel.graph_generation(),
-            center: center.clone(),
-            depth: panel.depth,
-            filter: panel.filter.clone(),
-            tag: panel.picked_tag(),
-        };
-        let also: Vec<&str> = built.tag.iter().map(String::as_str).collect();
-        let graph = self
-            .kernel
-            .local_graph_around(&center, panel.depth, &panel.filter, &also);
-        self.graph_panel.rebuild(graph, built);
-        self.graph_panel.layout.settle(5000);
-        self.graph_panel.fit();
-        self.graph_panel.redraw();
+        let graph = self.build_graph(which, &wanted);
+        let panel = self.graph_mut(which);
+        panel.rebuild(graph, wanted);
+        panel.layout.settle(5000);
+        panel.fit();
+        panel.redraw();
     }
 
     pub fn set_graph_depth(&mut self, depth: usize) {
         self.graph_panel.depth = depth.clamp(1, 2);
     }
 
+    /// Show or hide a kind of node in the vault graph.
+    pub fn toggle_vault_graph_filter(&mut self, kind: GraphFilterKind) {
+        let f = &mut self.vault_graph.filter;
+        let flag = match kind {
+            GraphFilterKind::MissingNotes => &mut f.missing_notes,
+            GraphFilterKind::Sources => &mut f.sources,
+            GraphFilterKind::Web => &mut f.web,
+            GraphFilterKind::Tags => &mut f.tags,
+            GraphFilterKind::Orphans => &mut f.orphans,
+        };
+        *flag = !*flag;
+        // A different set of nodes: fit them again.
+        self.vault_graph.auto_fit = true;
+    }
+
+    /// The vault graph's nodes whose name matches the search, best first (at most `limit`).
+    pub fn vault_graph_matches(&self, limit: usize) -> Vec<usize> {
+        let query = self.vault_graph.search.text.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<(usize, usize)> = self
+            .vault_graph
+            .graph
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                let label = n.label.to_lowercase();
+                let rank = if label == query {
+                    0
+                } else if label.starts_with(&query) {
+                    1
+                } else if label.contains(&query) {
+                    2
+                } else if n
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| p.to_string_lossy().to_lowercase().contains(&query))
+                {
+                    3
+                } else {
+                    return None;
+                };
+                Some((rank, i))
+            })
+            .collect();
+        found.sort_by_key(|&(rank, i)| {
+            (
+                rank,
+                std::cmp::Reverse(self.vault_graph.graph.nodes[i].degree),
+                i,
+            )
+        });
+        found.into_iter().take(limit).map(|(_, i)| i).collect()
+    }
+
+    /// Pick the best search match and bring it to the middle of the vault graph.
+    pub fn vault_graph_find(&mut self) -> bool {
+        let Some(&idx) = self.vault_graph_matches(1).first() else {
+            return false;
+        };
+        self.vault_graph.center_on(idx);
+        true
+    }
+
     /// The pointer moved over the graph canvas (`[x, y]` in a canvas of `size`).
-    pub fn graph_hover(&mut self, at: Option<([f32; 2], [f32; 2])>) {
-        let panel = &mut self.graph_panel;
+    pub fn graph_hover(&mut self, which: GraphWhich, at: Option<([f32; 2], [f32; 2])>) {
+        let panel = self.graph_mut(which);
         panel.pointer = at;
         if panel.drag.is_some() {
             return;
@@ -471,8 +628,8 @@ impl AppState {
     }
 
     /// A press on the graph canvas went down at `at`.
-    pub fn graph_press(&mut self, at: [f32; 2], size: [f32; 2]) {
-        let panel = &mut self.graph_panel;
+    pub fn graph_press(&mut self, which: GraphWhich, at: [f32; 2], size: [f32; 2]) {
+        let panel = self.graph_mut(which);
         panel.drag = Some(match panel.node_at(at, size) {
             // The open note stays in the middle: dragging it moves the view.
             Some(idx) if !panel.is_center(idx) => {
@@ -489,8 +646,14 @@ impl AppState {
     }
 
     /// The press moved by `travel` and is now at `at`.
-    pub fn graph_drag(&mut self, at: [f32; 2], travel: [f32; 2], size: [f32; 2]) {
-        let panel = &mut self.graph_panel;
+    pub fn graph_drag(
+        &mut self,
+        which: GraphWhich,
+        at: [f32; 2],
+        travel: [f32; 2],
+        size: [f32; 2],
+    ) {
+        let panel = self.graph_mut(which);
         panel.pointer = Some((at, size));
         if travel[0].hypot(travel[1]) < CLICK_SLOP {
             return;
@@ -522,16 +685,17 @@ impl AppState {
     /// what it went down on: Alt+click lets a pinned node go, a plain click opens it.
     pub fn graph_release(
         &mut self,
+        which: GraphWhich,
         at: [f32; 2],
         travel: [f32; 2],
         size: [f32; 2],
         cancelled: bool,
         tx: &mut Tx,
     ) {
-        let Some(drag) = self.graph_panel.drag.take() else {
+        let panel = self.graph_mut(which);
+        let Some(drag) = panel.drag.take() else {
             return;
         };
-        let panel = &mut self.graph_panel;
         let inside = at[0] >= 0.0 && at[1] >= 0.0 && at[0] <= size[0] && at[1] <= size[1];
         if !inside {
             // The hover-off that came during the drag was held back: let it go now.
@@ -561,12 +725,12 @@ impl AppState {
             }
             return;
         }
-        self.activate_graph_node(idx, tx);
+        self.activate_graph_node(which, idx, tx);
     }
 
     /// Let every node the user pinned go.
-    pub fn graph_unpin_all(&mut self) {
-        let panel = &mut self.graph_panel;
+    pub fn graph_unpin_all(&mut self, which: GraphWhich) {
+        let panel = self.graph_mut(which);
         let mut any = false;
         for i in 0..panel.layout.len() {
             if panel.is_user_pinned(i) {
@@ -581,15 +745,16 @@ impl AppState {
     }
 
     /// Whether any node is pinned where the user dragged it.
-    pub fn graph_has_pins(&self) -> bool {
-        let panel = &self.graph_panel;
+    pub fn graph_has_pins(&self, which: GraphWhich) -> bool {
+        let panel = self.graph(which);
         (0..panel.layout.len()).any(|i| panel.is_user_pinned(i))
     }
 
     /// Clicking a node: open the note or page it stands for, create a missing note, expand a
-    /// site, or light up a tag's notes.
-    pub fn activate_graph_node(&mut self, idx: usize, tx: &mut Tx) {
-        let Some(node) = self.graph_panel.graph.nodes.get(idx).cloned() else {
+    /// site, or light up a tag's notes. In the vault graph, an opened note is also picked
+    /// and brought to the middle.
+    pub fn activate_graph_node(&mut self, which: GraphWhich, idx: usize, tx: &mut Tx) {
+        let Some(node) = self.graph(which).graph.nodes.get(idx).cloned() else {
             return;
         };
         match node.kind {
@@ -601,6 +766,9 @@ impl AppState {
                     } else {
                         self.open_note_and_scroll(path, None, tx);
                     }
+                }
+                if which == GraphWhich::Vault {
+                    self.vault_graph.center_on(idx);
                 }
             }
             GraphNodeKind::MissingNote => {
@@ -614,16 +782,17 @@ impl AppState {
                 }
             }
             GraphNodeKind::Site => {
+                let panel = self.graph_mut(which);
                 let site = node.label.clone();
-                let expanded = &mut self.graph_panel.filter.expanded_sites;
+                let expanded = &mut panel.filter.expanded_sites;
                 if !expanded.remove(&site) {
                     expanded.insert(site);
                 }
-                self.graph_panel.selected = Some(node.id.clone());
-                self.graph_panel.redraw();
+                panel.selected = Some(node.id.clone());
+                panel.redraw();
             }
             GraphNodeKind::Tag => {
-                let panel = &mut self.graph_panel;
+                let panel = self.graph_mut(which);
                 panel.selected = if panel.selected.as_deref() == Some(node.id.as_str()) {
                     None
                 } else {
@@ -633,6 +802,16 @@ impl AppState {
             }
         }
     }
+}
+
+/// A kind of node the vault graph can hide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphFilterKind {
+    MissingNotes,
+    Sources,
+    Web,
+    Tags,
+    Orphans,
 }
 
 #[cfg(test)]
@@ -911,8 +1090,8 @@ mod tests {
             panel.to_screen(panel.layout.position(alpha), [w, h])
         };
         rt.update(|s, tx| {
-            s.graph_press(p, [w, h]);
-            s.graph_release(p, [0.0, 0.0], [w, h], true, tx);
+            s.graph_press(GraphWhich::Local, p, [w, h]);
+            s.graph_release(GraphWhich::Local, p, [0.0, 0.0], [w, h], true, tx);
         });
         assert_eq!(
             rt.state.active_buffer().unwrap().rel_path,
@@ -927,9 +1106,16 @@ mod tests {
         };
         let pan = rt.state.graph_panel.pan;
         rt.update(|s, tx| {
-            s.graph_press(p, [w, h]);
-            s.graph_drag([p[0] + 50.0, p[1]], [50.0, 0.0], [w, h]);
-            s.graph_release([p[0] + 50.0, p[1]], [50.0, 0.0], [w, h], false, tx);
+            s.graph_press(GraphWhich::Local, p, [w, h]);
+            s.graph_drag(GraphWhich::Local, [p[0] + 50.0, p[1]], [50.0, 0.0], [w, h]);
+            s.graph_release(
+                GraphWhich::Local,
+                [p[0] + 50.0, p[1]],
+                [50.0, 0.0],
+                [w, h],
+                false,
+                tx,
+            );
         });
         let panel = &rt.state.graph_panel;
         assert_eq!(panel.layout.position(hub), [0.0, 0.0]);
@@ -948,9 +1134,21 @@ mod tests {
         };
         // Drag Beta far outside the canvas: it stops at the edge, and the hover goes.
         rt.update(|s, tx| {
-            s.graph_press(p, [w, h]);
-            s.graph_drag([-600.0, p[1]], [-600.0 - p[0], 0.0], [w, h]);
-            s.graph_release([-600.0, p[1]], [-600.0 - p[0], 0.0], [w, h], false, tx);
+            s.graph_press(GraphWhich::Local, p, [w, h]);
+            s.graph_drag(
+                GraphWhich::Local,
+                [-600.0, p[1]],
+                [-600.0 - p[0], 0.0],
+                [w, h],
+            );
+            s.graph_release(
+                GraphWhich::Local,
+                [-600.0, p[1]],
+                [-600.0 - p[0], 0.0],
+                [w, h],
+                false,
+                tx,
+            );
         });
         {
             let panel = &rt.state.graph_panel;
@@ -959,7 +1157,7 @@ mod tests {
             let at = panel.to_screen(panel.layout.position(beta), [w, h]);
             assert!(at[0] >= 7.0, "kept in view: {at:?}");
         }
-        assert!(rt.state.graph_has_pins());
+        assert!(rt.state.graph_has_pins(GraphWhich::Local));
 
         // Another note gets a link: the graph rebuilds, the pin holds.
         rt.update(|s, tx| {
@@ -980,8 +1178,8 @@ mod tests {
         assert!(rt.state.graph_panel.is_user_pinned(beta));
 
         // Unpin lets every pin go; nothing opened along the way.
-        rt.update(|s, _| s.graph_unpin_all());
-        assert!(!rt.state.graph_has_pins());
+        rt.update(|s, _| s.graph_unpin_all(GraphWhich::Local));
+        assert!(!rt.state.graph_has_pins(GraphWhich::Local));
         assert_eq!(
             rt.state.active_buffer().unwrap().rel_path,
             Path::new("Hub.md")
@@ -1001,7 +1199,7 @@ mod tests {
 
         // Pick the tag: its other notes come in.
         let tag = rt.state.graph_panel.graph.node("tag:research").unwrap();
-        rt.update(|s, tx| s.activate_graph_node(tag, tx));
+        rt.update(|s, tx| s.activate_graph_node(GraphWhich::Local, tag, tx));
         run(&mut rt);
         assert!(ids(&rt.state).contains(&"note:Tagged.md".to_string()));
 
@@ -1012,7 +1210,7 @@ mod tests {
             .graph
             .node("site:site.example")
             .unwrap();
-        rt.update(|s, tx| s.activate_graph_node(site, tx));
+        rt.update(|s, tx| s.activate_graph_node(GraphWhich::Local, site, tx));
         run(&mut rt);
         let site = rt
             .state
@@ -1021,8 +1219,120 @@ mod tests {
             .node("site:site.example")
             .expect("an expanded site stays, to group it again");
         assert!(ids(&rt.state).contains(&"url:https://site.example/a".to_string()));
-        rt.update(|s, tx| s.activate_graph_node(site, tx));
+        rt.update(|s, tx| s.activate_graph_node(GraphWhich::Local, site, tx));
         run(&mut rt);
         assert!(!ids(&rt.state).contains(&"url:https://site.example/a".to_string()));
+    }
+
+    #[test]
+    fn the_vault_graph_window_shows_every_note_filters_and_finds() {
+        let (_dir, mut rt) = app();
+        rt.update(|s, _| s.open_vault_graph());
+        assert!(rt.state.vault_graph_showing());
+        rt.update(|s, tx| {
+            s.poll_graph(tx);
+        });
+        let has = |rt: &Runtime<AppState>, id: &str| rt.state.vault_graph.graph.node(id).is_some();
+        assert!(
+            has(&rt, "note:Far.md"),
+            "the whole vault, not one note's neighbours"
+        );
+        assert!(has(&rt, "tag:research"));
+
+        // Hide tags.
+        rt.update(|s, tx| {
+            s.toggle_vault_graph_filter(GraphFilterKind::Tags);
+            s.poll_graph(tx);
+        });
+        assert!(!has(&rt, "tag:research"));
+
+        // Search picks and centres a note; Enter-style activation opens it.
+        rt.update(|s, _| {
+            s.vault_graph.search = TextEdit::new("far");
+            assert!(s.vault_graph_find());
+        });
+        let far = rt.state.vault_graph.graph.node("note:Far.md").unwrap();
+        assert_eq!(
+            rt.state.vault_graph.selected.as_deref(),
+            Some("note:Far.md")
+        );
+        rt.update(|s, tx| s.activate_graph_node(GraphWhich::Vault, far, tx));
+        assert_eq!(
+            rt.state.active_buffer().unwrap().rel_path,
+            Path::new("Far.md")
+        );
+        // The vault graph doesn't recentre its layout on the open note: nothing is pinned.
+        assert!(!rt.state.vault_graph.layout.is_pinned(far));
+
+        // Closing the window stops its work.
+        let key = rt
+            .state
+            .windows
+            .entries()
+            .iter()
+            .find(|e| e.content == WindowContent::VaultGraph)
+            .unwrap()
+            .key
+            .clone();
+        rt.update(|s, _| s.close_window(&key));
+        rt.update(|s, tx| {
+            s.kernel.index.upsert_note("Beta.md".into(), "[[Far]]");
+            std::thread::sleep(REBUILD_DELAY + Duration::from_millis(20));
+            s.poll_graph(tx);
+        });
+        assert_ne!(
+            rt.state.vault_graph.built.as_ref().unwrap().generation,
+            rt.state.kernel.graph_generation(),
+            "not rebuilt while closed"
+        );
+    }
+
+    #[test]
+    fn a_thousand_note_vault_graph_builds_and_settles_within_budget() {
+        let dir = tempfile::TempDir::new().unwrap();
+        for i in 0..1000 {
+            let text = format!(
+                "#topic{} [[n{}]] [[n{}]] https://site{}.example/p{i}",
+                i % 20,
+                (i * 7 + 1) % 1000,
+                (i * 13 + 5) % 1000,
+                i % 30
+            );
+            std::fs::write(dir.path().join(format!("n{i}.md")), text).unwrap();
+        }
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s.open_vault_graph();
+        let mut rt = Runtime::new(
+            s,
+            crate::views::shell::app_view,
+            (1200.0, 800.0),
+            Env::default(),
+        );
+        let started = Instant::now();
+        rt.update(|s, tx| {
+            s.poll_graph(tx);
+        });
+        let first = started.elapsed();
+        let n = rt.state.vault_graph.graph.nodes.len();
+        assert!(n >= 1000 + 20 + 30, "{n} nodes");
+        // A settling frame's layout work stays inside its budget, give or take one step.
+        let mut worst = Duration::ZERO;
+        for _ in 0..20 {
+            let t = Instant::now();
+            rt.update(|s, tx| {
+                s.poll_graph(tx);
+            });
+            worst = worst.max(t.elapsed());
+        }
+        if !cfg!(debug_assertions) {
+            assert!(first < Duration::from_millis(60), "first poll {first:?}");
+            assert!(worst < Duration::from_millis(12), "a frame {worst:?}");
+        }
+        eprintln!("vault graph: {n} nodes, first poll {first:?}, worst frame {worst:?}");
     }
 }

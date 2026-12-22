@@ -155,6 +155,8 @@ pub struct AppState {
     pub inspector_tab: InspectorTab,
     /// The local graph tab's state.
     pub graph_panel: graph::GraphPanel,
+    /// The whole vault's graph, shown in its own window.
+    pub vault_graph: graph::GraphPanel,
 
     // File tree
     pub file_tree: TreeModel<FileNode<()>>,
@@ -290,6 +292,7 @@ impl AppState {
             backlinks_ratio: 0.78,
             inspector_tab: InspectorTab::Backlinks,
             graph_panel: graph::GraphPanel::default(),
+            vault_graph: graph::GraphPanel::default(),
             file_tree: TreeModel::new().key("vault-tree"),
             file_tree_rev: 0,
             tree_filter: TextEdit::new(""),
