@@ -160,6 +160,7 @@ impl AppState {
         self.file_views.clear();
         self.graph_panel = super::graph::GraphPanel::default();
         self.vault_graph = super::graph::GraphPanel::for_vault();
+        self.pending_note_updates.clear();
         self.source_picker_cache.replace(None);
         // "Clipped to …" and the like name notes of the previous vault.
         self.status_message = None;
@@ -436,6 +437,8 @@ impl AppState {
         let Some(idx) = self.kernel.buffers.position_by_id(id) else {
             return;
         };
+        // The index and plugins catch up with what was typed before the tab goes.
+        self.flush_note_update(id);
         let buf = &self.kernel.buffers.buffers[idx];
         if buf.conflict_on_disk {
             let name = buf.id.clone();

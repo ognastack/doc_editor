@@ -225,6 +225,12 @@ cargo test --workspace
 cargo run -p doc_app -- --snap target/split.png --scene split-dark --size 1360x860 --scale 2
 ```
 
+To see where a slow frame's time goes, build with the `profile` feature and set `RUNE_FRAME_LOG`; each frame the window draws is written as one JSON line, split by stage (view, commit, layout, text, paint, GPU encode, present):
+
+```bash
+RUNE_FRAME_LOG=frames.jsonl cargo run --release -p doc_app --features profile
+```
+
 Available headless scenes: `welcome`, `split-dark`, `split-light`, `preview-rich`, `find-replace`, `quick-switcher`, `command-palette`, `vault-search`, `backlinks`, `mermaid`, `local-image`, `file-table`, `file-code`, `file-image`, `plugin-inspector`, `plugin-blocks`, `plugin-manager`, `vault-menu`, `vault-switcher`, `vault-switcher-filtered`, `vault-change-confirm`, `vault-closed`, `window-probe`, `window-probe-modal`, `note-viewer`, `note-viewer-light`, `plugin-window`, `template-picker`, `note-from-template`, `quick-capture`, `property-table`, `new-vault`, `new-vault-error`, `graph-local`, `graph-vault` (with `--window win-1`).
 
 Scenes that open an extra window can capture it with `--window win-1` (the first extra window's key).

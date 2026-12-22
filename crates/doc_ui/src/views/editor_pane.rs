@@ -109,7 +109,7 @@ pub fn note_code_editor(
         None => editor
             .on_edit_opt(|s: &mut AppState| s.active_edit_mut())
             .on_change(|s: &mut AppState, tx: &mut Tx| {
-                s.on_active_buffer_changed();
+                s.on_active_buffer_typed(tx);
                 s.sync_preview_from_editor(tx);
             })
             .on_input_selection(|s: &mut AppState, tx: &mut Tx| {
@@ -121,7 +121,7 @@ pub fn note_code_editor(
             let (k1, k2, k3) = (key.to_owned(), key.to_owned(), key.to_owned());
             editor
                 .on_edit_opt(move |s: &mut AppState| s.window_edit_mut(&k1))
-                .on_change(move |s: &mut AppState, _tx: &mut Tx| s.on_window_editor_changed(&k2))
+                .on_change(move |s: &mut AppState, tx: &mut Tx| s.on_window_editor_typed(&k2, tx))
                 .on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
                     s.in_window_editor(&k3, |s| handle_editor_key(s, ev, tx))
                 })
