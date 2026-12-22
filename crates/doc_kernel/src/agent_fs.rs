@@ -371,8 +371,10 @@ mod tests {
             k.agent_rel_path(&root.join("../escape.md")),
             Err(AgentFsError::OutsideVault(_))
         ));
+        // An absolute path on every system (`/etc/hosts` isn't one on Windows), beside the vault.
+        let outside = root.parent().unwrap().join("outside.md");
         assert!(matches!(
-            k.agent_rel_path(Path::new("/etc/hosts")),
+            k.agent_rel_path(&outside),
             Err(AgentFsError::OutsideVault(_))
         ));
         assert!(matches!(
