@@ -139,8 +139,8 @@ impl VaultIndex {
         }
         index.rebuild_lookup_maps();
         index.rebuild_all_backlinks();
-        index.properties_generation = 1;
-        index.links_generation = 1;
+        index.properties_generation = next_generation();
+        index.links_generation = next_generation();
         Ok(index)
     }
 
@@ -175,11 +175,11 @@ impl VaultIndex {
         }
         let after = self.notes.get(&rel_path).map(|n| (&n.tags, &n.frontmatter));
         if before.as_ref().map(|(t, f)| (t, f)) != after {
-            self.properties_generation += 1;
-            self.links_generation += 1;
+            self.properties_generation = next_generation();
+            self.links_generation = next_generation();
         }
         if links_before != self.notes.get(&rel_path).map(connection_signature) {
-            self.links_generation += 1;
+            self.links_generation = next_generation();
         }
         if let Some(entry) = self.notes.get_mut(&rel_path) {
             match old_time {
@@ -192,7 +192,7 @@ impl VaultIndex {
                             .map(|d| d.as_secs() / 60)
                     };
                     if minute(old_time.and_then(|(_, t)| t)) != minute(Some(now)) {
-                        self.modified_generation += 1;
+                        self.modified_generation = next_generation();
                     }
                     entry.modified = Some(now);
                 }
@@ -206,8 +206,8 @@ impl VaultIndex {
             self.notes.remove(rel_path);
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
-            self.properties_generation += 1;
-            self.links_generation += 1;
+            self.properties_generation = next_generation();
+            self.links_generation = next_generation();
         }
     }
 
@@ -222,8 +222,8 @@ impl VaultIndex {
             self.apply_note_tags(&new_path);
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
-            self.properties_generation += 1;
-            self.links_generation += 1;
+            self.properties_generation = next_generation();
+            self.links_generation = next_generation();
         }
     }
 
@@ -259,8 +259,8 @@ impl VaultIndex {
         }
         self.rebuild_lookup_maps();
         self.rebuild_all_backlinks();
-        self.properties_generation += 1;
-        self.links_generation += 1;
+        self.properties_generation = next_generation();
+        self.links_generation = next_generation();
         moved
     }
 
@@ -281,8 +281,8 @@ impl VaultIndex {
         }
         self.rebuild_lookup_maps();
         self.rebuild_all_backlinks();
-        self.properties_generation += 1;
-        self.links_generation += 1;
+        self.properties_generation = next_generation();
+        self.links_generation = next_generation();
         removed
     }
 
@@ -723,6 +723,15 @@ fn backlink_order(a: &BacklinkEntry, b: &BacklinkEntry) -> Ordering {
         .then_with(|| a.source_path.cmp(&b.source_path))
 }
 
+/// The next value for an index's generation counters. One counter for the whole app, so a
+/// value is never handed out twice: an index built for another vault (or the same vault
+/// again) never repeats a value a view may have cached against.
+fn next_generation() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// What a note connects to, without positions (typing a line above a link moves the link
 /// but connects nothing new), as a hash.
 fn connection_signature(n: &NoteEntry) -> u64 {
@@ -735,6 +744,7 @@ fn connection_signature(n: &NoteEntry) -> u64 {
     n.embeds.hash(&mut h);
     for l in &n.web_links {
         l.url.hash(&mut h);
+        l.text.hash(&mut h);
     }
     h.finish()
 }

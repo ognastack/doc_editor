@@ -89,8 +89,11 @@ Same layering as the rest of the app: storage → markdown → kernel → plugin
     `on_pointer_move_local` (hover).
   - Hit-testing uses a grid of the visible nodes.
 - `state/graph.rs`: the graph state (positions, pan, zoom, filters, expanded websites).
-  - The graph is rebuilt from the kernel when `links_generation` changes. Typing doesn't
-    rebuild it, since the index now updates once typing pauses.
+  - The graph is rebuilt from the kernel when `graph_generation()` changes, and only
+    while a graph is showing. Typing a link or a tag letter by letter moves that counter on
+    each key, so the rebuild waits until it has been still for about 300 ms.
+  - Node and edge indices change with every rebuild: positions, pins and the selection are
+    kept by node id. Hover and highlight use `VaultGraph::adjacency()`, built once.
 - `WindowContent::Graph`, an inspector tab `Graph`, the command and its shortcut, and the
   `graph-local` and `graph-vault` headless scenes.
 

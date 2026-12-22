@@ -115,7 +115,23 @@ impl VaultGraph {
         format!("note:{}", normalize_slash_path(rel_path))
     }
 
-    /// The nodes joined to `idx` by an edge, either way, each once.
+    /// For each node, the nodes joined to it by an edge, either way, each once. Build it
+    /// once per graph rather than calling [`Self::neighbours`] for every node.
+    pub fn adjacency(&self) -> Vec<Vec<usize>> {
+        let mut out: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
+        for e in &self.edges {
+            out[e.from].push(e.to);
+            out[e.to].push(e.from);
+        }
+        for list in &mut out {
+            list.sort_unstable();
+            list.dedup();
+        }
+        out
+    }
+
+    /// The nodes joined to `idx` by an edge, either way, each once. Walks every edge: for
+    /// many nodes use [`Self::adjacency`].
     pub fn neighbours(&self, idx: usize) -> Vec<usize> {
         let mut out: Vec<usize> = self
             .edges
@@ -141,11 +157,7 @@ impl VaultGraph {
         let Some(start) = self.node(center) else {
             return VaultGraph::default();
         };
-        let mut adjacent: Vec<Vec<usize>> = vec![Vec::new(); self.nodes.len()];
-        for e in &self.edges {
-            adjacent[e.from].push(e.to);
-            adjacent[e.to].push(e.from);
-        }
+        let adjacent = self.adjacency();
         let mut keep = vec![false; self.nodes.len()];
         keep[start] = true;
         let mut queue = VecDeque::from([(start, 0usize)]);
@@ -264,6 +276,27 @@ impl Builder {
     }
 }
 
+/// An embed target that can be a note: `![[Draft]]` or `![[Draft.md]]`, not
+/// `![[chart.png]]`.
+fn names_a_note(target: &str) -> bool {
+    let name = target.rsplit(['/', '\\']).next().unwrap_or(target);
+    match name.rsplit_once('.') {
+        Some((_, ext)) => ext.eq_ignore_ascii_case("md"),
+        None => true,
+    }
+}
+
+/// One id for every spelling of a link to the same missing note: `[[Foo]]`, `[[foo.md]]`,
+/// `[[Foo.MD]]`; `\` as `/`, as links resolve. (`[[Folder/Foo]]` stays apart from
+/// `[[Foo]]`: they would create different notes.)
+fn missing_note_key(target: &str) -> String {
+    let key = target.trim().replace('\\', "/").to_lowercase();
+    match key.strip_suffix(".md") {
+        Some(stem) => stem.to_owned(),
+        None => key,
+    }
+}
+
 /// A web link's label: its text, else the address without its scheme, cut to 60 characters.
 fn web_link_label(url: &str, text: Option<&str>) -> String {
     if let Some(t) = text.map(str::trim).filter(|t| !t.is_empty()) {
@@ -281,16 +314,27 @@ fn web_link_label(url: &str, text: Option<&str>) -> String {
 
 impl WorkspaceKernel {
     /// Changes whenever [`Self::vault_graph`] may give something new: links, tags or
-    /// properties edited, notes added, removed or renamed. (Changing the sources folder or
-    /// tag setting changes which notes are sources without moving it.)
+    /// properties edited, notes added, removed or renamed, another vault opened, or the
+    /// sources folder or tag setting changed.
     pub fn graph_generation(&self) -> u64 {
-        self.index.links_generation()
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.index.links_generation().hash(&mut h);
+        // Which notes are sources follows these settings, not the notes.
+        self.config.notes.sources_folder.hash(&mut h);
+        self.config.notes.sources_tag.hash(&mut h);
+        h.finish()
     }
 
     /// The whole vault as a graph, showing what `filter` asks for.
     pub fn vault_graph(&self, filter: &GraphFilter) -> VaultGraph {
         let mut notes: Vec<_> = self.index.note_connections().collect();
-        notes.sort_by_cached_key(|n| normalize_slash_path(n.rel_path).to_lowercase());
+        // Ties on case (`a.md`, `A.md`) broken by the exact path, so the order never
+        // depends on the index's hash map.
+        notes.sort_by_cached_key(|n| {
+            let slash = normalize_slash_path(n.rel_path);
+            (slash.to_lowercase(), slash)
+        });
 
         let sources: HashSet<&Path> = notes
             .iter()
@@ -300,6 +344,8 @@ impl WorkspaceKernel {
         let shown = |p: &Path| filter.sources || !sources.contains(p);
 
         let mut b = Builder::default();
+        // Many notes link to the same few targets: resolve each once.
+        let mut resolved: HashMap<String, Option<PathBuf>> = HashMap::new();
         // Every note first, so notes come before what they link to and keep their order.
         let mut note_idx: BTreeMap<&Path, usize> = BTreeMap::new();
         for n in notes.iter().filter(|n| shown(n.rel_path)) {
@@ -336,7 +382,14 @@ impl WorkspaceKernel {
             };
             let embeds = n.embeds.iter().map(|t| (t.as_str(), true));
             for (target, is_embed) in n.link_targets().map(|t| (t, false)).chain(embeds) {
-                match self.index.resolve_wikilink(target) {
+                // A picture or other file embedded is neither a note nor a missing one.
+                if is_embed && !names_a_note(target) {
+                    continue;
+                }
+                let found = resolved
+                    .entry(target.to_owned())
+                    .or_insert_with(|| self.index.resolve_wikilink(target));
+                match found.clone() {
                     Some(path) => {
                         // A note hidden by the filter (a source) takes its links with it.
                         if let Some(&to) = note_idx.get(path.as_path()) {
@@ -348,9 +401,8 @@ impl WorkspaceKernel {
                             b.edge(from, to, kind);
                         }
                     }
-                    // An embed that is no note is a picture or a file, not a missing note.
-                    None if !is_embed && filter.missing_notes => {
-                        let key = target.trim().trim_end_matches(".md").to_lowercase();
+                    None if filter.missing_notes => {
+                        let key = missing_note_key(target);
                         let to = b.node(format!("missing:{key}"), |id| GraphNode {
                             id,
                             kind: GraphNodeKind::MissingNote,
@@ -581,6 +633,58 @@ mod tests {
                 .nodes
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn missing_note_spellings_and_embeds() {
+        let k = kernel(&[(
+            "A.md",
+            "[[Foo]] [[foo.md]] [[Foo.MD]] [[Folder/Foo]] [[Folder\\Foo]] \
+             ![[Draft]] ![[pic.png]] ![[Folder/scan.PDF]]",
+        )]);
+        let g = k.vault_graph(&GraphFilter::default());
+        assert_eq!(
+            ids(&g),
+            [
+                "note:A.md",
+                "missing:foo",
+                "missing:folder/foo",
+                "missing:draft"
+            ]
+        );
+        assert_eq!(g.nodes[1].label, "Foo");
+    }
+
+    #[test]
+    fn case_only_twins_keep_one_order() {
+        let first =
+            ids(&kernel(&[("a.md", "[[x1]]"), ("A.md", "[[x2]]")])
+                .vault_graph(&GraphFilter::default()))
+            .join(",");
+        for _ in 0..20 {
+            let k = kernel(&[("a.md", "[[x1]]"), ("A.md", "[[x2]]")]);
+            assert_eq!(
+                ids(&k.vault_graph(&GraphFilter::default())).join(","),
+                first
+            );
+        }
+    }
+
+    #[test]
+    fn the_generation_moves_with_settings_and_vaults() {
+        let mut k = sample();
+        let g0 = k.graph_generation();
+        k.config.notes.sources_folder = "Other".into();
+        assert_ne!(k.graph_generation(), g0, "sources folder");
+        let a = sample().graph_generation();
+        let b = sample().graph_generation();
+        assert_ne!(a, b, "a vault opened again starts afresh");
+        // A link's text is part of what an expanded site shows.
+        let mut k = kernel(&[("A.md", "[Q3](https://a.com/x)")]);
+        let g = k.graph_generation();
+        k.index
+            .upsert_note("A.md".into(), "[Q4 report](https://a.com/x)");
+        assert_ne!(k.graph_generation(), g, "a link's text");
     }
 
     #[test]
