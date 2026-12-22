@@ -96,7 +96,7 @@ Same layering as the rest of the app: storage → markdown → kernel → plugin
 
 ## Phases
 
-1. **Data**: `parse_external_links`, external links in the index, `VaultGraph` with filters
+1. **Data** (done): `parse_external_links`, external links in the index, `VaultGraph` with filters
    and local and vault queries. Tests for the parser cases, missing notes, sources, tags
    and generations.
 2. **Local graph**:

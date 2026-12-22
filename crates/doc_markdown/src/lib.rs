@@ -2,6 +2,7 @@ pub mod bridge;
 pub mod clip;
 pub mod editor_ops;
 pub mod fence;
+pub mod links;
 pub mod metadata;
 pub mod pipeline;
 pub mod query;
@@ -19,6 +20,7 @@ pub use clip::{
     MAX_CLIP_HTML, SOURCE_URL_KEY, clean_tag, clip_file_stem, clip_page, clip_selection,
     source_note, source_tag, text_to_html,
 };
+pub use links::{ExternalLink, parse_external_links, url_site};
 pub use metadata::{NoteMetadata, frontmatter_end_offset, parse_note_metadata, parse_tags};
 pub use pipeline::{
     BlockReplacement, FencedCodeBlock, PreparedDocument, PreviewSegment, parse_fenced_blocks,

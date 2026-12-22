@@ -1,4 +1,4 @@
-use doc_markdown::{parse_note_metadata, parse_wikilinks};
+use doc_markdown::{parse_external_links, parse_note_metadata, parse_wikilinks};
 use doc_storage::{Result, VaultStore, normalize_slash_path, note_title};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -31,6 +31,10 @@ struct NoteEntry {
     stem_lower: String,
     title: String,
     raw_links: Vec<RawLinkRef>,
+    /// Targets of `![[embeds]]` (notes or attachments; only notes count as connections).
+    embeds: Vec<String>,
+    /// Links out to the web, in order.
+    web_links: Vec<WebLinkRef>,
     /// Targets in `VaultIndex::backlinks` that currently hold entries emitted by this note.
     resolved_targets: HashSet<PathBuf>,
     /// Normalized lowercase `#tags` (both YAML frontmatter & inline body tags).
@@ -43,6 +47,34 @@ struct NoteEntry {
     /// Hash of the indexed text: tells a real change from a re-read, and recognises the
     /// note under a new name.
     content_hash: [u8; 32],
+}
+
+/// A link from a note to a web page (see [`doc_markdown::parse_external_links`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebLinkRef {
+    pub url: String,
+    /// The link's text, when it has one.
+    pub text: Option<String>,
+    pub line: usize,
+}
+
+/// Everything one indexed note connects to, as written (wikilink targets are not resolved).
+#[derive(Debug, Clone, Copy)]
+pub struct NoteConnections<'a> {
+    pub rel_path: &'a Path,
+    pub title: &'a str,
+    pub tags: &'a HashSet<String>,
+    pub frontmatter: &'a BTreeMap<String, serde_json::Value>,
+    links: &'a [RawLinkRef],
+    pub embeds: &'a [String],
+    pub web_links: &'a [WebLinkRef],
+}
+
+impl<'a> NoteConnections<'a> {
+    /// The targets of the note's `[[links]]` (not embeds), as written.
+    pub fn link_targets(&self) -> impl Iterator<Item = &'a str> + 'a {
+        self.links.iter().map(|l| l.target.as_str())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +108,8 @@ pub struct VaultIndex {
     /// Goes up when a note's `modified` time moves to another minute; see
     /// [`VaultIndex::modified_generation`].
     modified_generation: u64,
+    /// Goes up when what notes connect to changes; see [`VaultIndex::links_generation`].
+    links_generation: u64,
 }
 
 /// What a property table can see of one indexed note.
@@ -106,6 +140,7 @@ impl VaultIndex {
         index.rebuild_lookup_maps();
         index.rebuild_all_backlinks();
         index.properties_generation = 1;
+        index.links_generation = 1;
         Ok(index)
     }
 
@@ -117,6 +152,7 @@ impl VaultIndex {
     ///   unresolved links pointing to this new note become live immediately.
     pub fn upsert_note(&mut self, rel_path: PathBuf, content: &str) {
         let existed = self.notes.contains_key(&rel_path);
+        let links_before = self.notes.get(&rel_path).map(connection_signature);
         let before = self
             .notes
             .get(&rel_path)
@@ -140,6 +176,10 @@ impl VaultIndex {
         let after = self.notes.get(&rel_path).map(|n| (&n.tags, &n.frontmatter));
         if before.as_ref().map(|(t, f)| (t, f)) != after {
             self.properties_generation += 1;
+            self.links_generation += 1;
+        }
+        if links_before != self.notes.get(&rel_path).map(connection_signature) {
+            self.links_generation += 1;
         }
         if let Some(entry) = self.notes.get_mut(&rel_path) {
             match old_time {
@@ -167,6 +207,7 @@ impl VaultIndex {
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
             self.properties_generation += 1;
+            self.links_generation += 1;
         }
     }
 
@@ -182,6 +223,7 @@ impl VaultIndex {
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
             self.properties_generation += 1;
+            self.links_generation += 1;
         }
     }
 
@@ -218,6 +260,7 @@ impl VaultIndex {
         self.rebuild_lookup_maps();
         self.rebuild_all_backlinks();
         self.properties_generation += 1;
+        self.links_generation += 1;
         moved
     }
 
@@ -239,6 +282,7 @@ impl VaultIndex {
         self.rebuild_lookup_maps();
         self.rebuild_all_backlinks();
         self.properties_generation += 1;
+        self.links_generation += 1;
         removed
     }
 
@@ -275,6 +319,31 @@ impl VaultIndex {
     /// leaves it alone, so typing doesn't re-run every table.
     pub fn properties_generation(&self) -> u64 {
         self.properties_generation
+    }
+
+    /// A counter that changes whenever what notes connect to may have changed: a note added,
+    /// removed or renamed, or a note's links, embeds, web links, tags or properties edited.
+    /// Editing only a note's prose leaves it alone, so a graph needn't be rebuilt per key.
+    pub fn links_generation(&self) -> u64 {
+        self.links_generation
+    }
+
+    /// Every indexed note's connections, in no particular order.
+    pub fn note_connections(&self) -> impl Iterator<Item = NoteConnections<'_>> {
+        self.notes.values().map(|n| NoteConnections {
+            rel_path: &n.rel_path,
+            title: &n.title,
+            tags: &n.tags,
+            frontmatter: &n.frontmatter,
+            links: &n.raw_links,
+            embeds: &n.embeds,
+            web_links: &n.web_links,
+        })
+    }
+
+    /// The web links in the note at `rel_path`, in order.
+    pub fn web_links_for(&self, rel_path: &Path) -> &[WebLinkRef] {
+        self.notes.get(rel_path).map_or(&[], |n| &n.web_links)
     }
 
     /// The indexed note at `rel_path` ignoring case (`inbox.md` for `Inbox.md`), the exact
@@ -451,6 +520,19 @@ impl VaultIndex {
     fn insert_note_raw(&mut self, rel_path: PathBuf, content: &str) {
         let lines: Vec<&str> = content.lines().collect();
         let parsed = parse_wikilinks(content);
+        let embeds = parsed
+            .iter()
+            .filter(|wl| wl.is_embed && !wl.target.is_empty())
+            .map(|wl| wl.target.clone())
+            .collect();
+        let web_links = parse_external_links(content)
+            .into_iter()
+            .map(|l| WebLinkRef {
+                url: l.url,
+                text: l.text,
+                line: l.line,
+            })
+            .collect();
         let raw_links = parsed
             .into_iter()
             .filter(|wl| !wl.is_embed && !wl.target.is_empty())
@@ -480,6 +562,8 @@ impl VaultIndex {
             title,
             rel_path: rel_path.clone(),
             raw_links,
+            embeds,
+            web_links,
             resolved_targets: HashSet::new(),
             tags,
             frontmatter: metadata.frontmatter,
@@ -637,6 +721,22 @@ fn backlink_order(a: &BacklinkEntry, b: &BacklinkEntry) -> Ordering {
     cmp_ci(&a.source_title, &b.source_title)
         .then_with(|| a.line.cmp(&b.line))
         .then_with(|| a.source_path.cmp(&b.source_path))
+}
+
+/// What a note connects to, without positions (typing a line above a link moves the link
+/// but connects nothing new), as a hash.
+fn connection_signature(n: &NoteEntry) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for l in &n.raw_links {
+        l.target.hash(&mut h);
+    }
+    0u8.hash(&mut h);
+    n.embeds.hash(&mut h);
+    for l in &n.web_links {
+        l.url.hash(&mut h);
+    }
+    h.finish()
 }
 
 #[cfg(test)]

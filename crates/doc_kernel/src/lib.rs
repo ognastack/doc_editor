@@ -3,6 +3,7 @@ pub mod buffers;
 pub mod clip;
 pub mod commands;
 pub mod events;
+pub mod graph;
 pub mod index;
 pub mod notes;
 pub mod query;
@@ -19,7 +20,10 @@ pub use clip::{
 };
 pub use commands::{CommandDescriptor, CommandOwner, CommandRegistry, core_commands};
 pub use events::EventBus;
-pub use index::{BacklinkEntry, NoteProperties, OutgoingLink, VaultIndex};
+pub use graph::{GraphEdge, GraphEdgeKind, GraphFilter, GraphNode, GraphNodeKind, VaultGraph};
+pub use index::{
+    BacklinkEntry, NoteConnections, NoteProperties, OutgoingLink, VaultIndex, WebLinkRef,
+};
 pub use notes::{CaptureOutcome, CreatedFromTemplate};
 pub use query::TableRows;
 pub use runtime::{NoopPluginRuntime, PluginRuntime};
