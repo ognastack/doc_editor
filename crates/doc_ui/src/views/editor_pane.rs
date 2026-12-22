@@ -71,7 +71,7 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
         .layout_handle(&view.layout_handle)
         .on_edit_opt(|s: &mut AppState| s.active_edit_mut())
         .on_change(|s: &mut AppState, tx: &mut Tx| {
-            s.on_active_buffer_changed();
+            s.on_active_buffer_typed(tx);
             s.sync_preview_from_editor(tx);
         })
         .on_input_selection(|s: &mut AppState, tx: &mut Tx| {

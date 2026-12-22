@@ -156,6 +156,7 @@ impl AppState {
         self.vault_search_in_flight = false;
         // A clip downloading for the old vault must not land in the new one.
         self.clip_dialog = None;
+        self.pending_note_updates.clear();
         self.source_picker_cache.replace(None);
         // "Clipped to …" and the like name notes of the previous vault.
         self.status_message = None;
@@ -424,6 +425,11 @@ impl AppState {
         let Some(idx) = self.kernel.buffers.position_by_id(id) else {
             return;
         };
+        // The index and plugins catch up with what was typed before the tab goes.
+        if self.pending_note_updates.iter().any(|(p, _)| p == id) {
+            self.forget_pending_note_update(id);
+            self.update_note_after_edit(id);
+        }
         let buf = &self.kernel.buffers.buffers[idx];
         if buf.conflict_on_disk {
             let name = buf.id.clone();

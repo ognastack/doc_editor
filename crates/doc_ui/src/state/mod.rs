@@ -11,6 +11,7 @@ mod plugin_windows;
 mod scroll;
 mod tables;
 mod templates;
+mod typing;
 mod vault_ops;
 pub use new_vault::NewVaultDialog;
 mod viewer;
@@ -138,6 +139,9 @@ pub struct AppState {
 
     pub waker: Option<Waker>,
     pub autosave_wake_tx: Option<Sender<Instant>>,
+    /// Notes typed in whose index, preview and plugins update once typing pauses, with when
+    /// (see `state::typing`).
+    pub pending_note_updates: Vec<(String, Instant)>,
 
     // Layout & chrome
     pub sidebar_open: bool,
@@ -274,6 +278,7 @@ impl AppState {
             plugins,
             waker: None,
             autosave_wake_tx: None,
+            pending_note_updates: Vec::new(),
             sidebar_open: true,
             sidebar_ratio: 0.21,
             sidebar_mode: SidebarMode::Files,
@@ -461,6 +466,7 @@ impl AppState {
         };
         let id = self.kernel.buffers.buffers[idx].id.clone();
         let rel_path = self.kernel.buffers.buffers[idx].rel_path.clone();
+        self.forget_pending_note_update(&id);
         let Some((text, focus, anchor)) = self
             .tab_views
             .get(&id)
@@ -551,6 +557,9 @@ impl AppState {
             changed = true;
         }
         if self.poll_clip() {
+            changed = true;
+        }
+        if self.poll_note_updates(false) {
             changed = true;
         }
         if !self.agent_detection_done && self.login_path.get().is_some() {

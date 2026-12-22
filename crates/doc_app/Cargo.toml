@@ -16,3 +16,8 @@ doc_plugin_host = { path = "../doc_plugin_host" }
 doc_storage = { path = "../doc_storage" }
 doc_ui = { path = "../doc_ui" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "a2c59a478a24bd14e40f8fa09a563a23b5135cd9", features = ["native-file-dialog"] }
+
+[features]
+# Per-frame timing by stage (view, layout, paint, GPU encode, present) for a live window:
+# run with `RUNE_FRAME_LOG=frames.jsonl` to write one JSON line per frame.
+profile = ["rune/frame-profile"]
