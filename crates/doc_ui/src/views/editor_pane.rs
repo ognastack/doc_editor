@@ -7,8 +7,9 @@ use rune_kit::{
 
 use crate::icons;
 use crate::shortcuts::primary;
-use crate::state::AppState;
+use crate::state::{AppState, TabViewState};
 use crate::theme::EditorTheme;
+use doc_kernel::DocumentBuffer;
 
 pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
@@ -23,22 +24,6 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
             .fill(theme.editor_bg)
             .child(text("No note open").font(k.ty.ui).color(c.text_faint));
     };
-
-    let wikilink_spans: Vec<Span> = buf
-        .prepared
-        .wikilinks
-        .iter()
-        .map(|wl| {
-            let color = if s.kernel.index.resolve_wikilink(&wl.target).is_some() {
-                theme.wikilink_resolved
-            } else {
-                theme.wikilink_missing
-            };
-            Span::new(wl.byte_range.start, wl.byte_range.end)
-                .color(color)
-                .weight(520.0)
-        })
-        .collect();
 
     let find_highlights: Vec<TextHighlight> = if s.find_open && !s.find_matches.is_empty() {
         s.find_matches
@@ -58,47 +43,7 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
         Vec::new()
     };
 
-    let editor = CodeEditor::new(&view.edit)
-        .key("doc-editor")
-        .language("markdown")
-        .wrap(true)
-        .tab_width(2)
-        // The editor only makes its own scroll viewport when given a fixed height; the pane's
-        // height is not known here, so the viewport below owns scrolling instead.
-        .internal_scroll(false)
-        .plain()
-        .placeholder("Start writing Markdown… Use [[Note Name]] to link notes.")
-        .spans(wikilink_spans)
-        .text_highlights(find_highlights)
-        .layout_handle(&view.layout_handle)
-        .on_edit_opt(|s: &mut AppState| s.active_edit_mut())
-        .on_change(|s: &mut AppState, tx: &mut Tx| {
-            s.on_active_buffer_changed();
-            s.sync_preview_from_editor(tx);
-        })
-        .on_input_selection(|s: &mut AppState, tx: &mut Tx| {
-            s.on_active_selection_changed();
-            s.sync_preview_from_editor(tx);
-        })
-        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| handle_editor_key(s, ev, tx))
-        .build(k);
-
-    // Fills the pane and scrolls the editor inside it. Its offset feeds the editor's layout
-    // handle (which line is at the top) and keeps the preview beside it in step.
-    let editor = col()
-        .key(EDITOR_SCROLL_KEY)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-            s.editor_scrolled(pos.offset, tx);
-        })
-        .child(editor)
-        .scroll_bar(k);
-
+    let editor = note_code_editor(s, theme, buf, view, find_highlights, None);
     let mut root = col()
         .key("editor-pane")
         .w_full()
@@ -115,6 +60,97 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
 
 /// The editor pane's scroll viewport (see [`AppState::scroll_active_to_line`]).
 pub const EDITOR_SCROLL_KEY: &str = "doc-editor-scroll";
+
+/// A note's Markdown source editor, for the main window's active tab (`window` `None`) or an
+/// editor window: its edits, keys and selection go to that place.
+pub fn note_code_editor(
+    s: &AppState,
+    theme: &EditorTheme,
+    buf: &DocumentBuffer,
+    view: &TabViewState,
+    highlights: Vec<TextHighlight>,
+    window: Option<&str>,
+) -> El {
+    let k = &theme.kit;
+    let wikilink_spans: Vec<Span> = buf
+        .prepared
+        .wikilinks
+        .iter()
+        .map(|wl| {
+            let color = if s.kernel.index.resolve_wikilink(&wl.target).is_some() {
+                theme.wikilink_resolved
+            } else {
+                theme.wikilink_missing
+            };
+            Span::new(wl.byte_range.start, wl.byte_range.end)
+                .color(color)
+                .weight(520.0)
+        })
+        .collect();
+
+    let editor = CodeEditor::new(&view.edit)
+        .key(match window {
+            None => "doc-editor".to_owned(),
+            Some(key) => format!("window-editor-{key}"),
+        })
+        .language("markdown")
+        .wrap(true)
+        .tab_width(2)
+        // The editor only makes its own scroll viewport when given a fixed height; the pane's
+        // height is not known here, so the viewport below owns scrolling instead.
+        .internal_scroll(false)
+        .plain()
+        .placeholder("Start writing Markdown… Use [[Note Name]] to link notes.")
+        .spans(wikilink_spans)
+        .text_highlights(highlights)
+        .layout_handle(&view.layout_handle);
+
+    let editor = match window {
+        None => editor
+            .on_edit_opt(|s: &mut AppState| s.active_edit_mut())
+            .on_change(|s: &mut AppState, tx: &mut Tx| {
+                s.on_active_buffer_changed();
+                s.sync_preview_from_editor(tx);
+            })
+            .on_input_selection(|s: &mut AppState, tx: &mut Tx| {
+                s.on_active_selection_changed();
+                s.sync_preview_from_editor(tx);
+            })
+            .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| handle_editor_key(s, ev, tx)),
+        Some(key) => {
+            let (k1, k2, k3) = (key.to_owned(), key.to_owned(), key.to_owned());
+            editor
+                .on_edit_opt(move |s: &mut AppState| s.window_edit_mut(&k1))
+                .on_change(move |s: &mut AppState, _tx: &mut Tx| s.on_window_editor_changed(&k2))
+                .on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                    s.in_window_editor(&k3, |s| handle_editor_key(s, ev, tx))
+                })
+        }
+    };
+    let editor = editor.build(k);
+
+    // Fills the pane and scrolls the editor inside it. Its offset feeds the editor's layout
+    // handle (which line is at the top); the main window's also keeps its preview in step.
+    let viewport = col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec {
+        stick_bottom: false,
+    });
+    let viewport = match window {
+        None => viewport.key(EDITOR_SCROLL_KEY).on_scroll_offset_state(
+            |s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                s.editor_scrolled(pos.offset, tx);
+            },
+        ),
+        Some(key) => {
+            let k4 = key.to_owned();
+            viewport
+                .key(format!("window-editor-scroll-{key}"))
+                .on_scroll_offset_state(move |s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+                    s.window_editor_scrolled(&k4, pos.offset);
+                })
+        }
+    };
+    viewport.child(editor).scroll_bar(k)
+}
 
 fn handle_editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {

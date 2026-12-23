@@ -24,6 +24,8 @@ pub struct WindowEditor {
     pub note: PathBuf,
     pub view: TabViewState,
     pub mode: ViewMode,
+    /// The editor's share of the width in Split.
+    pub split_ratio: f32,
 }
 
 pub type WindowEditors = HashMap<String, WindowEditor>;
@@ -177,6 +179,7 @@ impl AppState {
                             note: note.clone(),
                             view: TabViewState::new(text),
                             mode: ViewMode::Split,
+                            split_ratio: 0.5,
                         },
                     );
                     changed = true;
@@ -391,6 +394,9 @@ impl AppState {
                 self.set_window_mode(key, next);
             }
             SAVE_ACTIVE_NOTE => self.save_window_note(key),
+            // Find works on the main window's tab; from a window it would take the keyboard
+            // away to another window. Not yet in editor windows.
+            OPEN_FIND | OPEN_FIND_REPLACE => {}
             _ => return false,
         }
         true
@@ -410,6 +416,20 @@ impl AppState {
         }
         if let Err(e) = self.kernel.save_buffer(idx) {
             self.set_status(format!("Save failed: {e}"));
+        }
+    }
+
+    /// Window `key`'s editor scrolled: its layout handle needs to know which line is at the top.
+    pub fn window_editor_scrolled(&mut self, key: &str, offset: [f32; 2]) {
+        if let Some(w) = self.window_editors.get_mut(key) {
+            w.view.layout_handle.set_scroll_offset(offset);
+        }
+    }
+
+    /// Set the editor's share of window `key`'s width in Split.
+    pub fn set_window_split(&mut self, key: &str, ratio: f32) {
+        if let Some(w) = self.window_editors.get_mut(key) {
+            w.split_ratio = ratio.clamp(0.1, 0.9);
         }
     }
 

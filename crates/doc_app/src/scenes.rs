@@ -439,7 +439,7 @@ pub fn scene_window_probe_new_vault(s: &mut AppState) {
     }
 }
 
-/// A viewer window on a note with no open tab (read from disk); capture with `--window win-1`.
+/// An editor window on a note with no open tab, in Split; capture with `--window win-1`.
 pub fn scene_note_viewer(s: &mut AppState) {
     vault_scene_base(s);
     s.windows = WindowRegistry::default();

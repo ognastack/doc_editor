@@ -6,11 +6,12 @@
 
 use std::path::Path;
 
+use doc_storage::config::ViewMode;
 use rune::{
     CloseResponse, Cx, El, Key, KeyEvent, ScrollSpec, SharedWindowSpec, Tx, WindowPlacement, col,
     row, text,
 };
-use rune_kit::{Button, ButtonVariant, ControlSize, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, SegmentedControl, SplitPane, TextArea, glyphs};
 
 use crate::plugin_ui;
 use crate::shortcuts::{self, primary};
@@ -85,7 +86,7 @@ fn content_view(
     theme: &EditorTheme,
 ) -> El {
     match content {
-        WindowContent::NoteViewer { note } => note_viewer_view(s, cx, key, note, theme),
+        WindowContent::NoteViewer { note } => note_window_view(s, cx, key, note, theme),
         WindowContent::Probe { label, note } => probe_view(s, label, note.as_deref(), theme),
         WindowContent::PluginSlot { plugin_id, slot_id } => {
             plugin_window_view(s, key, plugin_id, slot_id, theme)
@@ -238,6 +239,126 @@ fn plugin_window_view(
 }
 
 /// A viewer window: the note's preview, or a notice while it can't be read.
+/// An editor window: its note's title, Editor / Split / Preview and Open in Main Window, over
+/// the note's editor, preview, or both.
+fn note_window_view(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    key: &str,
+    note: &Path,
+    theme: &EditorTheme,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let (Some(w), Some(idx)) = (
+        s.window_editors.get(key),
+        s.kernel.buffers.position_by_path(note),
+    ) else {
+        // Not loaded yet (the next poll opens it), or it can't be read.
+        return note_viewer_view(s, cx, key, note, theme);
+    };
+    let buf = &s.kernel.buffers.buffers[idx];
+
+    let mode_idx = match w.mode {
+        ViewMode::Editor => 0,
+        ViewMode::Split => 1,
+        ViewMode::Preview => 2,
+    };
+    let pick_key = key.to_owned();
+    let switch = SegmentedControl::new(&["Editor", "Split", "Preview"], Some(mode_idx))
+        .key(format!("window-mode-{key}"))
+        .icon(0, &crate::icons::CODE)
+        .icon(1, &crate::icons::SPLIT)
+        .icon(2, &glyphs::EYE)
+        .fit()
+        .on_pick(move |s: &mut AppState, idx, _tx| {
+            let mode = match idx {
+                0 => ViewMode::Editor,
+                1 => ViewMode::Split,
+                _ => ViewMode::Preview,
+            };
+            s.set_window_mode(&pick_key, mode);
+        })
+        .build(k);
+    let main_key = key.to_owned();
+    let to_main = Button::new("Open in Main Window")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .help("Edit this note in a tab of the main window, and close this window")
+        .on_press(move |s: &mut AppState, tx: &mut Tx| s.open_window_note_in_main(&main_key, tx))
+        .build(k)
+        .key(format!("window-to-main-{key}"));
+
+    let mut title = row().items_center().gap(6.0).min_w(0.0).child(
+        text(buf.title.clone())
+            .font(k.ty.body_medium)
+            .color(c.text_base),
+    );
+    if buf.conflict_on_disk {
+        title = title.child(
+            text("Changed on disk")
+                .font(k.ty.text_small)
+                .color(c.text_muted),
+        );
+    } else if buf.dirty {
+        title = title.child(text("●").font(k.ty.text_small).color(c.text_faint));
+    }
+    let header = row()
+        .key(format!("window-editor-header-{key}"))
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .px(12.0)
+        .py(6.0)
+        .fill(theme.chrome_bg)
+        .child(title)
+        .child(col().grow(1.0))
+        .child(switch)
+        .child(to_main);
+
+    let editor = || {
+        col()
+            .key(format!("window-editor-pane-{key}"))
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .fill(theme.editor_bg)
+            .child(crate::views::editor_pane::note_code_editor(
+                s,
+                theme,
+                buf,
+                &w.view,
+                Vec::new(),
+                Some(key),
+            ))
+    };
+    let body = match w.mode {
+        ViewMode::Editor => editor(),
+        ViewMode::Preview => note_viewer_view(s, cx, key, note, theme),
+        ViewMode::Split => {
+            let ratio_key = key.to_owned();
+            let reset_key = key.to_owned();
+            SplitPane::horizontal(
+                w.split_ratio,
+                editor(),
+                note_viewer_view(s, cx, key, note, theme),
+            )
+            .key(format!("window-split-{key}"))
+            .min_sizes(200.0, 200.0)
+            .label("Resize editor and preview")
+            .on_change(move |s: &mut AppState, r| s.set_window_split(&ratio_key, r))
+            .on_double_press(move |s: &mut AppState| s.set_window_split(&reset_key, 0.5))
+            .build(k)
+        }
+    };
+    col()
+        .key(format!("window-editor-{key}-root"))
+        .w_full()
+        .h_full()
+        .child(header)
+        .child(col().w_full().grow(1.0).min_h(0.0).child(body))
+}
+
 fn note_viewer_view(
     s: &AppState,
     cx: &mut Cx<AppState>,
@@ -316,7 +437,9 @@ fn secondary_poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
         .get(crate::state::tx_window(tx))
         .is_some_and(|e| e.content == WindowContent::VaultGraph)
         && s.poll_graph_in(crate::state::graph::GraphWhich::Vault, tx);
-    s.poll_window_save() | graph
+    // Typing in one place reaches the others at once; this catches any other change.
+    let editors = s.sync_window_editors();
+    s.poll_window_save() | graph | editors
 }
 
 fn secondary_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {

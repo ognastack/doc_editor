@@ -90,3 +90,24 @@ The kernel still knows nothing of windows: a buffer is in the tab strip or it is
 - **Two editors on one buffer drifting apart.** Mitigated by one write path and a debug assertion that every view of a note has its buffer's text after each update.
 - **Large notes typed in two places.** `amend_text` diffs the whole text: O(n) per keystroke in the *other* view only, and only while both are open.
 - **Keyboard focus between windows.** rune routes keys to the focused window. The window handler sets `focused_editor` before it runs a command.
+
+## As built
+
+Changes from the plan above, made while building it:
+
+- **The buffer is the one copy, and every place pulls from it.**
+  - Typing in a place writes to the buffer (`note_text_edited`), then passes the change to the other places at once with `amend_text`.
+  - App changes (a checkbox ticked in a preview) use `set_note_text`, which updates every place.
+  - The other write paths (agent writes, plugin edits, disk reloads) still update the buffer and the tab as before. `sync_window_editors` runs on every poll of the main window and the extra windows, and brings any window whose text differs back in step. So no write path has to know about windows, and none can leave one stale for more than a frame.
+- **Routing:** `editing_window`, set by `in_window_editor` while a window's key handler or command runs. `active_edit_mut`, `on_active_buffer_changed` and `on_active_selection_changed` follow it, so formatting, smart Enter and indenting needed no change.
+- **Commands in a window:** `note_window_command` handles formatting, Save and Editor/Split/Preview for the window's note.
+- **Lifecycle:**
+  - Closing a window doesn't drop its buffer directly: the next sync saves and closes buffers that no window and no tab holds.
+  - A note that can't be saved (or is in conflict) becomes a tab instead, so its edits stay where they can be seen. The active tab doesn't change.
+- **Mode:**
+  - The mode isn't saved with the window, so "open this note in a window" still finds the window that shows it.
+  - Every editor window opens in Split, restored ones included.
+  - The default window size is 1100×780.
+- **Not in this change:**
+  - **Find in editor windows:** Find and its state belong to the main window's tab. In a window, `Cmd/Ctrl+F` does nothing rather than send the keyboard to the main window.
+  - **Scroll sync between a window's editor and its preview.**
