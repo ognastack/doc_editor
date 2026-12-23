@@ -289,12 +289,22 @@ impl AppState {
     /// Window `key`'s editor changed its text: it goes to the note's buffer, and to every
     /// other place showing the note.
     pub fn on_window_editor_changed(&mut self, key: &str) {
-        let Some(w) = self.window_editors.get(key) else {
+        // The window's own note: it follows a rename at once, before the next sync updates
+        // `w.note`, so a keystroke right after a rename still reaches the buffer.
+        let Some(note) = self.windows.get(key).and_then(|e| match &e.content {
+            WindowContent::NoteViewer { note } => Some(note.clone()),
+            _ => None,
+        }) else {
             return;
         };
-        let Some(idx) = self.kernel.buffers.position_by_path(&w.note) else {
+        let Some(w) = self.window_editors.get_mut(key) else {
             return;
         };
+        w.note = note.clone();
+        let Some(idx) = self.kernel.buffers.position_by_path(&note) else {
+            return;
+        };
+        let w = &self.window_editors[key];
         let (text, focus, anchor) = (
             w.view.edit.text.clone(),
             w.view.edit.focus,
@@ -673,9 +683,29 @@ mod tests {
         type_in_window(&mut s, &key, " edit");
         s.kernel.flush_all_dirty();
         s.commit_tree_rename("Plan.md", "Roadmap");
+        // Typed before the next sync: still reaches the renamed note.
+        type_in_window(&mut s, &key, "?");
+        assert_eq!(buffer_text(&s, "Roadmap.md"), "# Plan edit?");
         s.sync_window_editors();
         assert_eq!(s.window_editors[&key].note, PathBuf::from("Roadmap.md"));
         type_in_window(&mut s, &key, "!");
-        assert_eq!(buffer_text(&s, "Roadmap.md"), "# Plan edit!");
+        assert_eq!(buffer_text(&s, "Roadmap.md"), "# Plan edit?!");
+    }
+
+    #[test]
+    fn switching_vaults_saves_a_windows_edits() {
+        let a = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "# Plan")]);
+        let b = vault(&[("Welcome.md", "# Welcome B")]);
+        let mut s = state_in(&a);
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
+        type_in_window(&mut s, &key, " kept");
+        s.open_vault_path(b.path().to_path_buf());
+        assert_eq!(
+            std::fs::read_to_string(a.path().join("Plan.md")).unwrap(),
+            "# Plan kept"
+        );
+        s.sync_window_editors();
+        assert!(s.window_editors.is_empty());
+        assert!(s.kernel.buffers.position_by_id("Plan.md").is_none());
     }
 }
