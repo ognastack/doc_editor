@@ -94,6 +94,9 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
             stick_bottom: false,
         })
         .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            // Only bookkeeping the view doesn't read: skip rebuilding the view on every
+            // scrolled frame (the preview follows through a scroll request, which still runs).
+            tx.live_only();
             s.editor_scrolled(pos.offset, tx);
         })
         .child(editor)
