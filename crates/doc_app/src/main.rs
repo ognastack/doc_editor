@@ -52,6 +52,9 @@ fn quick_capture(s: &mut AppState, tx: &mut Tx) {
     s.execute_command(core_commands::QUICK_CAPTURE, tx);
 }
 
+/// How far one mouse-wheel notch scrolls on macOS, in points (about five editor lines).
+const MAC_WHEEL_LINE_POINTS: f32 = 100.0;
+
 fn main() {
     // Run as a PDF text helper (see `pdf_helper`) before anything else starts.
     pdf_helper::run_if_helper();
@@ -67,6 +70,14 @@ fn main() {
 
     let app = App::new(spec);
     menus::install(app.handle());
+    let app = if cfg!(target_os = "macos") {
+        // macOS mouse wheels scroll 40 pt a notch by default (about two editor lines), which
+        // reads as slow in long notes; Linux already scrolls 120 pt and Windows follows the
+        // system setting. Touchpads keep their own speed either way.
+        app.wheel_line(MAC_WHEEL_LINE_POINTS)
+    } else {
+        app
+    };
     app
         // macOS: content runs under a transparent titlebar; centre the window buttons in the
         // 42 pt top bar (the bar leaves `Cx::titlebar_inset` points free for them).
