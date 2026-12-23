@@ -144,7 +144,9 @@ pub fn note_code_editor(
             let k4 = key.to_owned();
             viewport
                 .key(format!("window-editor-scroll-{key}"))
-                .on_scroll_offset_state(move |s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+                .on_scroll_offset_state(move |s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                    // Bookkeeping only: don't rebuild the view on every scrolled frame.
+                    tx.live_only();
                     s.window_editor_scrolled(&k4, pos.offset);
                 })
         }
