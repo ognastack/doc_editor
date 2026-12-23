@@ -19,6 +19,9 @@ pub struct DocumentBuffer {
     pub dirty: bool,
     pub last_edit_at: Option<Instant>,
     pub conflict_on_disk: bool,
+    /// Shown in the tab strip. A buffer that isn't is open only for an editor window: it is
+    /// saved and guarded like any other, but it is not a tab.
+    pub in_tab: bool,
 }
 
 impl DocumentBuffer {
@@ -36,6 +39,7 @@ impl DocumentBuffer {
             dirty: false,
             last_edit_at: None,
             conflict_on_disk: false,
+            in_tab: true,
         }
     }
 
@@ -53,6 +57,10 @@ impl DocumentBuffer {
 }
 
 /// Manages open document buffers, active tab selection, reordering, and autosave eligibility.
+///
+/// Tabs come first: `buffers[..tab_count()]` are the tab strip, in order, and the buffers after
+/// them are open only for editor windows (`in_tab` false). `active_index` only ever names a tab,
+/// so tab indices and buffer indices are the same for every tab.
 #[derive(Debug, Default)]
 pub struct BufferManager {
     pub buffers: Vec<DocumentBuffer>,
@@ -81,41 +89,97 @@ impl BufferManager {
         self.buffers.iter().position(|b| b.id == id)
     }
 
-    pub fn push_and_activate(&mut self, buf: DocumentBuffer) -> usize {
-        self.buffers.push(buf);
-        let idx = self.buffers.len() - 1;
+    /// How many buffers are tabs: they are `buffers[..tab_count()]`.
+    pub fn tab_count(&self) -> usize {
+        self.buffers.iter().take_while(|b| b.in_tab).count()
+    }
+
+    /// The tab strip, in order.
+    pub fn tabs(&self) -> &[DocumentBuffer] {
+        &self.buffers[..self.tab_count()]
+    }
+
+    /// Add `buf` as the last tab and make it active.
+    pub fn push_and_activate(&mut self, mut buf: DocumentBuffer) -> usize {
+        buf.in_tab = true;
+        let idx = self.tab_count();
+        self.buffers.insert(idx, buf);
         self.active_index = Some(idx);
         idx
     }
 
+    /// Add `buf` open only for an editor window, not as a tab.
+    pub fn push_window_only(&mut self, mut buf: DocumentBuffer) -> usize {
+        buf.in_tab = false;
+        self.buffers.push(buf);
+        self.buffers.len() - 1
+    }
+
+    /// Make the tab `id` active. A buffer that isn't a tab can't be: see [`Self::attach`].
     pub fn select_by_id(&mut self, id: &str) -> bool {
-        if let Some(idx) = self.position_by_id(id) {
-            self.active_index = Some(idx);
-            true
-        } else {
-            false
+        match self.position_by_id(id) {
+            Some(idx) if self.buffers[idx].in_tab => {
+                self.active_index = Some(idx);
+                true
+            }
+            _ => false,
         }
     }
 
+    /// Remove buffer `idx`, a tab or not. Closing the active tab activates the one that took
+    /// its place, else the one before it.
     pub fn close_index(&mut self, idx: usize) -> Option<DocumentBuffer> {
         if idx >= self.buffers.len() {
             return None;
         }
+        let was_tab = self.buffers[idx].in_tab;
         let removed = self.buffers.remove(idx);
-        if self.buffers.is_empty() {
-            self.active_index = None;
-        } else if let Some(active) = self.active_index {
-            if active == idx {
-                self.active_index = Some(idx.min(self.buffers.len() - 1));
-            } else if active > idx {
-                self.active_index = Some(active - 1);
-            }
+        if was_tab {
+            self.after_tab_removed(idx);
         }
         Some(removed)
     }
 
+    /// Keep the tab's buffer open but take it out of the tab strip, for an editor window. The
+    /// tab strip changes as if the tab were closed. Returns the buffer's new index.
+    pub fn detach(&mut self, idx: usize) -> Option<usize> {
+        if idx >= self.tab_count() {
+            return None;
+        }
+        let mut buf = self.buffers.remove(idx);
+        self.after_tab_removed(idx);
+        buf.in_tab = false;
+        self.buffers.push(buf);
+        Some(self.buffers.len() - 1)
+    }
+
+    /// Make a window-only buffer the last tab, and activate it. A tab is just activated.
+    pub fn attach(&mut self, idx: usize) -> Option<usize> {
+        let buf = self.buffers.get(idx)?;
+        if buf.in_tab {
+            self.active_index = Some(idx);
+            return Some(idx);
+        }
+        let buf = self.buffers.remove(idx);
+        Some(self.push_and_activate(buf))
+    }
+
+    fn after_tab_removed(&mut self, idx: usize) {
+        let tabs = self.tab_count();
+        if tabs == 0 {
+            self.active_index = None;
+        } else if let Some(active) = self.active_index {
+            if active == idx {
+                self.active_index = Some(idx.min(tabs - 1));
+            } else if active > idx {
+                self.active_index = Some(active - 1);
+            }
+        }
+    }
+
     pub fn reorder(&mut self, from: usize, to: usize) -> bool {
-        if from >= self.buffers.len() || to >= self.buffers.len() || from == to {
+        let tabs = self.tab_count();
+        if from >= tabs || to >= tabs || from == to {
             return false;
         }
         let active_id = self.active().map(|b| b.id.clone());
@@ -142,5 +206,87 @@ impl BufferManager {
                 None
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buf(name: &str) -> DocumentBuffer {
+        DocumentBuffer::new(
+            PathBuf::from(format!("{name}.md")),
+            String::new(),
+            doc_markdown::prepare_document("", Path::new(""), Path::new(""), |_| None, |_| None),
+        )
+    }
+
+    fn ids(m: &BufferManager) -> Vec<(String, bool)> {
+        m.buffers.iter().map(|b| (b.id.clone(), b.in_tab)).collect()
+    }
+
+    fn active_id(m: &BufferManager) -> Option<String> {
+        m.active().map(|b| b.id.clone())
+    }
+
+    #[test]
+    fn window_only_buffers_stay_after_the_tabs() {
+        let mut m = BufferManager::default();
+        m.push_and_activate(buf("a"));
+        m.push_window_only(buf("w"));
+        m.push_and_activate(buf("b"));
+        assert_eq!(
+            ids(&m),
+            vec![
+                ("a.md".into(), true),
+                ("b.md".into(), true),
+                ("w.md".into(), false)
+            ]
+        );
+        assert_eq!(m.tab_count(), 2);
+        assert_eq!(active_id(&m).as_deref(), Some("b.md"));
+        assert!(!m.select_by_id("w.md"), "a window-only buffer isn't a tab");
+        assert!(!m.reorder(0, 2), "reordering stays in the tab strip");
+        assert!(m.reorder(1, 0));
+        assert_eq!(m.tabs()[0].id, "b.md");
+    }
+
+    #[test]
+    fn detaching_and_attaching_move_a_buffer_out_of_and_into_the_tabs() {
+        let mut m = BufferManager::default();
+        for n in ["a", "b", "c"] {
+            m.push_and_activate(buf(n));
+        }
+        m.select_by_id("b.md");
+        let w = m.detach(1).unwrap();
+        assert_eq!(w, 2);
+        assert_eq!(m.tab_count(), 2);
+        assert_eq!(active_id(&m).as_deref(), Some("c.md"), "as if b closed");
+        assert!(m.detach(2).is_none(), "already window-only");
+
+        let back = m.attach(2).unwrap();
+        assert_eq!(back, 2);
+        assert_eq!(m.tab_count(), 3);
+        assert_eq!(active_id(&m).as_deref(), Some("b.md"));
+
+        m.detach(0);
+        m.detach(0);
+        m.detach(0);
+        assert_eq!(m.tab_count(), 0);
+        assert_eq!(m.active_index, None);
+        assert_eq!(m.buffers.len(), 3, "still open for their windows");
+    }
+
+    #[test]
+    fn closing_a_window_only_buffer_leaves_the_active_tab_alone() {
+        let mut m = BufferManager::default();
+        m.push_and_activate(buf("a"));
+        m.push_and_activate(buf("b"));
+        m.push_window_only(buf("w"));
+        m.select_by_id("a.md");
+        m.close_index(2);
+        assert_eq!(active_id(&m).as_deref(), Some("a.md"));
+        m.close_index(0);
+        assert_eq!(active_id(&m).as_deref(), Some("b.md"));
     }
 }

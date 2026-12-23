@@ -8,6 +8,7 @@ pub mod graph;
 pub mod images;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 mod new_vault;
+pub mod note_windows;
 mod plugin_bridge;
 mod plugin_windows;
 mod scroll;
@@ -31,10 +32,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use doc_kernel::{
-    AUTOSAVE_DEBOUNCE, DocumentBuffer, FileSearchResult, NoopPluginRuntime, PluginRuntime,
-    WorkspaceKernel,
+    DocumentBuffer, FileSearchResult, NoopPluginRuntime, PluginRuntime, WorkspaceKernel,
 };
-use doc_plugin_api::PluginEvent;
 use doc_storage::config::{AppConfig, ThemeMode, VaultSession, ViewMode};
 use doc_storage::normalize_slash_path;
 
@@ -264,6 +263,11 @@ pub struct AppState {
     pub tables_generation: (u64, u64),
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
+    /// Each editor window's own view of its note, by window key.
+    pub window_editors: note_windows::WindowEditors,
+    /// The editor window an editing helper is running for (see `in_window_editor`); `None`
+    /// means the main window's active tab.
+    pub editing_window: Option<String>,
 
     // Status message
     pub status_message: Option<(String, Instant)>,
@@ -364,6 +368,8 @@ impl AppState {
             clock_override: None,
             tables_generation: (0, 0),
             viewer_docs: HashMap::new(),
+            window_editors: HashMap::new(),
+            editing_window: None,
             status_message: None,
             persist_enabled: true,
         };
@@ -470,12 +476,21 @@ impl AppState {
         self.tab_views.get(id)
     }
 
+    /// The text edit being edited: the active tab's, or an editor window's while one runs an
+    /// editing helper (see [`Self::in_window_editor`]).
     pub fn active_edit_mut(&mut self) -> Option<&mut TextEdit> {
+        if let Some(key) = self.editing_window.clone() {
+            return self.window_edit_mut(&key);
+        }
         let id = self.kernel.buffers.active()?.id.clone();
         self.tab_views.get_mut(&id).map(|v| &mut v.edit)
     }
 
     pub fn on_active_selection_changed(&mut self) {
+        if self.editing_window.is_some() {
+            // A window's cursor is its own: the buffer's is the tab's.
+            return;
+        }
         let Some(idx) = self.kernel.buffers.active_index else {
             return;
         };
@@ -487,11 +502,14 @@ impl AppState {
     }
 
     pub fn on_active_buffer_changed(&mut self) {
+        if let Some(key) = self.editing_window.clone() {
+            self.on_window_editor_changed(&key);
+            return;
+        }
         let Some(idx) = self.kernel.buffers.active_index else {
             return;
         };
         let id = self.kernel.buffers.buffers[idx].id.clone();
-        let rel_path = self.kernel.buffers.buffers[idx].rel_path.clone();
         let Some((text, focus, anchor)) = self
             .tab_views
             .get(&id)
@@ -499,35 +517,7 @@ impl AppState {
         else {
             return;
         };
-
-        self.kernel.index.upsert_note(rel_path.clone(), &text);
-        let (words, chars) = doc_storage::word_and_char_count(&text);
-        let now = Instant::now();
-
-        {
-            let buf = &mut self.kernel.buffers.buffers[idx];
-            buf.content = text;
-            buf.cursor_byte = focus;
-            buf.selection_anchor = anchor;
-            buf.dirty = true;
-            buf.last_edit_at = Some(now);
-        }
-
-        self.prepare_buffer_at(idx);
-
-        self.kernel.events.emit(PluginEvent::NoteChanged {
-            rel_path: id,
-            word_count: words,
-            char_count: chars,
-        });
-
-        if let Some(tx) = &self.autosave_wake_tx {
-            let _ = tx.send(now + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
-        }
-        if self.find_open {
-            self.recompute_find_matches();
-        }
-        self.schedule_plugins_after_edit();
+        self.note_text_edited(idx, text, (focus, anchor), note_windows::EditFrom::Tab);
     }
 
     pub fn refresh_all_previews(&mut self) {
@@ -638,6 +628,9 @@ impl AppState {
         if self.poll_window_save() {
             changed = true;
         }
+        if self.sync_window_editors() {
+            changed = true;
+        }
         if self.sync_viewer_docs() {
             changed = true;
         }
@@ -725,7 +718,7 @@ impl AppState {
                 open_tabs: self
                     .kernel
                     .buffers
-                    .buffers
+                    .tabs()
                     .iter()
                     .map(|b| b.rel_path.clone())
                     .collect(),

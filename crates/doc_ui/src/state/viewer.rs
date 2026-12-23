@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use doc_markdown::{
     PreparedDocument, VaultLinkAction, parse_vault_url, toggle_checkbox_in_segment,
@@ -36,43 +35,6 @@ pub struct ViewerSource<'a> {
 pub type ViewerDocs = HashMap<String, ViewerDoc>;
 
 impl AppState {
-    /// Open a viewer window for `note` (vault-relative), or focus the one showing it.
-    pub fn open_note_window(&mut self, note: &Path) -> Option<String> {
-        if !self.kernel.index.contains_note(note) {
-            self.set_status(format!("Not a note in this vault: {}", note.display()));
-            return None;
-        }
-        let key = self.open_window(WindowContent::NoteViewer {
-            note: note.to_path_buf(),
-        });
-        self.sync_viewer_docs();
-        Some(key)
-    }
-
-    /// Open the main window's active note in a viewer window.
-    pub fn open_active_note_window(&mut self) {
-        match self.active_buffer().map(|b| b.rel_path.clone()) {
-            Some(note) => {
-                self.open_note_window(&note);
-            }
-            None => self.set_status("Open a note first"),
-        }
-    }
-
-    /// A tab was dragged off the tab strip: show its note in a viewer window.
-    pub fn tear_out_tab(&mut self, id: &str) {
-        let note = self
-            .kernel
-            .buffers
-            .buffers
-            .iter()
-            .find(|b| b.id == id)
-            .map(|b| b.rel_path.clone());
-        if let Some(note) = note {
-            self.open_note_window(&note);
-        }
-    }
-
     /// What a viewer for `note` shows: its open tab, else the copy read from disk.
     pub fn viewer_source(&self, note: &Path) -> Option<ViewerSource<'_>> {
         if let Some(idx) = self.kernel.buffers.position_by_path(note) {
@@ -337,27 +299,9 @@ impl AppState {
             return;
         };
         match self.kernel.buffers.position_by_path(note) {
-            Some(idx) if self.kernel.buffers.active_index == Some(idx) => {
-                let id = self.kernel.buffers.buffers[idx].id.clone();
-                if let Some(view) = self.tab_views.get_mut(&id) {
-                    view.edit.replace_text_recorded(&updated);
-                }
-                self.on_active_buffer_changed();
-            }
-            Some(idx) => {
-                let id = self.kernel.buffers.buffers[idx].id.clone();
-                let _ = self.kernel.write_note_text(note, &updated);
-                if let Some(view) = self.tab_views.get_mut(&id) {
-                    view.edit.replace_text_recorded(&updated);
-                }
-                self.prepare_buffer_at(idx);
-                if let Some(tx) = &self.autosave_wake_tx {
-                    let _ = tx.send(
-                        Instant::now() + doc_kernel::AUTOSAVE_DEBOUNCE + Duration::from_millis(25),
-                    );
-                }
-                self.schedule_plugins_after_edit();
-            }
+            // The note is open (a tab, or its windows): change it there, and every place
+            // showing it follows.
+            Some(idx) => self.set_note_text(idx, updated),
             None => {
                 // The copy may be older than the file (the watcher reports changes after a
                 // short delay): never write a toggle over an edit made outside the app.
@@ -443,47 +387,57 @@ mod tests {
     }
 
     #[test]
-    fn a_viewer_reads_a_note_without_opening_a_tab() {
+    fn a_window_edits_its_note_without_opening_a_tab() {
         let dir = vault(&[("Welcome.md", "# Welcome"), ("Other.md", "# Other\n\nBody")]);
         let mut s = state_in(&dir);
-        let tabs = s.kernel.buffers.buffers.len();
+        let tabs = s.kernel.buffers.tab_count();
         let key = s.open_note_window(Path::new("Other.md")).unwrap();
-        assert_eq!(s.kernel.buffers.buffers.len(), tabs, "no tab is opened");
-        let src = s.viewer_source(Path::new("Other.md")).unwrap();
-        assert_eq!(src.id, "Other.md");
-        assert!(s.viewer_docs.contains_key("Other.md"));
+        assert_eq!(s.kernel.buffers.tab_count(), tabs, "no tab is opened");
+        let idx = s.kernel.buffers.position_by_id("Other.md").unwrap();
+        assert!(!s.kernel.buffers.buffers[idx].in_tab);
+        assert_eq!(s.window_editors[&key].view.edit.text, "# Other\n\nBody");
+        assert!(s.viewer_docs.is_empty(), "the buffer is the window's copy");
 
-        // Opening the note in a tab makes the viewer follow the tab; the disk copy goes.
+        // Opening the note in the main window makes it a tab as well: still one buffer.
         s.open_note(Path::new("Other.md"), None);
-        assert!(s.sync_viewer_docs());
-        assert!(s.viewer_docs.is_empty());
-        assert!(s.viewer_source(Path::new("Other.md")).is_some());
+        assert_eq!(s.kernel.buffers.tab_count(), tabs + 1);
+        assert_eq!(s.active_buffer().unwrap().id, "Other.md");
+        let open: Vec<_> = s
+            .kernel
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.id == "Other.md")
+            .collect();
+        assert_eq!(open.len(), 1);
 
-        // Closing the tab brings the disk copy back; closing the window drops it.
+        // Closing the tab keeps the note open for its window; closing the window closes it.
         s.close_tab("Other.md");
-        s.sync_viewer_docs();
-        assert!(s.viewer_docs.contains_key("Other.md"));
+        assert_eq!(s.kernel.buffers.tab_count(), tabs);
+        assert!(s.kernel.buffers.position_by_id("Other.md").is_some());
         s.close_window(&key);
-        s.sync_viewer_docs();
-        assert!(s.viewer_docs.is_empty());
+        s.sync_window_editors();
+        assert!(s.kernel.buffers.position_by_id("Other.md").is_none());
+        assert!(s.window_editors.is_empty());
     }
 
     #[test]
-    fn a_viewer_in_the_next_vault_shows_that_vaults_note() {
+    fn a_window_in_the_next_vault_shows_that_vaults_note() {
         let a = vault(&[("Welcome.md", "# Welcome"), ("Other.md", "# From A")]);
         let b = vault(&[("Welcome.md", "# Welcome"), ("Other.md", "# From B")]);
         let mut s = state_in(&a);
-        s.open_note_window(Path::new("Other.md")).unwrap();
-        assert_eq!(s.viewer_docs["Other.md"].content, "# From A");
+        let key = s.open_note_window(Path::new("Other.md")).unwrap();
+        assert_eq!(s.window_editors[&key].view.edit.text, "# From A");
 
         s.open_vault_path(b.path().to_path_buf());
-        assert!(s.viewer_docs.is_empty());
-        s.open_note_window(Path::new("Other.md")).unwrap();
-        assert_eq!(s.viewer_docs["Other.md"].content, "# From B");
+        s.sync_window_editors();
+        assert!(s.window_editors.is_empty());
+        let key = s.open_note_window(Path::new("Other.md")).unwrap();
+        assert_eq!(s.window_editors[&key].view.edit.text, "# From B");
     }
 
     #[test]
-    fn reverting_an_agent_change_updates_or_closes_viewers() {
+    fn reverting_an_agent_change_updates_or_closes_windows() {
         let dir = vault(&[
             ("Welcome.md", "# Welcome"),
             ("Edited.md", "# After"),
@@ -498,15 +452,18 @@ mod tests {
         s.agent
             .changes
             .record(Path::new("Created.md"), None, "# New".into());
-        s.open_note_window(Path::new("Edited.md")).unwrap();
+        let edited = s.open_note_window(Path::new("Edited.md")).unwrap();
         let created = s.open_note_window(Path::new("Created.md")).unwrap();
 
         s.agent_revert_change(Path::new("Edited.md"));
-        assert_eq!(s.viewer_docs["Edited.md"].content, "# Before");
+        s.sync_window_editors();
+        assert_eq!(s.window_editors[&edited].view.edit.text, "# Before");
 
         s.agent_revert_change(Path::new("Created.md"));
+        s.sync_window_editors();
         assert!(s.windows.get(&created).is_none());
-        assert!(!s.viewer_docs.contains_key("Created.md"));
+        assert!(!s.window_editors.contains_key(&created));
+        assert!(s.kernel.buffers.position_by_id("Created.md").is_none());
     }
 
     #[test]
@@ -577,19 +534,19 @@ mod tests {
     }
 
     #[test]
-    fn checkboxes_in_a_viewer_change_the_viewers_note() {
+    fn checkboxes_in_a_window_change_the_windows_note() {
         let dir = vault(&[
             ("Welcome.md", "# Welcome\n- [ ] main task"),
             ("Tasks.md", "# Tasks\n- [ ] one"),
         ]);
         let mut s = state_in(&dir);
-        s.open_note_window(Path::new("Tasks.md"));
+        let key = s.open_note_window(Path::new("Tasks.md")).unwrap();
         toggle_first_task(&mut s, "Tasks.md");
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("Tasks.md")).unwrap(),
-            "# Tasks\n- [x] one",
-            "with no tab the change goes to disk"
-        );
+        let idx = s.kernel.buffers.position_by_id("Tasks.md").unwrap();
+        let buf = &s.kernel.buffers.buffers[idx];
+        assert_eq!(buf.content, "# Tasks\n- [x] one");
+        assert!(buf.dirty, "saved by autosave, like any edit");
+        assert_eq!(s.window_editors[&key].view.edit.text, buf.content);
         assert!(
             s.active_buffer()
                 .unwrap()
@@ -597,21 +554,19 @@ mod tests {
                 .contains("- [ ] main task"),
             "the active tab is untouched"
         );
-        let shown = &s.viewer_docs["Tasks.md"].content;
-        assert!(shown.contains("- [x] one"));
 
-        // With the note open in a background tab, the tab takes the edit.
+        // With the note open in a background tab too, both places take the edit.
         s.open_note(Path::new("Tasks.md"), None);
         s.open_note(Path::new("Welcome.md"), None);
         toggle_first_task(&mut s, "Tasks.md");
         let idx = s.kernel.buffers.position_by_id("Tasks.md").unwrap();
         let buf = &s.kernel.buffers.buffers[idx];
         assert_eq!(buf.content, "# Tasks\n- [ ] one");
-        assert!(buf.dirty);
         assert_eq!(s.tab_views["Tasks.md"].edit.text, buf.content);
+        assert_eq!(s.window_editors[&key].view.edit.text, buf.content);
         assert_eq!(s.active_buffer().unwrap().id, "Welcome.md");
 
-        // A tab in conflict with the disk is not edited from a viewer.
+        // A note in conflict with the disk is not edited from a preview.
         s.kernel.buffers.buffers[idx].conflict_on_disk = true;
         toggle_first_task(&mut s, "Tasks.md");
         let buf = &s.kernel.buffers.buffers[idx];
@@ -639,6 +594,7 @@ mod tests {
     fn disk_events(s: &mut AppState, events: Vec<doc_storage::watcher::DiskEvent>) {
         let outcome = s.kernel.apply_disk_events_with(events, |_| None);
         s.apply_disk_outcome(outcome);
+        s.sync_window_editors();
         s.sync_viewer_docs();
     }
 
@@ -759,40 +715,37 @@ mod tests {
     }
 
     #[test]
-    fn a_checkbox_never_overwrites_an_outside_edit() {
+    fn an_outside_edit_to_a_windows_unsaved_note_is_a_conflict() {
+        use doc_storage::watcher::DiskEvent;
         let dir = vault(&[
             ("Welcome.md", "# Welcome"),
             ("Tasks.md", "# Tasks\n- [ ] one"),
         ]);
         let mut s = state_in(&dir);
         s.open_note_window(Path::new("Tasks.md"));
-        // Edited outside the app; the watcher has not reported it yet.
+        toggle_first_task(&mut s, "Tasks.md");
+        // Edited outside the app before the toggle was saved.
         let outside = "# Tasks\n- [ ] one\n- [ ] added outside";
         std::fs::write(dir.path().join("Tasks.md"), outside).unwrap();
-        toggle_first_task(&mut s, "Tasks.md");
+        disk_events(&mut s, vec![DiskEvent::Modified(PathBuf::from("Tasks.md"))]);
+        let idx = s.kernel.buffers.position_by_id("Tasks.md").unwrap();
+        assert!(s.kernel.buffers.buffers[idx].conflict_on_disk);
+        // Autosave leaves a conflicted note alone.
+        s.kernel.flush_all_dirty();
         assert_eq!(
             std::fs::read_to_string(dir.path().join("Tasks.md")).unwrap(),
             outside
         );
-        assert_eq!(
-            s.viewer_docs["Tasks.md"].content, outside,
-            "the viewer reloads"
-        );
-        // Toggling again, on the fresh copy, works.
-        toggle_first_task(&mut s, "Tasks.md");
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("Tasks.md")).unwrap(),
-            "# Tasks\n- [x] one\n- [ ] added outside"
-        );
     }
 
     #[test]
-    fn disk_changes_refresh_a_viewer() {
+    fn disk_changes_refresh_a_window() {
+        use doc_storage::watcher::DiskEvent;
         let dir = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "# Plan")]);
         let mut s = state_in(&dir);
-        s.open_note_window(Path::new("Plan.md"));
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
         std::fs::write(dir.path().join("Plan.md"), "# Plan v2").unwrap();
-        s.reload_viewer_docs(&[PathBuf::from("Plan.md")], true);
-        assert_eq!(s.viewer_docs["Plan.md"].content, "# Plan v2");
+        disk_events(&mut s, vec![DiskEvent::Modified(PathBuf::from("Plan.md"))]);
+        assert_eq!(s.window_editors[&key].view.edit.text, "# Plan v2");
     }
 }

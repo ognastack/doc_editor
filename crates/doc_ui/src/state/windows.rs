@@ -379,8 +379,8 @@ impl AppState {
             return true;
         }
         match &entry.content {
-            WindowContent::NoteViewer { .. }
-            | WindowContent::Probe { .. }
+            WindowContent::NoteViewer { .. } => self.note_window_command(key, command_id),
+            WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
             | WindowContent::QuickCapture
             | WindowContent::FileViewer { .. }
