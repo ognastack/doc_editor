@@ -1,0 +1,661 @@
+//! Editor windows: a note edited in a window of its own.
+//!
+//! Every note window has an open buffer, which is the note's one copy of the text. It is a tab
+//! as well, or open only for its windows (`in_tab` false). Each place that edits a note (its
+//! tab and each of its windows) has its own [`TabViewState`]: its own cursor, selection,
+//! scroll and undo history. An edit in one place goes to the buffer at once, and every other
+//! place takes it in with `amend_text`, which keeps its cursor where it was in the text.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use doc_kernel::{AUTOSAVE_DEBOUNCE, DocumentBuffer};
+use doc_plugin_api::PluginEvent;
+use doc_storage::config::ViewMode;
+use rune::{TextEdit, Tx};
+
+use super::{AppState, TabViewState};
+use crate::windows::WindowContent;
+
+/// One editor window's own view of its note.
+pub struct WindowEditor {
+    /// The note it edits (kept in step with the window, which follows renames).
+    pub note: PathBuf,
+    pub view: TabViewState,
+    pub mode: ViewMode,
+}
+
+pub type WindowEditors = HashMap<String, WindowEditor>;
+
+/// Where a change to a note's text was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditFrom<'a> {
+    /// Typed in the note's tab.
+    Tab,
+    /// Typed in the editor window with this key.
+    Window(&'a str),
+    /// Made by the app (a checkbox in a preview, a plugin, an agent): every place takes it in.
+    Elsewhere,
+}
+
+impl AppState {
+    /// The note windows, by key, with the note each shows.
+    pub(crate) fn note_windows(&self) -> Vec<(String, PathBuf)> {
+        self.windows
+            .entries()
+            .iter()
+            .filter_map(|e| match &e.content {
+                WindowContent::NoteViewer { note } => Some((e.key.clone(), note.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether a window edits `note`.
+    pub fn note_has_window(&self, note: &Path) -> bool {
+        self.note_windows().iter().any(|(_, n)| n == note)
+    }
+
+    /// Open `note` in an editor window, or focus the one showing it. Its tab, if it has one,
+    /// stays.
+    pub fn open_note_window(&mut self, note: &Path) -> Option<String> {
+        if !self.kernel.index.contains_note(note) {
+            self.set_status(format!("Not a note in this vault: {}", note.display()));
+            return None;
+        }
+        let key = self.open_window(WindowContent::NoteViewer {
+            note: note.to_path_buf(),
+        });
+        self.sync_window_editors();
+        // A window opened from the tab starts where the tab's cursor is.
+        let id = doc_storage::normalize_slash_path(note);
+        if let (Some(tab), Some(win)) = (
+            self.tab_views
+                .get(&id)
+                .map(|v| (v.edit.focus, v.edit.anchor)),
+            self.window_editors.get_mut(&key),
+        ) && win.view.edit.focus == 0
+            && win.view.edit.anchor == 0
+        {
+            win.view.edit.focus = tab.0;
+            win.view.edit.anchor = tab.1;
+        }
+        Some(key)
+    }
+
+    /// Open the main window's active note in an editor window, keeping its tab.
+    pub fn open_active_note_window(&mut self) {
+        match self.active_buffer().map(|b| b.rel_path.clone()) {
+            Some(note) => {
+                self.open_note_window(&note);
+            }
+            None => self.set_status("Open a note first"),
+        }
+    }
+
+    /// A tab was dragged off the tab strip: its note moves into a window, and the tab goes.
+    pub fn tear_out_tab(&mut self, id: &str) {
+        let Some(idx) = self.kernel.buffers.position_by_id(id) else {
+            return;
+        };
+        let note = self.kernel.buffers.buffers[idx].rel_path.clone();
+        if self.open_note_window(&note).is_none() {
+            return;
+        }
+        self.detach_tab(id);
+    }
+
+    /// Take the tab `id` out of the tab strip, keeping its note open for its windows.
+    fn detach_tab(&mut self, id: &str) {
+        let Some(idx) = self.kernel.buffers.position_by_id(id) else {
+            return;
+        };
+        if self.kernel.buffers.detach(idx).is_none() {
+            return;
+        }
+        self.tab_views.remove(id);
+        self.after_tabs_changed();
+    }
+
+    /// Put a window's note back in a tab of the main window (activating it), and close the
+    /// window.
+    pub fn open_window_note_in_main(&mut self, key: &str, tx: &mut Tx) {
+        let Some(note) = self.window_editors.get(key).map(|w| w.note.clone()) else {
+            return;
+        };
+        // Hand the window's cursor to the tab.
+        let cursor = self
+            .window_editors
+            .get(key)
+            .map(|w| (w.view.edit.focus, w.view.edit.anchor));
+        self.open_note(&note, None);
+        let id = doc_storage::normalize_slash_path(&note);
+        if let (Some((focus, anchor)), Some(view)) = (cursor, self.tab_views.get_mut(&id)) {
+            view.edit.focus = focus.min(view.edit.text.len());
+            view.edit.anchor = anchor.min(view.edit.text.len());
+        }
+        self.close_window(key);
+        self.sync_window_editors();
+        tx.focus_window(crate::windows::MAIN_WINDOW);
+    }
+
+    /// Bring the editor windows' state in step with the windows and the buffers: every note
+    /// window has a buffer and a view showing the buffer's text, and a buffer open only for
+    /// windows that are gone is saved and closed. Cheap when nothing changed, so `poll` calls
+    /// it every frame. Returns whether anything changed.
+    pub(crate) fn sync_window_editors(&mut self) -> bool {
+        let windows = self.note_windows();
+        let mut changed = false;
+
+        let before = self.window_editors.len();
+        self.window_editors
+            .retain(|key, _| windows.iter().any(|(k, _)| k == key));
+        changed |= before != self.window_editors.len();
+
+        for (key, note) in &windows {
+            let Some(idx) = self.ensure_window_buffer(note) else {
+                continue;
+            };
+            let text = &self.kernel.buffers.buffers[idx].content;
+            match self.window_editors.get_mut(key) {
+                Some(w) => {
+                    // The window followed a rename.
+                    if &w.note != note {
+                        w.note = note.clone();
+                        changed = true;
+                    }
+                    if &w.view.edit.text != text {
+                        w.view.edit.amend_text(text.clone());
+                        changed = true;
+                    }
+                }
+                None => {
+                    self.window_editors.insert(
+                        key.clone(),
+                        WindowEditor {
+                            note: note.clone(),
+                            view: TabViewState::new(text),
+                            mode: ViewMode::Split,
+                        },
+                    );
+                    changed = true;
+                }
+            }
+        }
+
+        changed |= self.close_unwindowed_buffers(&windows);
+        changed
+    }
+
+    /// The buffer of a note shown in a window, opened (not as a tab) if it isn't open.
+    fn ensure_window_buffer(&mut self, note: &Path) -> Option<usize> {
+        if let Some(idx) = self.kernel.buffers.position_by_path(note) {
+            return Some(idx);
+        }
+        // A note that is gone (or never was one) is not read again on every poll.
+        if !self.kernel.index.contains_note(note) {
+            return None;
+        }
+        let store = self.kernel.store.clone()?;
+        let (content, hash) = store.read_note(note).ok()?;
+        self.kernel
+            .sync_tracker
+            .record_saved(note.to_path_buf(), hash);
+        self.kernel.index.upsert_note(note.to_path_buf(), &content);
+        let prepared = self.prepare_document_for(note, &content);
+        let buf = DocumentBuffer::new(note.to_path_buf(), content, prepared);
+        let (id, title) = (buf.id.clone(), buf.title.clone());
+        let idx = self.kernel.buffers.push_window_only(buf);
+        self.kernel.events.emit(PluginEvent::NoteOpened {
+            rel_path: id,
+            title,
+        });
+        Some(idx)
+    }
+
+    /// Save and close buffers open only for windows that are gone. One that can't be saved
+    /// (or is in conflict with disk) stays open, so its edits aren't lost: it becomes a tab.
+    fn close_unwindowed_buffers(&mut self, windows: &[(String, PathBuf)]) -> bool {
+        let orphans: Vec<String> = self
+            .kernel
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| !b.in_tab && !windows.iter().any(|(_, n)| n == &b.rel_path))
+            .map(|b| b.id.clone())
+            .collect();
+        if orphans.is_empty() {
+            return false;
+        }
+        for id in orphans {
+            let Some(idx) = self.kernel.buffers.position_by_id(&id) else {
+                continue;
+            };
+            let conflict = self.kernel.buffers.buffers[idx].conflict_on_disk;
+            let saved = !conflict && self.kernel.save_buffer(idx).is_ok();
+            if saved {
+                self.kernel.buffers.close_index(idx);
+            } else {
+                // Keep the edits where they can be seen and resolved.
+                let content = self.kernel.buffers.buffers[idx].content.clone();
+                let active = self.kernel.buffers.active().map(|b| b.id.clone());
+                if let Some(at) = self.kernel.buffers.attach(idx) {
+                    self.tab_views
+                        .entry(id.clone())
+                        .or_insert_with(|| TabViewState::new(&content));
+                    if let Some(active) = active {
+                        self.kernel.buffers.select_by_id(&active);
+                    }
+                    let _ = at;
+                }
+                self.set_status(format!(
+                    "{id} has unsaved edits that couldn't be saved: kept open in a tab"
+                ));
+            }
+        }
+        self.after_tabs_changed();
+        true
+    }
+
+    /// After tabs were added, closed or moved out of the tab strip.
+    fn after_tabs_changed(&mut self) {
+        self.sync_viewer_docs();
+        self.recompute_find_matches();
+        self.kernel.events.emit(PluginEvent::ActiveNoteChanged {
+            rel_path: self.active_buffer().map(|b| b.id.clone()),
+        });
+        self.sync_plugins_after_change();
+        self.save_current_session();
+    }
+
+    /// The text edit of window `key`'s editor, for its `CodeEditor`.
+    pub fn window_edit_mut(&mut self, key: &str) -> Option<&mut TextEdit> {
+        self.window_editors.get_mut(key).map(|w| &mut w.view.edit)
+    }
+
+    /// Run `f` as if window `key`'s editor were the one being edited: editing helpers
+    /// (`active_edit_mut`, formatting, smart Enter, indenting) act on it.
+    pub fn in_window_editor<R>(&mut self, key: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        let previous = self.editing_window.replace(key.to_owned());
+        let out = f(self);
+        self.editing_window = previous;
+        out
+    }
+
+    /// Window `key`'s editor changed its text: it goes to the note's buffer, and to every
+    /// other place showing the note.
+    pub fn on_window_editor_changed(&mut self, key: &str) {
+        let Some(w) = self.window_editors.get(key) else {
+            return;
+        };
+        let Some(idx) = self.kernel.buffers.position_by_path(&w.note) else {
+            return;
+        };
+        let (text, focus, anchor) = (
+            w.view.edit.text.clone(),
+            w.view.edit.focus,
+            w.view.edit.anchor,
+        );
+        self.note_text_edited(idx, text, (focus, anchor), EditFrom::Window(key));
+    }
+
+    /// Set a note's text from app code (not typed in one of its places): every place that
+    /// shows it takes the change in as an undo step of its own.
+    pub fn set_note_text(&mut self, idx: usize, text: String) {
+        let cursor = {
+            let b = &self.kernel.buffers.buffers[idx];
+            (b.cursor_byte, b.selection_anchor)
+        };
+        self.note_text_edited(idx, text, cursor, EditFrom::Elsewhere);
+    }
+
+    /// Record a change to buffer `idx`'s text, made in `from`, and pass it to every other
+    /// place showing the note. `cursor` is the tab's (focus, anchor) when the tab made it.
+    pub(crate) fn note_text_edited(
+        &mut self,
+        idx: usize,
+        text: String,
+        (focus, anchor): (usize, usize),
+        from: EditFrom<'_>,
+    ) {
+        let id = self.kernel.buffers.buffers[idx].id.clone();
+        let rel_path = self.kernel.buffers.buffers[idx].rel_path.clone();
+        self.kernel.index.upsert_note(rel_path.clone(), &text);
+        let (words, chars) = doc_storage::word_and_char_count(&text);
+        let now = Instant::now();
+        {
+            let buf = &mut self.kernel.buffers.buffers[idx];
+            buf.content = text;
+            // The buffer's cursor is the tab's (it is what the session and status bar show).
+            if from == EditFrom::Tab {
+                buf.cursor_byte = focus;
+                buf.selection_anchor = anchor;
+            }
+            buf.dirty = true;
+            buf.last_edit_at = Some(now);
+        }
+        self.prepare_buffer_at(idx);
+        self.sync_note_views(idx, from);
+
+        self.kernel.events.emit(PluginEvent::NoteChanged {
+            rel_path: id,
+            word_count: words,
+            char_count: chars,
+        });
+        if let Some(tx) = &self.autosave_wake_tx {
+            let _ = tx.send(now + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
+        }
+        if self.find_open {
+            self.recompute_find_matches();
+        }
+        self.schedule_plugins_after_edit();
+    }
+
+    /// Give every place showing buffer `idx`'s note, but the one the change came `from`, the
+    /// buffer's text.
+    pub(crate) fn sync_note_views(&mut self, idx: usize, from: EditFrom<'_>) {
+        let buf = &self.kernel.buffers.buffers[idx];
+        let (id, note, text) = (buf.id.clone(), buf.rel_path.clone(), buf.content.clone());
+        let except = match from {
+            EditFrom::Window(key) => Some(key),
+            _ => None,
+        };
+        if from != EditFrom::Tab
+            && let Some(view) = self.tab_views.get_mut(&id)
+            && view.edit.text != text
+        {
+            view.edit.amend_text(text.clone());
+        }
+        for (key, w) in self.window_editors.iter_mut() {
+            if Some(key.as_str()) != except && w.note == note && w.view.edit.text != text {
+                w.view.edit.amend_text(text.clone());
+            }
+        }
+    }
+
+    /// A command run in editor window `key`. Returns whether the window handled it; the rest
+    /// run as app commands.
+    pub(crate) fn note_window_command(&mut self, key: &str, command_id: &str) -> bool {
+        use doc_kernel::core_commands::*;
+        match command_id {
+            FORMAT_BOLD => self.in_window_editor(key, |s| s.apply_format_wrap("**")),
+            FORMAT_ITALIC => self.in_window_editor(key, |s| s.apply_format_wrap("*")),
+            FORMAT_INLINE_CODE => self.in_window_editor(key, |s| s.apply_format_wrap("`")),
+            FORMAT_LINK => self.in_window_editor(key, |s| s.apply_insert_link()),
+            VIEW_EDITOR => self.set_window_mode(key, ViewMode::Editor),
+            VIEW_SPLIT => self.set_window_mode(key, ViewMode::Split),
+            VIEW_PREVIEW => self.set_window_mode(key, ViewMode::Preview),
+            CYCLE_VIEW_MODE => {
+                let next = self.window_mode(key).cycle();
+                self.set_window_mode(key, next);
+            }
+            SAVE_ACTIVE_NOTE => self.save_window_note(key),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Save window `key`'s note now.
+    pub fn save_window_note(&mut self, key: &str) {
+        let Some(note) = self.window_editors.get(key).map(|w| w.note.clone()) else {
+            return;
+        };
+        let Some(idx) = self.kernel.buffers.position_by_path(&note) else {
+            return;
+        };
+        if self.kernel.buffers.buffers[idx].conflict_on_disk {
+            self.set_status("This note changed on disk: reload or overwrite it from its tab");
+            return;
+        }
+        if let Err(e) = self.kernel.save_buffer(idx) {
+            self.set_status(format!("Save failed: {e}"));
+        }
+    }
+
+    /// Set window `key`'s Editor / Split / Preview.
+    pub fn set_window_mode(&mut self, key: &str, mode: ViewMode) {
+        if let Some(w) = self.window_editors.get_mut(key) {
+            w.mode = mode;
+        }
+    }
+
+    /// The mode of window `key`'s editor.
+    pub fn window_mode(&self, key: &str) -> ViewMode {
+        self.window_editors
+            .get(key)
+            .map(|w| w.mode)
+            .unwrap_or(ViewMode::Preview)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use doc_kernel::core_commands;
+    use doc_storage::config::AppConfig;
+    use rune::{Env, Runtime, el};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn vault(notes: &[(&str, &str)]) -> TempDir {
+        let dir = TempDir::new().unwrap();
+        for (name, text) in notes {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        dir
+    }
+
+    fn state_in(dir: &TempDir) -> AppState {
+        let mut s = AppState::with_config(
+            AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s
+    }
+
+    fn in_window(s: &mut AppState, key: &str, f: impl FnOnce(&mut AppState, &mut Tx)) {
+        let taken = std::mem::replace(
+            s,
+            AppState::with_config(
+                AppConfig::default(),
+                Box::new(doc_kernel::NoopPluginRuntime),
+            ),
+        );
+        let mut rt = Runtime::new(taken, |_, _| el(), (200.0, 100.0), Env::default());
+        rt.set_window_key(Some(key));
+        rt.update(f);
+        *s = rt.state;
+    }
+
+    /// Type `text` at the end of window `key`'s editor, as its `CodeEditor` would.
+    fn type_in_window(s: &mut AppState, key: &str, text: &str) {
+        let edit = s.window_edit_mut(key).unwrap();
+        let end = edit.text.len();
+        edit.text.push_str(text);
+        edit.focus = end + text.len();
+        edit.anchor = edit.focus;
+        s.on_window_editor_changed(key);
+    }
+
+    fn type_in_tab(s: &mut AppState, at: usize, text: &str) {
+        let edit = s.active_edit_mut().unwrap();
+        edit.text.insert_str(at, text);
+        edit.focus = at + text.len();
+        edit.anchor = edit.focus;
+        s.on_active_buffer_changed();
+    }
+
+    fn buffer_text(s: &AppState, id: &str) -> String {
+        let idx = s.kernel.buffers.position_by_id(id).unwrap();
+        s.kernel.buffers.buffers[idx].content.clone()
+    }
+
+    #[test]
+    fn a_tab_and_a_window_share_the_note_live() {
+        let dir = vault(&[("Welcome.md", "# Welcome\n\nhello")]);
+        let mut s = state_in(&dir);
+        let key = s.open_note_window(Path::new("Welcome.md")).unwrap();
+
+        // Typed in the window: the buffer and the tab have it at once.
+        type_in_window(&mut s, &key, " world");
+        assert_eq!(buffer_text(&s, "Welcome.md"), "# Welcome\n\nhello world");
+        assert_eq!(
+            s.tab_views["Welcome.md"].edit.text,
+            "# Welcome\n\nhello world"
+        );
+        assert!(s.active_buffer().unwrap().dirty);
+
+        // Typed in the tab, before the window's cursor: the window's cursor stays on the
+        // same text.
+        let window_cursor = s.window_editors[&key].view.edit.focus;
+        type_in_tab(&mut s, 0, "> ");
+        assert_eq!(
+            s.window_editors[&key].view.edit.text,
+            "> # Welcome\n\nhello world"
+        );
+        assert_eq!(s.window_editors[&key].view.edit.focus, window_cursor + 2);
+
+        // One save writes it.
+        s.kernel.flush_all_dirty();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Welcome.md")).unwrap(),
+            "> # Welcome\n\nhello world"
+        );
+    }
+
+    #[test]
+    fn undo_in_a_place_undoes_the_last_change_it_shows() {
+        let dir = vault(&[("Welcome.md", "a")]);
+        let mut s = state_in(&dir);
+        let key = s.open_note_window(Path::new("Welcome.md")).unwrap();
+        type_in_window(&mut s, &key, "b");
+        assert_eq!(s.tab_views["Welcome.md"].edit.text, "ab");
+        s.active_edit_mut().unwrap().undo();
+        s.on_active_buffer_changed();
+        assert_eq!(buffer_text(&s, "Welcome.md"), "a");
+        assert_eq!(s.window_editors[&key].view.edit.text, "a");
+    }
+
+    #[test]
+    fn tearing_a_tab_out_moves_its_note_into_a_window() {
+        let dir = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "# Plan")]);
+        let mut s = state_in(&dir);
+        s.open_note(Path::new("Plan.md"), None);
+        let tabs = s.kernel.buffers.tab_count();
+        type_in_tab(&mut s, 6, " draft");
+
+        s.tear_out_tab("Plan.md");
+        assert_eq!(s.kernel.buffers.tab_count(), tabs - 1, "the tab went");
+        assert_eq!(s.active_buffer().unwrap().id, "Welcome.md");
+        let (key, _) = s.note_windows().into_iter().next().unwrap();
+        let w = &s.window_editors[&key];
+        assert_eq!(w.view.edit.text, "# Plan draft", "unsaved edits come along");
+        assert_eq!(w.view.edit.focus, 12, "and so does the cursor");
+        let session = s.kernel.config.sessions.values().next().unwrap();
+        assert!(
+            !session.open_tabs.contains(&PathBuf::from("Plan.md")),
+            "a window's note isn't saved as a tab"
+        );
+
+        // Back in the main window: a tab again, and the window closes.
+        in_window(&mut s, &key, |s, tx| s.open_window_note_in_main(&key, tx));
+        assert_eq!(s.kernel.buffers.tab_count(), tabs);
+        assert_eq!(s.active_buffer().unwrap().id, "Plan.md");
+        assert_eq!(s.tab_views["Plan.md"].edit.text, "# Plan draft");
+        assert!(s.windows.get(&key).is_none());
+        assert!(s.window_editors.is_empty());
+    }
+
+    #[test]
+    fn closing_a_window_saves_its_note_and_closes_it_if_it_has_no_tab() {
+        let dir = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "# Plan")]);
+        let mut s = state_in(&dir);
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
+        type_in_window(&mut s, &key, "\nmore");
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::CLOSE_ACTIVE_TAB, tx)
+        });
+        s.sync_window_editors();
+        assert!(s.kernel.buffers.position_by_id("Plan.md").is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Plan.md")).unwrap(),
+            "# Plan\nmore"
+        );
+    }
+
+    #[test]
+    fn a_window_that_cant_save_hands_its_edits_to_a_tab() {
+        let dir = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "# Plan")]);
+        let mut s = state_in(&dir);
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
+        type_in_window(&mut s, &key, " mine");
+        let idx = s.kernel.buffers.position_by_id("Plan.md").unwrap();
+        s.kernel.buffers.buffers[idx].conflict_on_disk = true;
+        s.close_window(&key);
+        s.sync_window_editors();
+        let idx = s.kernel.buffers.position_by_id("Plan.md").unwrap();
+        assert!(s.kernel.buffers.buffers[idx].in_tab);
+        assert_eq!(s.tab_views["Plan.md"].edit.text, "# Plan mine");
+        assert_eq!(
+            s.active_buffer().unwrap().id,
+            "Welcome.md",
+            "not taken over"
+        );
+    }
+
+    #[test]
+    fn editing_commands_in_a_window_act_on_its_note() {
+        let dir = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "word")]);
+        let mut s = state_in(&dir);
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
+        {
+            let edit = s.window_edit_mut(&key).unwrap();
+            edit.anchor = 0;
+            edit.focus = 4;
+        }
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::FORMAT_BOLD, tx)
+        });
+        assert_eq!(buffer_text(&s, "Plan.md"), "**word**");
+        assert_eq!(
+            buffer_text(&s, "Welcome.md"),
+            "# Welcome",
+            "the tab is untouched"
+        );
+
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::VIEW_PREVIEW, tx)
+        });
+        assert_eq!(s.window_mode(&key), ViewMode::Preview);
+        assert_eq!(
+            s.view_mode(),
+            ViewMode::Split,
+            "the main window's mode stays"
+        );
+
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::SAVE_ACTIVE_NOTE, tx)
+        });
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Plan.md")).unwrap(),
+            "**word**"
+        );
+    }
+
+    #[test]
+    fn a_window_follows_its_note_through_a_rename() {
+        let dir = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "# Plan")]);
+        let mut s = state_in(&dir);
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
+        type_in_window(&mut s, &key, " edit");
+        s.kernel.flush_all_dirty();
+        s.commit_tree_rename("Plan.md", "Roadmap");
+        s.sync_window_editors();
+        assert_eq!(s.window_editors[&key].note, PathBuf::from("Roadmap.md"));
+        type_in_window(&mut s, &key, "!");
+        assert_eq!(buffer_text(&s, "Roadmap.md"), "# Plan edit!");
+    }
+}

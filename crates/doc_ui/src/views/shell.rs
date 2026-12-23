@@ -96,7 +96,7 @@ fn top_bar_view(
     let tab_items: Vec<TabItem<'_, AppState>> = s
         .kernel
         .buffers
-        .buffers
+        .tabs()
         .iter()
         .map(|t| {
             let status = if t.conflict_on_disk {

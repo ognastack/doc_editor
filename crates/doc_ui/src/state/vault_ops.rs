@@ -275,7 +275,7 @@ impl AppState {
             let id = normalize_slash_path(&active);
             self.kernel.buffers.select_by_id(&id);
         }
-        if self.kernel.buffers.buffers.is_empty() {
+        if self.kernel.buffers.tab_count() == 0 {
             let notes = self.kernel.index.all_notes();
             if let Some(welcome) = notes
                 .iter()
@@ -379,8 +379,13 @@ impl AppState {
         // A note goes back to the editor from a shown file.
         self.main_file = None;
         if let Some(pos) = self.kernel.buffers.position_by_path(&clean) {
-            self.kernel.buffers.active_index = Some(pos);
+            // A note open only for an editor window becomes a tab too.
+            let pos = self.kernel.buffers.attach(pos).unwrap_or(pos);
             let id = self.kernel.buffers.buffers[pos].id.clone();
+            if !self.tab_views.contains_key(&id) {
+                let view = TabViewState::new(&self.kernel.buffers.buffers[pos].content);
+                self.tab_views.insert(id.clone(), view);
+            }
             if self.file_tree.contains(&id) {
                 self.file_tree.select(&id);
             }
@@ -439,12 +444,18 @@ impl AppState {
             ));
             return;
         }
-        if let Err(e) = self.kernel.save_buffer(idx) {
+        // A note still edited in a window stays open for it: only its tab goes.
+        let windowed = self.note_has_window(&self.kernel.buffers.buffers[idx].rel_path.clone());
+        if !windowed && let Err(e) = self.kernel.save_buffer(idx) {
             let name = self.kernel.buffers.buffers[idx].id.clone();
             self.set_status(format!("Tab kept open, could not save {name}: {e}"));
             return;
         }
-        if let Some(removed) = self.kernel.buffers.close_index(idx) {
+        if windowed {
+            if self.kernel.buffers.detach(idx).is_some() {
+                self.tab_views.remove(id);
+            }
+        } else if let Some(removed) = self.kernel.buffers.close_index(idx) {
             self.tab_views.remove(&removed.id);
         }
         // A viewer that followed the tab now needs the disk copy.

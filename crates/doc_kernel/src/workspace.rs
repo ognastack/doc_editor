@@ -317,13 +317,44 @@ impl WorkspaceKernel {
         self.prepare_markdown_with(rel_path, content, |_| None)
     }
 
-    /// Open a note (or focus it if already open), returning its buffer index.
+    /// Make sure `rel_path` has an open buffer, for an editor window, without making it a tab
+    /// or changing the active tab. Returns its buffer index.
+    pub fn open_note_for_window_with<B>(
+        &mut self,
+        rel_path: &Path,
+        block_renderer: B,
+    ) -> Result<usize>
+    where
+        B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+    {
+        if let Some(idx) = self.buffers.position_by_path(rel_path) {
+            return Ok(idx);
+        }
+        let Some(store) = self.store.as_ref() else {
+            return Err(doc_storage::StorageError::NotFound(rel_path.to_path_buf()));
+        };
+        let (content, hash) = store.read_note(rel_path)?;
+        self.sync_tracker.record_saved(rel_path.to_path_buf(), hash);
+        self.index.upsert_note(rel_path.to_path_buf(), &content);
+        let prepared = self.prepare_markdown_with(rel_path, &content, block_renderer);
+        let buf = DocumentBuffer::new(rel_path.to_path_buf(), content, prepared);
+        let (title, slash) = (buf.title.clone(), buf.id.clone());
+        let idx = self.buffers.push_window_only(buf);
+        self.events.emit(PluginEvent::NoteOpened {
+            rel_path: slash,
+            title,
+        });
+        Ok(idx)
+    }
+
+    /// Open a note as a tab (or focus its tab), returning its buffer index. A note open only
+    /// for an editor window becomes a tab too.
     pub fn open_note_with<B>(&mut self, rel_path: &Path, block_renderer: B) -> Result<usize>
     where
         B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
     {
         if let Some(idx) = self.buffers.position_by_path(rel_path) {
-            self.buffers.active_index = Some(idx);
+            let idx = self.buffers.attach(idx).unwrap_or(idx);
             self.events.emit(PluginEvent::ActiveNoteChanged {
                 rel_path: Some(normalize_slash_path(rel_path)),
             });
@@ -567,7 +598,7 @@ impl WorkspaceKernel {
             self.buffers.active_index = self
                 .buffers
                 .position_by_id(&aid)
-                .or_else(|| (!self.buffers.buffers.is_empty()).then_some(0));
+                .or_else(|| (self.buffers.tab_count() > 0).then_some(0));
         }
         self.refresh_file_list()?;
         self.events
