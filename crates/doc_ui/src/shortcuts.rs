@@ -157,7 +157,7 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('w') if !ev.mods.shift && !ev.mods.alt => {
             // In an extra window Cmd/Ctrl+W closes the window.
             let extra_window = tx.window_key().is_some_and(|k| k != MAIN_WINDOW);
-            if extra_window || !s.kernel.buffers.buffers.is_empty() {
+            if extra_window || s.kernel.buffers.tab_count() > 0 {
                 s.execute_command(core_commands::CLOSE_ACTIVE_TAB, tx);
                 true
             } else {

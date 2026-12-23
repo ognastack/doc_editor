@@ -144,7 +144,7 @@ impl WindowContent {
     /// Initial logical size of a new window showing this content.
     pub fn default_size(&self) -> (f32, f32) {
         match self {
-            WindowContent::NoteViewer { .. } => (720.0, 820.0),
+            WindowContent::NoteViewer { .. } => (1100.0, 780.0),
             WindowContent::PluginSlot { .. } => (440.0, 560.0),
             // Room for the largest overlay (the plugin manager, 640×520) at full size.
             WindowContent::Probe { .. } => (720.0, 580.0),
