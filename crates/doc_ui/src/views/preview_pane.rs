@@ -5,7 +5,7 @@ use doc_markdown::{
     NoteMetadata, PreparedDocument, PreviewSegment, VaultLinkAction, parse_vault_url,
 };
 use doc_plugin_api::BlockRenderOutput;
-use rune::{Cx, El, ScrollPos, ScrollSpec, Tx, col, icon, row, text};
+use rune::{Cx, El, ScrollPos, ScrollSpec, Tx, col, icon, memo, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, MissingImage};
 
 use crate::icons;
@@ -15,7 +15,7 @@ use crate::state::images::ImageSource;
 use crate::theme::EditorTheme;
 
 /// Where a note preview is drawn, which decides what its links, checkboxes and scrolling act on.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum PreviewHost {
     /// The main window's preview pane: it shows the active tab and scrolls with the editor.
     Main,
@@ -75,147 +75,171 @@ pub fn note_preview_view(
         .layout_size(&scroll_key)
         .map(|z| (z[0] - 64.0).max(200.0));
 
-    let mut content_col = col()
-        .key("doc-preview-content")
-        .w_full()
-        .px(32.0)
-        .py(28.0)
-        .gap(12.0);
+    // Typing doesn't change the prepared document until it pauses (`state::typing`), so the
+    // rendered preview is reused for every keystroke in between. Everything the content reads
+    // is in the version: the note and its document, its width, the theme and where it's drawn
+    // (which its link and checkbox handlers capture).
+    let version = (
+        id.to_owned(),
+        prepared.revision,
+        col_width.map(f32::to_bits),
+        format!("{:?}", s.theme_mode()),
+        format!("{host:?}"),
+    );
+    let content_col = memo("doc-preview-content", version, || {
+        let mut content_col = col()
+            .key("doc-preview-content")
+            .w_full()
+            .px(32.0)
+            .py(28.0)
+            .gap(12.0);
 
-    if !prepared.metadata.is_empty() {
-        content_col = content_col.child(frontmatter_header_view(&prepared.metadata, theme));
-    }
+        if !prepared.metadata.is_empty() {
+            content_col = content_col.child(frontmatter_header_view(&prepared.metadata, theme));
+        }
 
-    for (seg_idx, segment) in prepared.segments.iter().enumerate() {
-        match segment {
-            PreviewSegment::MarkdownChunk { markdown, task_map } => {
-                let style = theme.markdown_style(scale, col_width);
-                let img_cache = s.images.clone();
-                let retained_images = s.retained_images.clone();
-                let seg_md_for_task = markdown.clone();
-                let task_map_for_click = task_map.clone();
+        for (seg_idx, segment) in prepared.segments.iter().enumerate() {
+            match segment {
+                PreviewSegment::MarkdownChunk { markdown, task_map } => {
+                    let style = theme.markdown_style(scale, col_width);
+                    let img_cache = s.images.clone();
+                    let retained_images = s.retained_images.clone();
+                    let seg_md_for_task = markdown.clone();
+                    let task_map_for_click = task_map.clone();
 
-                let link_host = host.clone();
-                let task_host = host.clone();
-                // The link handler captures its host, so tell the Markdown cache what it
-                // depends on; chunks with links then stay memoised.
-                let link_key = match &host {
-                    PreviewHost::Main => "main".to_owned(),
-                    PreviewHost::Viewer { window, note } => {
-                        format!("{window}:{}", note.display())
-                    }
-                };
-                let md = Markdown::new(markdown.clone())
-                    .key(format!("preview-md-{id}-{seg_idx}"))
-                    .style(style)
-                    .selectable(true)
-                    .scroll_wide(true)
-                    .windowed(true)
-                    .missing_image(MissingImage::AltText)
-                    .images(move |src| {
-                        let cache = img_cache.as_ref()?;
-                        let mut retained = retained_images.borrow_mut();
-                        if let Some(existing) = retained.get(src) {
-                            return Some(existing);
+                    let link_host = host.clone();
+                    let task_host = host.clone();
+                    // The link handler captures its host, so tell the Markdown cache what it
+                    // depends on; chunks with links then stay memoised.
+                    let link_key = match &host {
+                        PreviewHost::Main => "main".to_owned(),
+                        PreviewHost::Viewer { window, note } => {
+                            format!("{window}:{}", note.display())
                         }
-                        let path = std::path::Path::new(src);
-                        if path.exists() {
-                            let img = cache.file(path, 260.0, scale.max(1.0));
-                            retained.insert(src.to_owned(), img.clone(), ImageSource::File);
-                            Some(img)
-                        } else {
-                            None
-                        }
-                    })
-                    .link_style(theme.wikilink_link_style_fn())
-                    .link_help(|url| {
-                        if let Some(action) = parse_vault_url(url) {
-                            return match action {
-                                VaultLinkAction::OpenNote { rel_path, heading } => match heading {
-                                    Some(h) => {
-                                        Some(format!("Open {} · #{}", rel_path.display(), h))
-                                    }
-                                    None => Some(format!("Open {}", rel_path.display())),
-                                },
-                                VaultLinkAction::CreateNote { target, .. } => {
-                                    Some(format!("Click to create \"{target}.md\""))
-                                }
-                            };
-                        }
-                        Some(url.to_owned())
-                    })
-                    .on_link_key(link_key)
-                    .on_link_tx(move |s: &mut AppState, url, tx| match &link_host {
-                        PreviewHost::Main => s.handle_preview_link(url, tx),
-                        PreviewHost::Viewer { window, .. } => s.handle_viewer_link(window, url, tx),
-                    })
-                    .on_task_tx(
-                        move |s: &mut AppState, _block_key, open_bracket_offset, _checked, _| {
-                            match &task_host {
-                                PreviewHost::Main => s.toggle_preview_checkbox(
-                                    &seg_md_for_task,
-                                    &task_map_for_click,
-                                    open_bracket_offset,
-                                ),
-                                PreviewHost::Viewer { note, .. } => s.toggle_viewer_checkbox(
-                                    note,
-                                    &seg_md_for_task,
-                                    &task_map_for_click,
-                                    open_bracket_offset,
-                                ),
+                    };
+                    let md = Markdown::new(markdown.clone())
+                        .key(format!("preview-md-{id}-{seg_idx}"))
+                        .style(style)
+                        .selectable(true)
+                        .scroll_wide(true)
+                        .windowed(true)
+                        .missing_image(MissingImage::AltText)
+                        .images(move |src| {
+                            let cache = img_cache.as_ref()?;
+                            let mut retained = retained_images.borrow_mut();
+                            if let Some(existing) = retained.get(src) {
+                                return Some(existing);
                             }
-                        },
-                    )
-                    .build(k);
+                            let path = std::path::Path::new(src);
+                            if path.exists() {
+                                let img = cache.file(path, 260.0, scale.max(1.0));
+                                retained.insert(src.to_owned(), img.clone(), ImageSource::File);
+                                Some(img)
+                            } else {
+                                None
+                            }
+                        })
+                        .link_style(theme.wikilink_link_style_fn())
+                        .link_help(|url| {
+                            if let Some(action) = parse_vault_url(url) {
+                                return match action {
+                                    VaultLinkAction::OpenNote { rel_path, heading } => {
+                                        match heading {
+                                            Some(h) => Some(format!(
+                                                "Open {} · #{}",
+                                                rel_path.display(),
+                                                h
+                                            )),
+                                            None => Some(format!("Open {}", rel_path.display())),
+                                        }
+                                    }
+                                    VaultLinkAction::CreateNote { target, .. } => {
+                                        Some(format!("Click to create \"{target}.md\""))
+                                    }
+                                };
+                            }
+                            Some(url.to_owned())
+                        })
+                        .on_link_key(link_key)
+                        .on_link_tx(move |s: &mut AppState, url, tx| match &link_host {
+                            PreviewHost::Main => s.handle_preview_link(url, tx),
+                            PreviewHost::Viewer { window, .. } => {
+                                s.handle_viewer_link(window, url, tx)
+                            }
+                        })
+                        .on_task_tx(
+                            move |s: &mut AppState,
+                                  _block_key,
+                                  open_bracket_offset,
+                                  _checked,
+                                  _| {
+                                match &task_host {
+                                    PreviewHost::Main => s.toggle_preview_checkbox(
+                                        &seg_md_for_task,
+                                        &task_map_for_click,
+                                        open_bracket_offset,
+                                    ),
+                                    PreviewHost::Viewer { note, .. } => s.toggle_viewer_checkbox(
+                                        note,
+                                        &seg_md_for_task,
+                                        &task_map_for_click,
+                                        open_bracket_offset,
+                                    ),
+                                }
+                            },
+                        )
+                        .build(k);
 
-                content_col = content_col.child(md);
-            }
-            PreviewSegment::CustomBlock {
-                block_id,
-                plugin_id,
-                lang,
-                raw_body,
-                payload,
-            } => {
-                let block_el = if let Ok(output) =
-                    serde_json::from_value::<BlockRenderOutput>(payload.clone())
-                {
-                    plugin_ui::render_block_output(
-                        &output,
-                        plugin_id,
-                        block_id,
-                        s.images.as_ref(),
-                        &s.retained_images,
-                        scale,
-                        theme,
-                    )
-                } else {
-                    col()
-                        .key(format!("plugin-block-{block_id}"))
-                        .w_full()
-                        .max_w(740.0)
-                        .self_center()
-                        .padding(14.0)
-                        .gap(6.0)
-                        .radius(10.0)
-                        .fill(c.layer_01)
-                        .border(1.0, theme.accent.alpha(0.35))
-                        .child(
-                            text(format!("Plugin block ({lang} · {plugin_id})"))
-                                .font(k.ty.small_medium)
-                                .color(theme.accent),
+                    content_col = content_col.child(md);
+                }
+                PreviewSegment::CustomBlock {
+                    block_id,
+                    plugin_id,
+                    lang,
+                    raw_body,
+                    payload,
+                } => {
+                    let block_el = if let Ok(output) =
+                        serde_json::from_value::<BlockRenderOutput>(payload.clone())
+                    {
+                        plugin_ui::render_block_output(
+                            &output,
+                            plugin_id,
+                            block_id,
+                            s.images.as_ref(),
+                            &s.retained_images,
+                            scale,
+                            theme,
                         )
-                        .child(
-                            text(raw_body.clone())
-                                .font(k.ty.small)
-                                .color(c.text_muted)
-                                .wrap(),
-                        )
-                };
-                content_col = content_col.child(block_el);
+                    } else {
+                        col()
+                            .key(format!("plugin-block-{block_id}"))
+                            .w_full()
+                            .max_w(740.0)
+                            .self_center()
+                            .padding(14.0)
+                            .gap(6.0)
+                            .radius(10.0)
+                            .fill(c.layer_01)
+                            .border(1.0, theme.accent.alpha(0.35))
+                            .child(
+                                text(format!("Plugin block ({lang} · {plugin_id})"))
+                                    .font(k.ty.small_medium)
+                                    .color(theme.accent),
+                            )
+                            .child(
+                                text(raw_body.clone())
+                                    .font(k.ty.small)
+                                    .color(c.text_muted)
+                                    .wrap(),
+                            )
+                    };
+                    content_col = content_col.child(block_el);
+                }
             }
         }
-    }
+        content_col
+    });
 
     let mut root = col()
         .key("preview-pane")
@@ -403,5 +427,74 @@ fn format_yaml_value(v: &serde_json::Value) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         serde_json::Value::Object(_) => v.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use std::path::Path;
+
+    use crate::state::AppState;
+    use crate::views::shell::app_view;
+
+    /// Whether the preview (not the editor beside it) shows `word`.
+    fn shows(rt: &Runtime<AppState>, word: &str) -> bool {
+        rt.elements().iter().any(|e| {
+            e.path.contains("doc-preview-content")
+                && e.text.as_deref().is_some_and(|t| t.contains(word))
+        })
+    }
+
+    #[test]
+    fn the_preview_is_reused_while_typing_and_follows_once_typing_pauses() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("Note.md"), "# Note\n\nStart ").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s.kernel.config.view_mode = doc_storage::config::ViewMode::Split;
+        s.open_note(Path::new("Note.md"), None);
+        let edit = s.active_edit_mut().unwrap();
+        edit.anchor = edit.text.len();
+        edit.focus = edit.anchor;
+        edit.focused = true;
+        let mut rt = Runtime::new(s, app_view, (1200.0, 800.0), Env::default());
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let revision = rt.state.active_buffer().unwrap().prepared.revision;
+
+        for (i, ch) in "Zebra".chars().enumerate() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+            rt.frame(0.032 + i as f64 * 0.016);
+        }
+        // The editor has every key; the preview waits, drawn from the same document.
+        assert_eq!(
+            rt.state.active_buffer().unwrap().content,
+            "# Note\n\nStart Zebra"
+        );
+        assert_eq!(
+            rt.state.active_buffer().unwrap().prepared.revision,
+            revision
+        );
+        assert!(shows(&rt, "Start"));
+        assert!(!shows(&rt, "Zebra"));
+
+        // Once typing pauses the note is prepared again, and the preview draws it.
+        assert!(rt.state.poll_note_updates(true));
+        assert_ne!(
+            rt.state.active_buffer().unwrap().prepared.revision,
+            revision
+        );
+        rt.update(|_, _| {});
+        rt.frame(0.2);
+        rt.frame(0.216);
+        assert!(shows(&rt, "Zebra"));
     }
 }

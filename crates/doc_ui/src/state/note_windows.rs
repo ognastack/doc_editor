@@ -232,6 +232,8 @@ impl AppState {
             return false;
         }
         for id in orphans {
+            // The index and plugins catch up with what was typed before the note closes.
+            self.flush_note_update(&id);
             let Some(idx) = self.kernel.buffers.position_by_id(&id) else {
                 continue;
             };
@@ -289,20 +291,33 @@ impl AppState {
     /// Window `key`'s editor changed its text: it goes to the note's buffer, and to every
     /// other place showing the note.
     pub fn on_window_editor_changed(&mut self, key: &str) {
+        self.window_editor_changed(key, false);
+    }
+
+    /// Typing in window `key`'s editor: as [`Self::on_window_editor_changed`], with the
+    /// whole-note work waiting for a pause (see `state::typing`).
+    pub fn on_window_editor_typed(&mut self, key: &str, tx: &mut Tx) {
+        if self.window_editor_changed(key, true) {
+            tx.wake_after(super::typing::NOTE_UPDATE_DELAY + Duration::from_millis(5));
+        }
+    }
+
+    /// True when the text went to a note's buffer.
+    fn window_editor_changed(&mut self, key: &str, typed: bool) -> bool {
         // The window's own note: it follows a rename at once, before the next sync updates
         // `w.note`, so a keystroke right after a rename still reaches the buffer.
         let Some(note) = self.windows.get(key).and_then(|e| match &e.content {
             WindowContent::NoteViewer { note } => Some(note.clone()),
             _ => None,
         }) else {
-            return;
+            return false;
         };
         let Some(w) = self.window_editors.get_mut(key) else {
-            return;
+            return false;
         };
         w.note = note.clone();
         let Some(idx) = self.kernel.buffers.position_by_path(&note) else {
-            return;
+            return false;
         };
         let w = &self.window_editors[key];
         let (text, focus, anchor) = (
@@ -310,7 +325,12 @@ impl AppState {
             w.view.edit.focus,
             w.view.edit.anchor,
         );
-        self.note_text_edited(idx, text, (focus, anchor), EditFrom::Window(key));
+        if typed {
+            self.note_text_typed(idx, text, (focus, anchor), EditFrom::Window(key));
+        } else {
+            self.note_text_edited(idx, text, (focus, anchor), EditFrom::Window(key));
+        }
+        true
     }
 
     /// Set a note's text from app code (not typed in one of its places): every place that
@@ -333,6 +353,7 @@ impl AppState {
         from: EditFrom<'_>,
     ) {
         let id = self.kernel.buffers.buffers[idx].id.clone();
+        self.forget_pending_note_update(&id);
         let rel_path = self.kernel.buffers.buffers[idx].rel_path.clone();
         self.kernel.index.upsert_note(rel_path.clone(), &text);
         let (words, chars) = doc_storage::word_and_char_count(&text);
@@ -554,6 +575,48 @@ mod tests {
             std::fs::read_to_string(dir.path().join("Welcome.md")).unwrap(),
             "> # Welcome\n\nhello world"
         );
+    }
+
+    #[test]
+    fn typing_in_a_window_shares_the_text_now_and_indexes_after_a_pause() {
+        let dir = vault(&[("Welcome.md", "# Welcome\n"), ("Other.md", "# Other\n")]);
+        let mut s = state_in(&dir);
+        let key = s.open_note_window(Path::new("Welcome.md")).unwrap();
+        let typed = |s: &mut AppState, text: &str| {
+            let edit = s.window_edit_mut(&key).unwrap();
+            edit.text.push_str(text);
+            edit.focus = edit.text.len();
+            edit.anchor = edit.focus;
+            in_window(s, &key, |s, tx| s.on_window_editor_typed(&key, tx));
+        };
+        typed(&mut s, "[[Other]]");
+        let outgoing = |s: &AppState| s.kernel.index.outgoing_for(Path::new("Welcome.md")).len();
+        // The buffer and the tab have every key at once.
+        assert_eq!(buffer_text(&s, "Welcome.md"), "# Welcome\n[[Other]]");
+        assert_eq!(s.tab_views["Welcome.md"].edit.text, "# Welcome\n[[Other]]");
+        // The index waits for the pause.
+        assert_eq!(outgoing(&s), 0);
+        assert!(s.poll_note_updates(true));
+        assert_eq!(outgoing(&s), 1);
+
+        // Closing a window-only note runs a pending update first.
+        let key2 = s.open_note_window(Path::new("Other.md")).unwrap();
+        let edit = s.window_edit_mut(&key2).unwrap();
+        edit.text.push_str("[[Welcome]]");
+        in_window(&mut s, &key2, |s, tx| s.on_window_editor_typed(&key2, tx));
+        assert!(
+            s.kernel
+                .index
+                .outgoing_for(Path::new("Other.md"))
+                .is_empty()
+        );
+        in_window(&mut s, &key2, |s, tx| {
+            s.execute_command(core_commands::CLOSE_ACTIVE_TAB, tx)
+        });
+        s.sync_window_editors();
+        assert!(s.kernel.buffers.position_by_id("Other.md").is_none());
+        assert_eq!(s.kernel.index.outgoing_for(Path::new("Other.md")).len(), 1);
+        assert!(s.pending_note_updates.is_empty());
     }
 
     #[test]
