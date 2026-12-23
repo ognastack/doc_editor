@@ -62,6 +62,15 @@ pub struct PreparedDocument {
     pub headings: Vec<HeadingAnchor>,
     pub wikilinks: Vec<ParsedWikilink>,
     pub metadata: NoteMetadata,
+    /// Unique to this preparation: each prepared document gets a new one, and a clone keeps
+    /// it. A view can cache what it draws from `segments` and `metadata` under it.
+    pub revision: u64,
+}
+
+/// The next [`PreparedDocument::revision`].
+fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Extract all fenced code blocks in `source` with exact byte ranges and line numbers.
@@ -286,6 +295,7 @@ where
         headings,
         wikilinks,
         metadata,
+        revision: next_revision(),
     }
 }
 
