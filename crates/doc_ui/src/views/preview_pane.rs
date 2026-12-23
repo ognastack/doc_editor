@@ -308,6 +308,8 @@ pub fn note_preview_view(
     if matches!(host, PreviewHost::Main) {
         scroll_area =
             scroll_area.on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                // As in the editor: bookkeeping and a scroll request, no view rebuild.
+                tx.live_only();
                 s.sync_editor_from_preview(pos.offset[1], pos.max[1], tx);
             });
     }

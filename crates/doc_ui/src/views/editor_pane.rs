@@ -137,6 +137,9 @@ pub fn note_code_editor(
     let viewport = match window {
         None => viewport.key(EDITOR_SCROLL_KEY).on_scroll_offset_state(
             |s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                // Only bookkeeping the view doesn't read: skip rebuilding the view on every
+                // scrolled frame (the preview follows through a scroll request, which still runs).
+                tx.live_only();
                 s.editor_scrolled(pos.offset, tx);
             },
         ),
@@ -144,7 +147,9 @@ pub fn note_code_editor(
             let k4 = key.to_owned();
             viewport
                 .key(format!("window-editor-scroll-{key}"))
-                .on_scroll_offset_state(move |s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+                .on_scroll_offset_state(move |s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                    // Bookkeeping only, as in the main window: no view rebuild per frame.
+                    tx.live_only();
                     s.window_editor_scrolled(&k4, pos.offset);
                 })
         }
