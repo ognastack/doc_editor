@@ -74,7 +74,17 @@ fn handle(line: &str, client: &mut Option<Client>) -> Option<Value> {
         }
         "ping" => json!({}),
         "tools/list" => json!({ "tools": METHODS.iter().map(tool).collect::<Vec<_>>() }),
-        "tools/call" => call_tool(&params, client),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if !METHODS.iter().any(|m| m.tool_name() == name) {
+                return Some(error_reply(
+                    id,
+                    codes::INVALID_PARAMS,
+                    &format!("no tool {name}"),
+                ));
+            }
+            call_tool(&params, client)
+        }
         other => {
             return Some(error_reply(
                 id,
@@ -109,7 +119,11 @@ fn tool(m: &MethodSpec) -> Value {
         "name": m.tool_name(),
         "description": m.summary,
         "inputSchema": { "type": "object", "properties": properties, "required": required },
-        "annotations": { "readOnlyHint": !m.writes, "destructiveHint": false },
+        "annotations": {
+            "readOnlyHint": !m.writes,
+            // Replacing text or moving a note changes what was there; adding doesn't.
+            "destructiveHint": matches!(m.name, "note.write" | "note.edit" | "note.rename"),
+        },
     })
 }
 
@@ -119,7 +133,8 @@ fn call_tool(params: &Value, client: &mut Option<Client>) -> Value {
         return tool_error(&format!("no tool {name}"));
     };
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
-    // One reconnect: the editor may have restarted the connection.
+    // One reconnect when the connection broke before the editor took the request. A request
+    // the editor may have taken is not sent again: a write would happen twice.
     for attempt in 0..2 {
         if client.is_none() {
             match Client::from_env() {
@@ -136,8 +151,12 @@ fn call_tool(params: &Value, client: &mut Option<Client>) -> Value {
                     "isError": false,
                 });
             }
-            Err(e) if e.code == codes::UNAVAILABLE && attempt == 0 => {
+            Err(e) if e.code == codes::UNAVAILABLE && attempt == 0 && !m.writes => {
                 *client = None;
+            }
+            Err(e) if e.code == codes::UNAVAILABLE => {
+                *client = None;
+                return rpc_tool_error(&e);
             }
             Err(e) => return rpc_tool_error(&e),
         }
@@ -196,5 +215,8 @@ mod tests {
         );
         let r = ask(json!({"jsonrpc":"2.0","id":4,"method":"nope"})).unwrap();
         assert_eq!(r["error"]["code"], codes::METHOD_NOT_FOUND);
+        let r = ask(json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope"}}))
+            .unwrap();
+        assert_eq!(r["error"]["code"], codes::INVALID_PARAMS);
     }
 }

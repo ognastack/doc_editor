@@ -492,8 +492,8 @@ impl VaultIndex {
 
     /// What to write inside `[[…]]` to link to `rel_path`: its name when no other note has
     /// it, else the shortest end of its path that only it has, else its whole path (without
-    /// `.md`). Checked to resolve back to the note. `None` if it isn't an indexed note or its
-    /// path holds a character a link can't (`[ ] | # ^`).
+    /// `.md`). Checked to resolve back to the note. `None` if it isn't an indexed note, or
+    /// every way to name it holds a character a link can't (`[ ] | # ^`).
     pub fn link_target_for(&self, rel_path: &Path) -> Option<String> {
         let note = self.notes.get(rel_path)?;
         let slash = normalize_slash_path(&note.rel_path);
@@ -505,12 +505,16 @@ impl VaultIndex {
             }
             _ => slash.as_str(),
         };
-        if without_md.is_empty() || without_md.contains(['[', ']', '|', '#', '^']) {
+        if without_md.is_empty() {
             return None;
         }
+        let linkable = |c: &str| !c.contains(['[', ']', '|', '#', '^']);
         let parts: Vec<&str> = without_md.split('/').collect();
         for k in 1..=parts.len() {
             let candidate = parts[parts.len() - k..].join("/");
+            if !linkable(&candidate) {
+                continue;
+            }
             let unique = if k == 1 {
                 self.notes_with_stem(&candidate).len() == 1
             } else {
@@ -526,8 +530,40 @@ impl VaultIndex {
                 return Some(candidate);
             }
         }
-        (self.resolve_wikilink(without_md).as_deref() == Some(rel_path))
-            .then(|| without_md.to_owned())
+        // Last, the whole path, without `.md` or (for `x.md.md`) with it.
+        [without_md, slash.as_str()]
+            .into_iter()
+            .find(|c| linkable(c) && self.resolve_wikilink(c).as_deref() == Some(rel_path))
+            .map(str::to_owned)
+    }
+
+    /// Every note a link target could mean: those with its name, for a bare name, or whose path
+    /// ends with it, for a path (`a/Foo`). Ignores case and a `.md` suffix.
+    pub fn notes_matching(&self, target: &str) -> Vec<PathBuf> {
+        let cleaned = target.trim().replace('\\', "/");
+        let lower = cleaned.to_lowercase();
+        let bare = lower.strip_suffix(".md").unwrap_or(&lower);
+        if bare.is_empty() {
+            return Vec::new();
+        }
+        if !bare.contains('/') {
+            let mut found = self.notes_with_stem(bare).to_vec();
+            // `x.md` may also name `x.md.md`.
+            if bare.len() != lower.len() {
+                found.extend(self.notes_with_stem(&lower).iter().cloned());
+            }
+            return found;
+        }
+        let path = format!("{bare}.md");
+        let suffix = format!("/{path}");
+        let mut found: Vec<PathBuf> = self
+            .by_slash_lower
+            .iter()
+            .filter(|(slash, _)| **slash == path || slash.ends_with(&suffix))
+            .map(|(_, p)| p.clone())
+            .collect();
+        found.sort_by_key(|p| (p.as_os_str().len(), p.clone()));
+        found
     }
 
     pub fn backlinks_for(&self, rel_path: &Path) -> Vec<BacklinkEntry> {

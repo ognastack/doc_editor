@@ -6,7 +6,10 @@
 //! The server starts with the first terminal: shells in the terminal panel get its endpoint
 //! and token in their environment, and nothing else can find it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use doc_api::{RpcError, codes, method};
 use doc_kernel::api::{ApiError, LinkIssue, LinkProblem, NoteWrite, text_hash};
@@ -49,6 +52,28 @@ impl AppState {
             let Some(call) = self.api.as_ref().and_then(|s| s.try_recv()) else {
                 break;
             };
+            // Its caller gave up waiting; running it now could apply a retried write twice.
+            if call.is_cancelled() {
+                continue;
+            }
+            // Full-text search reads every note: on a worker, so the editor stays responsive.
+            if call.method == "search.text" {
+                match self
+                    .api_check(&call.method, &call.params)
+                    .and_then(|_| self.api_search_job(&call.params))
+                {
+                    Ok(job) => {
+                        let spawned = std::thread::Builder::new()
+                            .name("doc-api-search".into())
+                            .spawn(move || call.reply(job()));
+                        if spawned.is_err() {
+                            eprintln!("doc-editor: could not start an API search");
+                        }
+                    }
+                    Err(e) => call.reply(Err(e)),
+                }
+                continue;
+            }
             let result = self.api_call(&call.method, &call.params);
             if result.is_ok() && method(&call.method).is_some_and(|m| m.writes)
                 || call.method == "editor.open"
@@ -60,15 +85,60 @@ impl AppState {
         changed
     }
 
-    /// Answer one request.
-    pub fn api_call(&mut self, name: &str, params: &Value) -> Result<Value, RpcError> {
+    /// A full-text search, ready to run off the UI thread against a snapshot of what the
+    /// user sees (unsaved text wins over the disk).
+    fn api_search_job(
+        &self,
+        params: &Value,
+    ) -> Result<impl FnOnce() -> Result<Value, RpcError> + Send + 'static, RpcError> {
+        let p = Params(params);
+        let limit = p.limit("limit", 20, 200)?;
+        let query = p.str("query")?.trim().to_owned();
+        if query.is_empty() {
+            return Err(RpcError::invalid_params("search for something"));
+        }
+        let store = self
+            .kernel
+            .store
+            .clone()
+            .ok_or_else(|| RpcError::new(codes::NO_VAULT, "no vault is open"))?;
+        let files = self.kernel.index.all_notes();
+        let overrides: HashMap<PathBuf, String> = self
+            .kernel
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.dirty || b.conflict_on_disk)
+            .map(|b| (b.rel_path.clone(), b.content.clone()))
+            .collect();
+        Ok(move || {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut results = doc_kernel::search_vault_fulltext_with(
+                store.as_ref(),
+                &files,
+                &query,
+                false,
+                500,
+                &overrides,
+                &cancel,
+            )
+            .unwrap_or_default();
+            results.truncate(limit);
+            Ok(json!({ "results": results.iter().map(|r| json!({
+                "path": normalize_slash_path(&r.rel_path),
+                "matches": r.matches.iter().take(20).map(|m| json!({ "line": m.line, "text": m.text })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>() }))
+        })
+    }
+
+    /// Whether `name` is a method, has its required parameters, and a vault is open.
+    fn api_check(&self, name: &str, params: &Value) -> Result<(), RpcError> {
         let Some(spec) = method(name) else {
             return Err(RpcError::new(
                 codes::METHOD_NOT_FOUND,
                 format!("no method {name}"),
             ));
         };
-        let p = Params(params);
         for param in spec.params.iter().filter(|p| p.required) {
             if params.get(param.name).is_none_or(Value::is_null) {
                 return Err(RpcError::invalid_params(format!(
@@ -80,6 +150,13 @@ impl AppState {
         if self.kernel.vault_root().is_none() {
             return Err(RpcError::new(codes::NO_VAULT, "no vault is open"));
         }
+        Ok(())
+    }
+
+    /// Answer one request.
+    pub fn api_call(&mut self, name: &str, params: &Value) -> Result<Value, RpcError> {
+        self.api_check(name, params)?;
+        let p = Params(params);
         let k = &self.kernel;
         Ok(match name {
             "vault.info" => {
@@ -174,7 +251,9 @@ impl AppState {
                     .kernel
                     .api_rename(p.str("note")?, p.str("to")?)
                     .map_err(api_error)?;
-                self.after_api_rename(&r.from, &r.to);
+                if r.from != r.to {
+                    self.after_api_rename(&r.from, &r.to);
+                }
                 for w in &r.updated {
                     self.after_api_write(w);
                 }
@@ -183,6 +262,7 @@ impl AppState {
                     "to": normalize_slash_path(&r.to),
                     "link": r.link,
                     "updated": r.updated.iter().map(|w| normalize_slash_path(&w.rel_path)).collect::<Vec<_>>(),
+                    "failed": r.failed.iter().map(|(p, why)| json!({ "path": normalize_slash_path(p), "reason": why })).collect::<Vec<_>>(),
                 })
             }
             "link.to" => {
@@ -194,23 +274,25 @@ impl AppState {
                 json!({ "link": link, "path": normalize_slash_path(&rel) })
             }
             "link.resolve" => {
-                let target = p.str("target")?;
-                let issues = k.lint_links(&format!(
+                let target = p.str("target")?.trim();
+                let target = target.strip_prefix('!').unwrap_or(target);
+                let link = format!(
                     "[[{}]]",
-                    target
-                        .trim()
-                        .trim_start_matches("[[")
-                        .trim_end_matches("]]")
-                ));
-                let resolved = k.index.resolve_wikilink(
-                    target
-                        .trim()
-                        .trim_start_matches("[[")
-                        .trim_end_matches("]]"),
+                    target.trim_start_matches("[[").trim_end_matches("]]")
                 );
+                // As the editor reads it: `Note#Heading|alias` links to `Note`.
+                let parsed = doc_markdown::parse_wikilinks(&link).into_iter().next();
+                let name = parsed.as_ref().map(|l| l.target.trim()).unwrap_or("");
+                let resolved = (!name.is_empty())
+                    .then(|| k.index.resolve_wikilink(name))
+                    .flatten();
+                let issue = (!name.is_empty())
+                    .then(|| k.lint_links(&link).into_iter().next())
+                    .flatten();
                 json!({
                     "path": resolved.as_deref().map(normalize_slash_path),
-                    "issue": issues.first().map(issue_json),
+                    "heading": parsed.as_ref().and_then(|l| l.heading.clone()),
+                    "issue": issue.as_ref().map(issue_json),
                 })
             }
             "links.check" => {
@@ -277,19 +359,8 @@ impl AppState {
                 let path = self.kernel.link_path(&from, &to);
                 json!({ "path": path.map(|p| p.iter().map(|n| normalize_slash_path(n)).collect::<Vec<_>>()) })
             }
-            "search.text" => {
-                let limit = p.limit("limit", 20, 200)?;
-                let query = p.str("query")?.trim();
-                if query.is_empty() {
-                    return Err(RpcError::invalid_params("search for something"));
-                }
-                let mut results = k.search_fulltext(query, false, 500);
-                results.truncate(limit);
-                json!({ "results": results.iter().map(|r| json!({
-                    "path": normalize_slash_path(&r.rel_path),
-                    "matches": r.matches.iter().take(20).map(|m| json!({ "line": m.line, "text": m.text })).collect::<Vec<_>>(),
-                })).collect::<Vec<_>>() })
-            }
+            // (`poll_api` runs it on a worker; here it runs in place.)
+            "search.text" => self.api_search_job(params)?()?,
             "search.titles" => {
                 let limit = p.limit("limit", 10, 200)?;
                 let notes: Vec<PathBuf> = k
@@ -324,6 +395,7 @@ impl AppState {
                 }
                 if outcome.created {
                     self.refresh_all_previews();
+                    self.rebuild_file_tree();
                 }
                 json!({ "path": normalize_slash_path(&outcome.path), "created": outcome.created })
             }
@@ -472,6 +544,7 @@ fn api_error(e: ApiError) -> RpcError {
         ApiError::Exists(p) => RpcError::new(codes::EXISTS, message)
             .with_data(json!({ "path": normalize_slash_path(&p) })),
         ApiError::InvalidPath(_) => RpcError::new(codes::INVALID_PATH, message),
+        ApiError::BaseHashRequired => RpcError::invalid_params(message),
         ApiError::Conflict { current_hash, .. } => RpcError::new(codes::CONFLICT, message)
             .with_data(json!({ "current_hash": current_hash })),
         ApiError::DiskConflict(_) => RpcError::new(codes::DISK_CONFLICT, message),
@@ -670,6 +743,32 @@ mod tests {
             "# Log\n",
             "saved later by autosave, like typing"
         );
+    }
+
+    #[test]
+    fn search_runs_off_the_ui_thread_and_sees_unsaved_text() {
+        let (_dir, mut s) =
+            state_with_vault(&[("Log.md", "saved\n"), ("Other.md", "[[Log#Top|the log]]\n")]);
+        assert!(s.open_note(Path::new("Log.md"), None));
+        let idx = s
+            .kernel
+            .buffers
+            .position_by_path(Path::new("Log.md"))
+            .unwrap();
+        s.kernel
+            .replace_buffer_content(idx, "saved\ntyped zebra\n".into());
+        let (found, resolved) = with_client(&mut s, |mut c| {
+            (
+                c.call("search.text", json!({"query": "zebra"})).unwrap(),
+                c.call("link.resolve", json!({"target": "[[Log#Top|the log]]"}))
+                    .unwrap(),
+            )
+        });
+        assert_eq!(found["results"][0]["path"], "Log.md");
+        assert_eq!(found["results"][0]["matches"][0]["line"], 2);
+        assert_eq!(resolved["path"], "Log.md");
+        assert_eq!(resolved["heading"], "Top");
+        assert!(resolved["issue"].is_null());
     }
 
     #[test]

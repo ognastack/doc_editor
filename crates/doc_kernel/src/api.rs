@@ -39,6 +39,8 @@ pub enum ApiError {
     Exists(PathBuf),
     /// Not a path a note can have (outside the vault, hidden, not Markdown, empty).
     InvalidPath(String),
+    /// Replacing a whole note needs the hash of the version it is based on.
+    BaseHashRequired,
     /// The note changed since the hash the caller gave; here is its hash now.
     Conflict {
         path: PathBuf,
@@ -64,6 +66,10 @@ impl fmt::Display for ApiError {
                 Ok(())
             }
             ApiError::Exists(p) => write!(f, "{} already exists", normalize_slash_path(p)),
+            ApiError::BaseHashRequired => write!(
+                f,
+                "replacing a whole note needs the hash of the version you read (base_hash)"
+            ),
             ApiError::InvalidPath(p) => write!(f, "not a note path in this vault: {p}"),
             ApiError::Conflict { path, current_hash } => write!(
                 f,
@@ -176,10 +182,52 @@ pub struct NoteRename {
     pub link: String,
     /// Each note whose links were rewritten, with its text before and after.
     pub updated: Vec<NoteWrite>,
+    /// Notes whose links could not be rewritten (the note was moved all the same), and why.
+    pub failed: Vec<(PathBuf, String)>,
 }
 
 /// The most notes a path search visits.
 const PATH_SEARCH_LIMIT: usize = 50_000;
+/// The most link problems reported for one text.
+const MAX_LINK_ISSUES: usize = 200;
+/// The most link problems that get suggestions (each compares a name with every note).
+const MAX_SUGGESTED: usize = 20;
+/// Longer link targets get no suggestions.
+const MAX_SUGGESTED_TARGET: usize = 200;
+/// Files a `[[link]]` may point at that aren't notes, so aren't checked.
+const ATTACHMENTS: &[&str] = &[
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "svg",
+    "bmp",
+    "avif",
+    "ico",
+    "tif",
+    "tiff",
+    "pdf",
+    "mp3",
+    "wav",
+    "ogg",
+    "m4a",
+    "flac",
+    "mp4",
+    "webm",
+    "mov",
+    "mkv",
+    "csv",
+    "json",
+    "txt",
+    "canvas",
+    "excalidraw",
+    "zip",
+    "docx",
+    "xlsx",
+    "pptx",
+    "html",
+];
 
 impl WorkspaceKernel {
     fn api_root(&self) -> Result<PathBuf, ApiError> {
@@ -218,15 +266,12 @@ impl WorkspaceKernel {
                 return Ok(found);
             }
         }
-        if !q.contains('/') {
-            let stem = q.strip_suffix(".md").unwrap_or(q);
-            let matches = self.index.notes_with_stem(stem);
-            if matches.len() > 1 {
-                return Err(ApiError::Ambiguous {
-                    query: q.to_owned(),
-                    matches: matches.to_vec(),
-                });
-            }
+        let matches = self.index.notes_matching(q);
+        if matches.len() > 1 {
+            return Err(ApiError::Ambiguous {
+                query: q.to_owned(),
+                matches,
+            });
         }
         self.index
             .resolve_wikilink(q)
@@ -259,8 +304,11 @@ impl WorkspaceKernel {
             if target.is_empty() {
                 continue;
             }
+            if issues.len() >= MAX_LINK_ISSUES {
+                break;
+            }
             let ext = Path::new(target).extension().and_then(|e| e.to_str());
-            if link.is_embed && ext.is_some_and(|e| !e.eq_ignore_ascii_case("md")) {
+            if ext.is_some_and(|e| ATTACHMENTS.contains(&e.to_ascii_lowercase().as_str())) {
                 continue;
             }
             let problem = match self.index.resolve_wikilink(target) {
@@ -272,18 +320,22 @@ impl WorkspaceKernel {
                             &Self::note_path(Path::new(target)).unwrap_or_default(),
                         )
                         .is_some();
-                    let stem = target.strip_suffix(".md").unwrap_or(target);
-                    let candidates = self.index.notes_with_stem(stem);
-                    if target.contains('/') || exact || candidates.len() <= 1 {
+                    let candidates = self.index.notes_matching(target);
+                    if exact || candidates.len() <= 1 {
                         continue;
                     }
                     LinkProblem::Ambiguous {
                         resolved_to: resolved,
-                        candidates: candidates.to_vec(),
+                        candidates,
                     }
                 }
             };
             let suggestions = match &problem {
+                LinkProblem::Unresolved
+                    if issues.len() >= MAX_SUGGESTED || target.len() > MAX_SUGGESTED_TARGET =>
+                {
+                    Vec::new()
+                }
                 LinkProblem::Unresolved => self.similar_notes(target, 3),
                 LinkProblem::Ambiguous { candidates, .. } => candidates.clone(),
             }
@@ -316,15 +368,20 @@ impl WorkspaceKernel {
         if want.is_empty() {
             return Vec::new();
         }
-        let budget = (want.chars().count() / 3).max(2);
+        let want_len = want.chars().count();
+        let budget = (want_len / 3).max(2);
         let mut scored: Vec<(usize, PathBuf)> = self
             .index
             .all_notes()
             .into_iter()
             .filter_map(|p| {
                 let stem = note_title(&p).to_lowercase();
-                let distance = edit_distance(&want, &stem);
                 let related = stem.contains(&want) || want.contains(&stem);
+                // Names whose lengths differ by more than the budget can't be within it.
+                if !related && stem.chars().count().abs_diff(want_len) > budget {
+                    return None;
+                }
+                let distance = edit_distance(&want, &stem);
                 (distance <= budget || related).then_some((distance, p))
             })
             .collect();
@@ -346,9 +403,14 @@ impl WorkspaceKernel {
         rel: &Path,
         current: &str,
         base_hash: Option<&str>,
+        required: bool,
     ) -> Result<(), ApiError> {
         let Some(base) = base_hash.map(str::trim).filter(|b| !b.is_empty()) else {
-            return Ok(());
+            return if required {
+                Err(ApiError::BaseHashRequired)
+            } else {
+                Ok(())
+            };
         };
         let now = text_hash(current);
         let base = base.to_ascii_lowercase();
@@ -376,8 +438,8 @@ impl WorkspaceKernel {
         })
     }
 
-    /// Replace a note's whole text. `base_hash` (from a read) guards against overwriting a
-    /// change made since.
+    /// Replace a note's whole text. `base_hash` (from a read) is required: it guards against
+    /// overwriting a change made since.
     pub fn api_write(
         &mut self,
         note: &str,
@@ -386,7 +448,7 @@ impl WorkspaceKernel {
     ) -> Result<NoteWrite, ApiError> {
         let rel = self.api_note_path(&self.resolve_note_ref(note)?)?;
         let current = self.api_read(&rel)?;
-        self.check_base(&rel, &current, base_hash)?;
+        self.check_base(&rel, &current, base_hash, true)?;
         self.api_put(&rel, content.to_owned())
     }
 
@@ -400,7 +462,7 @@ impl WorkspaceKernel {
     ) -> Result<NoteWrite, ApiError> {
         let rel = self.api_note_path(&self.resolve_note_ref(note)?)?;
         let current = self.api_read(&rel)?;
-        self.check_base(&rel, &current, base_hash)?;
+        self.check_base(&rel, &current, base_hash, false)?;
         let next = append_to_note(&current, text, heading)?;
         self.api_put(&rel, next)
     }
@@ -415,7 +477,7 @@ impl WorkspaceKernel {
     ) -> Result<NoteWrite, ApiError> {
         let rel = self.api_note_path(&self.resolve_note_ref(note)?)?;
         let current = self.api_read(&rel)?;
-        self.check_base(&rel, &current, base_hash)?;
+        self.check_base(&rel, &current, base_hash, false)?;
         let next = replace_exactly_once(&current, old, new)?;
         self.api_put(&rel, next)
     }
@@ -436,18 +498,28 @@ impl WorkspaceKernel {
         if name.is_empty() || name.contains(['[', ']', '|', '#', '^']) {
             return Err(ApiError::InvalidPath(name.to_owned()));
         }
+        let folder = folder.map(str::trim).filter(|f| !f.is_empty());
+        if folder.is_some_and(|f| f.starts_with(['/', '\\']) || Path::new(f).is_absolute()) {
+            return Err(ApiError::InvalidPath(folder.unwrap_or_default().to_owned()));
+        }
         let dir = folder
-            .map(|f| f.trim().trim_matches('/'))
+            .map(|f| f.trim_end_matches('/'))
             .filter(|f| !f.is_empty())
             .map(PathBuf::from);
-        let wanted = Self::note_path(&dir.clone().unwrap_or_default().join(name))?;
+        let template = template.map(|t| self.resolve_note_ref(t)).transpose()?;
+        // A template may put its notes in its own folder; check where the note will really go.
+        let place = match template.as_deref().and_then(|t| self.template_folder(t)) {
+            Some(f) if f.trim().trim_matches(['.', '/']).is_empty() => PathBuf::new(),
+            Some(f) => PathBuf::from(f.trim()),
+            None => dir.clone().unwrap_or_default(),
+        };
+        let wanted = Self::note_path(&place.join(name))?;
         let wanted = self.api_note_path(&wanted)?;
         if let Some(existing) = self.index.find_note_ignoring_case(&wanted) {
             return Err(ApiError::Exists(existing));
         }
         let path = match template {
-            Some(t) => {
-                let template = self.resolve_note_ref(t)?;
+            Some(template) => {
                 self.create_note_from_template(&template, name, dir.as_deref(), now)?
                     .path
             }
@@ -471,7 +543,11 @@ impl WorkspaceKernel {
     }
 
     /// Move a note to `to` (a vault path; a bare name keeps the folder) and rewrite every
-    /// `[[link]]` that pointed at it, keeping each link's heading and alias.
+    /// `[[link]]` that pointed at it, keeping each link's heading and alias. Links to other
+    /// notes that the new name would take over are rewritten to keep pointing where they did.
+    ///
+    /// Everything that could refuse the rename is checked before the file moves; once it has
+    /// moved, a note whose links can't be rewritten is reported in `failed`, not as an error.
     pub fn api_rename(&mut self, note: &str, to: &str) -> Result<NoteRename, ApiError> {
         let from = self.api_note_path(&self.resolve_note_ref(note)?)?;
         let to = to.trim();
@@ -484,65 +560,128 @@ impl WorkspaceKernel {
         } else {
             to.to_path_buf()
         };
-        let to = self.api_note_path(&Self::note_path(&to)?)?;
-        if let Some(existing) = self.index.find_note_ignoring_case(&to)
-            && existing != from
-        {
+        let requested = Self::note_path(&to)?;
+        let confined = self.api_note_path(&requested)?;
+        let lower = |p: &Path| normalize_slash_path(p).to_lowercase();
+        // Only the case changes: on a case-insensitive disk `to` *is* `from`, so it moves
+        // through a temporary name.
+        let case_only = lower(&requested) == lower(&from) && requested != from;
+        let to = if case_only { requested } else { confined };
+        if to == from {
+            return Ok(NoteRename {
+                link: self.note_link(&from, None, None)?,
+                to: from.clone(),
+                from,
+                updated: Vec::new(),
+                failed: Vec::new(),
+            });
+        }
+        if !case_only && let Some(existing) = self.index.find_note_ignoring_case(&to) {
             return Err(ApiError::Exists(existing));
         }
 
-        // Which links point at the note, found before the move changes what names resolve to.
-        let mut sources: BTreeSet<PathBuf> = self
+        // Before the move: each link to the note, and each link to a note with the new name
+        // (which the moved note might take over), with the note it means.
+        let new_stem = note_title(&to);
+        let mut watched: BTreeSet<PathBuf> = self
             .index
-            .backlinks_for(&from)
-            .into_iter()
+            .notes_with_stem(&new_stem)
+            .iter()
+            .cloned()
+            .collect();
+        watched.insert(from.clone());
+        let mut sources: BTreeSet<PathBuf> = watched
+            .iter()
+            .flat_map(|w| self.index.backlinks_for(w))
             .map(|b| b.source_path)
             .collect();
         sources.insert(from.clone());
-        let mut retarget: HashMap<PathBuf, Vec<Range<usize>>> = HashMap::new();
+        let mut retarget: Vec<(PathBuf, Vec<(Range<usize>, PathBuf)>)> = Vec::new();
         for source in &sources {
             let Ok(text) = self.current_text(source) else {
                 continue;
             };
-            let ranges: Vec<_> = parse_wikilinks(&text)
+            let links: Vec<_> = parse_wikilinks(&text)
                 .into_iter()
-                .filter(|l| {
-                    !l.target.trim().is_empty()
-                        && self.index.resolve_wikilink(&l.target).as_deref() == Some(from.as_path())
+                .filter(|l| !l.target.trim().is_empty())
+                .filter_map(|l| {
+                    let meant = self.index.resolve_wikilink(&l.target)?;
+                    watched.contains(&meant).then_some((l.byte_range, meant))
                 })
-                .map(|l| l.byte_range)
                 .collect();
-            if !ranges.is_empty() {
-                retarget.insert(source.clone(), ranges);
+            if links.is_empty() {
+                continue;
             }
+            // A note that can't take the edit would leave its links broken: refuse now.
+            if let Some(idx) = self.buffers.position_by_path(source)
+                && self.buffers.buffers[idx].conflict_on_disk
+                && links.iter().any(|(_, m)| *m == from)
+            {
+                return Err(ApiError::DiskConflict(source.clone()));
+            }
+            retarget.push((source.clone(), links));
         }
 
-        let to = self.rename_entry(&from, &to)?;
-        let target = self
-            .index
-            .link_target_for(&to)
-            .ok_or_else(|| ApiError::InvalidPath(normalize_slash_path(&to)))?;
+        let to = if case_only {
+            let temp = (1..)
+                .map(|n| from.with_file_name(format!("{new_stem} (renaming {n}).md")))
+                .find(|p| self.index.find_note_ignoring_case(p).is_none())
+                .expect("some name is free");
+            let temp = self.rename_entry(&from, &temp)?;
+            match self.rename_entry(&temp, &to) {
+                Ok(to) => to,
+                Err(e) => {
+                    let _ = self.rename_entry(&temp, &from);
+                    return Err(e.into());
+                }
+            }
+        } else {
+            self.rename_entry(&from, &to)?
+        };
+        let Some(target) = self.index.link_target_for(&to) else {
+            // No link can name it there (`x.md.md` beside `x.md`, …): put it back.
+            let _ = self.rename_entry(&to, &from);
+            return Err(ApiError::InvalidPath(normalize_slash_path(&to)));
+        };
 
+        let mut targets: HashMap<PathBuf, Option<String>> = HashMap::new();
+        targets.insert(to.clone(), Some(target.clone()));
         let mut updated = Vec::new();
-        let mut sources: Vec<_> = retarget.into_iter().collect();
-        sources.sort_by(|a, b| a.0.cmp(&b.0));
-        for (source, ranges) in sources {
+        let mut failed = Vec::new();
+        for (source, links) in retarget {
             let source = if source == from { to.clone() } else { source };
             let Ok(text) = self.current_text(&source) else {
                 continue;
             };
+            for (_, meant) in &links {
+                let meant = if *meant == from { &to } else { meant };
+                if !targets.contains_key(meant) {
+                    targets.insert(meant.clone(), self.index.link_target_for(meant));
+                }
+            }
             let (next, n) = retarget_wikilinks(&text, |l| {
-                ranges.contains(&l.byte_range).then(|| target.clone())
+                let (_, meant) = links.iter().find(|(r, _)| *r == l.byte_range)?;
+                let meant = if *meant == from { &to } else { meant };
+                // Still pointing where it meant to (a case-only rename, an untouched note).
+                if self.index.resolve_wikilink(&l.target).as_ref() == Some(meant) {
+                    return None;
+                }
+                targets.get(meant).cloned().flatten()
             });
-            if n > 0 && next != text {
-                updated.push(self.api_put(&source, next)?);
+            if n == 0 || next == text {
+                continue;
+            }
+            match self.api_put(&source, next) {
+                Ok(w) => updated.push(w),
+                Err(e) => failed.push((source, e.to_string())),
             }
         }
         Ok(NoteRename {
-            link: self.note_link(&to, None, None)?,
+            link: wikilink_text(&target, None, None).unwrap_or_default(),
             from,
             to,
             updated,
+            failed,
         })
     }
 
@@ -750,7 +889,14 @@ mod tests {
             k.api_edit("Note", "nothing", "x", None),
             Err(ApiError::Edit(EditError::TextNotFound))
         ));
-        let w = k.api_write("Note.md", "new\n", None).unwrap();
+        // A whole-note write needs a real hash: none, or blank, is refused.
+        for blank in [None, Some(""), Some("   ")] {
+            assert_eq!(
+                k.api_write("Note.md", "new\n", blank).unwrap_err(),
+                ApiError::BaseHashRequired
+            );
+        }
+        let w = k.api_write("Note.md", "new\n", Some(&w.hash)).unwrap();
         assert_eq!(
             w.before.as_deref(),
             Some("# Note\n\n## Log\n- 1\n- two [[Missing]]\n")
@@ -826,6 +972,143 @@ mod tests {
             Err(ApiError::Exists(_))
         ));
         assert!(k.api_rename("Ideas v2", "../Out").is_err());
+    }
+
+    #[test]
+    fn a_rename_that_cannot_finish_leaves_everything_as_it_was() {
+        // In a folder a link can't name, a shared name has no link: refused before moving.
+        let (dir, mut k) = kernel_with(&[
+            ("C#/Old.md", ""),
+            ("Elsewhere/New.md", ""),
+            ("A.md", "[[Old]]\n"),
+        ]);
+        assert!(matches!(
+            k.api_rename("Old", "New"),
+            Err(ApiError::InvalidPath(_))
+        ));
+        assert!(dir.path().join("C#/Old.md").exists());
+        assert!(!dir.path().join("C#/New.md").exists());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("A.md")).unwrap(),
+            "[[Old]]\n"
+        );
+        // A unique name is fine there: the link only needs the name.
+        let r = k.api_rename("Old", "Fresh").unwrap();
+        assert_eq!(r.link, "[[Fresh]]");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("A.md")).unwrap(),
+            "[[Fresh]]\n"
+        );
+        assert_eq!(
+            k.note_link(&p("C#/Fresh.md"), None, None).unwrap(),
+            "[[Fresh]]"
+        );
+
+        // A linking note in conflict with the disk can't take the edit: refused before moving.
+        let (dir, mut k) = kernel_with(&[("Old.md", ""), ("B.md", "[[Old]]\n")]);
+        let idx = k.open_note(&p("B.md")).unwrap();
+        k.buffers.buffers[idx].conflict_on_disk = true;
+        assert_eq!(
+            k.api_rename("Old", "New").unwrap_err(),
+            ApiError::DiskConflict(p("B.md"))
+        );
+        assert!(dir.path().join("Old.md").exists());
+    }
+
+    #[test]
+    fn a_rename_does_not_take_over_other_notes_links() {
+        let (dir, mut k) = kernel_with(&[
+            ("Deep/Foo.md", ""),
+            ("X/Old.md", ""),
+            ("A.md", "[[Foo]] [[Old#A#B]] [[Foo|f]]\n"),
+        ]);
+        let r = k.api_rename("Old", "Foo").unwrap();
+        assert_eq!(r.to, p("X/Foo.md"));
+        assert!(r.failed.is_empty());
+        let text = fs::read_to_string(dir.path().join("A.md")).unwrap();
+        assert_eq!(text, "[[Deep/Foo]] [[X/Foo#A#B]] [[Deep/Foo|f]]\n");
+        for l in parse_wikilinks(&text) {
+            assert!(k.index.resolve_wikilink(&l.target).is_some());
+        }
+        assert_eq!(k.index.resolve_wikilink("Deep/Foo"), Some(p("Deep/Foo.md")));
+    }
+
+    #[test]
+    fn a_rename_can_change_only_the_case() {
+        let (dir, mut k) = kernel_with(&[("notes/old.md", ""), ("A.md", "[[old]]\n")]);
+        let r = k.api_rename("old", "Old").unwrap();
+        assert_eq!(r.to, p("notes/Old.md"));
+        let names: Vec<_> = fs::read_dir(dir.path().join("notes"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["Old.md"]);
+        // `[[old]]` still finds it; nothing needed rewriting.
+        assert_eq!(
+            fs::read_to_string(dir.path().join("A.md")).unwrap(),
+            "[[old]]\n"
+        );
+    }
+
+    #[test]
+    fn paths_and_suffixes_shared_by_notes_are_ambiguous() {
+        let (_dir, k) = kernel_with(&[("x/a/Foo.md", ""), ("y/a/Foo.md", ""), ("Rel 1.3.md", "")]);
+        assert!(matches!(
+            k.resolve_note_ref("a/Foo"),
+            Err(ApiError::Ambiguous { .. })
+        ));
+        assert!(matches!(
+            k.resolve_note_ref("foo.MD"),
+            Err(ApiError::Ambiguous { .. })
+        ));
+        assert_eq!(k.resolve_note_ref("x/a/Foo").unwrap(), p("x/a/Foo.md"));
+        let issues =
+            k.lint_links("[[a/Foo]] [[Foo.MD]] [[x/a/Foo]] [[pic.png]] ![[Rel 1.3]] ![[Rel 1.4]]");
+        let raws: Vec<_> = issues.iter().map(|i| i.raw.as_str()).collect();
+        assert_eq!(raws, ["[[a/Foo]]", "[[Foo.MD]]", "![[Rel 1.4]]"]);
+    }
+
+    #[test]
+    fn many_broken_links_are_checked_quickly() {
+        let files: Vec<(String, String)> = (0..2000)
+            .map(|i| (format!("n/Note {i}.md"), String::new()))
+            .collect();
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let (_dir, k) = kernel_with(&refs);
+        let text: String = (0..1000)
+            .map(|i| format!("[[Missing thing {i}]]\n"))
+            .collect();
+        let start = std::time::Instant::now();
+        let issues = k.lint_links(&text);
+        assert_eq!(issues.len(), MAX_LINK_ISSUES);
+        assert!(issues[MAX_SUGGESTED].suggestions.is_empty());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_template_folder_is_where_existing_notes_are_looked_for() {
+        let (_dir, mut k) = kernel_with(&[
+            ("Competitors/Acme.md", ""),
+            (
+                "Templates/Comp.md",
+                "---\ntemplate-folder: Competitors\n---\n# {{title}}\n",
+            ),
+        ]);
+        assert!(matches!(
+            k.api_create("acme", None, Some("Comp"), None, now()),
+            Err(ApiError::Exists(_))
+        ));
+        assert!(matches!(
+            k.api_create("x", Some("/tmp"), None, None, now()),
+            Err(ApiError::InvalidPath(_))
+        ));
     }
 
     #[test]

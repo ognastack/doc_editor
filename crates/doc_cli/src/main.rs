@@ -105,20 +105,39 @@ fn parse_args(m: &MethodSpec, args: &[String]) -> Result<Value, String> {
     let mut params = Map::new();
     let mut positionals = m.params.iter().filter(|p| p.positional);
     let mut stdin_used = false;
+    let mut options_done = false;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
-        let (spec, value) = if let Some(flag) = arg.strip_prefix("--") {
+        if arg == "--" && !options_done {
+            // Everything after `--` is an argument, even text that starts with `--`.
+            options_done = true;
+            i += 1;
+            continue;
+        }
+        // `--name`, where name looks like an option; text such as `---` or `-- a` is an argument.
+        let flag = arg
+            .strip_prefix("--")
+            .filter(|_| !options_done)
+            .filter(|f| {
+                let name = f.split_once('=').map_or(*f, |(n, _)| n);
+                name.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            });
+        let (spec, value) = if let Some(flag) = flag {
             let (name, inline) = match flag.split_once('=') {
                 Some((n, v)) => (n, Some(v.to_owned())),
                 None => (flag, None),
             };
             let name = name.replace('-', "_");
-            let spec = m
-                .params
-                .iter()
-                .find(|p| p.name == name)
-                .ok_or_else(|| format!("{} has no option --{name}", m.command))?;
+            let spec = m.params.iter().find(|p| p.name == name).ok_or_else(|| {
+                format!(
+                    "{} has no option --{name} (put -- before text that starts with --)",
+                    m.command
+                )
+            })?;
             let value = match inline {
                 Some(v) => v,
                 None => {
@@ -152,7 +171,9 @@ fn parse_args(m: &MethodSpec, args: &[String]) -> Result<Value, String> {
             ),
             _ => json!(value),
         };
-        params.insert(spec.name.to_owned(), value);
+        if params.insert(spec.name.to_owned(), value).is_some() {
+            return Err(format!("{} is given twice", spec.name));
+        }
         i += 1;
     }
     for p in m.params.iter().filter(|p| p.required) {
@@ -287,6 +308,27 @@ mod tests {
             parse_args(m, &args(&["N", "text"]))
                 .unwrap_err()
                 .contains("--base-hash")
+        );
+        // Text that starts with dashes is an argument; `--` ends the options.
+        let m = command("edit").unwrap();
+        assert_eq!(
+            parse_args(m, &args(&["N", "---\ntags: a\n---", "-- b"])).unwrap(),
+            json!({"note": "N", "old": "---\ntags: a\n---", "new": "-- b"})
+        );
+        let m = command("append").unwrap();
+        assert_eq!(
+            parse_args(m, &args(&["N", "--", "--heading=Sources"])).unwrap(),
+            json!({"note": "N", "text": "--heading=Sources"})
+        );
+        assert!(
+            parse_args(m, &args(&["N", "--nope", "x"]))
+                .unwrap_err()
+                .contains("put --")
+        );
+        assert!(
+            parse_args(m, &args(&["N", "t", "--heading", "a", "--heading", "b"]))
+                .unwrap_err()
+                .contains("twice")
         );
     }
 

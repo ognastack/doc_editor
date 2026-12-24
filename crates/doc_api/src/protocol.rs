@@ -124,6 +124,11 @@ pub fn parse_response(line: &str) -> Result<(Value, Result<Value, RpcError>), Rp
 
 /// Read one line of at most [`MAX_MESSAGE`] bytes. `Ok(None)` at the end of the stream.
 pub fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
+    read_line_within(reader, MAX_MESSAGE)
+}
+
+/// [`read_line`], refusing a line longer than `max` bytes.
+pub fn read_line_within(reader: &mut impl BufRead, max: usize) -> io::Result<Option<String>> {
     let mut buf = Vec::new();
     loop {
         let available = match reader.fill_buf() {
@@ -144,7 +149,7 @@ pub fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
         };
         buf.extend_from_slice(&available[..taken]);
         reader.consume(taken);
-        if buf.len() > MAX_MESSAGE {
+        if buf.len() > max {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "message too large",

@@ -15,10 +15,14 @@ use interprocess::local_socket::{ListenerOptions, Stream};
 use serde_json::{Value, json};
 
 use crate::endpoint::{endpoint_name, new_endpoint, new_token, tokens_match};
-use crate::protocol::{RpcError, codes, read_line, response_line};
+use crate::protocol::{RpcError, codes, read_line, read_line_within, response_line};
 
 /// How long a connection waits for the app to answer a request.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a new connection has to say `hello` (where the platform has read timeouts).
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// The longest line read before `hello` succeeds.
+const MAX_HELLO: usize = 4096;
 /// The most connections served at once.
 const MAX_CONNECTIONS: usize = 32;
 /// The protocol's version, sent in `hello`'s answer.
@@ -32,9 +36,21 @@ pub struct Call {
     pub method: String,
     pub params: Value,
     reply: SyncSender<Result<Value, RpcError>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Call {
+    /// Whether the caller stopped waiting (it was told the editor isn't answering). Such a
+    /// call must not run: a caller that tries again would otherwise change the vault twice.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Mark it abandoned, as a connection does when it stops waiting for the answer.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
     /// Answer it. (Dropping a call unanswered answers "unavailable".)
     pub fn reply(self, result: Result<Value, RpcError>) {
         let _ = self.reply.send(result);
@@ -48,6 +64,7 @@ impl Call {
                 method: method.to_owned(),
                 params,
                 reply,
+                cancelled: Arc::new(AtomicBool::new(false)),
             },
             rx,
         )
@@ -67,9 +84,13 @@ impl Server {
     pub fn start(wake: Wake) -> io::Result<Server> {
         let endpoint = new_endpoint()?;
         let token = new_token()?;
-        let listener = ListenerOptions::new()
-            .name(endpoint_name(&endpoint)?)
-            .create_sync()?;
+        let options = ListenerOptions::new().name(endpoint_name(&endpoint)?);
+        #[cfg(windows)]
+        let options = {
+            use interprocess::os::windows::local_socket::ListenerOptionsExt;
+            options.security_descriptor(crate::endpoint::only_this_user()?)
+        };
+        let listener = options.create_sync()?;
         let (tx, calls) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let open = Arc::new(AtomicUsize::new(0));
@@ -140,7 +161,15 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
     let mut reader = BufReader::new(&conn);
     let mut send = &conn;
     let mut authorized = false;
-    while let Some(line) = read_line(&mut reader)? {
+    // Until `hello`, a connection gets a short line and (where possible) a few seconds.
+    let _ = conn.set_recv_timeout(Some(HELLO_TIMEOUT));
+    loop {
+        let line = if authorized {
+            read_line(&mut reader)?
+        } else {
+            read_line_within(&mut reader, MAX_HELLO)?
+        };
+        let Some(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
@@ -161,6 +190,9 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
         let answer = if method == "hello" {
             let given = params.get("token").and_then(Value::as_str).unwrap_or("");
             if authorized || tokens_match(given, token) {
+                if !authorized {
+                    let _ = conn.set_recv_timeout(None);
+                }
                 authorized = true;
                 Ok(json!({ "server": "doc-editor", "protocol": PROTOCOL_VERSION }))
             } else {
@@ -194,15 +226,19 @@ fn ask_app(
 ) -> Result<Value, RpcError> {
     let unavailable = || RpcError::new(codes::UNAVAILABLE, "the editor is not answering");
     let (reply, answer) = mpsc::sync_channel(1);
+    let cancelled = Arc::new(AtomicBool::new(false));
     calls
         .send(Call {
             method: method.to_owned(),
             params,
             reply,
+            cancelled: cancelled.clone(),
         })
         .map_err(|_| unavailable())?;
     wake();
-    answer
-        .recv_timeout(ANSWER_TIMEOUT)
-        .map_err(|_| unavailable())?
+    answer.recv_timeout(ANSWER_TIMEOUT).map_err(|_| {
+        // The app may still pick it up; it will see this and not run it.
+        cancelled.store(true, Ordering::Release);
+        unavailable()
+    })?
 }

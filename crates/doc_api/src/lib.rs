@@ -104,6 +104,47 @@ mod tests {
         assert!(server.try_recv().is_none());
     }
 
+    fn raw_connection(server: &Server) -> interprocess::local_socket::Stream {
+        use interprocess::local_socket::prelude::*;
+        interprocess::local_socket::Stream::connect(
+            endpoint::endpoint_name(server.endpoint()).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_long_line_before_hello_closes_the_connection() {
+        use std::io::{Read, Write};
+        let (server, _) = running_server();
+        let mut stream = raw_connection(&server);
+        // The server stops reading partway and hangs up; the rest may not be accepted.
+        let _ = stream.write_all(&vec![b'x'; 64 * 1024]);
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest);
+        assert!(rest.is_empty(), "no answer to a line that long");
+        assert!(server.try_recv().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_connection_that_never_says_hello_is_dropped() {
+        use std::io::Read;
+        let (server, _) = running_server();
+        let mut stream = raw_connection(&server);
+        let start = std::time::Instant::now();
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest);
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_cancelled_call_says_so() {
+        let (call, _rx) = Call::for_test("note.append", json!({}));
+        assert!(!call.is_cancelled());
+        call.cancel();
+        assert!(call.is_cancelled());
+    }
+
     #[test]
     fn an_unanswered_call_is_reported() {
         let (server, _) = running_server();

@@ -155,19 +155,21 @@ pub fn print(method: &str, v: &Value) {
             if !updated.is_empty() {
                 println!("links updated in: {}", updated.join(", "));
             }
+            for f in list(v, "failed") {
+                eprintln!(
+                    "warning: links in {} were not updated: {}",
+                    s(&f["path"]),
+                    s(&f["reason"])
+                );
+            }
         }
         "link.to" => println!("{}", s(&v["link"])),
-        "link.resolve" => match v["path"].as_str() {
-            Some(p) if v["issue"].is_null() => println!("{p}"),
-            Some(p) => {
-                println!("{p}");
+        "link.resolve" => {
+            println!("{}", v["path"].as_str().unwrap_or("(no note)"));
+            if !v["issue"].is_null() {
                 eprint!("{}", issues(&serde_json::json!({ "issues": [v["issue"]] })));
             }
-            None => {
-                println!("(no note)");
-                eprint!("{}", issues(&serde_json::json!({ "issues": [v["issue"]] })));
-            }
-        },
+        }
         "links.check" => {
             let text = issues(v);
             if text.is_empty() {
