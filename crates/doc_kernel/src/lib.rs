@@ -1,4 +1,5 @@
 pub mod agent_fs;
+pub mod api;
 pub mod buffers;
 pub mod clip;
 pub mod commands;
@@ -14,6 +15,7 @@ pub mod slots;
 pub mod workspace;
 
 pub use agent_fs::{AgentFsError, AgentWrite, simplify_verbatim};
+pub use api::{ApiError, LinkIssue, LinkProblem, NoteRename, NoteWrite, text_hash};
 pub use buffers::{AUTOSAVE_DEBOUNCE, BufferManager, DocumentBuffer};
 pub use clip::{
     ClipFailure, DownloadedClip, SavedClip, SourceEntry, cite_link, clip_address,

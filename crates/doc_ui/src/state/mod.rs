@@ -7,6 +7,7 @@ mod find;
 pub mod graph;
 pub mod images;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
+pub mod api;
 mod new_vault;
 pub mod note_windows;
 mod plugin_bridge;
@@ -239,6 +240,8 @@ pub struct AppState {
     pub agent: AgentPanel,
     /// The terminal panel under the editor.
     pub terminal: terminal::TerminalPanel,
+    /// The editor API's server, started with the first terminal (see `state::api`).
+    pub api: Option<doc_api::Server>,
     pub agent_detection_done: bool,
     /// Login-shell `PATH`, resolved once in the background (GUI launches get a minimal `PATH`).
     pub login_path: agent::LoginPath,
@@ -364,6 +367,7 @@ impl AppState {
             recent_vaults: Vec::new(),
             agent: AgentPanel::default(),
             terminal: terminal::TerminalPanel::default(),
+            api: None,
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
             windows: crate::windows::WindowRegistry::default(),
@@ -581,6 +585,9 @@ impl AppState {
             changed = true;
         }
         if self.poll_terminals() {
+            changed = true;
+        }
+        if self.poll_api() {
             changed = true;
         }
         if self.poll_clip() {

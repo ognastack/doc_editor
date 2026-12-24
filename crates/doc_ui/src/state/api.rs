@@ -1,0 +1,908 @@
+//! The editor API's app side: requests from `doc` (and its MCP server) arrive from
+//! `doc_api::Server` and are answered here on the UI thread, against the live kernel, so they
+//! see unsaved edits and their writes behave like the user's (undoable, autosaved, listed with
+//! the agent's changes for review and revert).
+//!
+//! The server starts with the first terminal: shells in the terminal panel get its endpoint
+//! and token in their environment, and nothing else can find it.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use doc_api::{RpcError, codes, method};
+use doc_kernel::api::{ApiError, LinkIssue, LinkProblem, NoteWrite, text_hash};
+use doc_kernel::{GraphFilter, GraphNodeKind};
+use doc_storage::normalize_slash_path;
+use serde_json::{Value, json};
+
+use super::{AppState, NoteJump};
+
+/// The most requests answered in one frame; the rest wait for the next.
+const CALLS_PER_FRAME: usize = 64;
+
+impl AppState {
+    /// The API's endpoint and token, starting the server the first time. `None` if it can't
+    /// start (the terminal then works without it).
+    pub fn api_endpoint(&mut self) -> Option<(String, String)> {
+        if self.api.is_none() {
+            let waker = self.waker.clone();
+            let wake: doc_api::server::Wake = std::sync::Arc::new(move || {
+                if let Some(w) = &waker {
+                    w();
+                }
+            });
+            match doc_api::Server::start(wake) {
+                Ok(server) => self.api = Some(server),
+                Err(e) => {
+                    eprintln!("doc-editor: the editor API could not start: {e}");
+                    return None;
+                }
+            }
+        }
+        let server = self.api.as_ref()?;
+        Some((server.endpoint().to_owned(), server.token().to_owned()))
+    }
+
+    /// Answer waiting requests. Returns whether any did something to show.
+    pub fn poll_api(&mut self) -> bool {
+        let mut changed = false;
+        for _ in 0..CALLS_PER_FRAME {
+            let Some(call) = self.api.as_ref().and_then(|s| s.try_recv()) else {
+                break;
+            };
+            // Its caller gave up waiting; running it now could apply a retried write twice.
+            if call.is_cancelled() {
+                continue;
+            }
+            // Full-text search reads every note: on a worker, so the editor stays responsive.
+            if call.method == "search.text" {
+                match self
+                    .api_check(&call.method, &call.params)
+                    .and_then(|_| self.api_search_job(&call.params))
+                {
+                    Ok(job) => {
+                        let spawned = std::thread::Builder::new()
+                            .name("doc-api-search".into())
+                            .spawn(move || call.reply(job()));
+                        if spawned.is_err() {
+                            eprintln!("doc-editor: could not start an API search");
+                        }
+                    }
+                    Err(e) => call.reply(Err(e)),
+                }
+                continue;
+            }
+            let result = self.api_call(&call.method, &call.params);
+            if result.is_ok() && method(&call.method).is_some_and(|m| m.writes)
+                || call.method == "editor.open"
+            {
+                changed = true;
+            }
+            call.reply(result);
+        }
+        changed
+    }
+
+    /// A full-text search, ready to run off the UI thread against a snapshot of what the
+    /// user sees (unsaved text wins over the disk).
+    fn api_search_job(
+        &self,
+        params: &Value,
+    ) -> Result<impl FnOnce() -> Result<Value, RpcError> + Send + 'static, RpcError> {
+        let p = Params(params);
+        let limit = p.limit("limit", 20, 200)?;
+        let query = p.str("query")?.trim().to_owned();
+        if query.is_empty() {
+            return Err(RpcError::invalid_params("search for something"));
+        }
+        let store = self
+            .kernel
+            .store
+            .clone()
+            .ok_or_else(|| RpcError::new(codes::NO_VAULT, "no vault is open"))?;
+        let files = self.kernel.index.all_notes();
+        let overrides: HashMap<PathBuf, String> = self
+            .kernel
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.dirty || b.conflict_on_disk)
+            .map(|b| (b.rel_path.clone(), b.content.clone()))
+            .collect();
+        Ok(move || {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut results = doc_kernel::search_vault_fulltext_with(
+                store.as_ref(),
+                &files,
+                &query,
+                false,
+                500,
+                &overrides,
+                &cancel,
+            )
+            .unwrap_or_default();
+            results.truncate(limit);
+            Ok(json!({ "results": results.iter().map(|r| json!({
+                "path": normalize_slash_path(&r.rel_path),
+                "matches": r.matches.iter().take(20).map(|m| json!({ "line": m.line, "text": m.text })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>() }))
+        })
+    }
+
+    /// Whether `name` is a method, has its required parameters, and a vault is open.
+    fn api_check(&self, name: &str, params: &Value) -> Result<(), RpcError> {
+        let Some(spec) = method(name) else {
+            return Err(RpcError::new(
+                codes::METHOD_NOT_FOUND,
+                format!("no method {name}"),
+            ));
+        };
+        for param in spec.params.iter().filter(|p| p.required) {
+            if params.get(param.name).is_none_or(Value::is_null) {
+                return Err(RpcError::invalid_params(format!(
+                    "{name} needs \"{}\"",
+                    param.name
+                )));
+            }
+        }
+        if self.kernel.vault_root().is_none() {
+            return Err(RpcError::new(codes::NO_VAULT, "no vault is open"));
+        }
+        Ok(())
+    }
+
+    /// Answer one request.
+    pub fn api_call(&mut self, name: &str, params: &Value) -> Result<Value, RpcError> {
+        self.api_check(name, params)?;
+        let p = Params(params);
+        let k = &self.kernel;
+        Ok(match name {
+            "vault.info" => {
+                let active = self.active_buffer().map(|b| b.rel_path.clone());
+                json!({
+                    "name": k.vault_name(),
+                    "root": k.vault_root().map(|r| r.to_string_lossy().into_owned()),
+                    "notes": k.index.note_count(),
+                    "active": active.as_deref().map(normalize_slash_path),
+                    "open": k.buffers.buffers.iter().map(|b| normalize_slash_path(&b.rel_path)).collect::<Vec<_>>(),
+                })
+            }
+            "notes.list" => {
+                let limit = p.limit("limit", 200, 5000)?;
+                let folder = p.opt_str("folder")?.map(|f| f.trim_matches('/').to_owned());
+                let mut notes = match p.opt_str("tag")? {
+                    Some(tag) => k.index.notes_with_tag(tag.trim_start_matches('#')),
+                    None => k.index.all_notes(),
+                };
+                if let Some(folder) = folder.filter(|f| !f.is_empty()) {
+                    notes.retain(|n| n.starts_with(&folder));
+                }
+                notes.sort();
+                let total = notes.len();
+                notes.truncate(limit);
+                json!({ "notes": notes.iter().map(|n| self.note_summary(n)).collect::<Vec<_>>(), "total": total })
+            }
+            "note.read" => {
+                let rel = self.note_ref(&p, "note")?;
+                let content = self.kernel.api_read(&rel).map_err(api_error)?;
+                let k = &self.kernel;
+                json!({
+                    "path": normalize_slash_path(&rel),
+                    "link": k.note_link(&rel, None, None).ok(),
+                    "hash": text_hash(&content),
+                    "unsaved": k.buffers.position_by_path(&rel).is_some_and(|i| k.buffers.buffers[i].dirty),
+                    "tags": k.index.tags_for(&rel),
+                    "properties": k.index.frontmatter_for(&rel),
+                    "content": content,
+                })
+            }
+            "note.create" => {
+                let w = self
+                    .kernel
+                    .api_create(
+                        p.str("name")?,
+                        p.opt_str("folder")?,
+                        p.opt_str("template")?,
+                        p.opt_str("content")?,
+                        chrono::Local::now().naive_local(),
+                    )
+                    .map_err(api_error)?;
+                self.after_api_write(&w);
+                self.write_json(&w)
+            }
+            "note.append" => {
+                let w = self
+                    .kernel
+                    .api_append(
+                        p.str("note")?,
+                        p.str("text")?,
+                        p.opt_str("heading")?,
+                        p.opt_str("base_hash")?,
+                    )
+                    .map_err(api_error)?;
+                self.after_api_write(&w);
+                self.write_json(&w)
+            }
+            "note.edit" => {
+                let w = self
+                    .kernel
+                    .api_edit(
+                        p.str("note")?,
+                        p.str("old")?,
+                        p.str("new")?,
+                        p.opt_str("base_hash")?,
+                    )
+                    .map_err(api_error)?;
+                self.after_api_write(&w);
+                self.write_json(&w)
+            }
+            "note.write" => {
+                let w = self
+                    .kernel
+                    .api_write(p.str("note")?, p.str("content")?, Some(p.str("base_hash")?))
+                    .map_err(api_error)?;
+                self.after_api_write(&w);
+                self.write_json(&w)
+            }
+            "note.rename" => {
+                let r = self
+                    .kernel
+                    .api_rename(p.str("note")?, p.str("to")?)
+                    .map_err(api_error)?;
+                if r.from != r.to {
+                    self.after_api_rename(&r.from, &r.to);
+                }
+                for w in &r.updated {
+                    self.after_api_write(w);
+                }
+                json!({
+                    "from": normalize_slash_path(&r.from),
+                    "to": normalize_slash_path(&r.to),
+                    "link": r.link,
+                    "updated": r.updated.iter().map(|w| normalize_slash_path(&w.rel_path)).collect::<Vec<_>>(),
+                    "failed": r.failed.iter().map(|(p, why)| json!({ "path": normalize_slash_path(p), "reason": why })).collect::<Vec<_>>(),
+                })
+            }
+            "link.to" => {
+                let rel = self.note_ref(&p, "note")?;
+                let link = self
+                    .kernel
+                    .note_link(&rel, p.opt_str("heading")?, p.opt_str("alias")?)
+                    .map_err(api_error)?;
+                json!({ "link": link, "path": normalize_slash_path(&rel) })
+            }
+            "link.resolve" => {
+                let target = p.str("target")?.trim();
+                let target = target.strip_prefix('!').unwrap_or(target);
+                let link = format!(
+                    "[[{}]]",
+                    target.trim_start_matches("[[").trim_end_matches("]]")
+                );
+                // As the editor reads it: `Note#Heading|alias` links to `Note`.
+                let parsed = doc_markdown::parse_wikilinks(&link).into_iter().next();
+                let name = parsed.as_ref().map(|l| l.target.trim()).unwrap_or("");
+                let resolved = (!name.is_empty())
+                    .then(|| k.index.resolve_wikilink(name))
+                    .flatten();
+                let issue = (!name.is_empty())
+                    .then(|| k.lint_links(&link).into_iter().next())
+                    .flatten();
+                json!({
+                    "path": resolved.as_deref().map(normalize_slash_path),
+                    "heading": parsed.as_ref().and_then(|l| l.heading.clone()),
+                    "issue": issue.as_ref().map(issue_json),
+                })
+            }
+            "links.check" => {
+                let issues = k.lint_links(p.str("text")?);
+                json!({ "issues": issues.iter().map(issue_json).collect::<Vec<_>>() })
+            }
+            "links.out" => {
+                let rel = self.note_ref(&p, "note")?;
+                let k = &self.kernel;
+                json!({ "path": normalize_slash_path(&rel), "links": k.index.outgoing_for(&rel).iter().map(|l| json!({
+                    "target": l.raw_target,
+                    "heading": l.heading,
+                    "alias": l.alias,
+                    "path": l.resolved_path.as_deref().map(normalize_slash_path),
+                    "line": l.line,
+                })).collect::<Vec<_>>() })
+            }
+            "links.back" => {
+                let rel = self.note_ref(&p, "note")?;
+                let k = &self.kernel;
+                json!({ "path": normalize_slash_path(&rel), "backlinks": k.index.backlinks_for(&rel).iter().map(|b| json!({
+                    "path": normalize_slash_path(&b.source_path),
+                    "line": b.line,
+                    "text": b.snippet,
+                    "link": b.raw_link,
+                })).collect::<Vec<_>>() })
+            }
+            "graph.around" => {
+                let rel = self.note_ref(&p, "note")?;
+                let depth = p.limit("depth", 1, 3)?.max(1);
+                let filter = GraphFilter {
+                    web: false,
+                    tags: false,
+                    ..GraphFilter::default()
+                };
+                let graph = self.kernel.local_graph(&rel, depth, &filter);
+                let nodes: Vec<Value> = graph
+                    .nodes
+                    .iter()
+                    .map(|n| {
+                        json!({
+                            "label": n.label,
+                            "path": n.path.as_deref().map(normalize_slash_path),
+                            "missing": n.kind == GraphNodeKind::MissingNote,
+                        })
+                    })
+                    .collect();
+                let name = |i: usize| {
+                    let n = &graph.nodes[i];
+                    n.path
+                        .as_deref()
+                        .map(normalize_slash_path)
+                        .unwrap_or_else(|| n.label.clone())
+                };
+                json!({
+                    "center": normalize_slash_path(&rel),
+                    "notes": nodes,
+                    "links": graph.edges.iter().map(|e| json!({ "from": name(e.from), "to": name(e.to) })).collect::<Vec<_>>(),
+                })
+            }
+            "graph.path" => {
+                let from = self.note_ref(&p, "from")?;
+                let to = self.note_ref(&p, "to")?;
+                let path = self.kernel.link_path(&from, &to);
+                json!({ "path": path.map(|p| p.iter().map(|n| normalize_slash_path(n)).collect::<Vec<_>>()) })
+            }
+            // (`poll_api` runs it on a worker; here it runs in place.)
+            "search.text" => self.api_search_job(params)?()?,
+            "search.titles" => {
+                let limit = p.limit("limit", 10, 200)?;
+                let notes: Vec<PathBuf> = k
+                    .quick_switch(p.str("query")?)
+                    .into_iter()
+                    .filter(|i| doc_storage::is_markdown_path(&i.rel_path))
+                    .take(limit)
+                    .map(|i| i.rel_path)
+                    .collect();
+                json!({ "notes": notes.iter().map(|n| self.note_summary(n)).collect::<Vec<_>>() })
+            }
+            "tags.list" => {
+                json!({ "tags": k.index.all_tags().into_iter().map(|(tag, count)| json!({ "tag": tag, "notes": count })).collect::<Vec<_>>() })
+            }
+            "tags.notes" => {
+                let tag = p.str("tag")?.trim().trim_start_matches('#').to_lowercase();
+                let mut notes = k.index.notes_with_tag(&tag);
+                notes.sort();
+                json!({ "tag": tag, "notes": notes.iter().map(|n| self.note_summary(n)).collect::<Vec<_>>() })
+            }
+            "templates.list" => {
+                json!({ "templates": k.list_templates().iter().map(|t| normalize_slash_path(t)).collect::<Vec<_>>() })
+            }
+            "capture" => {
+                let text = p.str("text")?;
+                let outcome = self
+                    .kernel
+                    .append_capture(text, chrono::Local::now().naive_local())
+                    .map_err(|e| api_error(ApiError::from(e)))?;
+                if let Some(idx) = self.kernel.buffers.position_by_path(&outcome.path) {
+                    self.sync_buffer_view(idx);
+                }
+                if outcome.created {
+                    self.refresh_all_previews();
+                    self.rebuild_file_tree();
+                }
+                json!({ "path": normalize_slash_path(&outcome.path), "created": outcome.created })
+            }
+            "editor.active" => match self.active_buffer() {
+                Some(b) => {
+                    let (a, c) = (
+                        b.selection_anchor.min(b.cursor_byte),
+                        b.selection_anchor.max(b.cursor_byte),
+                    );
+                    let selection = b.content.get(a..c).unwrap_or("");
+                    let line = b.content[..b.cursor_byte.min(b.content.len())]
+                        .matches('\n')
+                        .count()
+                        + 1;
+                    json!({
+                        "path": normalize_slash_path(&b.rel_path),
+                        "line": line,
+                        "selection": selection,
+                    })
+                }
+                None => json!({ "path": null }),
+            },
+            "editor.open" => {
+                let rel = self.note_ref(&p, "note")?;
+                let line = p.opt_int("line")?.filter(|l| *l >= 1);
+                let shown = self.open_note(&rel, line.map(|l| NoteJump::Line(l as usize)));
+                json!({ "path": normalize_slash_path(&rel), "shown": shown })
+            }
+            other => {
+                return Err(RpcError::new(
+                    codes::METHOD_NOT_FOUND,
+                    format!("{other} is not available in this version"),
+                ));
+            }
+        })
+    }
+
+    fn note_ref(&self, p: &Params, key: &str) -> Result<PathBuf, RpcError> {
+        self.kernel.resolve_note_ref(p.str(key)?).map_err(api_error)
+    }
+
+    fn note_summary(&self, rel: &Path) -> Value {
+        json!({
+            "path": normalize_slash_path(rel),
+            "title": doc_storage::note_title(rel),
+            "link": self.kernel.note_link(rel, None, None).ok(),
+        })
+    }
+
+    fn write_json(&self, w: &NoteWrite) -> Value {
+        json!({
+            "path": normalize_slash_path(&w.rel_path),
+            "link": self.kernel.note_link(&w.rel_path, None, None).ok(),
+            "hash": w.hash,
+            "created": w.before.is_none(),
+            "link_issues": w.link_issues.iter().map(issue_json).collect::<Vec<_>>(),
+        })
+    }
+
+    /// What the UI does after an API write: list it for review, and show it.
+    fn after_api_write(&mut self, w: &NoteWrite) {
+        if w.before.as_deref() != Some(w.after.as_str()) {
+            self.agent
+                .changes
+                .record(&w.rel_path, w.before.clone(), w.after.clone());
+        }
+        if let Some(idx) = w.buffer_index {
+            self.sync_buffer_view(idx);
+        }
+        if w.before.is_none() {
+            // Links to the new note resolve now, and the file list shows it.
+            self.refresh_all_previews();
+            self.rebuild_file_tree();
+        }
+    }
+
+    fn after_api_rename(&mut self, from: &Path, to: &Path) {
+        self.after_rename_in_ui(from, to);
+    }
+}
+
+/// The request's parameters, read with errors a caller can act on.
+struct Params<'a>(&'a Value);
+
+impl<'a> Params<'a> {
+    fn str(&self, key: &str) -> Result<&'a str, RpcError> {
+        self.opt_str(key)?
+            .ok_or_else(|| RpcError::invalid_params(format!("\"{key}\" is needed")))
+    }
+
+    fn opt_str(&self, key: &str) -> Result<Option<&'a str>, RpcError> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s)),
+            Some(_) => Err(RpcError::invalid_params(format!(
+                "\"{key}\" must be a string"
+            ))),
+        }
+    }
+
+    fn opt_int(&self, key: &str) -> Result<Option<i64>, RpcError> {
+        match self.0.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                .map(Some)
+                .ok_or_else(|| RpcError::invalid_params(format!("\"{key}\" must be a number"))),
+        }
+    }
+
+    fn limit(&self, key: &str, default: usize, max: usize) -> Result<usize, RpcError> {
+        Ok(self
+            .opt_int(key)?
+            .map(|n| n.clamp(0, max as i64) as usize)
+            .unwrap_or(default))
+    }
+}
+
+fn issue_json(i: &LinkIssue) -> Value {
+    let (problem, candidates) = match &i.problem {
+        LinkProblem::Unresolved => ("unresolved", Vec::new()),
+        LinkProblem::Ambiguous { candidates, .. } => (
+            "ambiguous",
+            candidates.iter().map(|c| normalize_slash_path(c)).collect(),
+        ),
+    };
+    json!({
+        "link": i.raw,
+        "line": i.line,
+        "problem": problem,
+        "candidates": candidates,
+        "suggestions": i.suggestions,
+    })
+}
+
+/// A kernel refusal as an API error, with what the caller needs to recover.
+fn api_error(e: ApiError) -> RpcError {
+    let message = e.to_string();
+    match e {
+        ApiError::NoVault => RpcError::new(codes::NO_VAULT, message),
+        ApiError::NotFound(_) => RpcError::new(codes::NOT_FOUND, message),
+        ApiError::Ambiguous { matches, .. } => RpcError::new(codes::AMBIGUOUS, message).with_data(
+            json!({ "matches": matches.iter().map(|m| normalize_slash_path(m)).collect::<Vec<_>>() }),
+        ),
+        ApiError::Exists(p) => RpcError::new(codes::EXISTS, message)
+            .with_data(json!({ "path": normalize_slash_path(&p) })),
+        ApiError::InvalidPath(_) => RpcError::new(codes::INVALID_PATH, message),
+        ApiError::BaseHashRequired => RpcError::invalid_params(message),
+        ApiError::Conflict { current_hash, .. } => RpcError::new(codes::CONFLICT, message)
+            .with_data(json!({ "current_hash": current_hash })),
+        ApiError::DiskConflict(_) => RpcError::new(codes::DISK_CONFLICT, message),
+        ApiError::Edit(_) => RpcError::new(codes::EDIT_FAILED, message),
+        ApiError::Io(_) => RpcError::new(codes::INTERNAL, message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doc_api::Client;
+    use doc_storage::config::AppConfig;
+    use std::time::{Duration, Instant};
+
+    fn state_with_vault(files: &[(&str, &str)]) -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        for (rel, content) in files {
+            let p = dir.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, content).unwrap();
+        }
+        let mut s = AppState::with_config(
+            AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        (dir, s)
+    }
+
+    /// Run `client` on a thread against the state's server, answering on this one as the app
+    /// does each frame.
+    fn with_client<T: Send + 'static>(
+        s: &mut AppState,
+        client: impl FnOnce(Client) -> T + Send + 'static,
+    ) -> T {
+        let (endpoint, token) = s.api_endpoint().unwrap();
+        let handle =
+            std::thread::spawn(move || client(Client::connect(&endpoint, &token).unwrap()));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !handle.is_finished() {
+            s.poll_api();
+            assert!(Instant::now() < deadline, "the client didn't finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        handle.join().unwrap()
+    }
+
+    #[test]
+    fn a_client_links_writes_and_follows_links_through_the_app() {
+        let (dir, mut s) = state_with_vault(&[
+            (
+                "Research/Competitors.md",
+                "# Competitors\nPricing starts at $8.\n",
+            ),
+            ("Roadmap.md", "Plan: [[Competitors]]\n"),
+            ("Design/Renderer.md", ""),
+            ("Old/Renderer.md", ""),
+        ]);
+        let answers = with_client(&mut s, |mut c| {
+            let link = c.call("link.to", json!({"note": "Competitors"})).unwrap();
+            let created = c
+                .call(
+                    "note.create",
+                    json!({"name": "Pricing", "folder": "Research"}),
+                )
+                .unwrap();
+            let appended = c
+                .call(
+                    "note.append",
+                    json!({"note": "Pricing", "text": "- see [[Competitors]] and [[Rendrer]]"}),
+                )
+                .unwrap();
+            let path = c
+                .call("graph.path", json!({"from": "Pricing", "to": "Roadmap"}))
+                .unwrap();
+            let ambiguous = c
+                .call("note.read", json!({"note": "Renderer"}))
+                .unwrap_err();
+            let search = c
+                .call("search.text", json!({"query": "pricing starts"}))
+                .unwrap();
+            let stale = c
+                .call(
+                    "note.write",
+                    json!({"note": "Pricing", "content": "x", "base_hash": created["hash"]}),
+                )
+                .unwrap_err();
+            let renamed = c
+                .call(
+                    "note.rename",
+                    json!({"note": "Competitors", "to": "Rivals"}),
+                )
+                .unwrap();
+            let shown = c
+                .call("editor.open", json!({"note": "Roadmap", "line": 1}))
+                .unwrap();
+            let active = c.call("editor.active", json!({})).unwrap();
+            let unknown = c.call("note.delete", json!({})).unwrap_err();
+            let missing = c
+                .call("note.append", json!({"note": "Pricing"}))
+                .unwrap_err();
+            (
+                link, created, appended, path, ambiguous, search, stale, renamed, shown, active,
+                unknown, missing,
+            )
+        });
+        let (
+            link,
+            created,
+            appended,
+            path,
+            ambiguous,
+            search,
+            stale,
+            renamed,
+            shown,
+            active,
+            unknown,
+            missing,
+        ) = answers;
+        assert_eq!(link["link"], "[[Competitors]]");
+        assert_eq!(created["path"], "Research/Pricing.md");
+        assert_eq!(created["created"], true);
+        let issues = appended["link_issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0]["link"], "[[Rendrer]]");
+        assert_eq!(issues[0]["suggestions"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            path["path"],
+            json!([
+                "Research/Pricing.md",
+                "Research/Competitors.md",
+                "Roadmap.md"
+            ])
+        );
+        assert_eq!(ambiguous.code, codes::AMBIGUOUS);
+        assert_eq!(
+            ambiguous.data.unwrap()["matches"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(search["results"][0]["path"], "Research/Competitors.md");
+        assert_eq!(stale.code, codes::CONFLICT);
+        assert_eq!(renamed["to"], "Research/Rivals.md");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Roadmap.md")).unwrap(),
+            "Plan: [[Rivals]]\n"
+        );
+        assert!(
+            std::fs::read_to_string(dir.path().join("Research/Pricing.md"))
+                .unwrap()
+                .contains("- see [[Rivals]] and [[Rendrer]]")
+        );
+        assert_eq!(shown["shown"], true);
+        assert_eq!(active["path"], "Roadmap.md");
+        assert_eq!(unknown.code, codes::METHOD_NOT_FOUND);
+        assert_eq!(missing.code, codes::INVALID_PARAMS);
+        // Writes are listed for review, under the notes' current names.
+        assert!(
+            s.agent
+                .changes
+                .get(Path::new("Research/Pricing.md"))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn an_open_note_takes_the_write_in_its_tab() {
+        let (dir, mut s) = state_with_vault(&[("Log.md", "# Log\n")]);
+        assert!(s.open_note(Path::new("Log.md"), None));
+        let idx = s
+            .kernel
+            .buffers
+            .position_by_path(Path::new("Log.md"))
+            .unwrap();
+        s.kernel
+            .replace_buffer_content(idx, "# Log\ntyped\n".into());
+        let read = with_client(&mut s, |mut c| {
+            let read = c.call("note.read", json!({"note": "Log"})).unwrap();
+            c.call(
+                "note.append",
+                json!({"note": "Log", "text": "- from the API", "base_hash": read["hash"]}),
+            )
+            .unwrap();
+            read
+        });
+        assert_eq!(read["content"], "# Log\ntyped\n");
+        assert_eq!(read["unsaved"], true);
+        assert_eq!(
+            s.kernel.buffers.buffers[idx].content,
+            "# Log\ntyped\n- from the API\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Log.md")).unwrap(),
+            "# Log\n",
+            "saved later by autosave, like typing"
+        );
+    }
+
+    #[test]
+    fn search_runs_off_the_ui_thread_and_sees_unsaved_text() {
+        let (_dir, mut s) =
+            state_with_vault(&[("Log.md", "saved\n"), ("Other.md", "[[Log#Top|the log]]\n")]);
+        assert!(s.open_note(Path::new("Log.md"), None));
+        let idx = s
+            .kernel
+            .buffers
+            .position_by_path(Path::new("Log.md"))
+            .unwrap();
+        s.kernel
+            .replace_buffer_content(idx, "saved\ntyped zebra\n".into());
+        let (found, resolved) = with_client(&mut s, |mut c| {
+            (
+                c.call("search.text", json!({"query": "zebra"})).unwrap(),
+                c.call("link.resolve", json!({"target": "[[Log#Top|the log]]"}))
+                    .unwrap(),
+            )
+        });
+        assert_eq!(found["results"][0]["path"], "Log.md");
+        assert_eq!(found["results"][0]["matches"][0]["line"], 2);
+        assert_eq!(resolved["path"], "Log.md");
+        assert_eq!(resolved["heading"], "Top");
+        assert!(resolved["issue"].is_null());
+    }
+
+    #[test]
+    fn with_no_vault_calls_are_refused() {
+        let mut s = AppState::with_config(
+            AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        let err = s.api_call("vault.info", &json!({})).unwrap_err();
+        assert_eq!(err.code, codes::NO_VAULT);
+    }
+
+    /// The built `doc` command beside the test binary (`target/<profile>/doc`), if there is one.
+    fn doc_binary() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?.parent()?;
+        let bin = dir.join(if cfg!(windows) { "doc.exe" } else { "doc" });
+        bin.is_file().then_some(bin)
+    }
+
+    /// Run `doc` with `args` (and `stdin`) against the state's server; its output and status.
+    fn run_doc(s: &mut AppState, bin: &Path, args: &[&str], stdin: &str) -> (String, String, i32) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let (endpoint, token) = s.api_endpoint().unwrap();
+        let mut child = Command::new(bin)
+            .args(args)
+            .env(doc_api::ENV_ENDPOINT, endpoint)
+            .env(doc_api::ENV_TOKEN, token)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            s.poll_api();
+            assert!(Instant::now() < deadline, "doc didn't finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let out = child.wait_with_output().unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code().unwrap_or(-1),
+        )
+    }
+
+    #[test]
+    fn the_doc_command_and_its_mcp_server_work_against_the_app() {
+        let Some(bin) = doc_binary() else {
+            eprintln!("skipped: build the doc command first (cargo build -p doc_cli)");
+            return;
+        };
+        let (_dir, mut s) = state_with_vault(&[("Notes/Ideas.md", "# Ideas\n## Next\n- one\n")]);
+        let (out, _, code) = run_doc(&mut s, &bin, &["link", "ideas"], "");
+        assert_eq!((out.trim(), code), ("[[Ideas]]", 0));
+        let (out, err, code) = run_doc(
+            &mut s,
+            &bin,
+            &["append", "Ideas", "-", "--heading", "Next"],
+            "- two [[Nope]]\n",
+        );
+        assert_eq!(code, 0, "{err}");
+        assert!(
+            out.starts_with("updated Notes/Ideas.md  [[Ideas]]"),
+            "{out}"
+        );
+        assert!(err.contains("[[Nope]] goes nowhere"), "{err}");
+        // (The vault opened its only note in a tab, so the text is there until autosave.)
+        assert_eq!(
+            s.kernel.api_read(Path::new("Notes/Ideas.md")).unwrap(),
+            "# Ideas\n## Next\n- one\n- two [[Nope]]\n"
+        );
+        let (_, err, code) = run_doc(&mut s, &bin, &["read", "Missing"], "");
+        assert_eq!(code, 1);
+        assert!(err.contains("no note matches"), "{err}");
+        let (_, err, code) = run_doc(&mut s, &bin, &["write", "Ideas", "x"], "");
+        assert_eq!(code, 2, "a whole-note write needs --base-hash");
+        assert!(err.contains("--base-hash"), "{err}");
+
+        let session = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"links_back","arguments":{"note":"Nope"}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"link_to","arguments":{"note":"Notes/Ideas.md","heading":"Next"}}}"#,
+        ]
+        .join("\n");
+        let (out, err, code) = run_doc(&mut s, &bin, &["mcp"], &session);
+        assert_eq!(code, 0, "{err}");
+        let replies: Vec<Value> = out
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 3, "{out}");
+        assert_eq!(replies[1]["result"]["isError"], true, "no note Nope: {out}");
+        assert_eq!(
+            replies[2]["result"]["structuredContent"]["link"],
+            "[[Ideas#Next]]"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shells_in_the_terminal_can_reach_the_api() {
+        let (_dir, mut s) = state_with_vault(&[("A.md", "")]);
+        s.terminal.program = Some((
+            "/bin/sh".into(),
+            vec![
+                "-c".into(),
+                format!(
+                    "echo \"E=${}\"; echo \"T=${}\"",
+                    doc_api::ENV_ENDPOINT,
+                    doc_api::ENV_TOKEN
+                ),
+            ],
+        ));
+        s.new_terminal();
+        let (endpoint, token) = s.api_endpoint().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = s.terminal.tabs[0].screen().text().replace('\n', "");
+            if text.contains(&format!("E={endpoint}")) && text.contains(&format!("T={token}")) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no variables in:\n{text}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}

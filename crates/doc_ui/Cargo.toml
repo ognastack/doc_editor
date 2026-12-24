@@ -8,6 +8,7 @@ license.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 doc_agent = { path = "../doc_agent" }
 doc_terminal = { path = "../doc_terminal" }
+doc_api = { path = "../doc_api" }
 doc_kernel = { path = "../doc_kernel" }
 doc_markdown = { path = "../doc_markdown" }
 doc_plugin_api = { path = "../doc_plugin_api" }

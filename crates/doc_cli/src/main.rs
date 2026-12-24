@@ -1,0 +1,343 @@
+//! `doc`: use the open editor from a shell.
+//!
+//! Run in Doc Editor's terminal (which tells it where the editor is), it reads and changes the
+//! vault through the editor: links come out right, searches use the editor's index, and edits
+//! to open notes land in their tabs with undo. `doc mcp` serves the same commands as MCP tools.
+
+mod format;
+mod mcp;
+
+use std::io::{IsTerminal, Read};
+use std::process::ExitCode;
+
+use doc_api::{Client, METHODS, MethodSpec, ParamKind, RpcError, codes};
+use serde_json::{Map, Value, json};
+
+const USAGE: &str = "\
+doc: use the open Doc Editor vault from a shell (run it in the editor's terminal).
+
+Usage:
+  doc <command> [arguments] [--option value] [--json]
+  doc help [command]     what a command does and takes
+  doc guide              how an agent should use this vault through doc
+  doc mcp                serve these commands as MCP tools over stdin/stdout
+  doc call <method> [json-params]
+
+Give - for a text argument to read it from standard input.
+--json prints the editor's whole answer as JSON.";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        None | Some("-h" | "--help") => {
+            println!("{USAGE}\n\nCommands:");
+            print_commands();
+            ExitCode::SUCCESS
+        }
+        Some("help") => match args.get(1) {
+            Some(cmd) => match command(cmd) {
+                Some(m) => {
+                    println!("{}", format::help(m));
+                    ExitCode::SUCCESS
+                }
+                None => usage_error(&format!("no command {cmd}")),
+            },
+            None => {
+                println!("{USAGE}\n\nCommands:");
+                print_commands();
+                ExitCode::SUCCESS
+            }
+        },
+        Some("guide") => {
+            println!("{}", guide());
+            ExitCode::SUCCESS
+        }
+        Some("mcp") => mcp::serve(),
+        Some("call") => {
+            let Some(method) = args.get(1) else {
+                return usage_error("doc call <method> [json-params]");
+            };
+            let params = match args.get(2) {
+                Some(p) => match serde_json::from_str(p) {
+                    Ok(v) => v,
+                    Err(e) => return usage_error(&format!("params aren't JSON: {e}")),
+                },
+                None => json!({}),
+            };
+            run(method, params, true, None)
+        }
+        Some(cmd) => {
+            let Some(m) = command(cmd) else {
+                return usage_error(&format!("no command {cmd} (see doc help)"));
+            };
+            let json_out = args.iter().any(|a| a == "--json");
+            let rest: Vec<String> = args[1..]
+                .iter()
+                .filter(|a| *a != "--json")
+                .cloned()
+                .collect();
+            match parse_args(m, &rest) {
+                Ok(params) => run(m.name, params, json_out, Some(m)),
+                Err(e) => usage_error(&format!("{e}\n\n{}", format::help(m))),
+            }
+        }
+    }
+}
+
+fn command(name: &str) -> Option<&'static MethodSpec> {
+    METHODS.iter().find(|m| m.command == name || m.name == name)
+}
+
+fn print_commands() {
+    let width = METHODS.iter().map(|m| m.command.len()).max().unwrap_or(0);
+    for m in METHODS {
+        println!("  {:width$}  {}", m.command, m.summary);
+    }
+}
+
+fn usage_error(message: &str) -> ExitCode {
+    eprintln!("doc: {message}");
+    ExitCode::from(2)
+}
+
+/// Turn `args` into the method's parameters: positionals in order, then `--name value`.
+fn parse_args(m: &MethodSpec, args: &[String]) -> Result<Value, String> {
+    let mut params = Map::new();
+    let mut positionals = m.params.iter().filter(|p| p.positional);
+    let mut stdin_used = false;
+    let mut options_done = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" && !options_done {
+            // Everything after `--` is an argument, even text that starts with `--`.
+            options_done = true;
+            i += 1;
+            continue;
+        }
+        // `--name`, where name looks like an option; text such as `---` or `-- a` is an argument.
+        let flag = arg
+            .strip_prefix("--")
+            .filter(|_| !options_done)
+            .filter(|f| {
+                let name = f.split_once('=').map_or(*f, |(n, _)| n);
+                name.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            });
+        let (spec, value) = if let Some(flag) = flag {
+            let (name, inline) = match flag.split_once('=') {
+                Some((n, v)) => (n, Some(v.to_owned())),
+                None => (flag, None),
+            };
+            let name = name.replace('-', "_");
+            let spec = m.params.iter().find(|p| p.name == name).ok_or_else(|| {
+                format!(
+                    "{} has no option --{name} (put -- before text that starts with --)",
+                    m.command
+                )
+            })?;
+            let value = match inline {
+                Some(v) => v,
+                None => {
+                    i += 1;
+                    args.get(i)
+                        .cloned()
+                        .ok_or_else(|| format!("--{name} needs a value"))?
+                }
+            };
+            (spec, value)
+        } else {
+            let spec = positionals
+                .next()
+                .ok_or_else(|| format!("too many arguments: {arg}"))?;
+            (spec, arg.clone())
+        };
+        let value = if spec.kind == ParamKind::Text && value == "-" {
+            if stdin_used {
+                return Err("only one argument can come from standard input".into());
+            }
+            stdin_used = true;
+            read_stdin()?
+        } else {
+            value
+        };
+        let value = match spec.kind {
+            ParamKind::Integer => json!(
+                value
+                    .parse::<i64>()
+                    .map_err(|_| format!("{} must be a number", spec.name))?
+            ),
+            _ => json!(value),
+        };
+        if params.insert(spec.name.to_owned(), value).is_some() {
+            return Err(format!("{} is given twice", spec.name));
+        }
+        i += 1;
+    }
+    for p in m.params.iter().filter(|p| p.required) {
+        if !params.contains_key(p.name) {
+            return Err(if p.positional {
+                format!("{} needs <{}>", m.command, p.name)
+            } else {
+                format!("{} needs --{}", m.command, p.name.replace('_', "-"))
+            });
+        }
+    }
+    Ok(Value::Object(params))
+}
+
+fn read_stdin() -> Result<String, String> {
+    let mut stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprintln!("doc: reading text from standard input; end it with Ctrl+D");
+    }
+    let mut text = String::new();
+    stdin
+        .read_to_string(&mut text)
+        .map_err(|e| format!("can't read standard input: {e}"))?;
+    Ok(text)
+}
+
+fn run(method: &str, params: Value, json_out: bool, spec: Option<&MethodSpec>) -> ExitCode {
+    let result = Client::from_env().and_then(|mut c| c.call(method, params));
+    match result {
+        Ok(value) => {
+            if json_out || spec.is_none() {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).unwrap_or_default()
+                );
+            } else {
+                format::print(method, &value);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "error": { "code": e.code, "message": e.message, "data": e.data }
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                eprintln!("{}", format::error(&e));
+            }
+            ExitCode::from(if e.code == codes::UNAVAILABLE { 3 } else { 1 })
+        }
+    }
+}
+
+/// How an agent should use the vault: printed by `doc guide`, and given to MCP clients.
+pub fn guide() -> String {
+    format!(
+        "\
+This folder is a Doc Editor vault: Markdown notes linked with [[wikilinks]]. The editor is open
+and serves it through the `doc` command (or the doc-editor MCP tools). Prefer `doc` to editing
+the files directly:
+
+- Links: `doc link <note>` gives the correct [[link]] to paste. Never guess link text. After
+  writing, `doc` reports links that go nowhere, with the links probably meant: fix them.
+- Find things: `doc search <words>` (full text), `doc find <part of a name>`, `doc back <note>`
+  (what links to it), `doc out <note>`, `doc around <note>` (its neighbourhood),
+  `doc path <a> <b>` (how two notes connect), `doc tag <tag>`.
+- Read: `doc read <note>` prints the text, including the user's unsaved edits; `--json` adds
+  its hash.
+- Change: `doc append <note> <text> [--heading H]`, `doc edit <note> <old> <new>` (old must
+  appear once), `doc new <name> [--folder F] [--template T] [--content -]`,
+  `doc rename <note> <new name>` (updates every link). Pass --base-hash <hash from read> to be
+  sure nobody changed the note since you read it; `doc write` (whole note) requires it.
+- Show the user a note: `doc open <note> [--line N]`. See what they're looking at:
+  `doc active`.
+
+A <note> is a vault path (Research/Editors.md) or a link name (Editors). Text arguments given
+as - are read from standard input. Changes go into the editor (undoable, listed for review).
+
+Commands:
+{}",
+        METHODS
+            .iter()
+            .map(|m| format!("  doc {:10} {}", m.command, m.summary))
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
+}
+
+/// An error for a failed call, with what helps recover.
+pub fn error_text(e: &RpcError) -> String {
+    format::error(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn arguments_become_parameters() {
+        let m = command("append").unwrap();
+        let p = parse_args(
+            m,
+            &args(&["Notes", "- item", "--heading", "Sources", "--base-hash=abc"]),
+        )
+        .unwrap();
+        assert_eq!(
+            p,
+            json!({"note": "Notes", "text": "- item", "heading": "Sources", "base_hash": "abc"})
+        );
+        let m = command("search").unwrap();
+        assert_eq!(
+            parse_args(m, &args(&["gpu", "--limit", "3"])).unwrap(),
+            json!({"query": "gpu", "limit": 3})
+        );
+        assert!(parse_args(m, &args(&["gpu", "--limit", "x"])).is_err());
+        assert!(
+            parse_args(m, &args(&[]))
+                .unwrap_err()
+                .contains("needs <query>")
+        );
+        assert!(parse_args(m, &args(&["a", "b"])).is_err());
+        let m = command("write").unwrap();
+        assert!(
+            parse_args(m, &args(&["N", "text"]))
+                .unwrap_err()
+                .contains("--base-hash")
+        );
+        // Text that starts with dashes is an argument; `--` ends the options.
+        let m = command("edit").unwrap();
+        assert_eq!(
+            parse_args(m, &args(&["N", "---\ntags: a\n---", "-- b"])).unwrap(),
+            json!({"note": "N", "old": "---\ntags: a\n---", "new": "-- b"})
+        );
+        let m = command("append").unwrap();
+        assert_eq!(
+            parse_args(m, &args(&["N", "--", "--heading=Sources"])).unwrap(),
+            json!({"note": "N", "text": "--heading=Sources"})
+        );
+        assert!(
+            parse_args(m, &args(&["N", "--nope", "x"]))
+                .unwrap_err()
+                .contains("put --")
+        );
+        assert!(
+            parse_args(m, &args(&["N", "t", "--heading", "a", "--heading", "b"]))
+                .unwrap_err()
+                .contains("twice")
+        );
+    }
+
+    #[test]
+    fn every_command_has_help_and_the_guide_lists_them() {
+        let g = guide();
+        for m in METHODS {
+            assert!(format::help(m).contains(m.command));
+            assert!(g.contains(&format!("doc {}", m.command)));
+        }
+    }
+}

@@ -1,0 +1,222 @@
+//! `doc mcp`: the API as MCP tools, over stdin/stdout (one JSON-RPC message per line).
+//!
+//! An agent registers it once (`claude mcp add doc-editor -- doc mcp`); each tool forwards to
+//! the editor the agent's terminal belongs to. Tools are made from [`METHODS`], so the CLI and
+//! MCP never drift apart.
+
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+use doc_api::{Client, METHODS, MethodSpec, RpcError, codes};
+use serde_json::{Map, Value, json};
+
+/// The MCP version answered when the client asks for one we don't know.
+const PROTOCOL_VERSION: &str = "2025-06-18";
+const KNOWN_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
+
+pub fn serve() -> ExitCode {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout().lock();
+    let mut client: Option<Client> = None;
+    let mut reader = stdin.lock();
+    loop {
+        let line = match doc_api::protocol::read_line(&mut reader) {
+            Ok(Some(line)) => line,
+            Ok(None) => return ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("doc mcp: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some(reply) = handle(&line, &mut client) else {
+            continue;
+        };
+        if writeln!(stdout, "{reply}")
+            .and_then(|_| stdout.flush())
+            .is_err()
+        {
+            return ExitCode::SUCCESS;
+        }
+    }
+}
+
+/// The answer to one message, if it needs one.
+fn handle(line: &str, client: &mut Option<Client>) -> Option<Value> {
+    let msg: Value = match serde_json::from_str(line) {
+        Ok(m) => m,
+        Err(e) => {
+            return Some(error_reply(
+                Value::Null,
+                codes::PARSE_ERROR,
+                &format!("not JSON: {e}"),
+            ));
+        }
+    };
+    // Notifications (`notifications/initialized`, cancellations) need no answer.
+    let id = msg.get("id").cloned()?;
+    let params = msg.get("params").cloned().unwrap_or(json!({}));
+    let result = match msg.get("method").and_then(Value::as_str).unwrap_or("") {
+        "initialize" => {
+            let asked = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .filter(|v| KNOWN_VERSIONS.contains(v))
+                .unwrap_or(PROTOCOL_VERSION);
+            json!({
+                "protocolVersion": asked,
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "doc-editor", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": crate::guide(),
+            })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": METHODS.iter().map(tool).collect::<Vec<_>>() }),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if !METHODS.iter().any(|m| m.tool_name() == name) {
+                return Some(error_reply(
+                    id,
+                    codes::INVALID_PARAMS,
+                    &format!("no tool {name}"),
+                ));
+            }
+            call_tool(&params, client)
+        }
+        other => {
+            return Some(error_reply(
+                id,
+                codes::METHOD_NOT_FOUND,
+                &format!("no method {other}"),
+            ));
+        }
+    };
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn error_reply(id: Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+/// A method as an MCP tool.
+fn tool(m: &MethodSpec) -> Value {
+    let mut properties = Map::new();
+    for p in m.params {
+        properties.insert(
+            p.name.to_owned(),
+            json!({ "type": p.kind.json_type(), "description": p.doc }),
+        );
+    }
+    let required: Vec<&str> = m
+        .params
+        .iter()
+        .filter(|p| p.required)
+        .map(|p| p.name)
+        .collect();
+    json!({
+        "name": m.tool_name(),
+        "description": m.summary,
+        "inputSchema": { "type": "object", "properties": properties, "required": required },
+        "annotations": {
+            "readOnlyHint": !m.writes,
+            // Replacing text or moving a note changes what was there; adding doesn't.
+            "destructiveHint": matches!(m.name, "note.write" | "note.edit" | "note.rename"),
+        },
+    })
+}
+
+fn call_tool(params: &Value, client: &mut Option<Client>) -> Value {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let Some(m) = METHODS.iter().find(|m| m.tool_name() == name) else {
+        return tool_error(&format!("no tool {name}"));
+    };
+    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    // One reconnect when the connection broke before the editor took the request. A request
+    // the editor may have taken is not sent again: a write would happen twice.
+    for attempt in 0..2 {
+        if client.is_none() {
+            match Client::from_env() {
+                Ok(c) => *client = Some(c),
+                Err(e) => return tool_error(&crate::error_text(&e)),
+            }
+        }
+        let c = client.as_mut().expect("connected above");
+        match c.call(m.name, args.clone()) {
+            Ok(v) => {
+                return json!({
+                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }],
+                    "structuredContent": v,
+                    "isError": false,
+                });
+            }
+            Err(e) if e.code == codes::UNAVAILABLE && attempt == 0 && !m.writes => {
+                *client = None;
+            }
+            Err(e) if e.code == codes::UNAVAILABLE => {
+                *client = None;
+                return rpc_tool_error(&e);
+            }
+            Err(e) => return rpc_tool_error(&e),
+        }
+    }
+    tool_error("the editor is not answering")
+}
+
+fn tool_error(message: &str) -> Value {
+    json!({ "content": [{ "type": "text", "text": message }], "isError": true })
+}
+
+fn rpc_tool_error(e: &RpcError) -> Value {
+    tool_error(&crate::error_text(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(msg: Value) -> Option<Value> {
+        handle(&msg.to_string(), &mut None)
+    }
+
+    #[test]
+    fn it_initializes_and_lists_a_tool_per_method() {
+        let init = ask(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})).unwrap();
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert!(
+            init["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("doc link")
+        );
+        assert!(ask(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
+        let tools = ask(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
+        let tools = tools["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), METHODS.len());
+        let append = tools.iter().find(|t| t["name"] == "note_append").unwrap();
+        assert_eq!(append["inputSchema"]["required"], json!(["note", "text"]));
+        assert_eq!(append["annotations"]["readOnlyHint"], false);
+    }
+
+    #[test]
+    fn a_call_without_an_editor_says_how_to_get_one() {
+        // SAFETY: tests in this module don't read these variables concurrently.
+        unsafe {
+            std::env::remove_var(doc_api::ENV_ENDPOINT);
+        }
+        let r = ask(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"vault_info","arguments":{}}})).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        assert!(
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("terminal")
+        );
+        let r = ask(json!({"jsonrpc":"2.0","id":4,"method":"nope"})).unwrap();
+        assert_eq!(r["error"]["code"], codes::METHOD_NOT_FOUND);
+        let r = ask(json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope"}}))
+            .unwrap();
+        assert_eq!(r["error"]["code"], codes::INVALID_PARAMS);
+    }
+}
