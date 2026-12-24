@@ -338,17 +338,24 @@ pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
                 .key("terminal-grid")
                 .color(pal.fg);
             let exited = tab.exited();
-            if let Some((cx, cy)) = screen.cursor
-                && exited.is_none()
-                && screen.scrolled_back == 0
-            {
+            let caret = screen
+                .cursor
+                .filter(|_| exited.is_none() && screen.scrolled_back == 0);
+            if let Some((cx, cy)) = caret {
                 screen_el = screen_el.grid_caret(cx, cy);
-                if panel.focused {
-                    screen_el = screen_el
-                        .grid_caret_color(pal.caret)
-                        .ime_cursor()
-                        .ime_purpose(ImePurpose::Terminal)
-                        .ime_option_as_alt(true);
+            }
+            // The input method (and Option as Meta) stays on while the screen has focus, even
+            // when the program hides the cursor to draw its own: a caret with no colour draws
+            // nothing but places the input method's window.
+            if panel.focused && exited.is_none() {
+                let (cx, cy) = caret.unwrap_or(screen.input_at);
+                screen_el = screen_el
+                    .grid_caret(cx, cy)
+                    .ime_cursor()
+                    .ime_purpose(ImePurpose::Terminal)
+                    .ime_option_as_alt(true);
+                if caret.is_some() {
+                    screen_el = screen_el.grid_caret_color(pal.caret);
                 }
             }
             host = host.child(screen_el);

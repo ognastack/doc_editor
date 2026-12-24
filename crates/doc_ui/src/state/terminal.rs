@@ -29,6 +29,10 @@ pub struct TerminalTab {
     pub session: TerminalSession,
     /// The session's change counter when it was last looked at.
     pub seen_generation: u64,
+    /// The title and exit code last seen, so a tab that isn't shown redraws the panel only
+    /// when its tab changes.
+    seen_title: Option<String>,
+    seen_exit: Option<i32>,
     /// The last screen drawn, kept until the session changes.
     pub screen: RefCell<Option<(u64, Rc<Screen>)>>,
     /// Rows already turned into grid rows, reused while unchanged (see the view).
@@ -41,6 +45,8 @@ impl TerminalTab {
             id,
             session,
             seen_generation: u64::MAX,
+            seen_title: None,
+            seen_exit: None,
             screen: RefCell::new(None),
             drawn: RefCell::new(Default::default()),
         }
@@ -85,6 +91,10 @@ pub struct TerminalPanel {
     pub cell_w: f32,
     /// The screen's size in cells, from the panel's layout.
     pub size: (u16, u16),
+    /// The screen's area at the last layout, to fit again once the cell is measured.
+    area: Option<[f32; 4]>,
+    /// The wheel's movement not yet a whole line.
+    wheel_rest: f32,
     /// Whether the screen has keyboard focus (it draws the caret and takes the input method).
     pub focused: bool,
     /// What new tabs run instead of the user's shell (tests and scenes).
@@ -101,6 +111,8 @@ impl Default for TerminalPanel {
             next_id: 1,
             cell_w: TERMINAL_FONT_SIZE * 0.6,
             size: (80, 12),
+            area: None,
+            wheel_rest: 0.0,
             focused: false,
             program: None,
         }
@@ -143,6 +155,11 @@ impl AppState {
         if self.terminal.open {
             self.terminal.open = false;
             self.terminal.focused = false;
+            return;
+        }
+        // The panel lives in the workspace: with no vault there is nowhere to show it.
+        if !self.has_vault() {
+            self.set_status("Open a vault to use the terminal");
             return;
         }
         self.terminal.open = true;
@@ -221,22 +238,37 @@ impl AppState {
     /// Start the active tab's shell again after it exited.
     fn restart_active_terminal(&mut self) {
         let index = self.terminal.active;
+        let before = self.terminal.tabs.len();
         self.new_terminal();
-        // `new_terminal` added it at the end: put it where the old one was.
-        if self.terminal.tabs.len() > index + 1 {
+        // `new_terminal` added it at the end, if it could: put it where the old one was.
+        if self.terminal.tabs.len() == before + 1 && index < before {
             let tab = self.terminal.tabs.pop().expect("just added");
             self.terminal.tabs[index] = tab;
             self.terminal.active = index;
         }
     }
 
-    /// Whether the terminals changed since the last frame (new output, a title, an exit).
+    /// Whether what the panel shows changed since the last frame: the shown tab's screen, or
+    /// any tab's title or exit. Output to a hidden panel or a background tab redraws nothing.
     pub fn poll_terminals(&mut self) -> bool {
         let mut changed = false;
-        for tab in &mut self.terminal.tabs {
+        let (open, active) = (self.terminal.open, self.terminal.active);
+        for (i, tab) in self.terminal.tabs.iter_mut().enumerate() {
             let generation = tab.session.generation();
-            if generation != tab.seen_generation {
-                tab.seen_generation = generation;
+            if generation == tab.seen_generation {
+                continue;
+            }
+            tab.seen_generation = generation;
+            if !open {
+                continue;
+            }
+            if i == active {
+                changed = true;
+            }
+            let (title, exit) = (tab.session.title(), tab.session.exit_code());
+            if title != tab.seen_title || exit != tab.seen_exit {
+                tab.seen_title = title;
+                tab.seen_exit = exit;
                 changed = true;
             }
         }
@@ -245,6 +277,7 @@ impl AppState {
 
     /// The panel's screen area changed size: fit the terminals to it.
     pub fn terminal_layout(&mut self, rect: [f32; 4]) {
+        self.terminal.area = Some(rect);
         let [_, _, w, h] = rect;
         let cols = ((w - 2.0 * TERMINAL_PADDING) / self.terminal.cell_w.max(1.0)).floor();
         let rows = ((h - 2.0 * TERMINAL_PADDING) / TERMINAL_LINE_HEIGHT).floor();
@@ -264,6 +297,10 @@ impl AppState {
     pub fn terminal_cell_measured(&mut self, width: f32) {
         if width.is_finite() && width > 1.0 && (width - self.terminal.cell_w).abs() > 0.01 {
             self.terminal.cell_w = width;
+            // The layout may have come first, with the guessed width.
+            if let Some(area) = self.terminal.area {
+                self.terminal_layout(area);
+            }
         }
     }
 
@@ -290,6 +327,11 @@ impl AppState {
         if copy {
             if let Some(text) = tab.session.selection_text() {
                 tx.copy(text);
+            }
+            // After a bare Ctrl+C copies, the next one interrupts again (as in other
+            // terminals off macOS).
+            if !macos && matches!(ev.key, Key::Command('c')) && !mods.shift {
+                tab.session.clear_selection();
             }
             return true;
         }
@@ -341,15 +383,25 @@ impl AppState {
             Key::Function(n) => TermKey::F(*n),
             _ => return false,
         };
-        // With Option as Alt (macOS) the key arrives as the character it's on.
+        // With Option as Alt (macOS), a key that still arrives as the character Option makes
+        // (å for A) is sent as the key it's on, Shift kept for letters.
         let key = match (key, tx.key_base()) {
-            (TermKey::Text(_), Some(base)) if mods.alt && macos => TermKey::Text(base.to_string()),
+            (TermKey::Text(t), Some(base)) if mods.alt && macos && !t.is_ascii() => {
+                let base = if mods.shift {
+                    base.to_uppercase().to_string()
+                } else {
+                    base.to_string()
+                };
+                TermKey::Text(base)
+            }
             (key, _) => key,
         };
+        // On Windows, AltGr arrives as Ctrl+Alt: the character it made is plain text.
+        let altgr = cfg!(windows) && mods.ctrl && mods.alt && matches!(ev.key, Key::Text(_));
         let term_mods = TermMods {
             shift: mods.shift,
-            ctrl: mods.ctrl,
-            alt: mods.alt,
+            ctrl: mods.ctrl && !altgr,
+            alt: mods.alt && !altgr,
         };
         if let Some(bytes) = doc_terminal::encode_key(&key, term_mods, tab.session.modes()) {
             tab.session.write(bytes);
@@ -387,12 +439,14 @@ impl AppState {
             return false;
         };
         // Whole lines, keeping the remainder of a trackpad's small steps for the next event.
-        let lines = (ev.dy / TERMINAL_LINE_HEIGHT).round() as i32;
-        let lines = if lines == 0 && ev.dy.abs() > 1.0 {
-            ev.dy.signum() as i32
-        } else {
-            lines
-        };
+        let rest = &mut self.terminal.wheel_rest;
+        if rest.signum() != ev.dy.signum() {
+            *rest = 0.0;
+        }
+        *rest += ev.dy;
+        let lines = (*rest / TERMINAL_LINE_HEIGHT).trunc();
+        *rest -= lines * TERMINAL_LINE_HEIGHT;
+        let lines = lines as i32;
         if lines == 0 {
             return true;
         }
@@ -515,6 +569,84 @@ mod tests {
         assert_eq!(s.terminal.size, (100, 20));
         assert_eq!(s.terminal.tabs[0].screen().rows.len(), 20);
         assert_eq!(s.terminal.tabs[0].screen().cols, 100);
+    }
+
+    #[test]
+    fn measuring_the_cell_after_the_layout_fits_the_terminal_again() {
+        let mut s = state_with_replay(b"");
+        let area = [0.0, 0.0, 800.0 + 2.0 * TERMINAL_PADDING, 17.0 * 10.0 + 20.0];
+        s.terminal_layout(area);
+        s.terminal_cell_measured(10.0);
+        assert_eq!(s.terminal.size, (80, 10));
+        assert_eq!(s.terminal.tabs[0].screen().cols, 80);
+    }
+
+    #[test]
+    fn small_wheel_steps_add_up_to_lines() {
+        let lines: String = (1..=40).map(|i| format!("line{i}\r\n")).collect();
+        let mut s = state_with_replay(lines.as_bytes());
+        let mut step = WheelEvent::default();
+        step.dy = 2.0;
+        // Ten 2-point steps are a little over one 17-point line.
+        for _ in 0..10 {
+            s.terminal_wheel(step);
+        }
+        assert_eq!(s.terminal.tabs[0].screen().scrolled_back, 1);
+        for _ in 0..7 {
+            s.terminal_wheel(step);
+        }
+        assert_eq!(s.terminal.tabs[0].screen().scrolled_back, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_that_fails_keeps_the_other_tabs() {
+        let mut s = new_state();
+        for name in ["A", "B", "C"] {
+            s.terminal
+                .push(TerminalSession::replay(name.as_bytes(), 40, 6, Some(0)));
+        }
+        s.terminal.active = 0;
+        s.terminal.program = Some(("/nonexistent/doc_editor_shell".into(), vec![]));
+        s.restart_active_terminal();
+        let names: Vec<String> = s
+            .terminal
+            .tabs
+            .iter()
+            .map(|t| t.screen().text().trim().to_owned())
+            .collect();
+        assert_eq!(names, ["A", "B", "C"]);
+        assert_eq!(s.terminal.active, 0);
+    }
+
+    #[test]
+    fn with_no_vault_the_terminal_does_not_start() {
+        let s = new_state();
+        let mut rt = Runtime::new(s, |_, _| el(), (800.0, 600.0), Env::default());
+        rt.update(|s: &mut AppState, tx: &mut Tx| s.toggle_terminal(tx));
+        assert!(!rt.state.terminal.open);
+        assert!(rt.state.terminal.tabs.is_empty());
+    }
+
+    #[test]
+    fn output_in_a_background_tab_redraws_only_its_tab() {
+        let mut s = state_with_replay(b"one");
+        s.terminal
+            .push(TerminalSession::replay(b"two", 40, 6, None));
+        s.poll_terminals();
+        s.terminal.active = 1;
+        // Tab 0 changes (a selection bumps it) but isn't shown, and its title didn't change.
+        s.terminal.tabs[0]
+            .session
+            .start_selection(0, 0, true, false);
+        assert!(!s.poll_terminals());
+        s.terminal.tabs[1]
+            .session
+            .start_selection(0, 0, true, false);
+        assert!(s.poll_terminals());
+        s.terminal.open = false;
+        s.terminal.tabs[1].session.clear_selection();
+        assert!(!s.poll_terminals(), "a hidden panel redraws nothing");
     }
 
     #[test]

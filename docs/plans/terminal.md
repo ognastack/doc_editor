@@ -8,6 +8,14 @@ Decided while building:
 - Whether the panel was open is **not** saved: opening a vault never starts a shell. Only the
   panel's height is saved in the vault session.
 - Quitting the app does not ask (the agent panel doesn't either); leaving the vault does.
+- doc_terminal runs its own copy of alacritty's PTY reader loop (`event_loop.rs`): output reaches
+  the terminal through a guard that cleans and caps window titles (alacritty keeps a stack of up
+  to 4096 titles, so an uncapped title in a `cat`ed file could take gigabytes); the exit code is
+  reported only after the program's last output is on screen; and closing a tab hangs up the
+  program's process group, killing it after 1.5 s if it ignores the hangup.
+- Programs can't touch the clipboard (OSC 52 is ignored); a bracketed paste drops ESC and C1
+  controls so it can't end the bracket early.
+- The terminal needs a vault: with none open the command says so instead of starting a shell.
 - `TerminalSession::replay` shows recorded output with no process, for tests and the
   snapshot scenes (`terminal`, `terminal-light`).
 

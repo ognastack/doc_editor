@@ -104,6 +104,9 @@ pub struct Screen {
     pub rows: Vec<Row>,
     /// The cursor's (column, row) on screen, when it's shown and not scrolled out of view.
     pub cursor: Option<(u16, u16)>,
+    /// Where typing goes on screen, shown or not (clamped to the screen when scrolled back):
+    /// where an input method puts its window.
+    pub input_at: (u16, u16),
     pub modes: Modes,
     /// How many lines the view is scrolled back into the history (0 at the bottom).
     pub scrolled_back: usize,
@@ -199,11 +202,16 @@ pub(crate) fn snapshot<T>(term: &Term<T>) -> Screen {
     let cursor_row = cursor_point.line.0 + offset as i32;
     let cursor = (modes.show_cursor && cursor_row >= 0 && (cursor_row as usize) < lines)
         .then(|| (cursor_point.column.0 as u16, cursor_row as u16));
+    let input_at = (
+        cursor_point.column.0 as u16,
+        cursor_row.clamp(0, lines.saturating_sub(1) as i32) as u16,
+    );
 
     Screen {
         cols: cols as u16,
         rows,
         cursor,
+        input_at,
         modes,
         scrolled_back: offset,
         history: grid.history_size(),

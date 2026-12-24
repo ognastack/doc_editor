@@ -591,6 +591,9 @@ name = "doc_terminal"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "cursor-icon",
+ "libc",
+ "polling",
 ]
 
 [[package]]

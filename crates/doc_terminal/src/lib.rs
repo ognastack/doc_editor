@@ -7,6 +7,7 @@
 //! callback says the screen changed. Emulation, the PTY (ConPTY on Windows) and its reader
 //! thread come from Alacritty's engine, `alacritty_terminal`.
 
+mod event_loop;
 mod keys;
 mod screen;
 
@@ -16,13 +17,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty;
+
+use event_loop::{EventLoop, EventLoopSender, Guarded, Msg};
+pub use event_loop::{MAX_TITLE_CHARS, clean_title};
 
 pub use keys::{Key, Mods, encode_key, encode_paste, encode_wheel};
 pub use screen::{Cell, Color, Modes, Row, Screen, Style};
@@ -54,9 +57,8 @@ pub struct SpawnSpec {
 struct Shared {
     title: Option<String>,
     exit_code: Option<i32>,
-    /// Text the program asked to put on the clipboard (OSC 52), for the UI to copy.
-    clipboard: Option<String>,
-    bell: bool,
+    /// The program's exit code, until its last output has been read (see `Event::Exit`).
+    pending_exit: Option<i32>,
     /// Bumped on every change, so the UI can skip rebuilding an unchanged screen.
     generation: u64,
 }
@@ -83,13 +85,16 @@ impl EventListener for Listener {
         {
             let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             match event {
+                // Already cleaned and capped (see `event_loop::Guarded`).
                 Event::Title(title) => shared.title = Some(title),
                 Event::ResetTitle => shared.title = None,
-                Event::ClipboardStore(_, text) => shared.clipboard = Some(text),
-                Event::Bell => shared.bell = true,
+                // Held until `Exit`, which comes after the program's last output is on
+                // the screen; a UI that sees the code then sees everything printed.
                 Event::ChildExit(status) => {
-                    shared.exit_code = Some(exit_code(&status));
+                    shared.pending_exit = Some(exit_code(&status));
+                    return;
                 }
+                Event::Exit => shared.exit_code = Some(shared.pending_exit.unwrap_or(-1)),
                 Event::PtyWrite(text) => {
                     drop(shared);
                     self.write(text);
@@ -101,13 +106,14 @@ impl EventListener for Listener {
                     self.write(format(size));
                     return;
                 }
-                // Reading the clipboard from a program and colour queries aren't answered: a
-                // program can't read what the user copied.
-                Event::ClipboardLoad(..)
+                // Programs can't read the clipboard, nor write it (OSC 52): only the user
+                // copies. Colour queries aren't answered.
+                Event::ClipboardStore(..)
+                | Event::Bell
+                | Event::ClipboardLoad(..)
                 | Event::ColorRequest(..)
                 | Event::MouseCursorDirty
                 | Event::CursorBlinkingChange
-                | Event::Exit
                 | Event::Wakeup => {}
             }
             shared.generation += 1;
@@ -156,6 +162,8 @@ pub struct TerminalSession {
     /// `None` for a [replay](Self::replay), which has no program.
     sender: Option<EventLoopSender>,
     listener: Listener,
+    /// Where the selection being made started, and its kind.
+    anchor: Mutex<Option<(Point, SelectionType)>>,
 }
 
 impl TerminalSession {
@@ -203,7 +211,7 @@ impl TerminalSession {
         );
         let term = Arc::new(FairMutex::new(term));
         let pty = tty::new(&options, size, 0)?;
-        let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
+        let event_loop = EventLoop::new(term.clone(), listener.clone(), pty)?;
         let sender = event_loop.channel();
         let _ = listener.sender.set(sender.clone());
         event_loop.spawn();
@@ -211,6 +219,7 @@ impl TerminalSession {
             term,
             sender: Some(sender),
             listener,
+            anchor: Mutex::new(None),
         })
     }
 
@@ -247,11 +256,12 @@ impl TerminalSession {
         );
         let mut parser: alacritty_terminal::vte::ansi::Processor =
             alacritty_terminal::vte::ansi::Processor::new();
-        parser.advance(&mut term, output);
+        parser.advance(&mut Guarded(&mut term), output);
         TerminalSession {
             term: Arc::new(FairMutex::new(term)),
             sender: None,
             listener,
+            anchor: Mutex::new(None),
         }
     }
 
@@ -268,8 +278,14 @@ impl TerminalSession {
         }
         {
             let mut term = self.term.lock();
+            let moved = term.grid().display_offset() != 0 || term.selection.is_some();
             term.scroll_display(Scroll::Bottom);
             term.selection = None;
+            drop(term);
+            // A program that doesn't echo (a password prompt) still shows the bottom.
+            if moved {
+                self.bump();
+            }
         }
         if let Some(sender) = &self.sender {
             let _ = sender.send(Msg::Input(Cow::Owned(bytes)));
@@ -335,6 +351,7 @@ impl TerminalSession {
             selection.update(point, Side::Right);
         }
         term.selection = Some(selection);
+        *self.anchor.lock().unwrap_or_else(|e| e.into_inner()) = Some((point, kind));
         drop(term);
         self.bump();
     }
@@ -343,8 +360,25 @@ impl TerminalSession {
     pub fn extend_selection(&self, col: u16, row: u16) {
         let mut term = self.term.lock();
         let point = screen_point(&term, col, row);
-        if let Some(selection) = term.selection.as_mut() {
-            selection.update(point, Side::Right);
+        let anchor = *self.anchor.lock().unwrap_or_else(|e| e.into_inner());
+        match anchor {
+            // Both ends are selected whichever way the drag goes: the anchor's cell from the
+            // side away from the pointer.
+            Some((start, kind)) if term.selection.is_some() => {
+                let (start_side, end_side) = if point < start {
+                    (Side::Right, Side::Left)
+                } else {
+                    (Side::Left, Side::Right)
+                };
+                let mut selection = Selection::new(kind, start, start_side);
+                selection.update(point, end_side);
+                term.selection = Some(selection);
+            }
+            _ => {
+                if let Some(selection) = term.selection.as_mut() {
+                    selection.update(point, Side::Right);
+                }
+            }
         }
         drop(term);
         self.bump();
@@ -385,16 +419,6 @@ impl TerminalSession {
         self.shared().exit_code
     }
 
-    /// Text the program asked to copy (OSC 52), once.
-    pub fn take_clipboard(&self) -> Option<String> {
-        self.shared().clipboard.take()
-    }
-
-    /// Whether the bell rang since the last call.
-    pub fn take_bell(&self) -> bool {
-        std::mem::take(&mut self.shared().bell)
-    }
-
     /// Changes on every screen, title or exit change.
     pub fn generation(&self) -> u64 {
         self.shared().generation
@@ -414,7 +438,8 @@ impl TerminalSession {
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        // The event loop drops the PTY, which hangs up on the program.
+        // The loop hangs up on the program's process group (killing it if it stays), then
+        // drops the PTY.
         if let Some(sender) = &self.sender {
             let _ = sender.send(Msg::Shutdown);
         }
@@ -450,6 +475,29 @@ mod replay_tests {
             TerminalSession::replay(b"", 10, 2, Some(1)).exit_code(),
             Some(1)
         );
+    }
+
+    #[test]
+    fn a_drag_selects_both_ends_whichever_way_it_goes() {
+        let session = TerminalSession::replay(b"0123456789", 20, 2, None);
+        session.start_selection(5, 0, false, false);
+        session.extend_selection(2, 0);
+        assert_eq!(session.selection_text().as_deref(), Some("2345"));
+        session.extend_selection(4, 0);
+        assert_eq!(session.selection_text().as_deref(), Some("45"));
+        session.extend_selection(7, 0);
+        assert_eq!(session.selection_text().as_deref(), Some("567"));
+    }
+
+    #[test]
+    fn titles_from_output_are_cleaned_and_capped() {
+        let mut out = b"\x1b]0;".to_vec();
+        out.extend(std::iter::repeat_n(b'x', 50_000));
+        out.extend_from_slice("\u{202e}\x07".as_bytes());
+        // Pushing the title many times keeps only short copies.
+        out.extend(b"\x1b[22t".repeat(4096));
+        let session = TerminalSession::replay(&out, 20, 2, None);
+        assert_eq!(session.title().unwrap().chars().count(), MAX_TITLE_CHARS);
     }
 }
 
@@ -626,5 +674,45 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         let _ = std::fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn the_last_output_is_on_screen_when_the_exit_shows() {
+        for _ in 0..40 {
+            let (session, rx) = spawn("/bin/sh", &["-c", "echo hello; exit 3"], 20, 3);
+            wait_for(&session, &rx, |s| s.exit_code().is_some());
+            assert_eq!(session.exit_code(), Some(3));
+            assert!(session.snapshot().text().contains("hello"));
+        }
+    }
+
+    #[test]
+    fn dropping_the_session_ends_a_program_that_ignores_hangups() {
+        let marker =
+            std::env::temp_dir().join(format!("doc_terminal_nohup_{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = format!(
+            "trap '' HUP; echo $$ > {0}.tmp; mv {0}.tmp {0}; exec sleep 600",
+            marker.display()
+        );
+        let (session, _rx) = spawn("/bin/sh", &["-c", &script], 40, 5);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "the program didn't start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid: i32 = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = std::fs::remove_file(&marker);
+        drop(session);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // Signal 0 fails once the process is gone (it is reaped by the PTY's drop).
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(Instant::now() < deadline, "the program is still running");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }

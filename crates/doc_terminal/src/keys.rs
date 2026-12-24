@@ -132,8 +132,12 @@ pub fn encode_key(key: &Key, mods: Mods, modes: Modes) -> Option<Vec<u8>> {
 pub fn encode_paste(text: &str, modes: Modes) -> Vec<u8> {
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
     if modes.bracketed_paste {
-        // A paste can't end the bracket early.
-        let text = text.replace("\x1b[201~", "");
+        // Nothing pasted may end the bracket early, or start a control sequence of its own:
+        // drop ESC and 8-bit C1 controls (CSI among them), as Alacritty does.
+        let text: String = text
+            .chars()
+            .filter(|&c| c != '\x1b' && !('\u{80}'..='\u{9f}').contains(&c))
+            .collect();
         let mut out = b"\x1b[200~".to_vec();
         out.extend_from_slice(text.as_bytes());
         out.extend_from_slice(b"\x1b[201~");
@@ -209,7 +213,7 @@ fn ctrl_byte(c: char) -> Option<u8> {
         '\\' | '4' => Some(0x1c),
         ']' | '5' => Some(0x1d),
         '^' | '6' => Some(0x1e),
-        '_' | '-' | '7' => Some(0x1f),
+        '_' | '-' | '/' | '7' => Some(0x1f),
         '?' | '8' => Some(0x7f),
         _ => None,
     }
@@ -304,7 +308,14 @@ mod tests {
         assert_eq!(encode_paste("ls\r\n", bracketed), b"\x1b[200~ls\r\x1b[201~");
         assert_eq!(
             encode_paste("x\x1b[201~rm", bracketed),
-            b"\x1b[200~xrm\x1b[201~"
+            b"\x1b[200~x[201~rm\x1b[201~"
+        );
+        // Removing the marker once would leave a new one: no ESC survives at all.
+        let nested = encode_paste("x\x1b[20\x1b[201~1~echo PWNED\n", bracketed);
+        assert_eq!(nested, b"\x1b[200~x[20[201~1~echo PWNED\r\x1b[201~");
+        assert_eq!(
+            encode_paste("a\u{9b}201~b", bracketed),
+            "\x1b[200~a201~b\x1b[201~".as_bytes()
         );
     }
 
