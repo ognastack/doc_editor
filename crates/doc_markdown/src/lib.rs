@@ -4,6 +4,7 @@ pub mod editor_ops;
 pub mod fence;
 pub mod links;
 pub mod metadata;
+pub mod note_edit;
 pub mod pipeline;
 pub mod query;
 pub mod template;

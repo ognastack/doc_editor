@@ -482,6 +482,54 @@ impl VaultIndex {
             .cloned()
     }
 
+    /// Notes whose file name (without `.md`) is `stem`, ignoring case; shortest path first.
+    pub fn notes_with_stem(&self, stem: &str) -> &[PathBuf] {
+        self.by_stem_lower
+            .get(&stem.trim().to_lowercase())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// What to write inside `[[…]]` to link to `rel_path`: its name when no other note has
+    /// it, else the shortest end of its path that only it has, else its whole path (without
+    /// `.md`). Checked to resolve back to the note. `None` if it isn't an indexed note or its
+    /// path holds a character a link can't (`[ ] | # ^`).
+    pub fn link_target_for(&self, rel_path: &Path) -> Option<String> {
+        let note = self.notes.get(rel_path)?;
+        let slash = normalize_slash_path(&note.rel_path);
+        let without_md = match slash.len().checked_sub(3) {
+            Some(cut)
+                if slash.is_char_boundary(cut) && slash[cut..].eq_ignore_ascii_case(".md") =>
+            {
+                &slash[..cut]
+            }
+            _ => slash.as_str(),
+        };
+        if without_md.is_empty() || without_md.contains(['[', ']', '|', '#', '^']) {
+            return None;
+        }
+        let parts: Vec<&str> = without_md.split('/').collect();
+        for k in 1..=parts.len() {
+            let candidate = parts[parts.len() - k..].join("/");
+            let unique = if k == 1 {
+                self.notes_with_stem(&candidate).len() == 1
+            } else {
+                let lower = format!("{}.md", candidate.to_lowercase());
+                let suffix = format!("/{lower}");
+                self.notes
+                    .values()
+                    .filter(|n| n.slash_lower == lower || n.slash_lower.ends_with(&suffix))
+                    .count()
+                    == 1
+            };
+            if unique && self.resolve_wikilink(&candidate).as_deref() == Some(rel_path) {
+                return Some(candidate);
+            }
+        }
+        (self.resolve_wikilink(without_md).as_deref() == Some(rel_path))
+            .then(|| without_md.to_owned())
+    }
+
     pub fn backlinks_for(&self, rel_path: &Path) -> Vec<BacklinkEntry> {
         self.backlinks.get(rel_path).cloned().unwrap_or_default()
     }
