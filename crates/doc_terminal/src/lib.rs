@@ -1,0 +1,554 @@
+//! Terminal sessions for the app's terminal panel: the user's shell (or a program) running in
+//! a pseudo-terminal, and the screen it draws.
+//!
+//! A process host like `doc_agent`: it depends on no other workspace crate and knows nothing
+//! about the UI. The app spawns a [`TerminalSession`], writes the bytes [`encode_key`] and
+//! [`encode_paste`] give it, and draws [`TerminalSession::snapshot`] whenever the `wake`
+//! callback says the screen changed. Emulation, the PTY (ConPTY on Windows) and its reader
+//! thread come from Alacritty's engine, `alacritty_terminal`.
+
+mod keys;
+mod screen;
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::tty;
+
+pub use keys::{Key, Mods, encode_key, encode_paste, encode_wheel};
+pub use screen::{Cell, Color, Modes, Row, Screen, Style};
+
+/// Lines of history kept above the screen.
+pub const SCROLLBACK_LINES: usize = 10_000;
+
+/// Called from the terminal's reader thread when the screen changed, the title changed or the
+/// program exited. It should only wake the UI; the UI then reads the session.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// What to run, where, and at what size.
+pub struct SpawnSpec {
+    /// The program and its arguments; `None` runs the user's shell (a login shell on macOS).
+    pub program: Option<(String, Vec<String>)>,
+    /// The folder it starts in.
+    pub cwd: PathBuf,
+    /// Extra environment, such as the login shell's `PATH`. `TERM` and `COLORTERM` are set.
+    pub env: Vec<(String, String)>,
+    pub cols: u16,
+    pub rows: u16,
+    /// A cell's size in pixels, for programs that ask for the text area's size.
+    pub cell_px: (u16, u16),
+    pub wake: Option<Wake>,
+}
+
+/// What the reader thread reports, kept for the UI.
+#[derive(Default)]
+struct Shared {
+    title: Option<String>,
+    exit_code: Option<i32>,
+    /// Text the program asked to put on the clipboard (OSC 52), for the UI to copy.
+    clipboard: Option<String>,
+    bell: bool,
+    /// Bumped on every change, so the UI can skip rebuilding an unchanged screen.
+    generation: u64,
+}
+
+/// Passes the terminal's events to [`Shared`] and the app's wake callback.
+#[derive(Clone)]
+struct Listener {
+    shared: Arc<Mutex<Shared>>,
+    sender: Arc<OnceLock<EventLoopSender>>,
+    size: Arc<Mutex<WindowSize>>,
+    wake: Option<Wake>,
+}
+
+impl Listener {
+    fn write(&self, text: String) {
+        if let Some(sender) = self.sender.get() {
+            let _ = sender.send(Msg::Input(Cow::Owned(text.into_bytes())));
+        }
+    }
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        {
+            let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            match event {
+                Event::Title(title) => shared.title = Some(title),
+                Event::ResetTitle => shared.title = None,
+                Event::ClipboardStore(_, text) => shared.clipboard = Some(text),
+                Event::Bell => shared.bell = true,
+                Event::ChildExit(status) => {
+                    shared.exit_code = Some(exit_code(&status));
+                }
+                Event::PtyWrite(text) => {
+                    drop(shared);
+                    self.write(text);
+                    return;
+                }
+                Event::TextAreaSizeRequest(format) => {
+                    drop(shared);
+                    let size = *self.size.lock().unwrap_or_else(|e| e.into_inner());
+                    self.write(format(size));
+                    return;
+                }
+                // Reading the clipboard from a program and colour queries aren't answered: a
+                // program can't read what the user copied.
+                Event::ClipboardLoad(..)
+                | Event::ColorRequest(..)
+                | Event::MouseCursorDirty
+                | Event::CursorBlinkingChange
+                | Event::Exit
+                | Event::Wakeup => {}
+            }
+            shared.generation += 1;
+        }
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+}
+
+fn exit_code(status: &std::process::ExitStatus) -> i32 {
+    if let Some(code) = status.code() {
+        return code;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return 128 + signal;
+        }
+    }
+    -1
+}
+
+/// A size in cells, as the terminal engine measures it.
+struct Size {
+    cols: usize,
+    lines: usize,
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.lines
+    }
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+/// A program running in a terminal. Dropping it ends the program (SIGHUP on Unix).
+pub struct TerminalSession {
+    term: Arc<FairMutex<Term<Listener>>>,
+    sender: EventLoopSender,
+    listener: Listener,
+}
+
+impl TerminalSession {
+    pub fn spawn(spec: SpawnSpec) -> std::io::Result<TerminalSession> {
+        let cols = spec.cols.max(2);
+        let rows = spec.rows.max(1);
+        let size = WindowSize {
+            num_lines: rows,
+            num_cols: cols,
+            cell_width: spec.cell_px.0.max(1),
+            cell_height: spec.cell_px.1.max(1),
+        };
+        let mut env: HashMap<String, String> = spec.env.into_iter().collect();
+        env.insert("TERM".into(), "xterm-256color".into());
+        env.insert("COLORTERM".into(), "truecolor".into());
+        let options = tty::Options {
+            shell: spec
+                .program
+                .map(|(program, args)| tty::Shell::new(program, args)),
+            working_directory: Some(spec.cwd),
+            drain_on_exit: true,
+            env,
+            // Windows only: quote the arguments by the C runtime's rules.
+            #[cfg(windows)]
+            escape_args: true,
+        };
+
+        let listener = Listener {
+            shared: Arc::new(Mutex::new(Shared::default())),
+            sender: Arc::new(OnceLock::new()),
+            size: Arc::new(Mutex::new(size)),
+            wake: spec.wake,
+        };
+        let config = Config {
+            scrolling_history: SCROLLBACK_LINES,
+            ..Config::default()
+        };
+        let term = Term::new(
+            config,
+            &Size {
+                cols: cols as usize,
+                lines: rows as usize,
+            },
+            listener.clone(),
+        );
+        let term = Arc::new(FairMutex::new(term));
+        let pty = tty::new(&options, size, 0)?;
+        let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
+        let sender = event_loop.channel();
+        let _ = listener.sender.set(sender.clone());
+        event_loop.spawn();
+        Ok(TerminalSession {
+            term,
+            sender,
+            listener,
+        })
+    }
+
+    /// Send bytes to the program, as if typed. Typing also returns the view to the bottom.
+    pub fn write(&self, bytes: impl Into<Vec<u8>>) {
+        let bytes = bytes.into();
+        if bytes.is_empty() {
+            return;
+        }
+        {
+            let mut term = self.term.lock();
+            term.scroll_display(Scroll::Bottom);
+            term.selection = None;
+        }
+        let _ = self.sender.send(Msg::Input(Cow::Owned(bytes)));
+    }
+
+    /// Change the terminal's size in cells (the program gets SIGWINCH).
+    pub fn resize(&self, cols: u16, rows: u16) {
+        let (cols, rows) = (cols.max(2), rows.max(1));
+        let size = {
+            let mut size = self.listener.size.lock().unwrap_or_else(|e| e.into_inner());
+            if size.num_cols == cols && size.num_lines == rows {
+                return;
+            }
+            size.num_cols = cols;
+            size.num_lines = rows;
+            *size
+        };
+        self.term.lock().resize(Size {
+            cols: cols as usize,
+            lines: rows as usize,
+        });
+        let _ = self.sender.send(Msg::Resize(size));
+        self.bump();
+    }
+
+    /// The size in cells.
+    pub fn size(&self) -> (u16, u16) {
+        let size = self.listener.size.lock().unwrap_or_else(|e| e.into_inner());
+        (size.num_cols, size.num_lines)
+    }
+
+    /// Scroll the view through the history by `lines` (positive goes back).
+    pub fn scroll(&self, lines: i32) {
+        if lines != 0 {
+            self.term.lock().scroll_display(Scroll::Delta(lines));
+            self.bump();
+        }
+    }
+
+    /// Back to the bottom of the history.
+    pub fn scroll_to_bottom(&self) {
+        self.term.lock().scroll_display(Scroll::Bottom);
+        self.bump();
+    }
+
+    /// Start selecting at screen cell (`col`, `row`); `words` selects whole words (a double
+    /// click), `lines` whole lines (a triple click).
+    pub fn start_selection(&self, col: u16, row: u16, words: bool, lines: bool) {
+        let mut term = self.term.lock();
+        let point = screen_point(&term, col, row);
+        let kind = if lines {
+            SelectionType::Lines
+        } else if words {
+            SelectionType::Semantic
+        } else {
+            SelectionType::Simple
+        };
+        let mut selection = Selection::new(kind, point, Side::Left);
+        if words || lines {
+            selection.update(point, Side::Right);
+        }
+        term.selection = Some(selection);
+        drop(term);
+        self.bump();
+    }
+
+    /// Extend the selection to screen cell (`col`, `row`).
+    pub fn extend_selection(&self, col: u16, row: u16) {
+        let mut term = self.term.lock();
+        let point = screen_point(&term, col, row);
+        if let Some(selection) = term.selection.as_mut() {
+            selection.update(point, Side::Right);
+        }
+        drop(term);
+        self.bump();
+    }
+
+    pub fn clear_selection(&self) {
+        let had = self.term.lock().selection.take().is_some();
+        if had {
+            self.bump();
+        }
+    }
+
+    /// The selected text, if anything is selected.
+    pub fn selection_text(&self) -> Option<String> {
+        self.term
+            .lock()
+            .selection_to_string()
+            .filter(|t| !t.is_empty())
+    }
+
+    /// The screen as it is now.
+    pub fn snapshot(&self) -> Screen {
+        screen::snapshot(&self.term.lock())
+    }
+
+    /// The program's modes (for encoding keys, paste and the wheel).
+    pub fn modes(&self) -> Modes {
+        screen::modes_of(self.term.lock().mode())
+    }
+
+    /// The title the program set, if any.
+    pub fn title(&self) -> Option<String> {
+        self.shared().title.clone()
+    }
+
+    /// The program's exit code once it has exited.
+    pub fn exit_code(&self) -> Option<i32> {
+        self.shared().exit_code
+    }
+
+    /// Text the program asked to copy (OSC 52), once.
+    pub fn take_clipboard(&self) -> Option<String> {
+        self.shared().clipboard.take()
+    }
+
+    /// Whether the bell rang since the last call.
+    pub fn take_bell(&self) -> bool {
+        std::mem::take(&mut self.shared().bell)
+    }
+
+    /// Changes on every screen, title or exit change.
+    pub fn generation(&self) -> u64 {
+        self.shared().generation
+    }
+
+    fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.listener
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn bump(&self) {
+        self.shared().generation += 1;
+    }
+}
+
+impl Drop for TerminalSession {
+    fn drop(&mut self) {
+        // The event loop drops the PTY, which hangs up on the program.
+        let _ = self.sender.send(Msg::Shutdown);
+    }
+}
+
+/// The grid point at screen cell (`col`, `row`), given how far the view is scrolled back.
+fn screen_point<T>(term: &Term<T>, col: u16, row: u16) -> Point {
+    let grid = term.grid();
+    let offset = grid.display_offset() as i32;
+    let row = (row as usize).min(grid.screen_lines().saturating_sub(1)) as i32;
+    let col = (col as usize).min(grid.columns().saturating_sub(1));
+    Point::new(Line(row - offset), Column(col))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    fn spawn(
+        program: &str,
+        args: &[&str],
+        cols: u16,
+        rows: u16,
+    ) -> (TerminalSession, mpsc::Receiver<()>) {
+        spawn_in(program, args, cols, rows, std::env::temp_dir(), Vec::new())
+    }
+
+    fn spawn_in(
+        program: &str,
+        args: &[&str],
+        cols: u16,
+        rows: u16,
+        cwd: PathBuf,
+        env: Vec<(String, String)>,
+    ) -> (TerminalSession, mpsc::Receiver<()>) {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let session = TerminalSession::spawn(SpawnSpec {
+            program: Some((program.into(), args.iter().map(|a| a.to_string()).collect())),
+            cwd,
+            env,
+            cols,
+            rows,
+            cell_px: (8, 16),
+            wake: Some(Arc::new(move || {
+                let _ = tx.lock().unwrap().send(());
+            })),
+        })
+        .unwrap();
+        (session, rx)
+    }
+
+    /// Wait until `done` holds for the session, or fail after a few seconds.
+    fn wait_for(
+        session: &TerminalSession,
+        rx: &mpsc::Receiver<()>,
+        done: impl Fn(&TerminalSession) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(session) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out; screen:\n{}",
+                session.snapshot().text()
+            );
+            let _ = rx.recv_timeout(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn a_program_draws_text_colours_and_exits() {
+        let (session, rx) = spawn(
+            "/bin/sh",
+            &[
+                "-c",
+                "printf 'hello \\033[31mred\\033[0m \\033[1mbold\\033[0m'; exit 3",
+            ],
+            40,
+            5,
+        );
+        wait_for(&session, &rx, |s| s.exit_code().is_some());
+        let screen = session.snapshot();
+        assert_eq!(session.exit_code(), Some(3));
+        assert!(
+            screen.text().starts_with("hello red bold"),
+            "{}",
+            screen.text()
+        );
+        let row = &screen.rows[0];
+        assert_eq!(row.cells[0].fg, Color::Foreground);
+        assert_eq!(row.cells[6].text, "r");
+        assert_eq!(row.cells[6].fg, Color::Indexed(1));
+        assert!(row.cells[10].style.bold);
+        assert_eq!(screen.cols, 40);
+        assert_eq!(screen.rows.len(), 5);
+    }
+
+    #[test]
+    fn typing_reaches_the_program() {
+        // `cat` echoes what it reads; the terminal echoes what's typed.
+        let (session, rx) = spawn("/bin/cat", &[], 40, 5);
+        let modes = session.modes();
+        session.write(encode_key(&Key::Text("hi".into()), Mods::default(), modes).unwrap());
+        session.write(encode_key(&Key::Enter, Mods::default(), modes).unwrap());
+        wait_for(&session, &rx, |s| {
+            s.snapshot().text().matches("hi").count() >= 2
+        });
+        // Ctrl+D ends it.
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        session.write(encode_key(&Key::Text("d".into()), ctrl, modes).unwrap());
+        wait_for(&session, &rx, |s| s.exit_code().is_some());
+        assert_eq!(session.exit_code(), Some(0));
+    }
+
+    #[test]
+    fn it_starts_in_the_given_folder_with_the_terminal_set() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let (session, rx) = spawn_in(
+            "/bin/sh",
+            &["-c", "pwd; echo $TERM $FOO"],
+            80,
+            5,
+            dir.clone(),
+            vec![("FOO".into(), "bar".into())],
+        );
+        wait_for(&session, &rx, |s| s.exit_code().is_some());
+        let text = session.snapshot().text();
+        assert!(text.contains(dir.to_str().unwrap()), "{text}");
+        assert!(text.contains("xterm-256color bar"), "{text}");
+    }
+
+    #[test]
+    fn resizing_reaches_the_program_and_the_screen() {
+        let (session, rx) = spawn("/bin/sh", &["-c", "sleep 0.3; stty size; sleep 5"], 40, 5);
+        session.resize(60, 7);
+        assert_eq!(session.size(), (60, 7));
+        wait_for(&session, &rx, |s| s.snapshot().text().contains("7 60"));
+        let screen = session.snapshot();
+        assert_eq!((screen.cols, screen.rows.len()), (60, 7));
+    }
+
+    #[test]
+    fn history_scrolls_and_selection_copies() {
+        let (session, rx) = spawn(
+            "/bin/sh",
+            &["-c", "for i in $(seq 1 30); do echo line$i; done"],
+            20,
+            5,
+        );
+        wait_for(&session, &rx, |s| {
+            s.exit_code().is_some() && s.snapshot().text().contains("line30")
+        });
+        assert!(session.snapshot().history > 0);
+        session.scroll(10);
+        let back = session.snapshot();
+        assert_eq!(back.scrolled_back, 10);
+        assert!(!back.text().contains("line30"));
+        // Select the whole top row on screen.
+        session.start_selection(0, 0, false, true);
+        let first = back.rows[0].text().trim_end().to_owned();
+        assert_eq!(session.selection_text().unwrap().trim_end(), first);
+        assert!(session.snapshot().rows[0].cells[0].selected);
+        session.scroll_to_bottom();
+        assert_eq!(session.snapshot().scrolled_back, 0);
+    }
+
+    #[test]
+    fn dropping_the_session_ends_the_program() {
+        let marker = std::env::temp_dir().join(format!("doc_terminal_drop_{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let script = format!("trap 'touch {}' HUP; sleep 30 & wait", marker.display());
+        let (session, rx) = spawn("/bin/sh", &["-c", &script], 40, 5);
+        // Give the shell time to set its trap.
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = rx.try_recv();
+        drop(session);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "the program wasn't hung up on");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_file(&marker);
+    }
+}
