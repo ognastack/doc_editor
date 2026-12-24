@@ -1,0 +1,14 @@
+[package]
+name = "doc_cli"
+description = "`doc`: the editor API from a shell (and as an MCP server), for agents and scripts."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "doc"
+path = "src/main.rs"
+
+[dependencies]
+doc_api = { path = "../doc_api" }
+serde_json = "1"

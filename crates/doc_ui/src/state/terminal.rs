@@ -20,6 +20,17 @@ pub const TERMINAL_FONT_SIZE: f32 = 13.0;
 pub const TERMINAL_LINE_HEIGHT: f32 = 17.0;
 /// Padding around the screen inside the panel, in points.
 pub const TERMINAL_PADDING: f32 = 8.0;
+/// The editor API's command, which the app ships beside itself.
+const DOC_COMMAND: &str = if cfg!(windows) { "doc.exe" } else { "doc" };
+/// The folder holding `doc`: beside the app, or `../lib/doc-editor` from it (the .deb).
+fn doc_command_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [dir.to_path_buf(), dir.join("../lib/doc-editor")]
+        .into_iter()
+        .find(|d| d.join(DOC_COMMAND).is_file())
+}
+
 /// The editor's share of the height above the panel, by default.
 pub const DEFAULT_TERMINAL_RATIO: f32 = 0.66;
 
@@ -178,8 +189,24 @@ impl AppState {
             .or_else(doc_storage::user_home_dir)
             .unwrap_or_else(std::env::temp_dir);
         let mut env = Vec::new();
-        if let Some(path) = self.login_path.get().cloned().flatten() {
-            env.push(("PATH".to_owned(), path.to_string_lossy().into_owned()));
+        // `doc` (the editor API's command) comes with the app: put its folder first.
+        let mut path: Vec<PathBuf> = doc_command_dir().into_iter().collect();
+        if let Some(login) = self
+            .login_path
+            .get()
+            .cloned()
+            .flatten()
+            .or_else(|| std::env::var_os("PATH"))
+        {
+            path.extend(std::env::split_paths(&login));
+        }
+        if let Ok(joined) = std::env::join_paths(path) {
+            env.push(("PATH".to_owned(), joined.to_string_lossy().into_owned()));
+        }
+        // How `doc` reaches this editor.
+        if let Some((endpoint, token)) = self.api_endpoint() {
+            env.push((doc_api::ENV_ENDPOINT.to_owned(), endpoint));
+            env.push((doc_api::ENV_TOKEN.to_owned(), token));
         }
         let (cols, rows) = self.terminal.size;
         let cell_px = (

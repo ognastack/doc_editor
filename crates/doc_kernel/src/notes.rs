@@ -43,7 +43,7 @@ impl WorkspaceKernel {
     }
 
     /// `rel_path` as a note path: made safe, with `.md` added when it has none.
-    fn note_path(rel_path: &Path) -> Result<PathBuf> {
+    pub(crate) fn note_path(rel_path: &Path) -> Result<PathBuf> {
         let mut path = normalize_safe_rel_path(rel_path)?;
         if !is_markdown_path(&path) {
             path.as_mut_os_string().push(".md");
@@ -89,7 +89,7 @@ impl WorkspaceKernel {
     }
 
     /// The text of `rel_path`: its open buffer, else the file.
-    fn current_text(&self, rel_path: &Path) -> Result<String> {
+    pub(crate) fn current_text(&self, rel_path: &Path) -> Result<String> {
         if let Some(idx) = self.buffers.position_by_path(rel_path) {
             return Ok(self.buffers.buffers[idx].content.clone());
         }

@@ -17,6 +17,10 @@ $StageDir = Join-Path $WorkDir $StageName
 try {
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
     Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $StageDir "doc-editor.exe")
+    # The `doc` command (the editor API), built beside the app; its terminal puts it on PATH.
+    $DocPath = Join-Path (Split-Path -Parent $BinaryPath) "doc.exe"
+    if (-not (Test-Path -LiteralPath $DocPath)) { throw "missing $DocPath (build -p doc_cli)" }
+    Copy-Item -LiteralPath $DocPath -Destination (Join-Path $StageDir "doc.exe")
     Copy-Item -LiteralPath (Join-Path $RootDir "README.md") -Destination $StageDir
     Copy-Item -LiteralPath (Join-Path $RootDir "LICENSE") -Destination $StageDir
 

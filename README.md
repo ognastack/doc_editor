@@ -209,6 +209,29 @@ Press ``Cmd/Ctrl+` `` (or **View ▸ Terminal**) to open a terminal under the ed
 - Nothing runs until you open the terminal: opening a vault never starts a shell. Leaving the vault asks first if a terminal is running, then stops it.
 - The shell runs as your own process with your permissions, like any terminal app.
 
+## Editor API: `doc` for agents and scripts
+
+Shells in the terminal can use the open editor through the `doc` command. Agents get links in the right format, search through the editor's index, and edits that land in open notes with undo:
+
+```console
+$ doc link Competitors                     # the correct [[link]] to a note
+[[Competitors]]
+$ doc search "pricing" --limit 5           # full-text search
+$ doc back Competitors                     # what links to a note
+$ doc path "Pricing summary" Roadmap       # how two notes connect
+Research/Pricing summary.md → Research/Competitors.md → Roadmap.md
+$ doc new "Pricing summary" --folder Research --template Brief
+$ doc append "Pricing summary" "- [[Competitors]]" --heading Sources
+$ doc rename Competitors Rivals            # moves the note and updates every link to it
+$ doc open "Pricing summary"               # shows it in the editor
+```
+
+- `doc help` lists every command; `doc guide` prints instructions for agents, which you can paste into `CLAUDE.md` or `GEMINI.md`. Add `--json` to any command for the editor's full answer.
+- **For agents with MCP:** `claude mcp add doc-editor -- doc mcp` (or the same command in another agent's MCP settings) gives the agent the same commands as tools. Start the agent in the editor's terminal.
+- **Links are checked:** each write reports `[[links]]` that go nowhere or to one of several notes with the same name, along with the links probably meant.
+- **Safe writes:** a note is addressed by its path or link name. Writes stay inside the vault, an open note is edited in its tab (undoable, autosaved like typing), and changes are listed in the Coding Agent panel's **Changes** for review and **Revert**. To guard against overwriting newer text, pass the hash from `doc read --json` as `--base-hash`; `doc write`, which replaces a whole note, requires it.
+- **Private:** the editor listens on a local socket that only you can open (a named pipe on Windows). Only shells started by its terminal receive the token to use it. Nothing listens until you open a terminal.
+
 ## Architecture & Workspace Layout
 
 Doc Editor is structured into **5 strict, acyclic layers** so the storage backend, Markdown pipeline, headless kernel, sandboxed Wasm plugins, and Rune GPU renderer stay cleanly separated:
@@ -218,6 +241,7 @@ Doc Editor is structured into **5 strict, acyclic layers** so the storage backen
 - **Layer 3 — Headless Backend Kernel (`crates/doc_kernel/`):** UI-free `WorkspaceKernel`, `BufferManager`, incremental `VaultIndex`, `SearchService`, dynamic string-ID `CommandRegistry`, `EventBus`, `SlotRegistry`, and the `PluginRuntime` trait.
 - **Layer 4 — Sandboxed Wasm Plugin System (`crates/doc_plugin_api/`, `crates/doc_plugin_host/`, `crates/doc_plugin_sdk/`):** Versioned `plugin.json` manifest & capability enforcer, declarative `UiNode` schema, fuel-metered & memory-capped `wasmi` runtime, fault isolation, and guest Rust SDK. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Agent client (`crates/doc_agent/`):** ACP client for external coding-agent CLIs: process + JSON-RPC over stdio (reader/driver threads, never blocking the UI), presets, transcript and change-log models. The kernel serves its vault-confined file access (`doc_kernel::agent_fs`).
+- **Editor API (`crates/doc_api/`, `crates/doc_cli/`):** `doc_api` defines the protocol: JSON-RPC over a local socket with a token, its method table, and a server and client. It depends on no other workspace crate. The app answers requests on its UI thread in `doc_ui::state::api`, using the operations in `doc_kernel::api` (finding notes, writing link text, checking links, link paths, hashed writes, renames) and the pure text edits in `doc_markdown::note_edit`. `doc_cli` builds the `doc` command and its MCP server from the same method table.
 - **Terminal sessions (`crates/doc_terminal/`):** a shell in a pseudo-terminal (ConPTY on Windows) and the screen it draws, on Alacritty's engine (`alacritty_terminal`): spawn, keys/paste/wheel encoding, resize, scrollback, selection, and a plain `Screen` snapshot. Its own PTY reader loop caps window titles that programs set, and hangs up (then kills) a closed tab's whole process group. Like `doc_agent`, it depends on no other workspace crate and knows nothing of the UI.
 - **Layer 5 — Rune GPU Renderer & App Shell (`crates/doc_ui/`, `crates/doc_app/`):** Native Rune views, Dark/Light `EditorTheme`, declarative `UiNode` → Rune widget renderer, Plugin Manager modal, a generic multi-window system (`doc_ui::windows`: every extra window is a `WindowContent` kind in a registry; opening/focusing, closing with the vault, following renames and removals, saving positions in the vault session and the Window menu are shared), and thin `doc-editor` native binary entrypoint.
 - **Examples & Fixtures:** `examples/plugins/reading_stats/` (reference Wasm plugin) and `fixtures/demo_vault/` (sample vault with bundled `reading-stats` Wasm plugin, tables, syntax highlighting, math, Mermaid diagrams, local images, checkboxes, and `[[wikilinks]]`).

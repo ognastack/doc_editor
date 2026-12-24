@@ -17,6 +17,11 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$OUT_DIR"
 
 cp "$BINARY_PATH" "$APP_DIR/Contents/MacOS/doc-editor"
 chmod 755 "$APP_DIR/Contents/MacOS/doc-editor"
+# The `doc` command (the editor API), built beside the app; its terminal puts it on PATH.
+DOC_PATH="$(dirname "$BINARY_PATH")/doc"
+[ -f "$DOC_PATH" ] || { echo "missing $DOC_PATH (build -p doc_cli)" >&2; exit 1; }
+cp "$DOC_PATH" "$APP_DIR/Contents/MacOS/doc"
+chmod 755 "$APP_DIR/Contents/MacOS/doc"
 
 sed "s/__VERSION__/${VERSION}/g" "$ROOT_DIR/packaging/macos/Info.plist" > "$APP_DIR/Contents/Info.plist"
 
@@ -80,10 +85,12 @@ notarize() {
   fi
 }
 
-# The bundle holds a single executable, so no `--deep` (deprecated for signing).
+# The helper is signed first, then the bundle (no `--deep`, which is deprecated for signing).
 if [ "$SIGN_IDENTITY" = "-" ]; then
+  codesign --force --sign - "$APP_DIR/Contents/MacOS/doc"
   codesign --force --sign - "$APP_DIR"
 else
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/MacOS/doc"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR"
   codesign --verify --strict --verbose=2 "$APP_DIR"
   if [ "$CAN_NOTARIZE" = true ]; then
