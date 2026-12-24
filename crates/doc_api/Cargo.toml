@@ -1,0 +1,17 @@
+[package]
+name = "doc_api"
+description = "The editor API's protocol: JSON-RPC over a local socket, its method table, server and client."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+interprocess = "2.4"
+getrandom = "0.4"
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,243 @@
+//! Answers as text for people and agents reading a terminal.
+
+use doc_api::{MethodSpec, RpcError, codes};
+use serde_json::Value;
+
+fn s(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+
+fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    v.get(key).and_then(Value::as_array).into_iter().flatten()
+}
+
+/// A command's help: usage, what it does, and its options.
+pub fn help(m: &MethodSpec) -> String {
+    let mut usage = format!("doc {}", m.command);
+    for p in m.params.iter().filter(|p| p.positional) {
+        usage.push_str(&format!(" <{}>", p.name));
+    }
+    if m.params.iter().any(|p| !p.positional) {
+        usage.push_str(" [options]");
+    }
+    let mut out = format!("{usage}\n\n{}\n", m.summary);
+    if !m.params.is_empty() {
+        out.push('\n');
+        for p in m.params {
+            let name = if p.positional {
+                format!("<{}>", p.name)
+            } else {
+                format!("--{}", p.name.replace('_', "-"))
+            };
+            let required = if p.required && !p.positional {
+                " (required)"
+            } else {
+                ""
+            };
+            out.push_str(&format!("  {name:14} {}{required}\n", p.doc));
+        }
+    }
+    out.push_str(&format!(
+        "\nMethod: {}{}",
+        m.name,
+        if m.writes { " (changes the vault)" } else { "" }
+    ));
+    out
+}
+
+/// An error, with what the caller can do about it.
+pub fn error(e: &RpcError) -> String {
+    let mut out = format!("doc: {}", e.message);
+    if let Some(data) = &e.data {
+        match e.code {
+            codes::AMBIGUOUS => {
+                out.push_str("\n  name one of:");
+                for m in list(data, "matches") {
+                    out.push_str(&format!("\n    {}", s(m)));
+                }
+            }
+            codes::CONFLICT => {
+                out.push_str(&format!("\n  current hash: {}", s(&data["current_hash"])));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn issues(v: &Value) -> String {
+    let mut out = String::new();
+    for i in list(v, "link_issues").chain(list(v, "issues")) {
+        let suggestions: Vec<&str> = list(i, "suggestions").map(s).collect();
+        let problem = match s(&i["problem"]) {
+            "ambiguous" => "is ambiguous",
+            _ => "goes nowhere",
+        };
+        out.push_str(&format!(
+            "warning: line {}: {} {problem}",
+            i["line"],
+            s(&i["link"])
+        ));
+        if !suggestions.is_empty() {
+            out.push_str(&format!("; did you mean {}?", suggestions.join(" or ")));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn note_lines(v: &Value, key: &str) {
+    for n in list(v, key) {
+        match n["link"].as_str() {
+            Some(link) => println!("{}  {link}", s(&n["path"])),
+            None => println!("{}", s(&n["path"])),
+        }
+    }
+}
+
+/// Print a successful answer to `method`.
+pub fn print(method: &str, v: &Value) {
+    match method {
+        "vault.info" => {
+            println!("vault:  {} ({} notes)", s(&v["name"]), v["notes"]);
+            println!("folder: {}", s(&v["root"]));
+            if let Some(active) = v["active"].as_str() {
+                println!("active: {active}");
+            }
+        }
+        "notes.list" => {
+            note_lines(v, "notes");
+            let shown = list(v, "notes").count();
+            let total = v["total"].as_u64().unwrap_or(0);
+            if total as usize > shown {
+                eprintln!("({shown} of {total}; use --limit for more)");
+            }
+        }
+        "search.titles" | "tags.notes" => note_lines(v, "notes"),
+        "note.read" => {
+            print!("{}", s(&v["content"]));
+            if !s(&v["content"]).ends_with('\n') && !s(&v["content"]).is_empty() {
+                println!();
+            }
+            eprintln!(
+                "({}  hash {}{})",
+                s(&v["path"]),
+                &s(&v["hash"])[..s(&v["hash"]).len().min(16)],
+                if v["unsaved"].as_bool() == Some(true) {
+                    "  with unsaved edits"
+                } else {
+                    ""
+                }
+            );
+        }
+        "note.create" | "note.append" | "note.edit" | "note.write" => {
+            let verb = if v["created"].as_bool() == Some(true) {
+                "created"
+            } else {
+                "updated"
+            };
+            println!(
+                "{verb} {}  {}  hash {}",
+                s(&v["path"]),
+                s(&v["link"]),
+                &s(&v["hash"])[..s(&v["hash"]).len().min(16)]
+            );
+            eprint!("{}", issues(v));
+        }
+        "note.rename" => {
+            println!(
+                "renamed {} → {}  {}",
+                s(&v["from"]),
+                s(&v["to"]),
+                s(&v["link"])
+            );
+            let updated: Vec<&str> = list(v, "updated").map(s).collect();
+            if !updated.is_empty() {
+                println!("links updated in: {}", updated.join(", "));
+            }
+        }
+        "link.to" => println!("{}", s(&v["link"])),
+        "link.resolve" => match v["path"].as_str() {
+            Some(p) if v["issue"].is_null() => println!("{p}"),
+            Some(p) => {
+                println!("{p}");
+                eprint!("{}", issues(&serde_json::json!({ "issues": [v["issue"]] })));
+            }
+            None => {
+                println!("(no note)");
+                eprint!("{}", issues(&serde_json::json!({ "issues": [v["issue"]] })));
+            }
+        },
+        "links.check" => {
+            let text = issues(v);
+            if text.is_empty() {
+                println!("every link goes to one note");
+            } else {
+                print!("{text}");
+            }
+        }
+        "links.out" => {
+            for l in list(v, "links") {
+                let target = match l["path"].as_str() {
+                    Some(p) => p.to_owned(),
+                    None => "(no note)".to_owned(),
+                };
+                println!("{:>4}  [[{}]] → {target}", l["line"], s(&l["target"]));
+            }
+        }
+        "links.back" => {
+            for b in list(v, "backlinks") {
+                println!("{}:{}  {}", s(&b["path"]), b["line"], s(&b["text"]).trim());
+            }
+        }
+        "graph.around" => {
+            for n in list(v, "notes") {
+                match n["path"].as_str() {
+                    Some(p) => println!("{p}"),
+                    None => println!("{} (no note yet)", s(&n["label"])),
+                }
+            }
+            let links: Vec<_> = list(v, "links").collect();
+            if !links.is_empty() {
+                println!();
+                for l in links {
+                    println!("{} → {}", s(&l["from"]), s(&l["to"]));
+                }
+            }
+        }
+        "graph.path" => match v["path"].as_array() {
+            Some(p) => println!("{}", p.iter().map(s).collect::<Vec<_>>().join(" → ")),
+            None => println!("(not connected by links)"),
+        },
+        "search.text" => {
+            for r in list(v, "results") {
+                for m in list(r, "matches") {
+                    println!("{}:{}  {}", s(&r["path"]), m["line"], s(&m["text"]).trim());
+                }
+            }
+        }
+        "tags.list" => {
+            for t in list(v, "tags") {
+                println!("#{}  {}", s(&t["tag"]), t["notes"]);
+            }
+        }
+        "templates.list" => {
+            for t in list(v, "templates") {
+                println!("{}", s(t));
+            }
+        }
+        "capture" => println!("captured in {}", s(&v["path"])),
+        "editor.active" => match v["path"].as_str() {
+            Some(p) => {
+                println!("{p}:{}", v["line"]);
+                let sel = s(&v["selection"]);
+                if !sel.is_empty() {
+                    println!("selected:\n{sel}");
+                }
+            }
+            None => println!("(no note open)"),
+        },
+        "editor.open" => println!("showing {}", s(&v["path"])),
+        _ => println!("{}", serde_json::to_string_pretty(v).unwrap_or_default()),
+    }
+}

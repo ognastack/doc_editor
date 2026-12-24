@@ -1,6 +1,21 @@
 # Editor API: let agents (and scripts) use the editor, not just its files
 
-Status: **planned** (2026-12-24). Builds on the terminal panel (PR #20).
+Status: **built**: phases 1–3 and 5 (2026-12-24). Builds on the terminal panel (PR #20).
+
+Decided while building (the plan's open questions):
+
+1. **External access:** not yet. Only shells started by the terminal panel get the endpoint and
+   token, so there is no `api.json` and no setting (phase 6 is still open).
+2. **Writes** apply straight away. They are undoable in open notes, listed with the agent's
+   changes, and revertable there. There is no prompt per write.
+3. **Headless mode:** later.
+4. **Name:** `doc`. The .deb installs it in `/usr/lib/doc-editor/`, not `/usr/bin`, so the
+   generic name only appears on the PATH of the editor's own terminal.
+
+The environment variables are `DOC_EDITOR_ENDPOINT` and `DOC_EDITOR_TOKEN`. There is no
+`DOC_EDITOR_VAULT`, because `doc info` answers that. `note.set_properties`, `query.table` and
+`daily.append` are not in v1: `note.edit` covers front matter, and `capture` covers the daily
+note. There was no link autocomplete in the editor to switch over to `link_to`.
 
 ## The problem
 

@@ -498,6 +498,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "doc_api"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "interprocess",
+ "libc",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "doc_app"
 version = "0.1.0"
 dependencies = [
@@ -510,6 +521,14 @@ dependencies = [
  "doc_ui",
  "libc",
  "rune",
+]
+
+[[package]]
+name = "doc_cli"
+version = "0.1.0"
+dependencies = [
+ "doc_api",
+ "serde_json",
 ]
 
 [[package]]
@@ -602,6 +621,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "doc_agent",
+ "doc_api",
  "doc_kernel",
  "doc_markdown",
  "doc_plugin_api",
@@ -624,6 +644,12 @@ dependencies = [
  "rustls",
  "ureq",
 ]
+
+[[package]]
+name = "doctest-file"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2db04e74f0a9a93103b50e90b96024c9b2bdca8bce6a632ec71b88736d3d359"
 
 [[package]]
 name = "dom_query"
@@ -988,6 +1014,19 @@ checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "block-padding",
  "generic-array",
+]
+
+[[package]]
+name = "interprocess"
+version = "2.4.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3224ab05fe77e9d2dc7bb73963d0f6fdcac2df6cbc2f40d4fae55920193a7e3b"
+dependencies = [
+ "doctest-file",
+ "libc",
+ "recvmsg",
+ "widestring",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1668,6 +1707,12 @@ version = "0.1.0"
 dependencies = [
  "doc_plugin_sdk",
 ]
+
+[[package]]
+name = "recvmsg"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3edd4d5d42c92f0a659926464d4cce56b562761267ecf0f469d85b7de384175"
 
 [[package]]
 name = "redox_syscall"
@@ -3438,6 +3483,12 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
 
 [[package]]
 name = "winapi-util"

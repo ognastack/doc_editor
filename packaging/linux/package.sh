@@ -2,6 +2,7 @@
 set -euo pipefail
 
 # Usage: packaging/linux/package.sh <binary_path> <tag> <arch_label> <deb_arch> <out_dir>
+# The `doc` command (the editor API) is taken from beside <binary_path>.
 BINARY_PATH="${1:?missing binary path}"
 TAG="${2:?missing release tag (e.g. v0.1.0)}"
 ARCH_LABEL="${3:?missing arch label (e.g. x86_64 or arm64)}"
@@ -12,6 +13,8 @@ VERSION="${TAG#v}"
 # Debian sorts pre-release versions properly when '-' is replaced with '~'
 DEB_VERSION="${VERSION//-/\~}"
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+DOC_PATH="$(dirname "$BINARY_PATH")/doc"
+[ -f "$DOC_PATH" ] || { echo "missing $DOC_PATH (build -p doc_cli)" >&2; exit 1; }
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
@@ -23,6 +26,8 @@ TAR_STAGE="$WORK_DIR/$STAGE_NAME"
 mkdir -p "$TAR_STAGE"
 cp "$BINARY_PATH" "$TAR_STAGE/doc-editor"
 chmod 755 "$TAR_STAGE/doc-editor"
+cp "$DOC_PATH" "$TAR_STAGE/doc"
+chmod 755 "$TAR_STAGE/doc"
 cp "$ROOT_DIR/packaging/linux/doc-editor.desktop" "$TAR_STAGE/"
 cp "$ROOT_DIR/packaging/assets/icon.svg" "$TAR_STAGE/doc-editor.svg"
 cp "$ROOT_DIR/README.md" "$ROOT_DIR/LICENSE" "$TAR_STAGE/"
@@ -35,12 +40,16 @@ DEB_ROOT="$WORK_DIR/deb_pkg"
 mkdir -p \
   "$DEB_ROOT/DEBIAN" \
   "$DEB_ROOT/usr/bin" \
+  "$DEB_ROOT/usr/lib/doc-editor" \
   "$DEB_ROOT/usr/share/applications" \
   "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps" \
   "$DEB_ROOT/usr/share/doc/doc-editor"
 
 cp "$BINARY_PATH" "$DEB_ROOT/usr/bin/doc-editor"
 chmod 755 "$DEB_ROOT/usr/bin/doc-editor"
+# Not in /usr/bin: the editor's terminal puts it on PATH; a generic name stays off everyone's.
+cp "$DOC_PATH" "$DEB_ROOT/usr/lib/doc-editor/doc"
+chmod 755 "$DEB_ROOT/usr/lib/doc-editor/doc"
 cp "$ROOT_DIR/packaging/linux/doc-editor.desktop" "$DEB_ROOT/usr/share/applications/doc-editor.desktop"
 cp "$ROOT_DIR/packaging/assets/icon.svg" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/doc-editor.svg"
 cp "$ROOT_DIR/LICENSE" "$DEB_ROOT/usr/share/doc/doc-editor/copyright"

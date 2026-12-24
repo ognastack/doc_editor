@@ -710,10 +710,22 @@ impl AppState {
         };
         match self.kernel.rename_entry(&old_rel, &new_rel) {
             Ok(final_rel) => {
+                self.after_rename_in_ui(&old_rel, &final_rel);
+                self.set_status(format!("Renamed to {}", final_rel.display()));
+            }
+            Err(e) => self.set_status(format!("Rename failed: {e}")),
+        }
+    }
+
+    /// After the kernel renamed `old_rel` (a note or folder) to `final_rel`: move what the UI
+    /// keeps by path along with it.
+    pub(super) fn after_rename_in_ui(&mut self, old_rel: &Path, final_rel: &Path) {
+        let old_id = normalize_slash_path(old_rel);
+        let old_id = old_id.as_str();
+        {
+            {
                 // Agent change records follow the file, so Revert acts on its new location.
-                self.agent
-                    .changes
-                    .rename_prefix(Path::new(old_id), &final_rel);
+                self.agent.changes.rename_prefix(old_rel, final_rel);
                 // Re-key view state for the renamed note or every open note inside a renamed folder.
                 let new_id = normalize_slash_path(&final_rel);
                 let child_prefix = format!("{old_id}/");
@@ -734,16 +746,14 @@ impl AppState {
                     }
                 }
                 self.notify_windows(WindowEvent::Renamed {
-                    from: old_rel.clone(),
-                    to: final_rel.clone(),
+                    from: old_rel.to_path_buf(),
+                    to: final_rel.to_path_buf(),
                 });
                 self.sync_viewer_docs();
                 self.rebuild_file_tree();
                 self.refresh_all_previews();
                 self.save_current_session();
-                self.set_status(format!("Renamed to {}", final_rel.display()));
             }
-            Err(e) => self.set_status(format!("Rename failed: {e}")),
         }
     }
 
