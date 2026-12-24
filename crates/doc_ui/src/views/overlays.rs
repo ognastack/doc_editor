@@ -922,17 +922,34 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
     let Some(change) = &s.vault_change_confirm else {
         return col();
     };
+    // What leaving would stop: the agent, the terminal's programs, or both.
+    let agent = s.agent_process_running();
+    let terminal = s.terminal.running();
+    let (stop, body) = match (agent, terminal) {
+        (true, true) => (
+            "Stop and",
+            "The coding agent and a terminal are running in this vault. Leaving the vault stops them and clears the agent's conversation. Your notes are saved first.",
+        ),
+        (false, true) => (
+            "Stop Terminal and",
+            "A terminal is running in this vault. Leaving the vault stops its programs. Your notes are saved first.",
+        ),
+        _ => (
+            "Stop Agent and",
+            "The coding agent is running in this vault. Leaving the vault stops it and clears its conversation. Your notes are saved first.",
+        ),
+    };
     let (title, action) = match change {
         VaultChange::Open { root, .. } => {
             let name = root
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| root.display().to_string());
-            (format!("Switch to {name}?"), "Stop Agent and Switch")
+            (format!("Switch to {name}?"), format!("{stop} Switch"))
         }
         VaultChange::Close => (
             format!("Close {}?", s.kernel.vault_name()),
-            "Stop Agent and Close",
+            format!("{stop} Close"),
         ),
     };
 
@@ -953,14 +970,7 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
                     .child(icon(&icons::SPARKLE, 16.0).color(theme.accent))
                     .child(text(title).font(k.ty.body_medium).color(c.text_base)),
             )
-            .child(
-                text(
-                    "The coding agent is running in this vault. Leaving the vault stops it and clears its conversation. Your notes are saved first.",
-                )
-                .font(k.ty.text_small)
-                .color(c.text_muted)
-                .wrap(),
-            )
+            .child(text(body).font(k.ty.text_small).color(c.text_muted).wrap())
             .child(
                 row()
                     .w_full()

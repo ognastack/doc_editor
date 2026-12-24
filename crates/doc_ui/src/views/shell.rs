@@ -291,6 +291,27 @@ fn workspace_body_view(
     let k = &theme.kit;
 
     let center = center_document_area(s, cx, theme);
+    // The terminal panel sits under the editor; the sidebars keep the full height.
+    let center = if s.terminal.open {
+        SplitPane::vertical(
+            s.terminal.ratio,
+            center,
+            crate::views::terminal_pane::terminal_panel_view(s, theme),
+        )
+        .key("terminal-split")
+        .min_sizes(160.0, 96.0)
+        .label("Resize terminal")
+        .on_change(|s: &mut AppState, r| {
+            s.terminal.ratio = r;
+        })
+        .on_double_press(|s: &mut AppState| {
+            s.terminal.ratio = crate::state::terminal::DEFAULT_TERMINAL_RATIO;
+            s.save_current_session();
+        })
+        .build(k)
+    } else {
+        center
+    };
 
     let center_with_backlinks = if s.backlinks_open {
         SplitPane::horizontal(s.backlinks_ratio, center, backlinks_view(s, theme))

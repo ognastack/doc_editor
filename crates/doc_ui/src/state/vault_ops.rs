@@ -79,8 +79,13 @@ impl AppState {
         self.close_vault();
     }
 
-    /// Whether leaving the vault would stop a live agent process.
+    /// Whether leaving the vault would stop a live agent process or a terminal's program.
     fn agent_is_running(&self) -> bool {
+        self.terminal.running() || self.agent_process_running()
+    }
+
+    /// Whether the agent panel's process is live.
+    pub fn agent_process_running(&self) -> bool {
         self.agent.handle.is_some()
             && !matches!(
                 self.agent.status,
@@ -175,6 +180,8 @@ impl AppState {
         self.delete_confirm = None;
         self.vault_menu_open = false;
         self.vault_change_confirm = None;
+        // Terminals run in the vault they were opened in.
+        self.terminal.clear();
         self.palette = None;
         self.find_matches.clear();
         self.sidebar_mode = SidebarMode::Files;
@@ -263,6 +270,7 @@ impl AppState {
         self.split_ratio = session.split_ratio.clamp(0.20, 0.80);
         self.backlinks_open = session.backlinks_open;
         self.backlinks_ratio = session.backlinks_ratio.clamp(0.55, 0.86);
+        self.terminal.ratio = session.terminal_ratio.clamp(0.25, 0.85);
         let saved_windows = session.windows;
 
         // Reload plugins for this vault (global + <vault>/.doc-editor/plugins)

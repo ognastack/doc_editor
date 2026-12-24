@@ -1,7 +1,15 @@
 # Plan: Terminal panel
 
-Status: **in progress.** Planned on 2026-12-21; scope narrowed on 2026-12-24 to a plain
-terminal (no agent buttons, agent panel unchanged).
+Status: **built** (first version). Planned on 2026-12-21; scope narrowed on 2026-12-24 to a
+plain terminal (no agent buttons, agent panel unchanged).
+
+Decided while building:
+
+- Whether the panel was open is **not** saved: opening a vault never starts a shell. Only the
+  panel's height is saved in the vault session.
+- Quitting the app does not ask (the agent panel doesn't either); leaving the vault does.
+- `TerminalSession::replay` shows recorded output with no process, for tests and the
+  snapshot scenes (`terminal`, `terminal-light`).
 
 ## Why
 

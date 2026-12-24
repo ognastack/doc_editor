@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use doc_kernel::core_commands;
 use doc_plugin_host::{PluginManager, ThreadedPluginRuntime};
 use doc_ui::{
-    AppState, app_view, main_window_focus, main_window_poll, on_key_capture, on_open_files,
+    AppState, app_view, main_window_focus, main_window_poll, on_ime, on_key_capture, on_open_files,
 };
 use rune::{App, AppSpec, Chrome, Tx, Waker};
 
@@ -85,6 +85,8 @@ fn main() {
             quick_capture,
         )
         .on_key_capture(on_key_capture)
+        // Text an input method composes, for the terminal panel.
+        .on_ime(on_ime)
         .on_focus(main_window_focus)
         .on_open_files(on_open_files)
         .run();

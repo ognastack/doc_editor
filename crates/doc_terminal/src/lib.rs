@@ -153,7 +153,8 @@ impl Dimensions for Size {
 /// A program running in a terminal. Dropping it ends the program (SIGHUP on Unix).
 pub struct TerminalSession {
     term: Arc<FairMutex<Term<Listener>>>,
-    sender: EventLoopSender,
+    /// `None` for a [replay](Self::replay), which has no program.
+    sender: Option<EventLoopSender>,
     listener: Listener,
 }
 
@@ -208,9 +209,55 @@ impl TerminalSession {
         event_loop.spawn();
         Ok(TerminalSession {
             term,
-            sender,
+            sender: Some(sender),
             listener,
         })
+    }
+
+    /// A terminal with no program that shows what `output` draws, as if a program had
+    /// written it: for previews and tests. Typing into it does nothing, and it reports
+    /// `exit_code` as given.
+    pub fn replay(output: &[u8], cols: u16, rows: u16, exit_code: Option<i32>) -> TerminalSession {
+        let (cols, rows) = (cols.max(2), rows.max(1));
+        let listener = Listener {
+            shared: Arc::new(Mutex::new(Shared {
+                exit_code,
+                ..Shared::default()
+            })),
+            sender: Arc::new(OnceLock::new()),
+            size: Arc::new(Mutex::new(WindowSize {
+                num_lines: rows,
+                num_cols: cols,
+                cell_width: 1,
+                cell_height: 1,
+            })),
+            wake: None,
+        };
+        let config = Config {
+            scrolling_history: SCROLLBACK_LINES,
+            ..Config::default()
+        };
+        let mut term = Term::new(
+            config,
+            &Size {
+                cols: cols as usize,
+                lines: rows as usize,
+            },
+            listener.clone(),
+        );
+        let mut parser: alacritty_terminal::vte::ansi::Processor =
+            alacritty_terminal::vte::ansi::Processor::new();
+        parser.advance(&mut term, output);
+        TerminalSession {
+            term: Arc::new(FairMutex::new(term)),
+            sender: None,
+            listener,
+        }
+    }
+
+    /// Whether a program runs in it (false for a [replay](Self::replay)).
+    pub fn has_program(&self) -> bool {
+        self.sender.is_some()
     }
 
     /// Send bytes to the program, as if typed. Typing also returns the view to the bottom.
@@ -224,7 +271,9 @@ impl TerminalSession {
             term.scroll_display(Scroll::Bottom);
             term.selection = None;
         }
-        let _ = self.sender.send(Msg::Input(Cow::Owned(bytes)));
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Msg::Input(Cow::Owned(bytes)));
+        }
     }
 
     /// Change the terminal's size in cells (the program gets SIGWINCH).
@@ -243,7 +292,9 @@ impl TerminalSession {
             cols: cols as usize,
             lines: rows as usize,
         });
-        let _ = self.sender.send(Msg::Resize(size));
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Msg::Resize(size));
+        }
         self.bump();
     }
 
@@ -364,7 +415,9 @@ impl TerminalSession {
 impl Drop for TerminalSession {
     fn drop(&mut self) {
         // The event loop drops the PTY, which hangs up on the program.
-        let _ = self.sender.send(Msg::Shutdown);
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(Msg::Shutdown);
+        }
     }
 }
 
@@ -375,6 +428,29 @@ fn screen_point<T>(term: &Term<T>, col: u16, row: u16) -> Point {
     let row = (row as usize).min(grid.screen_lines().saturating_sub(1)) as i32;
     let col = (col as usize).min(grid.columns().saturating_sub(1));
     Point::new(Line(row - offset), Column(col))
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+
+    #[test]
+    fn a_replay_shows_what_its_output_draws() {
+        let session =
+            TerminalSession::replay(b"$ ls\r\n\x1b[34mNotes\x1b[0m  a.md\r\n$ ", 30, 4, None);
+        let screen = session.snapshot();
+        assert_eq!(screen.text(), "$ ls\nNotes  a.md\n$\n");
+        assert_eq!(screen.rows[1].cells[0].fg, Color::Indexed(4));
+        assert_eq!(screen.cursor, Some((2, 2)));
+        assert!(!session.has_program());
+        session.write(b"x".to_vec());
+        session.resize(40, 6);
+        assert_eq!(session.snapshot().rows.len(), 6);
+        assert_eq!(
+            TerminalSession::replay(b"", 10, 2, Some(1)).exit_code(),
+            Some(1)
+        );
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -58,8 +58,8 @@ Each picture below is rendered headlessly from one of the app's built-in scenes 
 |---|---|
 | ![Plugin blocks](docs/screenshots/plugin-blocks.png) | ![A coding agent](docs/screenshots/agent-session.png) |
 | **Plugins** (sandboxed WebAssembly) render blocks in notes, panels and windows. | **Coding agents** over ACP work in the vault beside you, asking for permission when they need it. |
-| ![New vault](docs/screenshots/new-vault.png) | |
-| **Vaults** are plain folders: one per project, made or switched in a few clicks. | |
+| ![New vault](docs/screenshots/new-vault.png) | ![Terminal](docs/screenshots/terminal.png) |
+| **Vaults** are plain folders: one per project, made or switched in a few clicks. | **A terminal** under the editor runs your shell in the vault folder: any command, any CLI agent. |
 
 ## Features
 
@@ -177,6 +177,7 @@ On macOS use `Cmd`; on Linux and Windows use `Ctrl`.
 | `Cmd/Ctrl+Shift+B` | Toggle Backlinks Inspector |
 | `Cmd/Ctrl+Shift+T` | Toggle Dark / Light Theme |
 | `Cmd/Ctrl+Shift+A` | Toggle Coding Agent panel |
+| ``Cmd/Ctrl+` `` | Toggle Terminal panel |
 | `Cmd/Ctrl+B` / `I` / `K` / `Shift+C` | Bold / Italic / Link / Inline Code |
 
 ## Coding Agent (ACP)
@@ -197,6 +198,17 @@ Doc Editor can host the AI coding agent you already use, through the [Agent Clie
 - Tool permissions the agent asks for appear inline as **Allow / Reject** cards.
 - The agent runs as your own process with your permissions (unlike sandboxed Wasm plugins); its own permission settings decide what else it may run.
 
+## Terminal
+
+Press ``Cmd/Ctrl+` `` (or **View ▸ Terminal**) to open a terminal under the editor. It runs your login shell in the vault folder, so any command works there: `git`, scripts, or a CLI agent such as `claude` or `gemini`, including their sign-in flows.
+
+- Tabs: **+** starts another shell, the tab's **×** closes it. A shell that exits shows its exit code; press Enter to start it again.
+- Copy and paste: `Cmd+C` / `Cmd+V` on macOS; `Ctrl+Shift+C` / `Ctrl+Shift+V` elsewhere (`Ctrl+C` copies when text is selected, and otherwise interrupts the program). Drag to select; double-click selects a word, triple-click a line.
+- The wheel scrolls back through 10,000 lines of history (`Shift+PageUp` / `Shift+PageDown` too), or goes to programs that handle the mouse.
+- Off macOS, `Ctrl` + letter goes to the program (`Ctrl+E`, `Ctrl+R`, …); app shortcuts that use `Ctrl+Shift` still work. On macOS, Option acts as Meta while the terminal has focus.
+- Nothing runs until you open the terminal: opening a vault never starts a shell. Leaving the vault asks first if a terminal is running, then stops it.
+- The shell runs as your own process with your permissions, like any terminal app.
+
 ## Architecture & Workspace Layout
 
 Doc Editor is structured into **5 strict, acyclic layers** so the storage backend, Markdown pipeline, headless kernel, sandboxed Wasm plugins, and Rune GPU renderer stay cleanly separated:
@@ -206,6 +218,7 @@ Doc Editor is structured into **5 strict, acyclic layers** so the storage backen
 - **Layer 3 — Headless Backend Kernel (`crates/doc_kernel/`):** UI-free `WorkspaceKernel`, `BufferManager`, incremental `VaultIndex`, `SearchService`, dynamic string-ID `CommandRegistry`, `EventBus`, `SlotRegistry`, and the `PluginRuntime` trait.
 - **Layer 4 — Sandboxed Wasm Plugin System (`crates/doc_plugin_api/`, `crates/doc_plugin_host/`, `crates/doc_plugin_sdk/`):** Versioned `plugin.json` manifest & capability enforcer, declarative `UiNode` schema, fuel-metered & memory-capped `wasmi` runtime, fault isolation, and guest Rust SDK. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Agent client (`crates/doc_agent/`):** ACP client for external coding-agent CLIs: process + JSON-RPC over stdio (reader/driver threads, never blocking the UI), presets, transcript and change-log models. The kernel serves its vault-confined file access (`doc_kernel::agent_fs`).
+- **Terminal sessions (`crates/doc_terminal/`):** a shell in a pseudo-terminal (ConPTY on Windows) and the screen it draws, on Alacritty's engine (`alacritty_terminal`): spawn, keys/paste/wheel encoding, resize, scrollback, selection, and a plain `Screen` snapshot. Like `doc_agent`, it depends on no other workspace crate and knows nothing of the UI.
 - **Layer 5 — Rune GPU Renderer & App Shell (`crates/doc_ui/`, `crates/doc_app/`):** Native Rune views, Dark/Light `EditorTheme`, declarative `UiNode` → Rune widget renderer, Plugin Manager modal, a generic multi-window system (`doc_ui::windows`: every extra window is a `WindowContent` kind in a registry; opening/focusing, closing with the vault, following renames and removals, saving positions in the vault session and the Window menu are shared), and thin `doc-editor` native binary entrypoint.
 - **Examples & Fixtures:** `examples/plugins/reading_stats/` (reference Wasm plugin) and `fixtures/demo_vault/` (sample vault with bundled `reading-stats` Wasm plugin, tables, syntax highlighting, math, Mermaid diagrams, local images, checkboxes, and `[[wikilinks]]`).
 
