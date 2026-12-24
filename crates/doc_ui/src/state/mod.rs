@@ -14,6 +14,7 @@ mod plugin_windows;
 mod scroll;
 mod tables;
 mod templates;
+pub mod terminal;
 mod typing;
 mod vault_ops;
 pub use new_vault::NewVaultDialog;
@@ -236,6 +237,8 @@ pub struct AppState {
 
     // Coding agent (ACP)
     pub agent: AgentPanel,
+    /// The terminal panel under the editor.
+    pub terminal: terminal::TerminalPanel,
     pub agent_detection_done: bool,
     /// Login-shell `PATH`, resolved once in the background (GUI launches get a minimal `PATH`).
     pub login_path: agent::LoginPath,
@@ -360,6 +363,7 @@ impl AppState {
             vault_change_confirm: None,
             recent_vaults: Vec::new(),
             agent: AgentPanel::default(),
+            terminal: terminal::TerminalPanel::default(),
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
             windows: crate::windows::WindowRegistry::default(),
@@ -576,6 +580,9 @@ impl AppState {
         if self.poll_agent() {
             changed = true;
         }
+        if self.poll_terminals() {
+            changed = true;
+        }
         if self.poll_clip() {
             changed = true;
         }
@@ -736,6 +743,7 @@ impl AppState {
                 split_ratio: self.split_ratio,
                 backlinks_open: self.backlinks_open,
                 backlinks_ratio: self.backlinks_ratio,
+                terminal_ratio: self.terminal.ratio,
                 windows: self.saved_windows_json(),
             };
             self.kernel.config.save_session(&root, session);

@@ -1,0 +1,14 @@
+[package]
+name = "doc_terminal"
+description = "Terminal sessions: a shell in a PTY and the screen it draws, for the app's terminal panel."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+alacritty_terminal = "0.26"
+polling = "3.8"
+cursor-icon = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

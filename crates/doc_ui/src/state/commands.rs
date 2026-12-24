@@ -170,6 +170,15 @@ impl AppState {
                 }
             }
             core_commands::STOP_AGENT => self.agent_stop(),
+            core_commands::TOGGLE_TERMINAL => self.toggle_terminal(tx),
+            core_commands::NEW_TERMINAL if !self.has_vault() => {
+                self.set_status("Open a vault to use the terminal");
+            }
+            core_commands::NEW_TERMINAL => {
+                self.new_terminal();
+                tx.focus(super::terminal::TERMINAL_SCREEN_KEY, false);
+            }
+            core_commands::CLOSE_TERMINAL => self.close_active_terminal(),
             core_commands::NEW_AGENT_CONVERSATION => {
                 self.agent_reset();
                 self.open_agent_panel();

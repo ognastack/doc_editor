@@ -59,6 +59,10 @@ pub struct VaultSession {
     pub backlinks_open: bool,
     #[serde(default = "default_backlinks_ratio")]
     pub backlinks_ratio: f32,
+    /// The editor's share of the height when the terminal panel is open. (Whether it is open
+    /// is not saved: opening a vault never starts a shell.)
+    #[serde(default = "default_terminal_ratio")]
+    pub terminal_ratio: f32,
     /// Extra windows open in this vault, saved by the UI layer as opaque JSON (storage does
     /// not know what a window is). Entries the UI cannot read are skipped when restoring.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -74,6 +78,9 @@ fn default_sidebar_ratio() -> f32 {
 fn default_split_ratio() -> f32 {
     0.50
 }
+fn default_terminal_ratio() -> f32 {
+    0.66
+}
 fn default_backlinks_ratio() -> f32 {
     0.78
 }
@@ -88,6 +95,7 @@ impl Default for VaultSession {
             split_ratio: default_split_ratio(),
             backlinks_open: false,
             backlinks_ratio: default_backlinks_ratio(),
+            terminal_ratio: default_terminal_ratio(),
             windows: Vec::new(),
         }
     }

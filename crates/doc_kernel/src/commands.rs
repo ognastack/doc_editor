@@ -45,6 +45,9 @@ pub mod core_commands {
     pub const OPEN_NOTE_WINDOW: &str = "core.view.open_note_window";
     pub const STOP_AGENT: &str = "core.agent.stop";
     pub const NEW_AGENT_CONVERSATION: &str = "core.agent.new_conversation";
+    pub const TOGGLE_TERMINAL: &str = "core.terminal.toggle";
+    pub const NEW_TERMINAL: &str = "core.terminal.new";
+    pub const CLOSE_TERMINAL: &str = "core.terminal.close";
 }
 
 #[cfg(target_os = "macos")]
@@ -249,6 +252,24 @@ impl CommandRegistry {
                 shift_primary!("A"),
             ),
             (core_commands::STOP_AGENT, "Agent: Stop Agent", "Agent", ""),
+            (
+                core_commands::TOGGLE_TERMINAL,
+                "Terminal: Toggle Panel",
+                "Terminal",
+                primary!("`"),
+            ),
+            (
+                core_commands::NEW_TERMINAL,
+                "Terminal: New Terminal",
+                "Terminal",
+                "",
+            ),
+            (
+                core_commands::CLOSE_TERMINAL,
+                "Terminal: Close Terminal",
+                "Terminal",
+                "",
+            ),
             (
                 core_commands::NEW_AGENT_CONVERSATION,
                 "Agent: New Conversation",

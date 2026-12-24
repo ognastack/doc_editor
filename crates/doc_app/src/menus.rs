@@ -157,7 +157,25 @@ fn menu_items(inputs: &MenuInputs) -> Vec<MenuItem<AppState>> {
         clip = clip.key_equivalent(shortcut);
     }
 
+    let mut terminal = MenuItem::new("Terminal", |s: &mut AppState, tx| {
+        tx.focus_window(MAIN_WINDOW);
+        s.execute_command(core_commands::TOGGLE_TERMINAL, tx)
+    })
+    .id("terminal-toggle")
+    // The window's own shortcut handling runs Cmd/Ctrl+`; the menu only shows it.
+    .keys_first();
+    if let Ok(shortcut) = "mod+`".parse::<Shortcut>() {
+        terminal = terminal.key_equivalent(shortcut);
+    }
+
     let mut items = vec![
+        terminal.menu("View"),
+        MenuItem::new("New Terminal", |s: &mut AppState, tx| {
+            tx.focus_window(MAIN_WINDOW);
+            s.execute_command(core_commands::NEW_TERMINAL, tx)
+        })
+        .id("terminal-new")
+        .menu("View"),
         MenuItem::new("New Note from Template…", |s: &mut AppState, tx| {
             tx.focus_window(MAIN_WINDOW);
             s.execute_command(core_commands::NEW_NOTE_FROM_TEMPLATE, tx)

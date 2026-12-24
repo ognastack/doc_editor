@@ -137,3 +137,15 @@ pub static GRAPH: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M5 5.5l5.5-1.5M5.2 6.6l1.9 4.6M11.6 5.4l-3 5.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/><circle cx="4" cy="5.5" r="2" stroke="currentColor" stroke-width="1.25" fill="none"/><circle cx="12" cy="4" r="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/><circle cx="8" cy="12.25" r="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/>"#,
 };
+
+pub static TERMINAL: Icon = Icon {
+    name: "doc-terminal",
+    view: 16.0,
+    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.75" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M4.75 6.25 6.75 8l-2 1.75M8.25 10.25h3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static CHEVRON_DOWN: Icon = Icon {
+    name: "doc-chevron-down",
+    view: 16.0,
+    body: r#"<path d="M4.5 6.25 8 9.75l3.5-3.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};

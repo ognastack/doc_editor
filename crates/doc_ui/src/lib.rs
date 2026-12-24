@@ -8,6 +8,7 @@ pub mod views;
 pub mod windows;
 
 pub use shortcuts::{on_key_capture, on_open_files};
+pub use state::terminal::on_ime;
 pub use state::{
     AgentStatus, AppState, InspectorTab, NewItemKind, NewItemPrompt, NoteJump, PaletteMode,
     ScrollDriver, SidebarMode, TabViewState, VaultChange,

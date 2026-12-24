@@ -4,6 +4,7 @@ use doc_kernel::core_commands;
 use rune::{Key, KeyEvent, Tx};
 
 use crate::state::AppState;
+use crate::state::terminal::TERMINAL_SCREEN_KEY;
 use crate::windows::MAIN_WINDOW;
 
 #[cfg(target_os = "macos")]
@@ -46,6 +47,14 @@ macro_rules! shift_primary {
 
 pub(crate) use {primary, shift_primary};
 
+/// Whether a dialog or palette that owns the keyboard is open over the window.
+fn app_overlay_open(s: &AppState) -> bool {
+    s.plugin_manager_open
+        || s.palette.is_some()
+        || s.delete_confirm.is_some()
+        || s.vault_change_confirm.is_some()
+}
+
 pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // A form dialog (New Vault, New Note) owns the keyboard while it is open: app shortcuts
     // would open other UI under it and take its field's focus. Escape closes it (New Vault
@@ -63,6 +72,25 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    if tx.focused() == Some(TERMINAL_SCREEN_KEY) && !app_overlay_open(s) {
+        match &ev.key {
+            Key::Command('`') if !ev.mods.shift && !ev.mods.alt => {
+                s.execute_command(core_commands::TOGGLE_TERMINAL, tx);
+                return true;
+            }
+            // Escape is the program's (vi, less, an agent's prompt).
+            Key::Escape => return false,
+            // Off macOS, Ctrl+letter is a control character for the program (Ctrl+E, Ctrl+P,
+            // Ctrl+W…), and Ctrl+Shift+C/V copy and paste. Other Ctrl+Shift shortcuts stay
+            // the app's. On macOS app shortcuts use Cmd, which a terminal leaves alone.
+            Key::Command(c) if !cfg!(target_os = "macos") => {
+                if !ev.mods.shift || matches!(c, 'c' | 'v') {
+                    return false;
+                }
+            }
+            _ => {}
+        }
     }
     if ev.key == Key::Escape && ev.mods.is_empty() {
         if s.plugin_manager_open {
@@ -182,6 +210,10 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('3') if !ev.mods.shift && !ev.mods.alt => {
             s.execute_command(core_commands::VIEW_PREVIEW, tx);
+            true
+        }
+        Key::Command('`') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::TOGGLE_TERMINAL, tx);
             true
         }
         Key::Command('\\') if !ev.mods.shift && !ev.mods.alt => {
