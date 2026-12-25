@@ -117,6 +117,13 @@ impl AppState {
     /// Remove a window from the registry. Menus and the palette open in it close: focus
     /// falls back to the main window, and their inputs belonged to the closing window.
     fn forget_window(&mut self, key: &str) -> Option<WindowEntry> {
+        // A diagram window's last edits go into its note while it is still known.
+        if matches!(
+            self.windows.get(key).map(|e| &e.content),
+            Some(WindowContent::Diagram { .. })
+        ) {
+            self.flush_diagram(key);
+        }
         let was_focused = self.windows.is_focused(key);
         let entry = self.windows.remove(key)?;
         if entry.content == WindowContent::VaultGraph {
@@ -380,6 +387,7 @@ impl AppState {
         }
         match &entry.content {
             WindowContent::NoteViewer { .. } => self.note_window_command(key, command_id),
+            WindowContent::Diagram { .. } => self.diagram_window_command(key, command_id),
             WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
             | WindowContent::QuickCapture

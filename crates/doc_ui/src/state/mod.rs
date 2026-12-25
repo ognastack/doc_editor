@@ -2,6 +2,7 @@ mod agent;
 mod capture;
 pub mod clip;
 mod commands;
+pub mod diagrams;
 pub mod files;
 mod find;
 pub mod formatting;
@@ -276,6 +277,8 @@ pub struct AppState {
     pub viewer_docs: viewer::ViewerDocs,
     /// Each editor window's own view of its note, by window key.
     pub window_editors: note_windows::WindowEditors,
+    /// Each diagram window's draft, by window key.
+    pub diagram_drafts: diagrams::DiagramDrafts,
     /// The editor window an editing helper is running for (see `in_window_editor`); `None`
     /// means the main window's active tab.
     pub editing_window: Option<String>,
@@ -383,6 +386,7 @@ impl AppState {
             tables_generation: (0, 0),
             viewer_docs: HashMap::new(),
             window_editors: HashMap::new(),
+            diagram_drafts: HashMap::new(),
             editing_window: None,
             status_message: None,
             persist_enabled: true,
@@ -551,6 +555,8 @@ impl AppState {
     }
 
     pub fn flush_all_dirty(&mut self) {
+        // Diagram windows' last edits go into their notes first.
+        self.flush_diagram_windows();
         if let Some((path, err)) = self.kernel.flush_all_dirty().first() {
             self.set_status(format!("Save failed for {}: {err}", path.display()));
         }
@@ -649,6 +655,11 @@ impl AppState {
         }
 
         if self.poll_window_save() {
+            changed = true;
+        }
+        // Before editor windows: a closed diagram window's last edits reach its note while
+        // the note's buffer is still open.
+        if self.sync_diagram_windows() {
             changed = true;
         }
         if self.sync_window_editors() {

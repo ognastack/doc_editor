@@ -183,4 +183,18 @@ pub fn format_toolbar(
             core_commands::INSERT_DIVIDER,
             false,
         ))
+        .child(gap())
+        .child(
+            // Opens a window, so the editor isn't refocused.
+            IconButton::new(&icons::DIAGRAM)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Diagram")
+                .help("Diagram: edit the one at the cursor, or insert one, in a live editor window")
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    s.execute_command(core_commands::EDIT_DIAGRAM, tx)
+                })
+                .build(k)
+                .key(format!("fmt-{key}-{}", core_commands::EDIT_DIAGRAM)),
+        )
 }

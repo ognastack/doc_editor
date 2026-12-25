@@ -16,7 +16,16 @@ Each picture below is rendered headlessly from one of the app's built-in scenes 
 | | |
 |---|---|
 | ![Light theme](docs/screenshots/split-light.png) | ![Mermaid diagrams in the preview](docs/screenshots/mermaid.png) |
-| **Editor and live preview**, in dark or light. Wikilinks, tables, checkboxes, code and math render as you type. | **Diagrams and images.** Mermaid diagrams and local pictures render natively in the preview. |
+| **Editor and live preview**, in dark or light. Wikilinks, tables, checkboxes, code and math render as you type, and the **formatting toolbar** above the editor adds headings, bold, lists, quotes, code, links, images, tables and dividers in a click. | **Diagrams and images.** Mermaid diagrams and local pictures render natively in the preview. |
+
+### Draw diagrams
+
+| | |
+|---|---|
+| ![The diagram window](docs/screenshots/diagram-window.png) | ![A diagram that can't be drawn says why](docs/screenshots/diagram-window-error.png) |
+| **Diagram window**: a Mermaid block's source beside its live drawing. **Add** puts boxes, decisions, arrows to a next step and groups (or participants, messages, states, entities…) into the diagram with a click; **Start from** offers fourteen templates, charts included. It's written back into the note as you go. | **It says why** when a source can't be drawn, and the drawing comes back as soon as it can. |
+| ![A bar chart with a line](docs/screenshots/diagram-chart.png) | ![A quadrant chart](docs/screenshots/diagram-quadrant.png) |
+| **Charts**: bar and line charts from plain numbers in the note. **Add** puts in another bar or line series. | **Quadrant and sankey charts**, for market maps and flows, from templates too. |
 
 ### Find your way
 
@@ -25,7 +34,7 @@ Each picture below is rendered headlessly from one of the app's built-in scenes 
 | ![Command palette](docs/screenshots/command-palette.png) | ![Vault search](docs/screenshots/vault-search.png) |
 | **Command palette** (`Cmd/Ctrl+P`): every command, by name. | **Vault search** (`Cmd/Ctrl+Shift+F`): full text across every note, with the line it matched. |
 | ![Backlinks](docs/screenshots/backlinks.png) | ![A note in its own window](docs/screenshots/note-viewer.png) |
-| **Backlinks** (`Cmd/Ctrl+Shift+B`): who links here, and where this note links. | **Note windows**: any note's preview in a window of its own, following edits and renames. |
+| **Backlinks** (`Cmd/Ctrl+Shift+B`): who links here, and where this note links. | **Editor windows**: edit any note in a window of its own, with Editor, Split or Preview and the formatting toolbar. A note in a tab and a window is one note, edited live in both. |
 
 ### See how things connect
 
@@ -58,8 +67,10 @@ Each picture below is rendered headlessly from one of the app's built-in scenes 
 |---|---|
 | ![Plugin blocks](docs/screenshots/plugin-blocks.png) | ![A coding agent](docs/screenshots/agent-session.png) |
 | **Plugins** (sandboxed WebAssembly) render blocks in notes, panels and windows. | **Coding agents** over ACP work in the vault beside you, asking for permission when they need it. |
-| ![New vault](docs/screenshots/new-vault.png) | ![Terminal](docs/screenshots/terminal.png) |
-| **Vaults** are plain folders: one per project, made or switched in a few clicks. | **A terminal** under the editor runs your shell in the vault folder: any command, any CLI agent. |
+| ![Agent changes in the status bar](docs/screenshots/agent-changes.png) | ![Terminal](docs/screenshots/terminal.png) |
+| **Agent changes**: the status bar counts the notes an agent changed, with lines added and removed; click it to review, revert or **Keep all**. | **A terminal** under the editor runs your shell in the vault folder: any command, any CLI agent, and the `doc` command to work with the editor. |
+| ![New vault](docs/screenshots/new-vault.png) | |
+| **Vaults** are plain folders: one per project, made or switched in a few clicks. | |
 
 ## Features
 
@@ -76,6 +87,7 @@ Each picture below is rendered headlessly from one of the app's built-in scenes 
 - **Markdown Source Editor:** Rope-backed `rune_kit::CodeEditor` with Markdown + nested fenced code highlighting, distinct `[[wikilink]]` tinting, formatting shortcuts (`Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+Shift+C`), smart list continuation on `Enter`, `Tab`/`Shift+Tab` indenting, and in-document **Find & Replace** (`Cmd+F` / `Cmd+H`).
 - **Live Rune GPU Preview:** Powered by `rune_kit::Markdown` — CommonMark & GFM tables, syntax-highlighted code blocks, inline & display LaTeX math, native Mermaid diagrams (`rune-mermaid`), local images (`ImageCache`), selectable text, clickable `[[wikilinks]]` (creating missing notes on click), interactive checkboxes synced directly to source, and bidirectional synchronized scrolling.
 - **Formatting Toolbar:** Above the editor, in the main window and in every editor window: headings (**H1**, **H2**, **H3**), **Bold**, *Italic*, ~~Strikethrough~~ and `Inline Code`; bulleted, numbered and checklist items, quotes and code blocks; and inserting a link, an image, a table or a divider. Each tool writes ordinary Markdown, is one undo step, and toggles: **H2** on a heading 2 turns it back into text, and the list tools on a list remove it. With several lines selected, a tool formats them all (numbered lists number themselves, and nested items keep their level). The buttons for the cursor's heading, list or quote show as on. Every tool is also in the command palette under **Format:** or **Insert**.
+- **Diagram Window:** A live editor for Mermaid diagrams. Click the toolbar's **Diagram** button, or run **Diagram: Edit or Insert**. With the cursor in a ```` ```mermaid ```` block, the window opens that diagram. Anywhere else, it adds a new flowchart below the cursor's line and opens that. The window shows the source beside the drawing, which redraws as you type, or says why nothing can be drawn. The **Add** row has one-click items for the diagram's type, added below the cursor's line with their text selected: boxes, decisions, circles, data stores, arrows to a next step and groups in a flowchart; participants, messages, replies, notes, loops and alternatives in a sequence diagram; and classes, states, entities, relationships, tasks, slices or ideas in the others, and bar or line series, points and flows in charts. **Next Step** and the other arrows start from the step on the cursor's line, so clicking it again builds a chain. **Start from** replaces the source with an example: a flowchart, sequence, mind map, timeline, state, class, ER, Gantt, pie or journey diagram, or a bar chart, line chart, quadrant chart or sankey diagram. The diagram stays an ordinary Mermaid block in the note: the window writes it back a moment after you stop typing, on **Save**, and when it closes, and each write is one undo step in the note's tab. If the same block also changes in the note while the window has edits not yet written, the window asks which version to keep. If the block is deleted, **Insert It Again** puts it back. Edits that can't go back into their block when the window closes are added to the end of the note as a new diagram, so nothing typed is lost.
 - **Editor Windows:** Edit a note in its own window: beside the main window, or on another monitor. Drag its tab off the tab strip to move it into a window, or keep the tab and right-click the note in the file tree ▸ **Open in New Window**, `Cmd/Ctrl`+click a `[[wikilink]]`, or run **View: Open Note in New Window**. A window has **Editor / Split / Preview**, the formatting toolbar and shortcuts, and autosave, and **Open in Main Window** puts the note back in a tab. A note open in a tab and a window is one note: typing in either shows in the other at once, each keeps its own cursor and undo, and it is saved once. Windows follow renames, including a note renamed or moved outside the app (not yet a whole folder renamed outside it), close when the note goes to the Trash, and reopen with their vault. Closing one saves its note. Find isn't in editor windows yet.
 - **Plugin Windows:** Plugins can declare a `window` UI slot and open it in its own window (try the sample **Reading Stats** plugin's **Open Reading Stats Window** command, or **Open in Window** in its inspector tab). Plugin windows reopen with their vault, wait while the plugin isn't active (an untrusted vault, a plugin that failed to load), and close when the plugin is disabled or removed.
 - **Obsidian-Style Navigation & Links:**

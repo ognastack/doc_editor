@@ -87,6 +87,13 @@ fn content_view(
 ) -> El {
     match content {
         WindowContent::NoteViewer { note } => note_window_view(s, cx, key, note, theme),
+        WindowContent::Diagram { note, .. } => crate::views::diagram_window::diagram_window_view(
+            s,
+            key,
+            note,
+            cx.window_size().0,
+            theme,
+        ),
         WindowContent::Probe { label, note } => probe_view(s, label, note.as_deref(), theme),
         WindowContent::PluginSlot { plugin_id, slot_id } => {
             plugin_window_view(s, key, plugin_id, slot_id, theme)

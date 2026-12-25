@@ -192,7 +192,7 @@ impl AppState {
     }
 
     /// The buffer of a note shown in a window, opened (not as a tab) if it isn't open.
-    fn ensure_window_buffer(&mut self, note: &Path) -> Option<usize> {
+    pub(super) fn ensure_window_buffer(&mut self, note: &Path) -> Option<usize> {
         if let Some(idx) = self.kernel.buffers.position_by_path(note) {
             return Some(idx);
         }
@@ -220,12 +220,18 @@ impl AppState {
     /// Save and close buffers open only for windows that are gone. One that can't be saved
     /// (or is in conflict with disk) stays open, so its edits aren't lost: it becomes a tab.
     fn close_unwindowed_buffers(&mut self, windows: &[(String, PathBuf)]) -> bool {
+        // Diagram windows edit their notes' buffers too.
+        let diagram_notes = self.diagram_notes();
         let orphans: Vec<String> = self
             .kernel
             .buffers
             .buffers
             .iter()
-            .filter(|b| !b.in_tab && !windows.iter().any(|(_, n)| n == &b.rel_path))
+            .filter(|b| {
+                !b.in_tab
+                    && !windows.iter().any(|(_, n)| n == &b.rel_path)
+                    && !diagram_notes.contains(&b.rel_path)
+            })
             .map(|b| b.id.clone())
             .collect();
         if orphans.is_empty() {
