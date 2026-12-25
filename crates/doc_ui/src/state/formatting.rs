@@ -8,6 +8,7 @@ use doc_markdown::block_format::{
     toggle_code_block, toggle_quote,
 };
 use doc_markdown::editor_ops::{EditResult, Selection};
+use doc_markdown::table_edit::{self, Align};
 
 use super::AppState;
 
@@ -31,6 +32,18 @@ pub const FORMAT_COMMANDS: &[&str] = &[
     core_commands::INSERT_IMAGE,
     core_commands::INSERT_PROPERTY_TABLE,
     core_commands::EDIT_DIAGRAM,
+    core_commands::TABLE_ROW_ABOVE,
+    core_commands::TABLE_ROW_BELOW,
+    core_commands::TABLE_DELETE_ROW,
+    core_commands::TABLE_COLUMN_LEFT,
+    core_commands::TABLE_COLUMN_RIGHT,
+    core_commands::TABLE_DELETE_COLUMN,
+    core_commands::TABLE_ALIGN_LEFT,
+    core_commands::TABLE_ALIGN_CENTER,
+    core_commands::TABLE_ALIGN_RIGHT,
+    core_commands::TABLE_SORT_ASCENDING,
+    core_commands::TABLE_SORT_DESCENDING,
+    core_commands::TABLE_FORMAT,
 ];
 
 pub fn is_format_command(id: &str) -> bool {
@@ -79,9 +92,100 @@ impl AppState {
             }
             core_commands::INSERT_IMAGE => self.apply_block_edit(insert_image),
             core_commands::INSERT_PROPERTY_TABLE => self.insert_property_table(),
+            core_commands::TABLE_ROW_ABOVE => {
+                self.apply_table_edit(|t, s| table_edit::insert_row(t, s, false))
+            }
+            core_commands::TABLE_ROW_BELOW => {
+                self.apply_table_edit(|t, s| table_edit::insert_row(t, s, true))
+            }
+            core_commands::TABLE_DELETE_ROW => {
+                if self.table_cell().is_some_and(|c| c.row == 0) {
+                    self.set_status("The header row stays: delete the table's text to remove it");
+                } else {
+                    self.apply_table_edit(table_edit::delete_row);
+                }
+            }
+            core_commands::TABLE_COLUMN_LEFT => {
+                self.apply_table_edit(|t, s| table_edit::insert_column(t, s, false))
+            }
+            core_commands::TABLE_COLUMN_RIGHT => {
+                self.apply_table_edit(|t, s| table_edit::insert_column(t, s, true))
+            }
+            core_commands::TABLE_DELETE_COLUMN => {
+                if self.table_cell().is_some() && self.table_columns() == Some(1) {
+                    self.set_status("A table keeps at least one column");
+                } else {
+                    self.apply_table_edit(table_edit::delete_column);
+                }
+            }
+            core_commands::TABLE_ALIGN_LEFT => {
+                self.apply_table_edit(|t, s| table_edit::set_column_align(t, s, Align::Left))
+            }
+            core_commands::TABLE_ALIGN_CENTER => {
+                self.apply_table_edit(|t, s| table_edit::set_column_align(t, s, Align::Center))
+            }
+            core_commands::TABLE_ALIGN_RIGHT => {
+                self.apply_table_edit(|t, s| table_edit::set_column_align(t, s, Align::Right))
+            }
+            core_commands::TABLE_SORT_ASCENDING => {
+                self.apply_table_edit(|t, s| table_edit::sort_by_column(t, s, false))
+            }
+            core_commands::TABLE_SORT_DESCENDING => {
+                self.apply_table_edit(|t, s| table_edit::sort_by_column(t, s, true))
+            }
+            core_commands::TABLE_FORMAT => self.apply_table_edit(table_edit::format_table),
             _ => return false,
         }
         true
+    }
+
+    /// The table cell the editor's cursor is in, if any.
+    pub fn table_cell(&self) -> Option<table_edit::Cell> {
+        let edit = self.active_edit()?;
+        table_edit::table_cursor(&edit.text, edit.focus).map(|(_, c)| c)
+    }
+
+    fn table_columns(&self) -> Option<usize> {
+        let edit = self.active_edit()?;
+        table_edit::table_at(&edit.text, edit.focus).map(|t| t.cols())
+    }
+
+    /// A table command: says so when the cursor isn't in a table.
+    fn apply_table_edit(&mut self, f: impl FnOnce(&str, Selection) -> Option<EditResult>) {
+        let Some(edit) = self.active_edit_mut() else {
+            return;
+        };
+        let sel = Selection {
+            start: edit.anchor,
+            end: edit.focus,
+        };
+        match f(&edit.text, sel) {
+            Some(res) => self.apply_block_edit(|_, _| res),
+            None => self.set_status("Put the cursor in a table first"),
+        }
+    }
+
+    /// Tab (Shift+Tab with `back`) in a table: the next (previous) cell, the columns lined
+    /// up. False when the selection isn't inside one table, so Tab indents as usual.
+    pub fn try_table_tab(&mut self, back: bool) -> bool {
+        let Some(edit) = self.active_edit_mut() else {
+            return false;
+        };
+        let (a, f) = (edit.anchor, edit.focus);
+        let Some(t) = table_edit::table_at(&edit.text, f) else {
+            return false;
+        };
+        if a < t.start || a > t.end {
+            return false;
+        }
+        let sel = Selection { start: a, end: f };
+        match table_edit::next_cell(&edit.text, sel, back) {
+            Some(res) => {
+                self.apply_block_edit(|_, _| res);
+                true
+            }
+            None => false,
+        }
     }
 
     fn apply_line_style(&mut self, style: LineStyle) {

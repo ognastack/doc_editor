@@ -54,6 +54,17 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
     if s.find_open {
         root = root.child(find_replace_bar(s, theme));
     }
+    if s.view_mode() != doc_storage::config::ViewMode::Preview
+        && let Some(bar) = crate::views::format_toolbar::table_bar(
+            theme,
+            &view.edit.text,
+            view.edit.focus,
+            "main",
+            "doc-editor",
+        )
+    {
+        root = root.child(bar);
+    }
 
     root.child(editor)
 }
@@ -161,7 +172,9 @@ fn handle_editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         Key::Enter if ev.mods.is_empty() => s.try_smart_enter(),
         Key::Tab if !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt => {
-            s.apply_indent(ev.mods.shift);
+            if !s.try_table_tab(ev.mods.shift) {
+                s.apply_indent(ev.mods.shift);
+            }
             true
         }
         Key::Command('b') if !ev.mods.shift && !ev.mods.alt => {

@@ -233,7 +233,7 @@ fn region_of(regions: &[Region], line: usize) -> Option<Region> {
 }
 
 /// Lines that must not be restyled: inside code blocks and front matter.
-fn protected_lines(text: &str) -> Vec<bool> {
+pub(crate) fn protected_lines(text: &str) -> Vec<bool> {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = vec![false; lines.len()];
     for r in regions(&lines) {
