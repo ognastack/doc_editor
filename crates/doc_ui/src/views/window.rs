@@ -67,6 +67,11 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .h_full()
         .fill(theme.chrome_bg)
         .child(body);
+    if let Some(menu) =
+        crate::views::slash_menu::slash_menu_view(s, &theme, Some(&key), cx.window_size())
+    {
+        root = root.child(menu);
+    }
 
     if s.shows_overlays_in(&key) {
         let mut layer = Vec::new();
