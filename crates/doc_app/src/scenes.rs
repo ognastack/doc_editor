@@ -543,6 +543,23 @@ pub fn scene_diagram_window(s: &mut AppState) {
     s.open_diagram_window(Path::new("Architecture.md"), 0);
 }
 
+/// The diagram window after adding a decision and a step from the Add row.
+pub fn scene_diagram_window_items(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.open_note(Path::new("Architecture.md"), None);
+    s.windows = WindowRegistry::default();
+    if let Some(key) = s.open_diagram_window(Path::new("Architecture.md"), 0) {
+        s.apply_diagram_template(&key, 0);
+        if let Some(edit) = s.diagram_edit_mut(&key) {
+            edit.focus = edit.text.len();
+            edit.anchor = edit.focus;
+        }
+        s.add_diagram_item(&key, 5);
+        s.add_diagram_item(&key, 2);
+    }
+}
+
 /// The diagram window with a source that can't be drawn: it says why.
 pub fn scene_diagram_window_error(s: &mut AppState) {
     scene_diagram_window(s);
@@ -807,6 +824,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("note-window-toolbar", scene_note_window_toolbar),
     ("diagram-window", scene_diagram_window),
     ("diagram-window-error", scene_diagram_window_error),
+    ("diagram-window-items", scene_diagram_window_items),
     ("diagram-window-light", scene_diagram_window_light),
     ("template-picker", scene_template_picker),
     ("note-from-template", scene_note_from_template),

@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use doc_markdown::diagram::{
-    DIAGRAM_TEMPLATES, close_open_fence, insert_mermaid_block, mermaid_block_at, mermaid_blocks,
-    replace_mermaid_body,
+    DIAGRAM_TEMPLATES, close_open_fence, diagram_items, diagram_kind, insert_diagram_item,
+    insert_mermaid_block, mermaid_block_at, mermaid_blocks, replace_mermaid_body,
 };
 use doc_markdown::editor_ops::{EditResult, Selection};
 use rune::TextEdit;
@@ -500,6 +500,25 @@ impl AppState {
         self.on_diagram_typed(key);
     }
 
+    /// Add item `item` of the draft's kind of diagram at its cursor, with its text selected
+    /// (one undo step in the window's editor).
+    pub fn add_diagram_item(&mut self, key: &str, item: usize) {
+        let Some(d) = self.diagram_drafts.get_mut(key) else {
+            return;
+        };
+        let Some(kind) = diagram_kind(&d.edit.text) else {
+            return;
+        };
+        let Some(item) = diagram_items(kind).get(item) else {
+            return;
+        };
+        let (text, sel) = insert_diagram_item(&d.edit.text, d.edit.focus, kind, item);
+        d.edit.replace_text_recorded(&text);
+        d.edit.anchor = sel.start;
+        d.edit.focus = sel.end;
+        self.on_diagram_typed(key);
+    }
+
     /// Resolve a conflict with the note's version of the block.
     pub fn diagram_use_note(&mut self, key: &str) {
         if let Some(d) = self.diagram_drafts.get_mut(key)
@@ -887,5 +906,25 @@ mod tests {
         s.run_format_command(core_commands::EDIT_DIAGRAM);
         assert!(s.diagram_windows().is_empty());
         assert_eq!(buffer(&s), "```rust\nfn");
+    }
+
+    #[test]
+    fn an_item_goes_in_at_the_cursor_and_into_the_note() {
+        let (_dir, mut s) = state_with(NOTE);
+        let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
+        let edit = s.diagram_edit_mut(&key).unwrap();
+        edit.focus = edit.text.len();
+        edit.anchor = edit.focus;
+        // Item 5 of a flowchart: Next Step.
+        s.add_diagram_item(&key, 5);
+        let d = &s.diagram_drafts[&key];
+        assert_eq!(d.edit.text, "graph TD\nA-->B\nB --> N1[Next step]");
+        assert_eq!(&d.edit.text[d.edit.anchor..d.edit.focus], "Next step");
+        assert!(d.pending_since.is_some());
+        type_draft(&mut s, &key, "graph TD\nA-->B\nB --> N1[Next step]");
+        assert!(buffer(&s).contains("A-->B\nB --> N1[Next step]\n```"));
+        // Undo in the window takes it out again.
+        s.diagram_edit_mut(&key).unwrap().undo();
+        assert_eq!(s.diagram_drafts[&key].edit.text, "graph TD\nA-->B");
     }
 }

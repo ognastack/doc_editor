@@ -7,7 +7,7 @@ use rune::{El, ScrollPos, ScrollSpec, Tx, col, row, text};
 use rune_kit::CodeEditor;
 use rune_kit::{Button, ButtonVariant, ControlSize, ScrollBar, SplitPane};
 
-use doc_markdown::diagram::DIAGRAM_TEMPLATES;
+use doc_markdown::diagram::{DIAGRAM_TEMPLATES, diagram_items, diagram_kind};
 
 use crate::state::AppState;
 use crate::state::diagrams::DiagramDraft;
@@ -131,8 +131,11 @@ pub fn diagram_window_view(
         .key(format!("diagram-window-{key}-root"))
         .w_full()
         .h_full()
-        .child(header)
-        .child(template_bar);
+        .child(header);
+    if let Some(items) = item_bar(key, &draft.edit.text, theme) {
+        root = root.child(items);
+    }
+    root = root.child(template_bar);
     if let Some(banner) = banner(key, draft, theme) {
         root = root.child(banner);
     }
@@ -156,6 +159,52 @@ pub fn diagram_window_view(
     .on_double_press(move |s: &mut AppState| s.set_diagram_split(&reset_key, 0.4))
     .build(k);
     root.child(col().w_full().grow(1.0).min_h(0.0).child(body))
+}
+
+/// The items this kind of diagram can add at the cursor, one click each.
+fn item_bar(key: &str, source: &str, theme: &EditorTheme) -> Option<El> {
+    let k = &theme.kit;
+    let c = &k.c;
+    let kind = diagram_kind(source)?;
+    let mut items = row()
+        .key(format!("diagram-items-{key}"))
+        .items_center()
+        .gap(2.0)
+        .min_w(0.0)
+        .shrink()
+        .clip_fade_x_edges(0.0, 12.0)
+        .child(
+            text("Add")
+                .font(k.ty.text_small)
+                .color(c.text_muted)
+                .px(4.0),
+        );
+    for (i, item) in diagram_items(kind).iter().enumerate() {
+        let ikey = key.to_owned();
+        let editor = diagram_editor_key(key);
+        items = items.child(
+            Button::new(item.name)
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .help(format!("{} — added below the cursor's line", item.help))
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    s.add_diagram_item(&ikey, i);
+                    tx.focus(editor.clone(), false);
+                })
+                .build(k)
+                .key(format!("diagram-item-{key}-{i}")),
+        );
+    }
+    Some(
+        row()
+            .w_full()
+            .h(36.0)
+            .px(10.0)
+            .center_y()
+            .fill(theme.editor_bg)
+            .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+            .child(items),
+    )
 }
 
 /// What the window says when its block changed in the note too, or is gone.
