@@ -194,7 +194,8 @@ Doc Editor can host the AI coding agent you already use, through the [Agent Clie
 - The agent keeps its own sign-in and plan; Doc Editor never sees credentials.
 - The agent is off by default, and must be allowed per vault. The command is stored only in the global config, never read from vault files.
 - File reads and writes requested by the agent are confined to the vault (no hidden folders such as `.git`). Reads of open notes see unsaved text; writes to open notes become normal edits (undoable, autosaved).
-- Every file the agent changes is listed under **Changes** with **Revert** (restores the content from before the agent's first change in the session; a new file goes to the Trash).
+- Every file the agent changes is listed under **Changes** with **Revert** (restores the content from before the agent's first change in the session; a new file goes to the Trash). **Keep all** marks them reviewed and clears the list.
+- While there are changes to review, the status bar shows a chip such as **2 agent changes +6 −0**; click it to open the list. It counts changes from the coding agent and from the `doc` command alike.
 - Tool permissions the agent asks for appear inline as **Allow / Reject** cards.
 - The agent runs as your own process with your permissions (unlike sandboxed Wasm plugins); its own permission settings decide what else it may run.
 

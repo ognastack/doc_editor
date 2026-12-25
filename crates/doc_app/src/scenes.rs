@@ -314,6 +314,22 @@ pub fn scene_agent_setup(s: &mut AppState) {
     s.agent.detected = vec![None, Some("/usr/local/bin/gemini".into()), None];
 }
 
+/// The status bar's chip for files agents changed, with the agent panel closed.
+pub fn scene_agent_changes(s: &mut AppState) {
+    agent_scene_base(s);
+    s.backlinks_open = false;
+    s.agent.changes.record(
+        Path::new("Welcome.md"),
+        Some("a\n".into()),
+        "a\nb\nc\nd\n".into(),
+    );
+    s.agent.changes.record(
+        Path::new("Research/Pricing.md"),
+        None,
+        "# Pricing\n\n- see [[Competitors]]\n".into(),
+    );
+}
+
 pub fn scene_agent_session(s: &mut AppState) {
     use doc_agent::acp;
     agent_scene_base(s);
@@ -712,6 +728,7 @@ pub fn scene_new_vault_error(s: &mut AppState) {
 pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("agent-setup", scene_agent_setup),
     ("agent-session", scene_agent_session),
+    ("agent-changes", scene_agent_changes),
     ("welcome", scene_welcome),
     ("split-dark", scene_split_dark),
     ("split-light", scene_split_light),
