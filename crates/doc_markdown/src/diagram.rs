@@ -249,6 +249,22 @@ pub const DIAGRAM_TEMPLATES: &[DiagramTemplate] = &[
         name: "Journey",
         source: "journey\n    title Signing up\n    section Discover\n      Find the site: 4: User\n    section Sign up\n      Fill in the form: 2: User",
     },
+    DiagramTemplate {
+        name: "Bar Chart",
+        source: "xychart-beta\n    title \"Revenue by quarter\"\n    x-axis [Q1, Q2, Q3, Q4]\n    y-axis \"USD (k)\" 0 --> 120\n    bar [45, 62, 80, 110]",
+    },
+    DiagramTemplate {
+        name: "Line Chart",
+        source: "xychart-beta\n    title \"Active users\"\n    x-axis [Jan, Feb, Mar, Apr, May, Jun]\n    y-axis \"Users\" 0 --> 1000\n    line [120, 240, 410, 520, 700, 910]",
+    },
+    DiagramTemplate {
+        name: "Quadrant",
+        source: "quadrantChart\n    title Competitors\n    x-axis Low price --> High price\n    y-axis Low quality --> High quality\n    quadrant-1 Premium\n    quadrant-2 Best value\n    quadrant-3 Budget\n    quadrant-4 Overpriced\n    Us: [0.35, 0.8]\n    Acme: [0.75, 0.7]\n    Globex: [0.2, 0.3]",
+    },
+    DiagramTemplate {
+        name: "Sankey",
+        source: "sankey-beta\n    Visitors,Sign-ups,400\n    Visitors,Left,600\n    Sign-ups,Paid,120\n    Sign-ups,Free,280",
+    },
 ];
 
 /// The kinds of diagram the window offers items for.
@@ -264,6 +280,9 @@ pub enum DiagramKind {
     Mindmap,
     Timeline,
     Journey,
+    XyChart,
+    Quadrant,
+    Sankey,
 }
 
 /// The kind of diagram `source` is, from its header line (after front matter, comments and
@@ -306,6 +325,9 @@ pub fn diagram_kind(source: &str) -> Option<DiagramKind> {
         "mindmap" => DiagramKind::Mindmap,
         "timeline" => DiagramKind::Timeline,
         "journey" => DiagramKind::Journey,
+        "xychart-beta" | "xychart" => DiagramKind::XyChart,
+        "quadrantchart" => DiagramKind::Quadrant,
+        "sankey-beta" | "sankey" => DiagramKind::Sankey,
         _ => return None,
     })
 }
@@ -476,6 +498,39 @@ const JOURNEY_ITEMS: &[DiagramItem] = &[
     item("Task", "A task, its score (1–5) and who", "«Task»: 3: Me"),
 ];
 
+const XYCHART_ITEMS: &[DiagramItem] = &[
+    item(
+        "Bar Series",
+        "A series of bars, one value per x-axis label",
+        "bar [«10, 20, 30, 40»]",
+    ),
+    item(
+        "Line Series",
+        "A line, one value per x-axis label",
+        "line [«10, 20, 30, 40»]",
+    ),
+    item("Title", "The chart's title", "title \"«Title»\""),
+];
+
+const QUADRANT_ITEMS: &[DiagramItem] = &[
+    item(
+        "Point",
+        "A point at x, y (each from 0 to 1)",
+        "«Item»: [0.5, 0.5]",
+    ),
+    item(
+        "Quadrant Names",
+        "Names for the four quadrants",
+        "quadrant-1 «Top right»\nquadrant-2 Top left\nquadrant-3 Bottom left\nquadrant-4 Bottom right",
+    ),
+];
+
+const SANKEY_ITEMS: &[DiagramItem] = &[item(
+    "Flow",
+    "A flow from one node to another, and its size",
+    "«Source»,Target,10",
+)];
+
 /// The items for a kind of diagram.
 pub fn diagram_items(kind: DiagramKind) -> &'static [DiagramItem] {
     match kind {
@@ -489,6 +544,9 @@ pub fn diagram_items(kind: DiagramKind) -> &'static [DiagramItem] {
         DiagramKind::Mindmap => MINDMAP_ITEMS,
         DiagramKind::Timeline => TIMELINE_ITEMS,
         DiagramKind::Journey => JOURNEY_ITEMS,
+        DiagramKind::XyChart => XYCHART_ITEMS,
+        DiagramKind::Quadrant => QUADRANT_ITEMS,
+        DiagramKind::Sankey => SANKEY_ITEMS,
     }
 }
 
@@ -937,6 +995,9 @@ mod tests {
             DiagramKind::Mindmap,
             DiagramKind::Timeline,
             DiagramKind::Journey,
+            DiagramKind::XyChart,
+            DiagramKind::Quadrant,
+            DiagramKind::Sankey,
         ] {
             for item in diagram_items(kind) {
                 let (out, sel) = insert_diagram_item("x\n", 1, kind, item);
@@ -950,6 +1011,26 @@ mod tests {
                 assert!(sel.start <= sel.end && sel.end <= out.len());
             }
         }
+    }
+
+    #[test]
+    fn chart_items_go_in_like_the_charts_lines() {
+        assert_eq!(
+            diagram_kind("xychart-beta\n  bar [1]"),
+            Some(DiagramKind::XyChart)
+        );
+        assert_eq!(diagram_kind("quadrantChart"), Some(DiagramKind::Quadrant));
+        assert_eq!(diagram_kind("sankey-beta"), Some(DiagramKind::Sankey));
+        let src = "xychart-beta\n    x-axis [a, b]\n    bar [1, 2]";
+        let (out, sel) = add(src, src.len(), "Line Series");
+        assert_eq!(out, format!("{src}\n    line [10, 20, 30, 40]"));
+        assert_eq!(sel, "10, 20, 30, 40");
+        let src = "sankey-beta\n    A,B,10";
+        let (out, sel) = add(src, src.len(), "Flow");
+        assert_eq!(out, format!("{src}\n    Source,Target,10"));
+        assert_eq!(sel, "Source");
+        let (out, _) = add("quadrantChart\n", 14, "Point");
+        assert_eq!(out, "quadrantChart\n    Item: [0.5, 0.5]");
     }
 
     #[test]

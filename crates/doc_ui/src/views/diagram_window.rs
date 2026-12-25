@@ -490,4 +490,84 @@ mod tests {
         );
         assert!(texts.iter().any(|t| t.contains("kanban")), "{texts:?}");
     }
+
+    /// Every template draws, and still draws after each of its kind's items is added.
+    #[test]
+    fn every_template_and_item_draws() {
+        use doc_markdown::diagram::{diagram_items, diagram_kind, insert_diagram_item};
+        let theme = crate::theme::EditorTheme::build(doc_storage::config::ThemeMode::Dark);
+        let style = theme.markdown_style(1.0, None);
+        for t in doc_markdown::diagram::DIAGRAM_TEMPLATES {
+            if let Err(e) = rune_kit::mermaid::try_render(t.source, &style) {
+                panic!("the {} template doesn't draw: {e}", t.name);
+            }
+            let kind = diagram_kind(t.source)
+                .unwrap_or_else(|| panic!("the {} template has no kind", t.name));
+            for item in diagram_items(kind) {
+                let (src, _) = insert_diagram_item(t.source, t.source.len(), kind, item);
+                if let Err(e) = rune_kit::mermaid::try_render(&src, &style) {
+                    panic!("{} + {} doesn't draw: {e}\n{src}", t.name, item.name);
+                }
+            }
+        }
+    }
+
+    /// Charts through the window's views: the Bar Chart template, then Add ▸ Line Series
+    /// with its values typed in.
+    #[test]
+    fn a_chart_from_its_template_and_an_added_series() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("Plan.md"),
+            "# Plan\n\n```mermaid\npie\n\"a\" : 1\n```\n",
+        )
+        .unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
+        let mut t = 0.0;
+        let mut rt = Runtime::new(s, secondary_window_view, (1100.0, 720.0), Env::default());
+        rt.set_window_key(Some(&key));
+        frames(&mut rt, &mut t);
+
+        let bar = doc_markdown::diagram::DIAGRAM_TEMPLATES
+            .iter()
+            .position(|t| t.name == "Bar Chart")
+            .unwrap();
+        rt.click(&format!("diagram-template-{key}-{bar}"));
+        frames(&mut rt, &mut t);
+        assert!(
+            drawn_texts(&rt)
+                .iter()
+                .any(|t| t.contains("Revenue by quarter")),
+            "{:?}",
+            drawn_texts(&rt)
+        );
+        // The Add row now has the chart's items.
+        rt.update(|s, _| {
+            let edit = s.diagram_edit_mut(&key).unwrap();
+            edit.focus = edit.text.len();
+            edit.anchor = edit.focus;
+        });
+        frames(&mut rt, &mut t);
+        rt.click(&format!("diagram-item-{key}-1"));
+        frames(&mut rt, &mut t);
+        type_keys(&mut rt, "40, 58, 85, 104", &mut t);
+        let draft = rt.state.diagram_drafts[&key].edit.text.clone();
+        assert!(draft.ends_with("\n    line [40, 58, 85, 104]"), "{draft}");
+        assert!(!drawn_texts(&rt).iter().any(|t| t == "Nothing to draw yet"));
+
+        rt.click(&format!("diagram-save-{key}"));
+        frames(&mut rt, &mut t);
+        let on_disk = std::fs::read_to_string(dir.path().join("Plan.md")).unwrap();
+        assert!(on_disk.contains("```mermaid\nxychart-beta\n"), "{on_disk}");
+        assert!(
+            on_disk.contains("    line [40, 58, 85, 104]\n```"),
+            "{on_disk}"
+        );
+    }
 }

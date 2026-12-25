@@ -14,7 +14,8 @@ can read and write it.
   - With the cursor in a Mermaid block, it opens that diagram.
   - Elsewhere, it inserts a new flowchart block below the cursor's line and opens it.
 - **Templates:** a row of starting points replaces the source in one undoable step. They are
-  Flowchart, Sequence, Mind map, Timeline, State, Class, ER, Gantt, Pie and Journey.
+  Flowchart, Sequence, Mind map, Timeline, State, Class, ER, Gantt, Pie, Journey, Bar Chart,
+  Line Chart, Quadrant and Sankey.
 - **Add items:** one-click Mermaid lines for the diagram's type (boxes, decisions, arrows to a
   next step, groups; participants and messages; classes, states, entities, tasks…), inserted
   below the cursor's line with fresh ids and their text selected. No dragging: Mermaid lays

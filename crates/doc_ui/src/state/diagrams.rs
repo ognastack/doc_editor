@@ -487,6 +487,11 @@ impl AppState {
         }
     }
 
+    /// The index of the template called `name`, for [`AppState::apply_diagram_template`].
+    pub fn diagram_template_named(name: &str) -> Option<usize> {
+        DIAGRAM_TEMPLATES.iter().position(|t| t.name == name)
+    }
+
     /// Replace the draft with a template (one undo step in the window's editor).
     pub fn apply_diagram_template(&mut self, key: &str, template: usize) {
         let Some(t) = DIAGRAM_TEMPLATES.get(template) else {
