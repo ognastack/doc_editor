@@ -16,7 +16,14 @@ Each picture below is rendered headlessly from one of the app's built-in scenes 
 | | |
 |---|---|
 | ![Light theme](docs/screenshots/split-light.png) | ![Mermaid diagrams in the preview](docs/screenshots/mermaid.png) |
-| **Editor and live preview**, in dark or light. Wikilinks, tables, checkboxes, code and math render as you type. | **Diagrams and images.** Mermaid diagrams and local pictures render natively in the preview. |
+| **Editor and live preview**, in dark or light. Wikilinks, tables, checkboxes, code and math render as you type, and the **formatting toolbar** above the editor adds headings, bold, lists, quotes, code, links, images, tables and dividers in a click. | **Diagrams and images.** Mermaid diagrams and local pictures render natively in the preview. |
+
+### Draw diagrams
+
+| | |
+|---|---|
+| ![The diagram window](docs/screenshots/diagram-window.png) | ![A diagram that can't be drawn says why](docs/screenshots/diagram-window-error.png) |
+| **Diagram window**: a Mermaid block's source beside its live drawing. **Add** puts boxes, decisions, arrows to a next step and groups (or participants, messages, states, entities…) into the diagram with a click; **Start from** offers ten templates. It's written back into the note as you go. | **It says why** when a source can't be drawn, and the drawing comes back as soon as it can. |
 
 ### Find your way
 
@@ -25,7 +32,7 @@ Each picture below is rendered headlessly from one of the app's built-in scenes 
 | ![Command palette](docs/screenshots/command-palette.png) | ![Vault search](docs/screenshots/vault-search.png) |
 | **Command palette** (`Cmd/Ctrl+P`): every command, by name. | **Vault search** (`Cmd/Ctrl+Shift+F`): full text across every note, with the line it matched. |
 | ![Backlinks](docs/screenshots/backlinks.png) | ![A note in its own window](docs/screenshots/note-viewer.png) |
-| **Backlinks** (`Cmd/Ctrl+Shift+B`): who links here, and where this note links. | **Note windows**: any note's preview in a window of its own, following edits and renames. |
+| **Backlinks** (`Cmd/Ctrl+Shift+B`): who links here, and where this note links. | **Editor windows**: edit any note in a window of its own, with Editor, Split or Preview and the formatting toolbar. A note in a tab and a window is one note, edited live in both. |
 
 ### See how things connect
 
@@ -58,8 +65,10 @@ Each picture below is rendered headlessly from one of the app's built-in scenes 
 |---|---|
 | ![Plugin blocks](docs/screenshots/plugin-blocks.png) | ![A coding agent](docs/screenshots/agent-session.png) |
 | **Plugins** (sandboxed WebAssembly) render blocks in notes, panels and windows. | **Coding agents** over ACP work in the vault beside you, asking for permission when they need it. |
-| ![New vault](docs/screenshots/new-vault.png) | ![Terminal](docs/screenshots/terminal.png) |
-| **Vaults** are plain folders: one per project, made or switched in a few clicks. | **A terminal** under the editor runs your shell in the vault folder: any command, any CLI agent. |
+| ![Agent changes in the status bar](docs/screenshots/agent-changes.png) | ![Terminal](docs/screenshots/terminal.png) |
+| **Agent changes**: the status bar counts the notes an agent changed, with lines added and removed; click it to review, revert or **Keep all**. | **A terminal** under the editor runs your shell in the vault folder: any command, any CLI agent, and the `doc` command to work with the editor. |
+| ![New vault](docs/screenshots/new-vault.png) | |
+| **Vaults** are plain folders: one per project, made or switched in a few clicks. | |
 
 ## Features
 
