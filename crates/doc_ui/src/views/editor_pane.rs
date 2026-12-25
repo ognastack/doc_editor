@@ -180,6 +180,34 @@ fn handle_editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.execute_command(core_commands::FORMAT_INLINE_CODE, tx);
             true
         }
+        Key::Command(ch) => {
+            // Digits by where the key sits: with Shift or Option held, the character it types
+            // depends on the keyboard layout (⌘⇧7 is '&' on a US layout, '/' on a German one).
+            // Without a physical code (scripts, tests), the character itself.
+            use rune::PhysicalKeyCode as P;
+            let digit = match tx.physical_key() {
+                Some(P::Digit1) => Some(1),
+                Some(P::Digit2) => Some(2),
+                Some(P::Digit3) => Some(3),
+                Some(P::Digit7) => Some(7),
+                Some(P::Digit8) => Some(8),
+                Some(P::Digit9) => Some(9),
+                Some(_) => None,
+                None => ch.to_digit(10),
+            };
+            let cmd = match (digit, *ch, ev.mods.shift, ev.mods.alt) {
+                (_, 'x', true, false) => core_commands::FORMAT_STRIKETHROUGH,
+                (Some(1), _, false, true) => core_commands::FORMAT_HEADING_1,
+                (Some(2), _, false, true) => core_commands::FORMAT_HEADING_2,
+                (Some(3), _, false, true) => core_commands::FORMAT_HEADING_3,
+                (Some(7), _, true, false) => core_commands::FORMAT_NUMBERED_LIST,
+                (Some(8), _, true, false) => core_commands::FORMAT_BULLET_LIST,
+                (Some(9), _, true, false) => core_commands::FORMAT_TASK_LIST,
+                _ => return false,
+            };
+            s.execute_command(cmd, tx);
+            true
+        }
         _ => false,
     }
 }

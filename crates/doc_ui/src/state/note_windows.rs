@@ -146,7 +146,7 @@ impl AppState {
     /// window has a buffer and a view showing the buffer's text, and a buffer open only for
     /// windows that are gone is saved and closed. Cheap when nothing changed, so `poll` calls
     /// it every frame. Returns whether anything changed.
-    pub(crate) fn sync_window_editors(&mut self) -> bool {
+    pub fn sync_window_editors(&mut self) -> bool {
         let windows = self.note_windows();
         let mut changed = false;
 
@@ -413,10 +413,9 @@ impl AppState {
     pub(crate) fn note_window_command(&mut self, key: &str, command_id: &str) -> bool {
         use doc_kernel::core_commands::*;
         match command_id {
-            FORMAT_BOLD => self.in_window_editor(key, |s| s.apply_format_wrap("**")),
-            FORMAT_ITALIC => self.in_window_editor(key, |s| s.apply_format_wrap("*")),
-            FORMAT_INLINE_CODE => self.in_window_editor(key, |s| s.apply_format_wrap("`")),
-            FORMAT_LINK => self.in_window_editor(key, |s| s.apply_insert_link()),
+            id if super::formatting::is_format_command(id) => {
+                self.in_window_editor(key, |s| s.run_format_command(id));
+            }
             VIEW_EDITOR => self.set_window_mode(key, ViewMode::Editor),
             VIEW_SPLIT => self.set_window_mode(key, ViewMode::Split),
             VIEW_PREVIEW => self.set_window_mode(key, ViewMode::Preview),
@@ -697,6 +696,93 @@ mod tests {
             "Welcome.md",
             "not taken over"
         );
+    }
+
+    #[test]
+    fn toolbar_commands_format_the_window_or_tab_they_run_in() {
+        let dir = vault(&[
+            ("Welcome.md", "Welcome\nbody"),
+            ("Plan.md", "first\nsecond"),
+        ]);
+        let mut s = state_in(&dir);
+        s.open_note(Path::new("Welcome.md"), None);
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
+        {
+            let edit = s.window_edit_mut(&key).unwrap();
+            edit.anchor = 0;
+            edit.focus = 12;
+        }
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::FORMAT_NUMBERED_LIST, tx)
+        });
+        assert_eq!(buffer_text(&s, "Plan.md"), "1. first\n2. second");
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::FORMAT_QUOTE, tx)
+        });
+        assert_eq!(buffer_text(&s, "Plan.md"), "> 1. first\n> 2. second");
+        assert_eq!(buffer_text(&s, "Welcome.md"), "Welcome\nbody");
+
+        // The main window's tab: a heading, toggled off again, then a divider below it.
+        let id = s.active_buffer().unwrap().id.clone();
+        assert_eq!(id, "Welcome.md");
+        {
+            let edit = &mut s.tab_views.get_mut(&id).unwrap().edit;
+            edit.anchor = 3;
+            edit.focus = 3;
+        }
+        in_window(&mut s, crate::windows::MAIN_WINDOW, |s, tx| {
+            s.execute_command(core_commands::FORMAT_HEADING_2, tx)
+        });
+        assert_eq!(buffer_text(&s, "Welcome.md"), "## Welcome\nbody");
+        in_window(&mut s, crate::windows::MAIN_WINDOW, |s, tx| {
+            s.execute_command(core_commands::INSERT_DIVIDER, tx)
+        });
+        assert_eq!(buffer_text(&s, "Welcome.md"), "## Welcome\n\n---\n\nbody");
+        // One undo step per command.
+        s.tab_views.get_mut(&id).unwrap().edit.undo();
+        assert_eq!(
+            s.tab_views[&id].edit.text, "## Welcome\nbody",
+            "undo takes back the divider only"
+        );
+        assert_eq!(buffer_text(&s, "Plan.md"), "> 1. first\n> 2. second");
+    }
+
+    #[test]
+    fn formatting_is_refused_in_preview_and_kept_in_range() {
+        let dir = vault(&[("Welcome.md", "Welcome"), ("Plan.md", "```\nx\n```")]);
+        let mut s = state_in(&dir);
+        s.open_note(Path::new("Welcome.md"), None);
+        s.kernel.config.view_mode = ViewMode::Preview;
+        in_window(&mut s, crate::windows::MAIN_WINDOW, |s, tx| {
+            s.execute_command(core_commands::FORMAT_HEADING_1, tx)
+        });
+        assert_eq!(
+            buffer_text(&s, "Welcome.md"),
+            "Welcome",
+            "not changed out of sight"
+        );
+        assert!(s.status_message.is_some());
+
+        // A whole line selected inside a code block: the selection stays inside the text.
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
+        {
+            let edit = s.window_edit_mut(&key).unwrap();
+            edit.anchor = 4;
+            edit.focus = 6;
+        }
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::FORMAT_CODE_BLOCK, tx)
+        });
+        assert_eq!(buffer_text(&s, "Plan.md"), "x");
+        let edit = s.window_edit_mut(&key).unwrap();
+        assert!(edit.anchor <= 1 && edit.focus <= 1);
+
+        // In Preview, the window refuses it too.
+        s.set_window_mode(&key, ViewMode::Preview);
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::FORMAT_BULLET_LIST, tx)
+        });
+        assert_eq!(buffer_text(&s, "Plan.md"), "x");
     }
 
     #[test]

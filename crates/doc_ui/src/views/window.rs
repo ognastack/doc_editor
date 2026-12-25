@@ -316,6 +316,24 @@ fn note_window_view(
         .child(switch)
         .child(to_main);
 
+    let toolbar = (w.mode != ViewMode::Preview).then(|| {
+        row()
+            .key(format!("window-format-bar-{key}"))
+            .w_full()
+            .h(34.0)
+            .px(10.0)
+            .center_y()
+            .fill(theme.editor_bg)
+            .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+            .child(crate::views::format_toolbar::format_toolbar(
+                theme,
+                &w.view.edit.text,
+                w.view.edit.focus,
+                key,
+                &format!("window-editor-{key}"),
+            ))
+    });
+
     let editor = || {
         col()
             .key(format!("window-editor-pane-{key}"))
@@ -351,12 +369,15 @@ fn note_window_view(
             .build(k)
         }
     };
-    col()
+    let mut root = col()
         .key(format!("window-editor-{key}-root"))
         .w_full()
         .h_full()
-        .child(header)
-        .child(col().w_full().grow(1.0).min_h(0.0).child(body))
+        .child(header);
+    if let Some(toolbar) = toolbar {
+        root = root.child(toolbar);
+    }
+    root.child(col().w_full().grow(1.0).min_h(0.0).child(body))
 }
 
 fn note_viewer_view(

@@ -4,6 +4,7 @@ pub mod clip;
 mod commands;
 pub mod files;
 mod find;
+pub mod formatting;
 pub mod graph;
 pub mod images;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};

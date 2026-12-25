@@ -41,11 +41,25 @@ pub struct EditResult {
 pub fn toggle_inline_wrap(text: &str, sel: Selection, marker: &str) -> EditResult {
     let sel = sel.normalized(text);
     let mlen = marker.len();
+    let bytes = text.as_bytes();
+    let mb = marker.as_bytes();
+    // Markers made of one character (`*`, `**`, `~~`, `` ` ``) count as this marker only when
+    // the run of that character is exactly its length, or 3 for `*` (bold and italic): so
+    // italic inside bold wraps again instead of turning bold into italic.
+    let ch = mb.first().copied().unwrap_or(0);
+    let one_char = mb.iter().all(|&c| c == ch);
+    let run_ok = |n: usize| !one_char || n == mlen || (ch == b'*' && n == 3);
+    let run_back = |end: usize| bytes[..end].iter().rev().take_while(|&&c| c == ch).count();
+    let run_fwd = |start: usize| bytes[start..].iter().take_while(|&&c| c == ch).count();
 
+    // Byte comparisons: the marker is ASCII, so where it matches, the slices below fall on
+    // character boundaries (a position next to `é` would otherwise panic).
     if sel.start >= mlen
         && sel.end + mlen <= text.len()
-        && &text[sel.start - mlen..sel.start] == marker
-        && &text[sel.end..sel.end + mlen] == marker
+        && &bytes[sel.start - mlen..sel.start] == mb
+        && &bytes[sel.end..sel.end + mlen] == mb
+        && run_ok(run_back(sel.start))
+        && run_ok(run_fwd(sel.end))
     {
         let mut out = String::with_capacity(text.len() - 2 * mlen);
         out.push_str(&text[..sel.start - mlen]);
@@ -61,7 +75,12 @@ pub fn toggle_inline_wrap(text: &str, sel: Selection, marker: &str) -> EditResul
     }
 
     let selected = &text[sel.start..sel.end];
-    if selected.len() >= 2 * mlen && selected.starts_with(marker) && selected.ends_with(marker) {
+    if selected.len() >= 2 * mlen
+        && selected.starts_with(marker)
+        && selected.ends_with(marker)
+        && run_ok(run_fwd(sel.start).min(selected.len()))
+        && run_ok(run_back(sel.end).min(selected.len()))
+    {
         let inner = &selected[mlen..selected.len() - mlen];
         let mut out = String::with_capacity(text.len() - 2 * mlen);
         out.push_str(&text[..sel.start]);
@@ -444,6 +463,36 @@ mod tests {
         let unwrap = toggle_inline_wrap(&res.text, res.selection, "**");
         assert_eq!(unwrap.text, "hello world");
         assert_eq!(unwrap.selection, Selection { start: 6, end: 11 });
+    }
+
+    #[test]
+    fn toggle_wrap_is_safe_next_to_multibyte_characters() {
+        for (text, sel) in [("café x", 5..5), ("你好 世界", 6..6), ("😀x😀", 4..5)] {
+            for marker in ["*", "**", "~~", "`"] {
+                let s = Selection {
+                    start: sel.start,
+                    end: sel.end,
+                };
+                let res = toggle_inline_wrap(text, s, marker);
+                assert!(res.text.is_char_boundary(res.selection.start));
+                assert!(res.text.is_char_boundary(res.selection.end));
+            }
+        }
+        let res = toggle_inline_wrap("café x", Selection { start: 0, end: 5 }, "**");
+        assert_eq!(res.text, "**café** x");
+    }
+
+    #[test]
+    fn italic_inside_bold_wraps_again() {
+        let res = toggle_inline_wrap("**a**", Selection { start: 2, end: 3 }, "*");
+        assert_eq!(res.text, "***a***");
+        let res = toggle_inline_wrap(&res.text, res.selection, "*");
+        assert_eq!(res.text, "**a**", "and unwraps back");
+        let res = toggle_inline_wrap("***a***", Selection { start: 3, end: 4 }, "**");
+        assert_eq!(res.text, "*a*");
+        // The selection including the markers.
+        let res = toggle_inline_wrap("**a**", Selection { start: 0, end: 5 }, "*");
+        assert_eq!(res.text, "***a***");
     }
 
     #[test]

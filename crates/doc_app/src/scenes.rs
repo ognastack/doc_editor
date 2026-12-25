@@ -517,6 +517,23 @@ pub fn scene_plugin_window(s: &mut AppState) {
     s.open_plugin_window("reading-stats", "stats-window");
 }
 
+/// A note in its own window, in Split mode, with the formatting toolbar; the cursor is on a
+/// heading, so H1 shows as on. Capture with `--window win-1`.
+pub fn scene_note_window_toolbar(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.open_note(Path::new("Welcome.md"), None);
+    s.windows = WindowRegistry::default();
+    if let Some(key) = s.open_note_window(Path::new("Welcome.md")) {
+        s.sync_window_editors();
+        s.set_window_mode(&key, ViewMode::Split);
+        if let Some(edit) = s.window_edit_mut(&key) {
+            edit.anchor = 4;
+            edit.focus = 4;
+        }
+    }
+}
+
 /// The template picker in a vault with no templates: it offers the examples.
 pub fn scene_template_picker(s: &mut AppState) {
     load_demo_vault(s);
@@ -761,6 +778,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("note-viewer", scene_note_viewer),
     ("note-viewer-light", scene_note_viewer_light),
     ("plugin-window", scene_plugin_window),
+    ("note-window-toolbar", scene_note_window_toolbar),
     ("template-picker", scene_template_picker),
     ("note-from-template", scene_note_from_template),
     ("quick-capture", scene_quick_capture),

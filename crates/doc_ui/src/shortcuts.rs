@@ -45,7 +45,20 @@ macro_rules! shift_primary {
     };
 }
 
-pub(crate) use {primary, shift_primary};
+#[cfg(target_os = "macos")]
+macro_rules! alt_primary {
+    ($prefix:literal, $k:literal, $suffix:literal) => {
+        concat!($prefix, "⌥⌘", $k, $suffix)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! alt_primary {
+    ($prefix:literal, $k:literal, $suffix:literal) => {
+        concat!($prefix, "Ctrl+Alt+", $k, $suffix)
+    };
+}
+
+pub(crate) use {alt_primary, primary, shift_primary};
 
 /// Whether a dialog or palette that owns the keyboard is open over the window.
 fn app_overlay_open(s: &AppState) -> bool {
