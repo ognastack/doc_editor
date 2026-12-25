@@ -49,6 +49,10 @@ pub enum WindowContent {
     FileViewer { path: PathBuf },
     /// The whole vault's connection graph: every note and what it links to.
     VaultGraph,
+    /// A live editor for the `index`th Mermaid block of `note`: its source beside the drawn
+    /// diagram, written back into the note. It follows renames, and closes when the note goes
+    /// to the Trash.
+    Diagram { note: PathBuf, index: usize },
     /// A minimal content kind that exercises the window machinery (tests and the
     /// `window-probe` headless scene). It optionally follows a note: renames retitle it and
     /// moving the note to the Trash closes it, as real note-based windows will.
@@ -109,6 +113,9 @@ impl WindowContent {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string()),
             WindowContent::VaultGraph => "Graph".to_owned(),
+            WindowContent::Diagram { note, .. } => {
+                format!("Diagram in {}", doc_storage::note_title(note))
+            }
         };
         match vault_name {
             Some(vault) if self.scope() == WindowScope::Vault => format!("{base} — {vault}"),
@@ -121,6 +128,7 @@ impl WindowContent {
     pub fn note(&self) -> Option<&Path> {
         match self {
             WindowContent::NoteViewer { note } => Some(note),
+            WindowContent::Diagram { note, .. } => Some(note),
             WindowContent::FileViewer { path } => Some(path),
             WindowContent::Probe { note, .. } => note.as_deref(),
             WindowContent::PluginSlot { .. }
@@ -133,6 +141,7 @@ impl WindowContent {
         match self {
             // Plugins (and which ones are trusted) depend on the vault.
             WindowContent::NoteViewer { .. }
+            | WindowContent::Diagram { .. }
             | WindowContent::FileViewer { .. }
             | WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
@@ -151,6 +160,7 @@ impl WindowContent {
             WindowContent::QuickCapture => (480.0, 240.0),
             WindowContent::FileViewer { .. } => (860.0, 720.0),
             WindowContent::VaultGraph => (1040.0, 760.0),
+            WindowContent::Diagram { .. } => (1100.0, 720.0),
         }
     }
 
@@ -179,6 +189,10 @@ impl WindowContent {
     pub fn with_note(&self, note: PathBuf) -> WindowContent {
         match self {
             WindowContent::NoteViewer { .. } => WindowContent::NoteViewer { note },
+            WindowContent::Diagram { index, .. } => WindowContent::Diagram {
+                note,
+                index: *index,
+            },
             WindowContent::FileViewer { .. } => WindowContent::FileViewer { path: note },
             WindowContent::Probe { label, .. } => WindowContent::Probe {
                 label: label.clone(),

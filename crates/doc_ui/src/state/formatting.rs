@@ -30,6 +30,7 @@ pub const FORMAT_COMMANDS: &[&str] = &[
     core_commands::INSERT_DIVIDER,
     core_commands::INSERT_IMAGE,
     core_commands::INSERT_PROPERTY_TABLE,
+    core_commands::EDIT_DIAGRAM,
 ];
 
 pub fn is_format_command(id: &str) -> bool {
@@ -43,6 +44,11 @@ impl AppState {
             return false;
         }
         // In Preview the editor is hidden: formatting would change text out of sight.
+        if id == core_commands::EDIT_DIAGRAM {
+            // Opening a diagram doesn't need the editor's text in view.
+            self.edit_or_insert_diagram();
+            return true;
+        }
         let mode = match self.editing_window.clone() {
             Some(key) => self.window_mode(&key),
             None => self.view_mode(),

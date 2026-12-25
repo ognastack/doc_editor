@@ -380,6 +380,7 @@ impl AppState {
         }
         match &entry.content {
             WindowContent::NoteViewer { .. } => self.note_window_command(key, command_id),
+            WindowContent::Diagram { .. } => self.diagram_window_command(key, command_id),
             WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
             | WindowContent::QuickCapture

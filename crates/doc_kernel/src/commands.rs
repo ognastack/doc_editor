@@ -49,6 +49,7 @@ pub mod core_commands {
     pub const INSERT_MARKDOWN_TABLE: &str = "core.edit.insert_markdown_table";
     pub const INSERT_DIVIDER: &str = "core.edit.insert_divider";
     pub const INSERT_IMAGE: &str = "core.edit.insert_image";
+    pub const EDIT_DIAGRAM: &str = "core.edit.diagram";
     pub const OPEN_PLUGIN_MANAGER: &str = "core.plugins.manage";
     pub const RELOAD_PLUGINS: &str = "core.plugins.reload";
     pub const TRUST_VAULT_PLUGINS: &str = "core.plugins.trust_vault";
@@ -388,6 +389,12 @@ impl CommandRegistry {
             ),
             (core_commands::INSERT_DIVIDER, "Insert Divider", "Edit", ""),
             (core_commands::INSERT_IMAGE, "Insert Image", "Edit", ""),
+            (
+                core_commands::EDIT_DIAGRAM,
+                "Diagram: Edit or Insert",
+                "Edit",
+                "",
+            ),
             (
                 core_commands::INSERT_PROPERTY_TABLE,
                 "Insert Property Table",

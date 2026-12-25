@@ -579,6 +579,46 @@ pub enum InsertBlock {
 /// a blank line on each side so it doesn't join the text around it. A table, code block or
 /// front matter isn't split: the block goes after it. Nothing is replaced.
 pub fn insert_block(text: &str, sel: Selection, block: InsertBlock) -> EditResult {
+    let nl = eol(text);
+    let body = match block {
+        InsertBlock::Table => format!("| Column 1 | Column 2 |{nl}| --- | --- |{nl}|  |  |"),
+        InsertBlock::Divider => "---".to_owned(),
+    };
+    let (out, at) = insert_lines(text, sel, &body);
+    let selection = match block {
+        InsertBlock::Table => Selection {
+            start: at + 2,
+            end: at + 2 + "Column 1".len(),
+        },
+        InsertBlock::Divider => {
+            // The start of the line after the divider (its blank line).
+            Selection::cursor((at + body.len() + nl.len()).min(out.len()))
+        }
+    };
+    EditResult {
+        text: out,
+        selection,
+    }
+}
+
+/// Insert `body` (lines joined with `\n`; CRLF text gets CRLF) as a block of its own, placed
+/// as [`insert_block`] places its blocks, with the cursor at its start.
+pub fn insert_text_block(text: &str, sel: Selection, body: &str) -> EditResult {
+    let body = if eol(text) == "\r\n" {
+        body.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        body.to_owned()
+    };
+    let (out, at) = insert_lines(text, sel, &body);
+    EditResult {
+        text: out,
+        selection: Selection::cursor(at),
+    }
+}
+
+/// `body` inserted on its own lines after the selection's line (or structure), and where it
+/// starts.
+fn insert_lines(text: &str, sel: Selection, body: &str) -> (String, usize) {
     let sel = sel.normalized(text);
     let nl = eol(text);
     let lines: Vec<&str> = text.split('\n').collect();
@@ -625,31 +665,13 @@ pub fn insert_block(text: &str, sel: Selection, block: InsertBlock) -> EditResul
     } else {
         two.clone()
     };
-    let body = match block {
-        InsertBlock::Table => format!("| Column 1 | Column 2 |{nl}| --- | --- |{nl}|  |  |"),
-        InsertBlock::Divider => "---".to_owned(),
-    };
     let mut out = String::with_capacity(text.len() + body.len() + 8);
     out.push_str(before);
     out.push_str(&prefix);
-    out.push_str(&body);
+    out.push_str(body);
     out.push_str(&suffix);
     out.push_str(after);
-    let at = pos + prefix.len();
-    let selection = match block {
-        InsertBlock::Table => Selection {
-            start: at + 2,
-            end: at + 2 + "Column 1".len(),
-        },
-        InsertBlock::Divider => {
-            // The start of the line after the divider (its blank line).
-            Selection::cursor((at + body.len() + nl.len()).min(out.len()))
-        }
-    };
-    EditResult {
-        text: out,
-        selection,
-    }
+    (out, pos + prefix.len())
 }
 
 /// Insert a Markdown image. Selected text becomes the description (or, if it looks like a

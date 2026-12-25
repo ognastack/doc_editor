@@ -180,6 +180,12 @@ pub static CODE_BLOCK: Icon = Icon {
     body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M6.25 6.25L4.5 8l1.75 1.75M9.75 6.25L11.5 8l-1.75 1.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
+pub static DIAGRAM: Icon = Icon {
+    name: "doc-diagram",
+    view: 16.0,
+    body: r#"<rect x="1.75" y="2" width="5" height="3.5" rx="1" stroke="currentColor" stroke-width="1.25" fill="none"/><rect x="9.25" y="10.5" width="5" height="3.5" rx="1" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M4.25 5.5v3.75a1 1 0 0 0 1 1h4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
 pub static DIVIDER: Icon = Icon {
     name: "doc-divider",
     view: 16.0,

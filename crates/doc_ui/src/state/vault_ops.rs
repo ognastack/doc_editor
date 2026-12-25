@@ -145,6 +145,9 @@ impl AppState {
         // The agent session belongs to the previous vault.
         self.agent_reset();
         self.tab_views.clear();
+        // Drafts were written before the vault closed; their paths could name the next
+        // vault's notes.
+        self.diagram_drafts.clear();
         // Viewer documents are keyed by note path, which the next vault can reuse.
         self.viewer_docs.clear();
         // Work handed to the main window, and a pending window save, were for the old
