@@ -356,3 +356,138 @@ fn capitalize(s: &str) -> String {
         None => String::new(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::Instant;
+
+    use doc_kernel::core_commands;
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    use crate::state::AppState;
+    use crate::state::diagrams::DIAGRAM_WRITE_DELAY;
+    use crate::views::shell::app_view;
+    use crate::views::window::secondary_window_view;
+
+    fn frames(rt: &mut Runtime<AppState>, t: &mut f64) {
+        for _ in 0..2 {
+            *t += 0.016;
+            rt.frame(*t);
+        }
+    }
+
+    fn type_keys(rt: &mut Runtime<AppState>, text: &str, t: &mut f64) {
+        for ch in text.chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::default(),
+            });
+            *t += 0.016;
+            rt.frame(*t);
+        }
+    }
+
+    fn drawn_texts(rt: &Runtime<AppState>) -> Vec<String> {
+        rt.elements().into_iter().filter_map(|e| e.text).collect()
+    }
+
+    /// The whole flow, through the real views: the toolbar button inserts a diagram and opens
+    /// its window; clicking an Add item and typing its label draws it; the edit reaches the
+    /// note, its tab and, on Save, the disk.
+    #[test]
+    fn clicking_through_the_diagram_window_edits_the_note() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("Plan.md"), "# Plan\n\nintro\n").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s.kernel.config.view_mode = doc_storage::config::ViewMode::Split;
+        s.open_note(Path::new("Plan.md"), None);
+        let edit = s.active_edit_mut().unwrap();
+        edit.anchor = 3;
+        edit.focus = 3;
+
+        // Main window: the toolbar's Diagram button.
+        let mut t = 0.0;
+        let mut rt = Runtime::new(s, app_view, (1200.0, 800.0), Env::default());
+        frames(&mut rt, &mut t);
+        rt.click(&format!("fmt-main-{}", core_commands::EDIT_DIAGRAM));
+        frames(&mut rt, &mut t);
+        let mut s = rt.state;
+        let (key, _, index) = s
+            .diagram_windows()
+            .into_iter()
+            .next()
+            .expect("a window opened");
+        assert_eq!(index, 0);
+        let note = s.active_buffer().unwrap().content.clone();
+        assert!(note.contains("```mermaid\nflowchart TD\n"), "{note}");
+
+        // The diagram window, as its own window draws it.
+        let edit = s.diagram_edit_mut(&key).unwrap();
+        edit.focus = edit.text.len();
+        edit.anchor = edit.focus;
+        let mut rt = Runtime::new(s, secondary_window_view, (1100.0, 720.0), Env::default());
+        rt.set_window_key(Some(&key));
+        frames(&mut rt, &mut t);
+        assert!(
+            drawn_texts(&rt).iter().any(|t| t == "Decision"),
+            "the template is drawn"
+        );
+
+        // Add ▸ Next Step, then type its label over the selected text.
+        rt.click(&format!("diagram-item-{key}-5"));
+        frames(&mut rt, &mut t);
+        type_keys(&mut rt, "Ship it", &mut t);
+        let draft = rt.state.diagram_drafts[&key].edit.text.clone();
+        assert!(draft.ends_with("    E --> N1[Ship it]"), "{draft}");
+        assert!(
+            drawn_texts(&rt).iter().any(|t| t == "Ship it"),
+            "the new step is drawn: {:?}",
+            drawn_texts(&rt)
+        );
+
+        // Once typing pauses, the note has it, and its tab too.
+        rt.update(|s, _| {
+            s.diagram_drafts.get_mut(&key).unwrap().pending_since =
+                Some(Instant::now() - DIAGRAM_WRITE_DELAY * 2);
+            s.poll();
+        });
+        frames(&mut rt, &mut t);
+        let buffer = rt.state.active_buffer().unwrap().content.clone();
+        assert!(buffer.contains("E --> N1[Ship it]\n```"), "{buffer}");
+        assert_eq!(rt.state.tab_views["Plan.md"].edit.text, buffer);
+
+        // A template, then Save: it reaches the disk.
+        rt.click(&format!("diagram-template-{key}-1"));
+        frames(&mut rt, &mut t);
+        assert!(
+            drawn_texts(&rt).iter().any(|t| t == "Request"),
+            "the sequence is drawn"
+        );
+        rt.click(&format!("diagram-save-{key}"));
+        frames(&mut rt, &mut t);
+        let on_disk = std::fs::read_to_string(dir.path().join("Plan.md")).unwrap();
+        assert!(
+            on_disk.contains("```mermaid\nsequenceDiagram\n"),
+            "{on_disk}"
+        );
+        assert!(on_disk.ends_with("```\n\nintro\n"), "{on_disk}");
+
+        // A source that can't be drawn says why.
+        rt.update(|s, _| {
+            s.diagram_edit_mut(&key).unwrap().text = "kanban\n  Todo".into();
+        });
+        frames(&mut rt, &mut t);
+        let texts = drawn_texts(&rt);
+        assert!(
+            texts.iter().any(|t| t == "Nothing to draw yet"),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t.contains("kanban")), "{texts:?}");
+    }
+}
