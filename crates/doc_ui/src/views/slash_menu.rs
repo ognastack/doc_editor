@@ -296,4 +296,104 @@ mod tests {
             "intro\n## Goals"
         );
     }
+
+    fn press_mods(rt: &mut Runtime<AppState>, key: Key, mods: Mods, t: &mut f64) {
+        rt.key(KeyEvent { key, mods });
+        frames(rt, t);
+    }
+
+    /// The review's cases: no menu in code, none from editing near a line-start slash, one
+    /// undo per pick, and Shift+arrows left to the editor.
+    #[test]
+    fn the_menu_stays_out_of_code_edits_and_undo() {
+        let (_dir, s) = state_with("```sh\n");
+        let mut t = 0.0;
+        let mut rt = main_runtime(s, &mut t);
+        type_keys(&mut rt, "/list", &mut t);
+        assert!(!menu_open(&rt, "slash-menu-main"), "in code, /list is text");
+        press(&mut rt, Key::Enter, &mut t);
+        assert!(note(&rt).starts_with("```sh\n/list\n"), "{:?}", note(&rt));
+
+        // Backspace inside `/note`: no menu, Enter splits the line.
+        let (_dir, s) = state_with("intro\n/note about x");
+        let mut rt = main_runtime(s, &mut t);
+        rt.update(|s, _| {
+            let edit = s.active_edit_mut().unwrap();
+            let p = edit.text.find("/n").unwrap() + 2;
+            edit.focus = p;
+            edit.anchor = p;
+        });
+        frames(&mut rt, &mut t);
+        press(&mut rt, Key::Backspace, &mut t);
+        assert!(!menu_open(&rt, "slash-menu-main"));
+        press(&mut rt, Key::Enter, &mut t);
+        assert_eq!(note(&rt), "intro\n/\note about x");
+
+        // One undo brings the `/query` back.
+        let (_dir, s) = state_with("intro\n");
+        let mut rt = main_runtime(s, &mut t);
+        type_keys(&mut rt, "/h1", &mut t);
+        press(&mut rt, Key::Enter, &mut t);
+        assert_eq!(note(&rt), "intro\n# ");
+        press_mods(
+            &mut rt,
+            Key::Command('z'),
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+            &mut t,
+        );
+        assert_eq!(note(&rt), "intro\n/h1");
+
+        // Shift+Up selects text as usual, with the menu open.
+        let (_dir, s) = state_with("intro\nmore\n");
+        let mut rt = main_runtime(s, &mut t);
+        type_keys(&mut rt, "/", &mut t);
+        assert!(menu_open(&rt, "slash-menu-main"));
+        press_mods(
+            &mut rt,
+            Key::Up,
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+            &mut t,
+        );
+        let edit = rt.state.active_edit().unwrap();
+        assert_ne!(edit.anchor, edit.focus, "a selection");
+    }
+
+    /// A note window switched to Preview hides the menu, and the text is left alone.
+    #[test]
+    fn no_menu_in_a_preview_window() {
+        let (_dir, mut s) = state_with("intro\n");
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
+        s.sync_window_editors();
+        let mut t = 0.0;
+        let mut rt = Runtime::new(s, secondary_window_view, (900.0, 700.0), Env::default());
+        rt.set_window_key(Some(&key));
+        frames(&mut rt, &mut t);
+        rt.click(&format!("window-editor-{key}"));
+        let k = key.clone();
+        rt.update(move |s, _| {
+            let edit = s.window_edit_mut(&k).unwrap();
+            edit.focus = edit.text.len();
+            edit.anchor = edit.focus;
+        });
+        frames(&mut rt, &mut t);
+        type_keys(&mut rt, "/h2", &mut t);
+        assert!(menu_open(&rt, &format!("slash-menu-{key}")));
+        let k = key.clone();
+        rt.update(move |s, _| s.set_window_mode(&k, doc_storage::config::ViewMode::Preview));
+        frames(&mut rt, &mut t);
+        assert!(!menu_open(&rt, &format!("slash-menu-{key}")));
+        let k = key.clone();
+        rt.update(move |s, _| {
+            s.in_window_editor(&k, |s| {
+                s.pick_slash_item(doc_kernel::core_commands::FORMAT_HEADING_2)
+            })
+        });
+        assert_eq!(rt.state.window_edit_mut(&key).unwrap().text, "intro\n/h2");
+    }
 }

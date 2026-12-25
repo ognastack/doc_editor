@@ -200,6 +200,13 @@ impl AppState {
         if menu.window.as_deref() != window || menu.note != self.slash_note_id(window) {
             return None;
         }
+        let mode = match window {
+            Some(key) => self.window_mode(key),
+            None => self.view_mode(),
+        };
+        if mode == doc_storage::config::ViewMode::Preview {
+            return None;
+        }
         let edit = self.edit_in(window)?;
         let (text, focus) = (&edit.text, edit.focus);
         if edit.anchor != focus
@@ -231,7 +238,15 @@ impl AppState {
         if edit.anchor != edit.focus {
             return;
         }
-        if let Some(slash) = slash_trigger(&edit.text, edit.focus) {
+        // Only a slash at the end of what's on the line (nothing typed after it yet), and not
+        // in code or front matter, where `/list` is text.
+        let rest_of_line = edit.text[edit.focus..].split('\n').next().unwrap_or("");
+        if !rest_of_line.trim().is_empty() {
+            return;
+        }
+        if let Some(slash) = slash_trigger(&edit.text, edit.focus)
+            && !doc_markdown::block_format::in_code_or_front_matter(&edit.text, slash)
+        {
             self.slash_menu = Some(SlashMenu {
                 window: self.editing_window.clone(),
                 note: self.slash_note_id(self.editing_window.as_deref()),
@@ -278,11 +293,11 @@ impl AppState {
                 Some(true)
             }
             _ if items.is_empty() => None,
-            Key::Down if plain => {
+            Key::Down if plain && !ev.mods.shift => {
                 menu.selected = (menu.selected.min(items.len() - 1) + 1) % items.len();
                 Some(true)
             }
-            Key::Up if plain => {
+            Key::Up if plain && !ev.mods.shift => {
                 let cur = menu.selected.min(items.len() - 1);
                 menu.selected = (cur + items.len() - 1) % items.len();
                 Some(true)
@@ -307,13 +322,25 @@ impl AppState {
         let Some(edit) = self.active_edit_mut() else {
             return;
         };
-        let mut text = edit.text.clone();
-        text.replace_range(menu.slash..edit.focus, "");
-        edit.replace_text_recorded(&text);
-        edit.anchor = menu.slash;
-        edit.focus = menu.slash;
-        self.on_active_buffer_changed();
+        let range = menu.slash..edit.focus;
+        // Commands that edit the text in one step take the `/query` out in that same step, so
+        // one undo brings it back. The two that insert their own way get it removed first.
+        let own_way = [
+            core_commands::EDIT_DIAGRAM,
+            core_commands::INSERT_PROPERTY_TABLE,
+        ];
+        if own_way.contains(&command) {
+            let mut text = edit.text.clone();
+            text.replace_range(range, "");
+            edit.replace_text_recorded(&text);
+            edit.anchor = menu.slash;
+            edit.focus = menu.slash;
+            self.on_active_buffer_changed();
+        } else {
+            self.pending_slash_removal = Some(range);
+        }
         self.run_format_command(command);
+        self.pending_slash_removal = None;
     }
 }
 

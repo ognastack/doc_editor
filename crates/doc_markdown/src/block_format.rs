@@ -232,6 +232,14 @@ fn region_of(regions: &[Region], line: usize) -> Option<Region> {
         .find(|r| r.first <= line && line <= r.last)
 }
 
+/// Whether `pos` is on a line inside a fenced code block or the front matter, where Markdown
+/// isn't read (fences included).
+pub fn in_code_or_front_matter(text: &str, pos: usize) -> bool {
+    let pos = crate::editor_ops::snap_char_boundary(text, pos);
+    let line = text[..pos].bytes().filter(|&b| b == b'\n').count();
+    protected_lines(text).get(line).copied().unwrap_or(false)
+}
+
 /// Lines that must not be restyled: inside code blocks and front matter.
 pub(crate) fn protected_lines(text: &str) -> Vec<bool> {
     let lines: Vec<&str> = text.split('\n').collect();
