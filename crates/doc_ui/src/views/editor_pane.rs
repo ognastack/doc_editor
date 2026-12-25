@@ -180,6 +180,22 @@ fn handle_editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.execute_command(core_commands::FORMAT_INLINE_CODE, tx);
             true
         }
+        Key::Command(ch) => {
+            // Shifted digits arrive as the digit or its US symbol; with Option on macOS, as
+            // the character Option types.
+            let cmd = match (*ch, ev.mods.shift, ev.mods.alt) {
+                ('x', true, false) => core_commands::FORMAT_STRIKETHROUGH,
+                ('1' | '¡', false, true) => core_commands::FORMAT_HEADING_1,
+                ('2' | '™', false, true) => core_commands::FORMAT_HEADING_2,
+                ('3' | '£', false, true) => core_commands::FORMAT_HEADING_3,
+                ('7' | '&', true, false) => core_commands::FORMAT_NUMBERED_LIST,
+                ('8' | '*', true, false) => core_commands::FORMAT_BULLET_LIST,
+                ('9' | '(', true, false) => core_commands::FORMAT_TASK_LIST,
+                _ => return false,
+            };
+            s.execute_command(cmd, tx);
+            true
+        }
         _ => false,
     }
 }

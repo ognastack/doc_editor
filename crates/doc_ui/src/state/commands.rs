@@ -65,15 +65,11 @@ impl AppState {
                 | core_commands::VIEW_EDITOR
                 | core_commands::VIEW_SPLIT
                 | core_commands::VIEW_PREVIEW
-                | core_commands::FORMAT_BOLD
-                | core_commands::FORMAT_ITALIC
-                | core_commands::FORMAT_INLINE_CODE
-                | core_commands::FORMAT_LINK
-                | core_commands::INSERT_PROPERTY_TABLE
                 | core_commands::CITE_SOURCE
                 | core_commands::PASTE_AS_CLIPPING
                 | core_commands::RELOAD_ACTIVE_FROM_DISK
                 | core_commands::OVERWRITE_ACTIVE_TO_DISK => self.close_main_file(),
+                id if super::formatting::is_format_command(id) => self.close_main_file(),
                 _ => {}
             }
         }
@@ -230,11 +226,9 @@ impl AppState {
                 self.kernel.config.theme = self.kernel.config.theme.toggle();
                 self.persist_config();
             }
-            core_commands::FORMAT_BOLD => self.apply_format_wrap("**"),
-            core_commands::FORMAT_ITALIC => self.apply_format_wrap("*"),
-            core_commands::FORMAT_INLINE_CODE => self.apply_format_wrap("`"),
-            core_commands::FORMAT_LINK => self.apply_insert_link(),
-            core_commands::INSERT_PROPERTY_TABLE => self.insert_property_table(),
+            id if super::formatting::is_format_command(id) => {
+                self.run_format_command(id);
+            }
             core_commands::OPEN_PLUGIN_MANAGER => {
                 self.plugin_manager_open = true;
             }

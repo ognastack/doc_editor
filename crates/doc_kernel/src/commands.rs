@@ -37,6 +37,18 @@ pub mod core_commands {
     pub const FORMAT_INLINE_CODE: &str = "core.edit.format_inline_code";
     pub const FORMAT_LINK: &str = "core.edit.format_link";
     pub const INSERT_PROPERTY_TABLE: &str = "core.edit.insert_table";
+    pub const FORMAT_STRIKETHROUGH: &str = "core.edit.format_strikethrough";
+    pub const FORMAT_HEADING_1: &str = "core.edit.format_heading_1";
+    pub const FORMAT_HEADING_2: &str = "core.edit.format_heading_2";
+    pub const FORMAT_HEADING_3: &str = "core.edit.format_heading_3";
+    pub const FORMAT_BULLET_LIST: &str = "core.edit.format_bullet_list";
+    pub const FORMAT_NUMBERED_LIST: &str = "core.edit.format_numbered_list";
+    pub const FORMAT_TASK_LIST: &str = "core.edit.format_task_list";
+    pub const FORMAT_QUOTE: &str = "core.edit.format_quote";
+    pub const FORMAT_CODE_BLOCK: &str = "core.edit.format_code_block";
+    pub const INSERT_MARKDOWN_TABLE: &str = "core.edit.insert_markdown_table";
+    pub const INSERT_DIVIDER: &str = "core.edit.insert_divider";
+    pub const INSERT_IMAGE: &str = "core.edit.insert_image";
     pub const OPEN_PLUGIN_MANAGER: &str = "core.plugins.manage";
     pub const RELOAD_PLUGINS: &str = "core.plugins.reload";
     pub const TRUST_VAULT_PLUGINS: &str = "core.plugins.trust_vault";
@@ -73,6 +85,19 @@ macro_rules! shift_primary {
 macro_rules! shift_primary {
     ($k:literal) => {
         concat!("Ctrl+Shift+", $k)
+    };
+}
+
+#[cfg(target_os = "macos")]
+macro_rules! alt_primary {
+    ($k:literal) => {
+        concat!("⌥⌘", $k)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! alt_primary {
+    ($k:literal) => {
+        concat!("Ctrl+Alt+", $k)
     };
 }
 
@@ -306,6 +331,63 @@ impl CommandRegistry {
                 "Edit",
                 primary!("K"),
             ),
+            (
+                core_commands::FORMAT_STRIKETHROUGH,
+                "Format: Strikethrough",
+                "Edit",
+                shift_primary!("X"),
+            ),
+            (
+                core_commands::FORMAT_HEADING_1,
+                "Format: Heading 1",
+                "Edit",
+                alt_primary!("1"),
+            ),
+            (
+                core_commands::FORMAT_HEADING_2,
+                "Format: Heading 2",
+                "Edit",
+                alt_primary!("2"),
+            ),
+            (
+                core_commands::FORMAT_HEADING_3,
+                "Format: Heading 3",
+                "Edit",
+                alt_primary!("3"),
+            ),
+            (
+                core_commands::FORMAT_BULLET_LIST,
+                "Format: Bulleted List",
+                "Edit",
+                shift_primary!("8"),
+            ),
+            (
+                core_commands::FORMAT_NUMBERED_LIST,
+                "Format: Numbered List",
+                "Edit",
+                shift_primary!("7"),
+            ),
+            (
+                core_commands::FORMAT_TASK_LIST,
+                "Format: Checklist",
+                "Edit",
+                shift_primary!("9"),
+            ),
+            (core_commands::FORMAT_QUOTE, "Format: Quote", "Edit", ""),
+            (
+                core_commands::FORMAT_CODE_BLOCK,
+                "Format: Code Block",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::INSERT_MARKDOWN_TABLE,
+                "Insert Table",
+                "Edit",
+                "",
+            ),
+            (core_commands::INSERT_DIVIDER, "Insert Divider", "Edit", ""),
+            (core_commands::INSERT_IMAGE, "Insert Image", "Edit", ""),
             (
                 core_commands::INSERT_PROPERTY_TABLE,
                 "Insert Property Table",

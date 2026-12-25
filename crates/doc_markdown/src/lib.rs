@@ -1,3 +1,4 @@
+pub mod block_format;
 pub mod bridge;
 pub mod clip;
 pub mod editor_ops;

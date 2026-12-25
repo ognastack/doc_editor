@@ -485,44 +485,19 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
         None => "No note selected".to_string(),
     };
 
-    let fmt_btn =
-        |label: &'static str, help: &'static str, cmd: &'static str, key: &'static str| {
-            Button::new(label)
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .help(help)
-                .on_press(move |s: &mut AppState, tx: &mut Tx| s.execute_command(cmd, tx))
-                .build(k)
-                .key(key)
-        };
-
     let mut right_tools = row().gap(4.0).center_y();
-    if s.active_buffer().is_some() && s.view_mode() != ViewMode::Preview {
+    let edit = s
+        .active_buffer()
+        .and_then(|b| s.tab_views.get(&b.id))
+        .map(|v| &v.edit);
+    if let Some(edit) = edit
+        && s.view_mode() != ViewMode::Preview
+    {
         right_tools = right_tools
-            .child(fmt_btn(
-                "B",
-                primary!("Bold (", "B", ")"),
-                core_commands::FORMAT_BOLD,
-                "fmt-bold",
+            .child(crate::views::format_toolbar::format_toolbar(
+                theme, &edit.text, edit.focus, "main",
             ))
-            .child(fmt_btn(
-                "I",
-                primary!("Italic (", "I", ")"),
-                core_commands::FORMAT_ITALIC,
-                "fmt-italic",
-            ))
-            .child(fmt_btn(
-                "</>",
-                shift_primary!("Inline Code (", "C", ")"),
-                core_commands::FORMAT_INLINE_CODE,
-                "fmt-code",
-            ))
-            .child(fmt_btn(
-                "Link",
-                primary!("Insert Link (", "K", ")"),
-                core_commands::FORMAT_LINK,
-                "fmt-link",
-            ))
+            .child(col().w(1.0).h(16.0).mx(4.0).fill(c.border_muted))
             .child(
                 IconButton::new(&icons::SEARCH)
                     .variant(if s.find_open {

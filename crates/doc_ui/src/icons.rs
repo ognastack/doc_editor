@@ -149,3 +149,39 @@ pub static CHEVRON_DOWN: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M4.5 6.25 8 9.75l3.5-3.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+
+pub static LIST_BULLET: Icon = Icon {
+    name: "doc-list-bullet",
+    view: 16.0,
+    body: r#"<circle cx="3.25" cy="4.5" r="0.9" fill="currentColor"/><circle cx="3.25" cy="8" r="0.9" fill="currentColor"/><circle cx="3.25" cy="11.5" r="0.9" fill="currentColor"/><path d="M6 4.5h7.5M6 8h7.5M6 11.5h7.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static LIST_NUMBERED: Icon = Icon {
+    name: "doc-list-numbered",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.25h1v3M2.5 6.25h2M2.4 9.6a.95.95 0 0 1 1.85.25c0 .7-1.85 1.4-1.85 2.4h1.9M7 4.5h6.5M7 8h6.5M7 11.5h6.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static LIST_TASK: Icon = Icon {
+    name: "doc-list-task",
+    view: 16.0,
+    body: r#"<rect x="2" y="2.75" width="3.5" height="3.5" rx="0.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M2.75 10.75l1 1 1.75-2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M8 4.5h5.5M8 10.5h5.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static QUOTE: Icon = Icon {
+    name: "doc-quote",
+    view: 16.0,
+    body: r#"<path d="M3 3v10" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" fill="none"/><path d="M6.5 5h7M6.5 8h7M6.5 11h4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static CODE_BLOCK: Icon = Icon {
+    name: "doc-code-block",
+    view: 16.0,
+    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M6.25 6.25L4.5 8l1.75 1.75M9.75 6.25L11.5 8l-1.75 1.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static DIVIDER: Icon = Icon {
+    name: "doc-divider",
+    view: 16.0,
+    body: r#"<path d="M2 8h12" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M4 4.5h8M4 11.5h8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.45"/>"#,
+};
