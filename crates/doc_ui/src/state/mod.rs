@@ -496,6 +496,16 @@ impl AppState {
 
     /// The text edit being edited: the active tab's, or an editor window's while one runs an
     /// editing helper (see [`Self::in_window_editor`]).
+    /// The editor that editing commands act on: a note window's while `editing_window`
+    /// names it, else the main window's active tab.
+    pub fn active_edit(&self) -> Option<&TextEdit> {
+        if let Some(key) = &self.editing_window {
+            return self.window_editors.get(key).map(|w| &w.view.edit);
+        }
+        let id = &self.kernel.buffers.active()?.id;
+        self.tab_views.get(id).map(|v| &v.edit)
+    }
+
     pub fn active_edit_mut(&mut self) -> Option<&mut TextEdit> {
         if let Some(key) = self.editing_window.clone() {
             return self.window_edit_mut(&key);

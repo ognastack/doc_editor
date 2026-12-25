@@ -340,6 +340,17 @@ fn note_window_view(
                 &format!("window-editor-{key}"),
             ))
     });
+    let table_bar = (w.mode != ViewMode::Preview)
+        .then(|| {
+            crate::views::format_toolbar::table_bar(
+                theme,
+                &w.view.edit.text,
+                w.view.edit.focus,
+                key,
+                &format!("window-editor-{key}"),
+            )
+        })
+        .flatten();
 
     let editor = || {
         col()
@@ -383,6 +394,9 @@ fn note_window_view(
         .child(header);
     if let Some(toolbar) = toolbar {
         root = root.child(toolbar);
+    }
+    if let Some(bar) = table_bar {
+        root = root.child(bar);
     }
     root.child(col().w_full().grow(1.0).min_h(0.0).child(body))
 }

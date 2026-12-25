@@ -9,6 +9,7 @@ pub mod metadata;
 pub mod note_edit;
 pub mod pipeline;
 pub mod query;
+pub mod table_edit;
 pub mod template;
 
 pub use bridge::{

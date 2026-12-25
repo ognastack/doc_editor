@@ -52,6 +52,23 @@ pub fn scene_split_light(s: &mut AppState) {
     s.open_note(Path::new("Welcome.md"), None);
 }
 
+/// The Table row: the cursor in the Welcome note's table, its columns lined up.
+pub fn scene_table_editor(s: &mut AppState) {
+    scene_split_dark(s);
+    s.kernel.config.view_mode = ViewMode::Editor;
+    if let Some(edit) = s.active_edit_mut() {
+        if let Some(p) = edit.text.find("Command Palette") {
+            edit.anchor = p;
+            edit.focus = p;
+        }
+    }
+    s.run_format_command(doc_kernel::core_commands::TABLE_FORMAT);
+    // A picture only: the demo vault on disk keeps its note as it is.
+    if let Some(idx) = s.kernel.buffers.active_index {
+        s.kernel.buffers.buffers[idx].dirty = false;
+    }
+}
+
 pub fn scene_preview_rich(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
@@ -814,6 +831,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("welcome", scene_welcome),
     ("split-dark", scene_split_dark),
     ("split-light", scene_split_light),
+    ("table-editor", scene_table_editor),
     ("preview-rich", scene_preview_rich),
     ("find-replace", scene_find_replace),
     ("quick-switcher", scene_quick_switcher),

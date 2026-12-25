@@ -50,6 +50,18 @@ pub mod core_commands {
     pub const INSERT_DIVIDER: &str = "core.edit.insert_divider";
     pub const INSERT_IMAGE: &str = "core.edit.insert_image";
     pub const EDIT_DIAGRAM: &str = "core.edit.diagram";
+    pub const TABLE_ROW_ABOVE: &str = "core.table.row_above";
+    pub const TABLE_ROW_BELOW: &str = "core.table.row_below";
+    pub const TABLE_DELETE_ROW: &str = "core.table.delete_row";
+    pub const TABLE_COLUMN_LEFT: &str = "core.table.column_left";
+    pub const TABLE_COLUMN_RIGHT: &str = "core.table.column_right";
+    pub const TABLE_DELETE_COLUMN: &str = "core.table.delete_column";
+    pub const TABLE_ALIGN_LEFT: &str = "core.table.align_left";
+    pub const TABLE_ALIGN_CENTER: &str = "core.table.align_center";
+    pub const TABLE_ALIGN_RIGHT: &str = "core.table.align_right";
+    pub const TABLE_SORT_ASCENDING: &str = "core.table.sort_ascending";
+    pub const TABLE_SORT_DESCENDING: &str = "core.table.sort_descending";
+    pub const TABLE_FORMAT: &str = "core.table.format";
     pub const OPEN_PLUGIN_MANAGER: &str = "core.plugins.manage";
     pub const RELOAD_PLUGINS: &str = "core.plugins.reload";
     pub const TRUST_VAULT_PLUGINS: &str = "core.plugins.trust_vault";
@@ -398,6 +410,78 @@ impl CommandRegistry {
             (
                 core_commands::INSERT_PROPERTY_TABLE,
                 "Insert Property Table",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_ROW_ABOVE,
+                "Table: Add Row Above",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_ROW_BELOW,
+                "Table: Add Row Below",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_DELETE_ROW,
+                "Table: Delete Row",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_COLUMN_LEFT,
+                "Table: Add Column Left",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_COLUMN_RIGHT,
+                "Table: Add Column Right",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_DELETE_COLUMN,
+                "Table: Delete Column",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_ALIGN_LEFT,
+                "Table: Align Column Left",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_ALIGN_CENTER,
+                "Table: Align Column Center",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_ALIGN_RIGHT,
+                "Table: Align Column Right",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_SORT_ASCENDING,
+                "Table: Sort by Column (A to Z, 0 to 9)",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_SORT_DESCENDING,
+                "Table: Sort by Column (Z to A, 9 to 0)",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::TABLE_FORMAT,
+                "Table: Line Up Columns",
                 "Edit",
                 "",
             ),
