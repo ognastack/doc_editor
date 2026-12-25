@@ -6,11 +6,13 @@
 //! and the draft both changed, writing stops until the user picks one.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use doc_markdown::diagram::{
-    DIAGRAM_TEMPLATES, insert_mermaid_block, mermaid_block_at, mermaid_blocks, replace_mermaid_body,
+    DIAGRAM_TEMPLATES, close_open_fence, insert_mermaid_block, mermaid_block_at, mermaid_blocks,
+    replace_mermaid_body,
 };
 use doc_markdown::editor_ops::{EditResult, Selection};
 use rune::TextEdit;
@@ -31,6 +33,12 @@ pub struct DiagramDraft {
     pub layout_handle: CodeLayoutHandle,
     /// The block's source as last read from or written to the note.
     pub synced: String,
+    /// The note's text when the block was last found in it, and the block's range there: the
+    /// next change to the note is compared with it to tell where the block went.
+    seen_text: String,
+    seen_block: Range<usize>,
+    /// How many Mermaid blocks the note had then.
+    seen_count: usize,
     /// When the draft was last typed in, while it has edits not yet in the note.
     pub pending_since: Option<Instant>,
     /// The note's version of the block, when it changed while the draft had unwritten edits.
@@ -42,16 +50,24 @@ pub struct DiagramDraft {
 }
 
 impl DiagramDraft {
-    fn new(note: PathBuf, index: usize, source: String) -> Self {
+    fn new(note: PathBuf, index: usize, text: &str) -> Self {
+        let blocks = mermaid_blocks(text);
+        let (source, range, missing) = match blocks.get(index) {
+            Some(b) => (b.source(text), b.block.clone(), false),
+            None => (String::new(), 0..0, true),
+        };
         Self {
             note,
             index,
             edit: TextEdit::new(&source).with_return_inserts_newline(true),
             layout_handle: CodeLayoutHandle::new(),
             synced: source,
+            seen_text: text.to_owned(),
+            seen_block: range,
+            seen_count: blocks.len(),
             pending_since: None,
             conflict: None,
-            missing: false,
+            missing,
             split_ratio: 0.4,
         }
     }
@@ -60,42 +76,82 @@ impl DiagramDraft {
     pub fn has_unwritten(&self) -> bool {
         normalized(&self.edit.text) != self.synced
     }
+
+    /// Remember that the note is `text`, with this window's block at `index`.
+    fn saw(&mut self, text: &str, index: usize) {
+        let blocks = mermaid_blocks(text);
+        if let Some(b) = blocks.get(index) {
+            self.index = index;
+            self.seen_block = b.block.clone();
+            self.missing = false;
+        }
+        self.seen_count = blocks.len();
+        self.seen_text = text.to_owned();
+    }
 }
 
 pub type DiagramDrafts = HashMap<String, DiagramDraft>;
 
-/// A block's source as the note will hold it: `\n` line endings and no final newline.
+/// A block's source as the note holds it: `\n` line endings.
 fn normalized(source: &str) -> String {
-    let s = source.replace("\r\n", "\n");
-    s.strip_suffix('\n').unwrap_or(&s).to_owned()
+    source.replace("\r\n", "\n")
 }
 
-/// What became of a window's block when the note was read.
-enum Found {
-    /// Block `index`, with its source.
-    At(usize, String),
-    Missing,
-}
-
-/// Find the block a window last saw as `synced` at `index` in `text`: the same block if it
-/// still holds that source, else the nearest block that does (blocks above it came or went),
-/// else whatever block is at `index` now (it was edited in the note).
-fn locate(text: &str, index: usize, synced: &str) -> Found {
+/// Where the block a window last saw is in the note's new text: the index of the block, or
+/// `None` if it is gone. The two texts are compared: the block is before or after the part that
+/// changed (and moved with it), or the change touched it. A touched block is the same block if
+/// its opening fence is untouched and the note has as many blocks as before; otherwise it was
+/// deleted, or split, or merged, and the window doesn't guess.
+fn locate(draft: &DiagramDraft, text: &str) -> Option<usize> {
+    let old = draft.seen_text.as_bytes();
+    let new = text.as_bytes();
     let blocks = mermaid_blocks(text);
-    let sources: Vec<String> = blocks.iter().map(|b| b.source(text)).collect();
-    if sources.get(index).is_some_and(|s| s == synced) {
-        return Found::At(index, sources[index].clone());
+    let at_start = |start: usize| blocks.iter().position(|b| b.block.start == start);
+    if !draft.missing {
+        let (start, end) = (draft.seen_block.start, draft.seen_block.end);
+        let common = |a: &mut dyn Iterator<Item = (&u8, &u8)>, max: usize| {
+            a.take(max).take_while(|(x, y)| x == y).count()
+        };
+        let min = old.len().min(new.len());
+        // The change, aligned at its start and at its end: an insertion that begins like the
+        // block (another diagram above it) reads either way, and the block is untouched in one.
+        let prefix_first = {
+            let p = common(&mut old.iter().zip(new), min);
+            (
+                p,
+                common(&mut old.iter().rev().zip(new.iter().rev()), min - p),
+            )
+        };
+        let suffix_first = {
+            let sfx = common(&mut old.iter().rev().zip(new.iter().rev()), min);
+            (common(&mut old.iter().zip(new), min - sfx), sfx)
+        };
+        for (prefix, suffix) in [prefix_first, suffix_first] {
+            if old == new || end < prefix {
+                if let Some(i) = at_start(start) {
+                    return Some(i);
+                }
+            } else if start >= old.len() - suffix {
+                // After the change: moved by it.
+                if let Some(i) = at_start(start + new.len() - old.len()) {
+                    return Some(i);
+                }
+            }
+        }
+        // Edited inside, its opening fence untouched.
+        if start < prefix_first.0
+            && blocks.len() == draft.seen_count
+            && let Some(i) = at_start(start)
+        {
+            return Some(i);
+        }
     }
-    if let Some(i) = (0..sources.len())
-        .filter(|&i| sources[i] == synced)
-        .min_by_key(|&i| i.abs_diff(index))
-    {
-        return Found::At(i, sources[i].clone());
-    }
-    match sources.get(index) {
-        Some(s) => Found::At(index, s.clone()),
-        None => Found::Missing,
-    }
+    // Gone, or not found where it should be: the block it last held, if that is in the note
+    // once (the user undid a deletion, say).
+    let matches: Vec<usize> = (0..blocks.len())
+        .filter(|&i| blocks[i].source(text) == draft.synced)
+        .collect();
+    (matches.len() == 1).then(|| matches[0])
 }
 
 impl AppState {
@@ -152,6 +208,10 @@ impl AppState {
             self.set_status("Open a note to add a diagram");
             return;
         };
+        let preview = match self.editing_window.clone() {
+            Some(key) => self.window_mode(&key),
+            None => self.view_mode(),
+        } == doc_storage::config::ViewMode::Preview;
         let Some(edit) = self.active_edit_mut() else {
             return;
         };
@@ -159,11 +219,20 @@ impl AppState {
             self.open_diagram_window(&note, index);
             return;
         }
+        if preview {
+            // The cursor isn't in view: where the diagram would go can't be seen.
+            self.set_status("Switch to Editor or Split to insert a diagram at the cursor");
+            return;
+        }
         let sel = Selection {
             start: edit.anchor,
             end: edit.focus,
         };
-        let (res, index) = insert_mermaid_block(&edit.text, sel, DIAGRAM_TEMPLATES[0].source);
+        let Some((res, index)) = insert_mermaid_block(&edit.text, sel, DIAGRAM_TEMPLATES[0].source)
+        else {
+            self.set_status("A diagram can't go inside a code block: move the cursor out of it");
+            return;
+        };
         let EditResult { text, selection } = res;
         edit.replace_text_recorded(&text);
         edit.anchor = selection.start;
@@ -183,7 +252,7 @@ impl AppState {
         let windows = self.diagram_windows();
         let mut changed = false;
 
-        // Closed windows: their last edits go into the note first.
+        // Closed windows (normally flushed as they closed): their last edits go in now.
         let closed: Vec<String> = self
             .diagram_drafts
             .keys()
@@ -191,79 +260,88 @@ impl AppState {
             .cloned()
             .collect();
         for key in closed {
-            self.write_diagram(&key, true);
+            self.flush_diagram(&key);
             self.diagram_drafts.remove(&key);
             changed = true;
         }
 
         for (key, note, index) in windows {
-            let Some(idx) = self.ensure_window_buffer(&note) else {
-                continue;
-            };
-            let text = self.kernel.buffers.buffers[idx].content.clone();
             if !self.diagram_drafts.contains_key(&key) {
-                let source = match mermaid_blocks(&text).get(index) {
-                    Some(b) => b.source(&text),
-                    None => String::new(),
+                let Some(idx) = self.ensure_window_buffer(&note) else {
+                    continue;
                 };
-                let mut draft = DiagramDraft::new(note.clone(), index, source);
-                draft.missing = mermaid_blocks(&text).len() <= index;
-                self.diagram_drafts.insert(key.clone(), draft);
+                let text = self.kernel.buffers.buffers[idx].content.clone();
+                self.diagram_drafts
+                    .insert(key.clone(), DiagramDraft::new(note, index, &text));
                 changed = true;
                 continue;
             }
-            let draft = self.diagram_drafts.get_mut(&key).expect("checked above");
-            if draft.note != note {
-                // The window followed a rename.
-                draft.note = note.clone();
-                changed = true;
-            }
-            match locate(&text, draft.index, &draft.synced) {
-                Found::Missing => {
-                    if !draft.missing {
-                        draft.missing = true;
-                        changed = true;
-                    }
-                }
-                Found::At(i, source) => {
-                    if draft.missing {
-                        draft.missing = false;
-                        changed = true;
-                    }
-                    if i != draft.index {
-                        draft.index = i;
-                        changed = true;
-                    }
-                    if source != draft.synced {
-                        // Changed in the note.
-                        if draft.has_unwritten() {
-                            if draft.conflict.as_deref() != Some(source.as_str()) {
-                                draft.conflict = Some(source);
-                                changed = true;
-                            }
-                        } else {
-                            draft.edit.amend_text(source.clone());
-                            draft.synced = source;
-                            draft.conflict = None;
-                            changed = true;
-                        }
-                    } else if draft.conflict.is_some() {
-                        // The note went back to what the draft was based on.
-                        draft.conflict = None;
-                        changed = true;
-                    }
-                }
-            }
-            let index = draft.index;
-            let due = draft
+            changed |= self.refresh_diagram(&key);
+            let due = self.diagram_drafts[&key]
                 .pending_since
                 .is_some_and(|t| t.elapsed() >= DIAGRAM_WRITE_DELAY);
-            if index != draft_index_of(&self.windows, &key) {
-                self.set_diagram_window_index(&key, index);
-            }
-            if due && self.write_diagram(&key, false) {
+            if due && self.write_diagram(&key) {
                 changed = true;
             }
+        }
+        changed
+    }
+
+    /// Bring window `key`'s draft up to date with its note: which note (after a rename), where
+    /// its block is, and whether the note changed it. Returns whether anything shown changed.
+    fn refresh_diagram(&mut self, key: &str) -> bool {
+        let window_note = match self.windows.get(key).map(|e| &e.content) {
+            Some(WindowContent::Diagram { note, .. }) => Some(note.clone()),
+            _ => None,
+        };
+        let Some(draft) = self.diagram_drafts.get(key) else {
+            return false;
+        };
+        let note = window_note.unwrap_or_else(|| draft.note.clone());
+        let Some(idx) = self.ensure_window_buffer(&note) else {
+            return false;
+        };
+        let text = self.kernel.buffers.buffers[idx].content.clone();
+        let draft = self.diagram_drafts.get_mut(key).expect("checked above");
+        let mut changed = false;
+        if draft.note != note {
+            draft.note = note;
+            changed = true;
+        }
+        if draft.seen_text == text && !draft.missing {
+            return changed;
+        }
+        match locate(draft, &text) {
+            None => {
+                if !draft.missing {
+                    draft.missing = true;
+                    changed = true;
+                }
+                draft.seen_text = text;
+            }
+            Some(i) => {
+                changed |= draft.missing || i != draft.index;
+                draft.saw(&text, i);
+                let source = mermaid_blocks(&text)[i].source(&text);
+                if source != draft.synced {
+                    // Changed in the note.
+                    if draft.has_unwritten() {
+                        draft.conflict = Some(source);
+                    } else {
+                        draft.edit.amend_text(source.clone());
+                        draft.synced = source;
+                        draft.conflict = None;
+                    }
+                    changed = true;
+                } else if draft.conflict.take().is_some() {
+                    // The note went back to what the draft was based on.
+                    changed = true;
+                }
+            }
+        }
+        let index = draft.index;
+        if index != draft_index_of(&self.windows, key) {
+            self.set_diagram_window_index(key, index);
         }
         changed
     }
@@ -291,24 +369,16 @@ impl AppState {
         }
     }
 
-    /// Write window `key`'s draft into its note's block. Nothing is written while the note and
-    /// the draft are in conflict, while the block is missing, or into a buffer in conflict with
-    /// disk. `closing` says the window is going away (a status line says what was kept).
+    /// Write window `key`'s draft into its note's block, after finding the block again.
+    /// Nothing is written while the note and the draft are in conflict or the block is missing.
     /// Returns whether the note changed.
-    fn write_diagram(&mut self, key: &str, closing: bool) -> bool {
+    fn write_diagram(&mut self, key: &str) -> bool {
+        self.refresh_diagram(key);
         let Some(draft) = self.diagram_drafts.get_mut(key) else {
             return false;
         };
         draft.pending_since = None;
-        if !draft.has_unwritten() {
-            return false;
-        }
-        if draft.conflict.is_some() || draft.missing {
-            if closing {
-                self.set_status(
-                    "The diagram's edits weren't written: its block changed or is gone",
-                );
-            }
+        if !draft.has_unwritten() || draft.conflict.is_some() || draft.missing {
             return false;
         }
         let (note, index, source) = (
@@ -319,22 +389,33 @@ impl AppState {
         let Some(idx) = self.kernel.buffers.position_by_path(&note) else {
             return false;
         };
-        if self.kernel.buffers.buffers[idx].conflict_on_disk {
-            self.set_status("This note changed on disk: reload or overwrite it from its tab");
-            return false;
-        }
         let text = self.kernel.buffers.buffers[idx].content.clone();
         let Some(new) = replace_mermaid_body(&text, index, &source) else {
             return false;
         };
-        // What the note now holds for the block (the writer may normalize the source).
-        let synced = mermaid_blocks(&new)
-            .get(index)
-            .map(|b| b.source(&new))
-            .unwrap_or(source);
+        self.apply_diagram_text(key, idx, new, index, source)
+    }
+
+    /// Put `new` in buffer `idx` as one undoable change, with window `key`'s block (holding
+    /// `source`) at `index`.
+    fn apply_diagram_text(
+        &mut self,
+        key: &str,
+        idx: usize,
+        new: String,
+        index: usize,
+        source: String,
+    ) -> bool {
         if let Some(d) = self.diagram_drafts.get_mut(key) {
-            d.synced = synced;
+            d.saw(&new, index);
+            d.synced = mermaid_blocks(&new)
+                .get(index)
+                .map(|b| b.source(&new))
+                .unwrap_or(source);
+            d.conflict = None;
+            d.pending_since = None;
         }
+        self.set_diagram_window_index(key, index);
         if !self.kernel.replace_buffer_content(idx, new) {
             return false;
         }
@@ -344,9 +425,54 @@ impl AppState {
         true
     }
 
+    /// The window is closing, or everything is being saved: write its edits. Where they can't
+    /// go into the block (it changed in the note too, or is gone), they are added as a new block
+    /// at the note's end, so nothing typed is lost.
+    pub(crate) fn flush_diagram(&mut self, key: &str) {
+        if self.write_diagram(key) {
+            return;
+        }
+        let Some(d) = self.diagram_drafts.get(key) else {
+            return;
+        };
+        if !d.has_unwritten() {
+            return;
+        }
+        let title = doc_storage::note_title(&d.note);
+        if self.append_diagram_block(key) {
+            self.set_status(format!(
+                "The diagram's block in {title} had changed: your version was added at the end of the note"
+            ));
+        } else {
+            self.set_status(format!(
+                "The diagram's edits couldn't be written into {title}"
+            ));
+        }
+    }
+
+    /// Add the draft as a new block at the end of its note, and point the window at it.
+    fn append_diagram_block(&mut self, key: &str) -> bool {
+        let Some(d) = self.diagram_drafts.get(key) else {
+            return false;
+        };
+        let (note, source) = (d.note.clone(), normalized(&d.edit.text));
+        let Some(idx) = self.kernel.buffers.position_by_path(&note) else {
+            return false;
+        };
+        let text = self.kernel.buffers.buffers[idx].content.clone();
+        // At the very end, after closing any code block left open.
+        let base = close_open_fence(&text);
+        let Some((res, index)) =
+            insert_mermaid_block(&base, Selection::cursor(base.len()), &source)
+        else {
+            return false;
+        };
+        self.apply_diagram_text(key, idx, res.text, index, source)
+    }
+
     /// Save: write the draft now and save the note.
     pub fn save_diagram_window(&mut self, key: &str) {
-        self.write_diagram(key, false);
+        self.write_diagram(key);
         let Some(note) = self.diagram_drafts.get(key).map(|d| d.note.clone()) else {
             return;
         };
@@ -392,41 +518,21 @@ impl AppState {
         {
             d.synced = theirs;
         }
-        self.write_diagram(key, false);
+        self.write_diagram(key);
     }
 
     /// The block is gone from the note: put the draft back as a new block at the note's end.
     pub fn diagram_insert_again(&mut self, key: &str) {
-        let Some(d) = self.diagram_drafts.get(key) else {
-            return;
-        };
-        let (note, source) = (d.note.clone(), normalized(&d.edit.text));
-        let Some(idx) = self.kernel.buffers.position_by_path(&note) else {
-            return;
-        };
-        let text = self.kernel.buffers.buffers[idx].content.clone();
-        let (res, index) = insert_mermaid_block(&text, Selection::cursor(text.len()), &source);
-        if !self.kernel.replace_buffer_content(idx, res.text) {
-            return;
+        if !self.append_diagram_block(key) {
+            self.set_status("The diagram couldn't be added to the note");
         }
-        if let Some(d) = self.diagram_drafts.get_mut(key) {
-            d.index = index;
-            d.synced = source;
-            d.missing = false;
-            d.conflict = None;
-            d.pending_since = None;
-        }
-        self.set_diagram_window_index(key, index);
-        self.sync_buffer_view(idx);
-        self.sync_window_editors();
-        self.sync_viewer_docs();
     }
 
     /// Write every draft with unwritten edits now (before the vault closes or the app quits).
     pub fn flush_diagram_windows(&mut self) {
         let keys: Vec<String> = self.diagram_drafts.keys().cloned().collect();
         for key in keys {
-            self.write_diagram(&key, false);
+            self.flush_diagram(&key);
         }
     }
 
@@ -681,5 +787,105 @@ mod tests {
             on_disk.contains("graph TD\nNO TAB"),
             "saved as it closed: {on_disk}"
         );
+    }
+
+    const TWO: &str = "```mermaid\nAAA\n```\n\n```mermaid\nBBB\n```\n";
+
+    #[test]
+    fn deleting_the_block_does_not_move_the_window_onto_the_next() {
+        let (_dir, mut s) = state_with(TWO);
+        let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
+        s.diagram_edit_mut(&key).unwrap().text = "AAA mine".into();
+        s.on_diagram_typed(&key);
+        edit_tab(&mut s, "```mermaid\nBBB\n```\n");
+        let d = &s.diagram_drafts[&key];
+        assert!(d.missing, "the block is gone, not BBB");
+        assert!(d.conflict.is_none());
+        type_draft(&mut s, &key, "AAA mine");
+        assert_eq!(buffer(&s), "```mermaid\nBBB\n```\n", "BBB untouched");
+        // Undoing the deletion finds it again.
+        s.active_edit_mut().unwrap().undo();
+        s.on_active_buffer_changed();
+        s.sync_diagram_windows();
+        assert!(!s.diagram_drafts[&key].missing);
+        assert_eq!(s.diagram_drafts[&key].index, 0);
+    }
+
+    #[test]
+    fn a_flush_finds_the_block_first() {
+        let (_dir, mut s) = state_with(NOTE);
+        let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
+        s.diagram_edit_mut(&key).unwrap().text = "graph TD\nMINE".into();
+        s.on_diagram_typed(&key);
+        // A block added above, and no poll before everything is saved.
+        let above = format!("```mermaid\npie\n\"x\" : 1\n```\n{NOTE}");
+        s.active_edit_mut().unwrap().replace_text_recorded(&above);
+        s.on_active_buffer_changed();
+        s.flush_all_dirty();
+        let text = buffer(&s);
+        assert!(
+            text.starts_with("```mermaid\npie\n\"x\" : 1\n```\n"),
+            "{text}"
+        );
+        assert!(text.contains("graph TD\nMINE"), "{text}");
+    }
+
+    #[test]
+    fn identical_diagrams_keep_their_own_windows() {
+        let t = "```mermaid\nX\n```\n\n```mermaid\nX\n```\n";
+        let (_dir, mut s) = state_with(t);
+        let first = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
+        let second = s.open_diagram_window(Path::new("Plan.md"), 1).unwrap();
+        assert_ne!(first, second);
+        edit_tab(&mut s, &format!("```mermaid\nY\n```\n\n{t}"));
+        assert_eq!(s.diagram_drafts[&first].index, 1);
+        assert_eq!(s.diagram_drafts[&second].index, 2);
+        type_draft(&mut s, &second, "X second");
+        assert_eq!(
+            buffer(&s),
+            "```mermaid\nY\n```\n\n```mermaid\nX\n```\n\n```mermaid\nX second\n```\n"
+        );
+    }
+
+    #[test]
+    fn edits_that_cannot_go_in_are_added_not_lost() {
+        let (_dir, mut s) = state_with(NOTE);
+        let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
+        s.diagram_edit_mut(&key).unwrap().text = "graph TD\nMINE".into();
+        s.on_diagram_typed(&key);
+        edit_tab(&mut s, &NOTE.replace("A-->B", "THEIRS"));
+        assert!(s.diagram_drafts[&key].conflict.is_some());
+        s.close_window(&key);
+        let text = buffer(&s);
+        assert!(text.contains("graph TD\nTHEIRS"), "theirs kept: {text}");
+        assert!(
+            text.ends_with("```mermaid\ngraph TD\nMINE\n```\n"),
+            "mine added: {text}"
+        );
+    }
+
+    #[test]
+    fn an_untouched_window_changes_nothing() {
+        let t = "```mermaid\nA-->B\n\n```\ntext\n";
+        let (_dir, mut s) = state_with(t);
+        let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
+        assert!(!s.diagram_drafts[&key].has_unwritten());
+        edit_tab(&mut s, &t.replace("text", "more text"));
+        assert!(s.diagram_drafts[&key].conflict.is_none());
+        s.close_window(&key);
+        assert_eq!(buffer(&s), t.replace("text", "more text"));
+        // Trailing newlines typed in the window are written as typed.
+        let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
+        type_draft(&mut s, &key, "A-->C\n\n");
+        assert!(!s.diagram_drafts[&key].has_unwritten());
+    }
+
+    #[test]
+    fn inserting_is_refused_in_preview_and_inside_code() {
+        let (_dir, mut s) = state_with("```rust\nfn");
+        set_tab_cursor(&mut s, 9);
+        s.run_format_command(core_commands::EDIT_DIAGRAM);
+        assert!(s.diagram_windows().is_empty());
+        assert_eq!(buffer(&s), "```rust\nfn");
     }
 }

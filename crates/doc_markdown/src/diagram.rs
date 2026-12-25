@@ -87,48 +87,117 @@ pub fn mermaid_block_at(text: &str, pos: usize) -> Option<usize> {
         .position(|b| b.block.start <= pos && pos <= b.block.end)
 }
 
+/// The shortest fence of `ch` (at least `min` long) that no line of `source` could close.
+fn fence_len(source: &str, ch: char, min: usize) -> usize {
+    source
+        .lines()
+        .map(|l| {
+            let mut rest = l.trim_start();
+            while let Some(after) = rest.strip_prefix('>') {
+                rest = after.trim_start();
+            }
+            rest.chars().take_while(|&c| c == ch).count()
+        })
+        .filter(|&run| run >= 3)
+        .map(|run| run + 1)
+        .fold(min.max(3), usize::max)
+}
+
 /// `text` with block `index`'s source replaced by `source`, or `None` if there's no such
-/// block. CRLF text gets CRLF.
+/// block. The block keeps its indent, fence character and info string; its fences grow when
+/// `source` has a line that would otherwise close them, and an unclosed block gets its closing
+/// fence. Its lines end as its opening fence's line does.
+/// `replace_mermaid_body(t, i, &mermaid_blocks(t)[i].source(t))` is `t` for a closed block.
 pub fn replace_mermaid_body(text: &str, index: usize, source: &str) -> Option<String> {
     let block = mermaid_blocks(text).into_iter().nth(index)?;
-    let crlf = text.contains("\r\n");
-    let source = source.replace("\r\n", "\n");
-    let source = source.strip_suffix('\n').unwrap_or(&source);
-    let source = if crlf {
-        source.replace('\n', "\r\n")
+    let head = &text[block.block.start..block.body.start];
+    let nl = if head.ends_with("\r\n") {
+        "\r\n"
+    } else if head.ends_with('\n') {
+        "\n"
+    } else if text.contains("\r\n") {
+        "\r\n"
     } else {
-        source.to_owned()
+        "\n"
     };
-    let nl = if crlf { "\r\n" } else { "\n" };
-    let prefix = &text[..block.body.start];
-    let rest = &text[block.body.end..];
-    let mut out = String::with_capacity(text.len() + source.len() + 2);
-    out.push_str(prefix);
+    let open_line = head.trim_end_matches(['\r', '\n']);
+    let indent_len = open_line.len() - open_line.trim_start().len();
+    let (indent, fence_and_info) = open_line.split_at(indent_len);
+    let ch = fence_and_info.chars().next()?;
+    let run = fence_and_info.chars().take_while(|&c| c == ch).count();
+    let info = &fence_and_info[run..];
+    let source = source.replace("\r\n", "\n");
+    let len = fence_len(&source, ch, run);
+    let fence: String = std::iter::repeat_n(ch, len).collect();
+
+    let mut out = String::with_capacity(text.len() + source.len() + 8);
+    out.push_str(&text[..block.block.start]);
+    out.push_str(indent);
+    out.push_str(&fence);
+    out.push_str(info);
+    out.push_str(nl);
+    if !source.is_empty() {
+        out.push_str(&source.replace('\n', nl));
+        out.push_str(nl);
+    }
     if block.closed {
-        // The source, its line ending, then the closing fence's line.
-        if !source.is_empty() {
-            out.push_str(&source);
-            out.push_str(nl);
+        // The closing line keeps its indent.
+        let close = &text[block.body.end..block.block.end];
+        let close = close.trim_start_matches(['\r', '\n']);
+        let close_body = close.trim_start();
+        let close_indent = &close[..close.len() - close_body.len()];
+        // What follows the fence on its line (spaces, a `\r`) stays.
+        let close_rest = close_body.trim_start_matches(ch);
+        let close_run = close_body.len() - close_rest.len();
+        out.push_str(close_indent);
+        if close_run > len {
+            out.push_str(&close_body[..close_run]);
+        } else {
+            out.push_str(&fence);
         }
-        out.push_str(rest.strip_prefix(nl).unwrap_or(rest));
+        out.push_str(close_rest);
+        out.push_str(&text[block.block.end..]);
     } else {
-        // Runs to the end of the text: the opening fence may be its last line.
-        if !source.is_empty() && !prefix.ends_with('\n') {
-            out.push_str(nl);
-        }
-        out.push_str(&source);
+        out.push_str(indent);
+        out.push_str(&fence);
     }
     Some(out)
 }
 
 /// Insert a Mermaid block with `source` on its own lines after the selection's line (as the
 /// toolbar inserts blocks). Returns the edit, with the cursor at the block's start, and the
-/// new block's index.
-pub fn insert_mermaid_block(text: &str, sel: Selection, source: &str) -> (EditResult, usize) {
+/// new block's index; `None` where a diagram can't go (inside an unclosed code block).
+pub fn insert_mermaid_block(
+    text: &str,
+    sel: Selection,
+    source: &str,
+) -> Option<(EditResult, usize)> {
+    let source = source.replace("\r\n", "\n");
     let source = source.trim_end_matches('\n');
-    let res = insert_text_block(text, sel, &format!("```mermaid\n{source}\n```"));
-    let index = mermaid_block_at(&res.text, res.selection.start).unwrap_or(0);
-    (res, index)
+    let fence = "`".repeat(fence_len(source, '`', 3));
+    let res = insert_text_block(text, sel, &format!("{fence}mermaid\n{source}\n{fence}"));
+    let index = mermaid_blocks(&res.text)
+        .iter()
+        .position(|b| b.block.start == res.selection.start && b.closed)?;
+    (mermaid_blocks(&res.text)[index].source(&res.text) == source).then_some((res, index))
+}
+
+/// `text`, with a closing fence added if it ends inside a fenced code block.
+pub fn close_open_fence(text: &str) -> String {
+    let mut tracker = FenceTracker::new();
+    for line in text.split('\n') {
+        tracker.classify(line.strip_suffix('\r').unwrap_or(line));
+    }
+    let Some((ch, len)) = tracker.open_fence() else {
+        return text.to_owned();
+    };
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = text.to_owned();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(nl);
+    }
+    out.extend(std::iter::repeat_n(ch, len));
+    out
 }
 
 /// A starting point for a new diagram.
@@ -213,7 +282,7 @@ mod tests {
 
     #[test]
     fn replacing_a_body_keeps_everything_else() {
-        let out = replace_mermaid_body(NOTE, 0, "graph LR\nX-->Y\nY-->Z\n").unwrap();
+        let out = replace_mermaid_body(NOTE, 0, "graph LR\nX-->Y\nY-->Z").unwrap();
         assert_eq!(
             out,
             NOTE.replace("graph TD\nA-->B", "graph LR\nX-->Y\nY-->Z")
@@ -236,7 +305,8 @@ mod tests {
         assert_eq!(b.source(t), "graph TD\nA-->B");
         assert_eq!(
             replace_mermaid_body(t, 0, "pie").unwrap(),
-            "a\n```mermaid\npie"
+            "a\n```mermaid\npie\n```",
+            "an unclosed block gets its closing fence"
         );
         assert!(mermaid_blocks("> ```mermaid\n> graph TD\n> ```").is_empty());
     }
@@ -254,7 +324,8 @@ mod tests {
     fn inserting_gives_a_block_on_its_own_lines_and_its_index() {
         let text = "```mermaid\ngraph TD\n```\npara one\nnext";
         let at = text.find("para").unwrap() + 2;
-        let (res, index) = insert_mermaid_block(text, Selection::cursor(at), "pie\n\"a\" : 1\n");
+        let (res, index) =
+            insert_mermaid_block(text, Selection::cursor(at), "pie\n\"a\" : 1\n").unwrap();
         assert_eq!(
             res.text,
             "```mermaid\ngraph TD\n```\npara one\n\n```mermaid\npie\n\"a\" : 1\n```\n\nnext"
@@ -264,6 +335,66 @@ mod tests {
             mermaid_blocks(&res.text)[1].source(&res.text),
             "pie\n\"a\" : 1"
         );
+    }
+
+    #[test]
+    fn a_fence_line_in_the_source_lengthens_the_fences() {
+        let t = "```mermaid\nA\n```\n\nafter\n\n```mermaid\nB\n```\n";
+        let out = replace_mermaid_body(t, 0, "graph\n```\nX").unwrap();
+        assert_eq!(
+            out,
+            "````mermaid\ngraph\n```\nX\n````\n\nafter\n\n```mermaid\nB\n```\n"
+        );
+        let blocks = mermaid_blocks(&out);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].source(&out), "graph\n```\nX");
+        // Writing it again changes nothing.
+        assert_eq!(replace_mermaid_body(&out, 0, "graph\n```\nX").unwrap(), out);
+        let (res, _) = insert_mermaid_block("", Selection::cursor(0), "a\n```\nb").unwrap();
+        assert_eq!(mermaid_blocks(&res.text)[0].source(&res.text), "a\n```\nb");
+    }
+
+    #[test]
+    fn no_diagram_goes_inside_an_unclosed_code_block() {
+        for t in [
+            "```mermaid\nA\n```\n\n```rust\nfn",
+            "```mermaid\nA\n```\n~~~\ncode",
+            "```mermaid\nA\n```\n    ```\nindented",
+        ] {
+            assert!(
+                insert_mermaid_block(t, Selection::cursor(t.len()), "pie").is_none(),
+                "{t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn writing_a_block_its_own_source_changes_nothing() {
+        for t in [
+            "```mermaid\nA\n\n```",
+            "a\r\n\n```mermaid\nA\n```\nb",
+            "```mermaid\nA\n```\r\nb",
+            "- item\n  ```mermaid\n  A\n  ```\n",
+            "~~~ mermaid {x}\nA\n~~~~\n",
+        ] {
+            let src = mermaid_blocks(t)[0].source(t);
+            assert_eq!(replace_mermaid_body(t, 0, &src).unwrap(), t, "{t:?}");
+        }
+        // An LF block in a note with CRLF elsewhere stays LF.
+        let t = "a\r\n\n```mermaid\nA\n```\nb";
+        assert_eq!(
+            replace_mermaid_body(t, 0, "Z").unwrap(),
+            "a\r\n\n```mermaid\nZ\n```\nb"
+        );
+    }
+
+    #[test]
+    fn an_open_fence_is_closed() {
+        assert_eq!(close_open_fence("a\n```rust\nfn"), "a\n```rust\nfn\n```");
+        assert_eq!(close_open_fence("~~~~\nx\n"), "~~~~\nx\n~~~~");
+        assert_eq!(close_open_fence("a\n```\nb\n```"), "a\n```\nb\n```");
+        let t = close_open_fence("```mermaid\nA\n```\n```rust\nfn");
+        assert!(insert_mermaid_block(&t, Selection::cursor(t.len()), "pie").is_some());
     }
 
     #[test]
