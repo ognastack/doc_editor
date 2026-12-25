@@ -35,6 +35,8 @@ pub struct Table {
     pub end: usize,
     /// What the header line starts with (spaces, a list's indent).
     indent: String,
+    /// What the other lines start with.
+    cont_indent: String,
     /// The header (row 0) and body rows; every row has `cols` cells.
     rows: Vec<Vec<String>>,
     pub align: Vec<Align>,
@@ -185,34 +187,30 @@ pub fn table_at(text: &str, pos: usize) -> Option<Table> {
         last += 1;
     }
     // Look for the header: a line followed by a delimiter row, at or above the cursor.
-    let header = (first..=li.min(last.saturating_sub(1))).rev().find(|&h| {
+    // The first one from the top, as GFM reads it: a later row of dashes (`| - | - |`) is a
+    // body row, not the start of another table. The table runs to the last contiguous row.
+    let header = (first..=li).find(|&h| {
         h < last && {
             let cells = split_cells(body(h + 1));
             !cells.is_empty() && cells.iter().all(|c| delimiter_align(c).is_some())
         }
     })?;
-    // A table runs from its header to the line before the next table's header, if any.
-    let mut end_line = last;
-    for h in header + 2..last {
-        let cells = split_cells(body(h + 1));
-        if !cells.is_empty() && cells.iter().all(|c| delimiter_align(c).is_some()) {
-            end_line = h - 1;
-            break;
-        }
-    }
-    if li > end_line {
-        return None;
-    }
+    let end_line = last;
 
+    // The header line may start a list item (`- | a |`): its marker stays in front, and the
+    // other rows keep their own (continuation) indent.
     let header_line = body(header);
-    let indent = header_line[..header_line.len() - header_line.trim_start().len()].to_owned();
+    let prefix_len = list_prefix_len(header_line);
+    let indent = header_line[..prefix_len].to_owned();
+    let cont = body(header + 1);
+    let cont_indent = cont[..cont.len() - cont.trim_start().len()].to_owned();
+    let header_cells = split_cells(&header_line[prefix_len..]);
     let mut align: Vec<Align> = split_cells(body(header + 1))
         .iter()
         .map(|c| delimiter_align(c).unwrap_or_default())
         .collect();
-    let mut rows: Vec<Vec<String>> = std::iter::once(header)
-        .chain(header + 2..=end_line)
-        .map(|i| split_cells(body(i)))
+    let mut rows: Vec<Vec<String>> = std::iter::once(header_cells)
+        .chain((header + 2..=end_line).map(|i| split_cells(body(i))))
         .collect();
     // As many columns as the widest row: no cell is dropped.
     let cols = rows
@@ -231,10 +229,39 @@ pub fn table_at(text: &str, pos: usize) -> Option<Table> {
         start: lines[header].0,
         end,
         indent,
+        cont_indent,
         rows,
         align,
         crlf: lines[header].1.ends_with('\r'),
     })
+}
+
+/// The length of a line's leading spaces and list marker (`- `, `* `, `+ `, `1. `, `1) `), or
+/// of its spaces alone if it starts no list item.
+fn list_prefix_len(line: &str) -> usize {
+    let ws = line.len() - line.trim_start().len();
+    let rest = line[ws..].as_bytes();
+    let marker = match rest.first() {
+        Some(b'-' | b'*' | b'+') => 1,
+        Some(b'0'..=b'9') => {
+            let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+            match rest.get(digits) {
+                Some(b'.' | b')') if digits <= 9 => digits + 1,
+                _ => return ws,
+            }
+        }
+        _ => return ws,
+    };
+    match rest.get(marker) {
+        Some(b' ' | b'\t') => {
+            let spaces = rest[marker..]
+                .iter()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .count();
+            ws + marker + spaces
+        }
+        _ => ws,
+    }
 }
 
 /// How many columns `s` takes on screen: wide characters (CJK, emoji) count two, combining
@@ -291,9 +318,9 @@ fn render(t: &Table) -> (String, Vec<Vec<(usize, usize)>>) {
         .collect();
     let mut out = String::new();
     let mut spans = Vec::new();
-    let line = |out: &mut String, cells: &[String], aligns: &[Align]| {
+    let line = |out: &mut String, indent: &str, cells: &[String], aligns: &[Align]| {
         let mut row_spans = Vec::new();
-        out.push_str(&t.indent);
+        out.push_str(indent);
         out.push('|');
         for (c, cell) in cells.iter().enumerate() {
             out.push(' ');
@@ -306,9 +333,9 @@ fn render(t: &Table) -> (String, Vec<Vec<(usize, usize)>>) {
         }
         row_spans
     };
-    spans.push(line(&mut out, &t.rows[0], &t.align));
+    spans.push(line(&mut out, &t.indent, &t.rows[0], &t.align));
     out.push_str(nl);
-    out.push_str(&t.indent);
+    out.push_str(&t.cont_indent);
     out.push('|');
     for (c, a) in t.align.iter().enumerate() {
         let w = widths[c];
@@ -324,7 +351,7 @@ fn render(t: &Table) -> (String, Vec<Vec<(usize, usize)>>) {
     }
     for row in &t.rows[1..] {
         out.push_str(nl);
-        spans.push(line(&mut out, row, &t.align));
+        spans.push(line(&mut out, &t.cont_indent, row, &t.align));
     }
     (out, spans)
 }
@@ -351,14 +378,18 @@ fn write(text: &str, t: &Table, cell: Cell, select: bool) -> EditResult {
 /// The cell the position `pos` is in (the delimiter line counts as the header).
 pub fn cell_at(text: &str, t: &Table, pos: usize) -> Cell {
     let lines = lines_with_starts(&text[t.start..t.end]);
-    let rel = pos.clamp(t.start, t.end) - t.start;
+    let pos = crate::editor_ops::snap_char_boundary(text, pos.clamp(t.start, t.end));
+    let rel = pos - t.start;
     let li = line_of(&lines, rel);
     let row = match li {
         0 | 1 => 0,
         n => n - 1,
     };
     let (line_start, line) = lines[li];
-    let before = &line[..(rel - line_start).min(line.len())];
+    // A list item's marker on the header line comes before the first cell.
+    let skip = if li == 0 { list_prefix_len(line) } else { 0 };
+    let line = &line[skip.min(line.len())..];
+    let before = &line[..(rel - line_start).saturating_sub(skip).min(line.len())];
     let trimmed = before.trim_start();
     let mut pipes = 0usize;
     let mut escaped = false;
@@ -704,15 +735,63 @@ mod tests {
         let t = "| a |\r\n|---|\r\n| 1 |\r\nend";
         let r = format_table(t, Selection::cursor(0)).unwrap();
         assert_eq!(r.text, "| a   |\r\n| --- |\r\n| 1   |\r\nend");
-        // Two tables back to back: each on its own.
+        // A later delimiter-like row is a body row, as GFM reads it: one table.
         let t = "| a |\n|---|\n| 1 |\n| b |\n|---|\n| 2 |";
-        let first = table_at(t, 0).unwrap();
+        let whole = table_at(t, t.find('2').unwrap()).unwrap();
+        assert_eq!((whole.start, whole.end), (0, t.len()));
+    }
+
+    #[test]
+    fn a_row_of_dashes_is_a_body_row() {
+        let t = "| a | b |\n|---|---|\n| 1 | 2 |\n| - | - |\n| 3 | 4 |";
+        for at in [0, t.find('1').unwrap(), t.find('3').unwrap()] {
+            let tab = table_at(t, at).unwrap();
+            assert_eq!(tab.body_rows(), 3, "at {at}");
+        }
+        let r = format_table(t, Selection::cursor(t.find('1').unwrap())).unwrap();
         assert_eq!(
-            &t[first.start..first.end],
-            "| a |\n|---|\n| 1 |\n| b |".trim_end_matches("\n| b |")
+            r.text,
+            "| a   | b   |\n| --- | --- |\n| 1   | 2   |\n| -   | -   |\n| 3   | 4   |"
         );
-        let second = table_at(t, t.find("2").unwrap()).unwrap();
-        assert_eq!(&t[second.start..second.end], "| b |\n|---|\n| 2 |");
+        let r = sort_by_column(t, Selection::cursor(0), true).unwrap();
+        assert!(
+            r.text
+                .contains("| 3   | 4   |\n| 1   | 2   |\n| -   | -   |"),
+            "{}",
+            r.text
+        );
+        assert!(delete_row(t, Selection::cursor(t.find('1').unwrap())).is_some());
+    }
+
+    #[test]
+    fn a_table_in_a_list_item_keeps_its_marker() {
+        let t = "- | a | b |\n  |---|---|\n  | 1 | 2 |";
+        let r = format_table(t, Selection::cursor(t.find('1').unwrap())).unwrap();
+        assert_eq!(r.text, "- | a   | b   |\n  | --- | --- |\n  | 1   | 2   |");
+        let tab = table_at(t, 0).unwrap();
+        assert_eq!(
+            cell_at(t, &tab, t.find('b').unwrap()),
+            Cell { row: 0, col: 1 }
+        );
+        let t = "1. | x |\n   |---|";
+        let r = format_table(t, Selection::cursor(4)).unwrap();
+        assert_eq!(r.text, "1. | x   |\n   | --- |");
+    }
+
+    #[test]
+    fn offsets_inside_a_character_do_not_panic() {
+        let t = "| é |\n|---|";
+        for pos in 0..=t.len() {
+            let _ = table_cursor(t, pos);
+            let _ = next_cell(t, Selection::cursor(pos), false);
+            let _ = format_table(
+                t,
+                Selection {
+                    start: pos,
+                    end: pos,
+                },
+            );
+        }
     }
 
     #[test]
