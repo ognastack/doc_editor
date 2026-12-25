@@ -39,6 +39,18 @@ pub fn is_format_command(id: &str) -> bool {
 impl AppState {
     /// Run formatting command `id` on the note being edited. False if it isn't one.
     pub fn run_format_command(&mut self, id: &str) -> bool {
+        if !is_format_command(id) {
+            return false;
+        }
+        // In Preview the editor is hidden: formatting would change text out of sight.
+        let mode = match self.editing_window.clone() {
+            Some(key) => self.window_mode(&key),
+            None => self.view_mode(),
+        };
+        if mode == doc_storage::config::ViewMode::Preview {
+            self.set_status("Switch to Editor or Split to format text");
+            return true;
+        }
         match id {
             core_commands::FORMAT_BOLD => self.apply_format_wrap("**"),
             core_commands::FORMAT_ITALIC => self.apply_format_wrap("*"),
@@ -80,14 +92,18 @@ impl AppState {
             end: edit.focus,
         };
         let res = f(&edit.text, sel);
+        // Keep the selection inside the new text, on character boundaries.
+        let clamp = |p: usize| doc_markdown::editor_ops::snap_char_boundary(&res.text, p);
+        let (anchor, focus) = (clamp(res.selection.start), clamp(res.selection.end));
         if res.text == edit.text {
-            edit.anchor = res.selection.start;
-            edit.focus = res.selection.end;
+            edit.anchor = anchor;
+            edit.focus = focus;
+            self.on_active_selection_changed();
             return;
         }
         edit.replace_text_recorded(&res.text);
-        edit.anchor = res.selection.start;
-        edit.focus = res.selection.end;
+        edit.anchor = anchor;
+        edit.focus = focus;
         self.on_active_buffer_changed();
     }
 }

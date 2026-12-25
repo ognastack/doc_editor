@@ -485,7 +485,7 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
         None => "No note selected".to_string(),
     };
 
-    let mut right_tools = row().gap(4.0).center_y();
+    let mut right_tools = row().gap(4.0).center_y().shrink().min_w(0.0);
     let edit = s
         .active_buffer()
         .and_then(|b| s.tab_views.get(&b.id))
@@ -495,7 +495,11 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
     {
         right_tools = right_tools
             .child(crate::views::format_toolbar::format_toolbar(
-                theme, &edit.text, edit.focus, "main",
+                theme,
+                &edit.text,
+                edit.focus,
+                "main",
+                "doc-editor",
             ))
             .child(col().w(1.0).h(16.0).mx(4.0).fill(c.border_muted))
             .child(

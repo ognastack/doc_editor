@@ -330,6 +330,7 @@ fn note_window_view(
                 &w.view.edit.text,
                 w.view.edit.focus,
                 key,
+                &format!("window-editor-{key}"),
             ))
     });
 

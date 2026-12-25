@@ -37,6 +37,11 @@ impl AppState {
             if self.window_command(&window, command_id, tx) {
                 return;
             }
+            // Formatting acts on the editor of the window it's run in; a window without one
+            // (quick capture, a plugin's, a file viewer) mustn't send it to the main window.
+            if super::formatting::is_format_command(command_id) {
+                return;
+            }
             // Plugin commands run where they were asked for: their effects (inserting text,
             // opening a note or a plugin window) already reach the right window.
             if command_target(command_id) == CommandTarget::MainWindow

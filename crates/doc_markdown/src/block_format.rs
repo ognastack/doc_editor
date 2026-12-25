@@ -1,10 +1,15 @@
 //! Block formatting for the formatting toolbar: headings, lists, quotes, code blocks, and
 //! blocks inserted on their own lines (tables, dividers). Pure text transforms on a note's
 //! source: each takes the text and selection and returns the new text and selection.
+//!
+//! The tools know the structures they must not break: lines inside fenced code blocks and
+//! front matter are left alone, blocks are inserted after a table, code block or front matter
+//! rather than inside it, and a line whose marker is removed is escaped if what's left would
+//! start a different block (`- #1` becomes `\#1`, not a heading). CRLF text gets CRLF.
 
 use std::collections::BTreeMap;
 
-use crate::editor_ops::{EditResult, Selection};
+use crate::editor_ops::{EditResult, Selection, snap_char_boundary};
 
 /// What a line is, for the toolbar's block tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +54,7 @@ fn quote_len(line: &str) -> usize {
 }
 
 fn parse_line(line: &str) -> ParsedLine {
+    let line = line.strip_suffix('\r').unwrap_or(line);
     let quote = quote_len(line);
     let rest = &line[quote..];
     let indent = rest.len() - rest.trim_start_matches([' ', '\t']).len();
@@ -68,7 +74,7 @@ fn parse_line(line: &str) -> ParsedLine {
             content: at(skip_space(hashes)),
         };
     }
-    if !b.is_empty() && matches!(b[0], b'-' | b'*' | b'+') && b.len() > 1 && b[1] == b' ' {
+    if b.len() > 1 && matches!(b[0], b'-' | b'*' | b'+') && b[1] == b' ' {
         let task_box =
             b.len() >= 5 && b[2] == b'[' && matches!(b[3], b' ' | b'x' | b'X') && b[4] == b']';
         if task_box && ends_marker(5) {
@@ -107,9 +113,14 @@ fn parse_line(line: &str) -> ParsedLine {
     }
 }
 
+/// The text's line ending: CRLF if it uses any, else LF.
+fn eol(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
 /// The line containing `pos`, without its newline.
 fn line_at(text: &str, pos: usize) -> (usize, usize) {
-    let pos = pos.min(text.len());
+    let pos = snap_char_boundary(text, pos.min(text.len()));
     let start = text[..pos].rfind('\n').map_or(0, |i| i + 1);
     let end = text[pos..].find('\n').map_or(text.len(), |i| pos + i);
     (start, end)
@@ -127,24 +138,159 @@ fn block_range(text: &str, sel: Selection) -> (usize, usize) {
     (first, last.max(first))
 }
 
+fn line_index(text: &str, pos: usize) -> usize {
+    text.as_bytes()[..pos.min(text.len())]
+        .iter()
+        .filter(|&&c| c == b'\n')
+        .count()
+}
+
+// ---- Structures the tools must not break ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegionKind {
+    Code,
+    FrontMatter,
+}
+
+/// A fenced code block or the front matter, as line indices (both fence lines included). An
+/// unclosed code block runs to the end of the text.
+#[derive(Debug, Clone, Copy)]
+struct Region {
+    kind: RegionKind,
+    first: usize,
+    last: usize,
+    closed: bool,
+}
+
+/// An opening code fence: its character and length.
+fn opening_fence(line: &str) -> Option<(u8, usize)> {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let lead = line.len() - line.trim_start_matches(' ').len();
+    if lead > 3 {
+        return None;
+    }
+    let rest = &line[lead..];
+    let ch = *rest.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let len = rest.bytes().take_while(|&c| c == ch).count();
+    if len < 3 || (ch == b'`' && rest[len..].contains('`')) {
+        return None;
+    }
+    Some((ch, len))
+}
+
+fn closes_fence(line: &str, (ch, len): (u8, usize)) -> bool {
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let lead = line.len() - line.trim_start_matches(' ').len();
+    if lead > 3 {
+        return false;
+    }
+    let rest = &line[lead..];
+    let run = rest.bytes().take_while(|&c| c == ch).count();
+    run >= len && rest[run..].trim().is_empty()
+}
+
+fn regions(lines: &[&str]) -> Vec<Region> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let is_dashes = |l: &str| l.strip_suffix('\r').unwrap_or(l).trim_end() == "---";
+    if lines.first().is_some_and(|l| is_dashes(l))
+        && let Some(end) = lines.iter().skip(1).position(|l| is_dashes(l))
+    {
+        out.push(Region {
+            kind: RegionKind::FrontMatter,
+            first: 0,
+            last: end + 1,
+            closed: true,
+        });
+        i = end + 2;
+    }
+    while i < lines.len() {
+        if let Some(fence) = opening_fence(lines[i]) {
+            let close = (i + 1..lines.len()).find(|&j| closes_fence(lines[j], fence));
+            out.push(Region {
+                kind: RegionKind::Code,
+                first: i,
+                last: close.unwrap_or(lines.len() - 1),
+                closed: close.is_some(),
+            });
+            i = close.map_or(lines.len(), |c| c + 1);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn region_of(regions: &[Region], line: usize) -> Option<Region> {
+    regions
+        .iter()
+        .copied()
+        .find(|r| r.first <= line && line <= r.last)
+}
+
+/// Lines that must not be restyled: inside code blocks and front matter.
+fn protected_lines(text: &str) -> Vec<bool> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = vec![false; lines.len()];
+    for r in regions(&lines) {
+        for p in &mut out[r.first..=r.last] {
+            *p = true;
+        }
+    }
+    out
+}
+
+/// What to put before `content` so it stays plain text once a marker before it is removed:
+/// a backslash where it would start a heading, list item, quote, rule or setext underline.
+/// Returns the bytes of `content` replaced and the replacement.
+fn escape_block_start(content: &str) -> Option<(usize, String)> {
+    let c = content.strip_suffix('\r').unwrap_or(content);
+    let b = c.as_bytes();
+    let first = *b.first()?;
+    let only = |ch: u8| c.trim_end().bytes().all(|x| x == ch || x == b' ');
+    let rule_like = (matches!(first, b'-' | b'*' | b'_' | b'=') && only(first))
+        && c.trim().len() >= if first == b'=' { 1 } else { 3 };
+    let marker_like = (matches!(first, b'-' | b'*' | b'+') && b.get(1).is_none_or(|&x| x == b' '))
+        || first == b'#'
+        || first == b'>';
+    if rule_like || marker_like {
+        return Some((0, "\\".to_owned()));
+    }
+    let digits = b.iter().take_while(|x| x.is_ascii_digit()).count();
+    if (1..=9).contains(&digits)
+        && matches!(b.get(digits), Some(b'.' | b')'))
+        && b.get(digits + 1).is_none_or(|&x| x == b' ' || x == b'\t')
+    {
+        return Some((
+            digits + 1,
+            format!("{}\\{}", &c[..digits], b[digits] as char),
+        ));
+    }
+    None
+}
+
 /// The style of the line at `pos`, and whether it's in a quote: what the toolbar shows as on.
 pub fn line_style_at(text: &str, pos: usize) -> (LineStyle, bool) {
-    let pos = crate::editor_ops::snap_char_boundary(text, pos.min(text.len()));
     let (start, end) = line_at(text, pos);
     let parsed = parse_line(&text[start..end]);
     (parsed.style, parsed.quote > 0)
 }
 
-/// Rewrite the lines a selection touches: `f` gives, for a line, how many bytes of its start
-/// to replace and with what (`None` leaves it as it is). Positions keep their place in each
-/// line's content.
+/// Rewrite the lines a selection touches: `f` gives, for a line and its index in the text,
+/// how many bytes of its start to replace and with what (`None` leaves it as it is).
+/// Positions keep their place in each line's content.
 fn rewrite_lines(
     text: &str,
     sel: Selection,
-    mut f: impl FnMut(&str) -> Option<(usize, String)>,
+    mut f: impl FnMut(usize, &str) -> Option<(usize, String)>,
 ) -> EditResult {
     let sel = sel.normalized(text);
     let (first, last) = block_range(text, sel);
+    let first_index = line_index(text, first);
     let mut out = String::with_capacity(text.len() + 16);
     out.push_str(&text[..first]);
     // (old line start, old prefix length, new line start, new prefix length, line length)
@@ -155,7 +301,7 @@ fn rewrite_lines(
             out.push('\n');
         }
         let new_start = out.len();
-        match f(line) {
+        match f(first_index + i, line) {
             Some((old_prefix, new_prefix)) => {
                 out.push_str(&new_prefix);
                 out.push_str(&line[old_prefix..]);
@@ -185,7 +331,7 @@ fn rewrite_lines(
             return pos + out.len() - text.len();
         }
         let in_content = (pos - os).saturating_sub(op);
-        ns + np + in_content.min(len - op)
+        snap_char_boundary(&out, ns + np + in_content.min(len - op))
     };
     EditResult {
         selection: Selection {
@@ -198,23 +344,38 @@ fn rewrite_lines(
 
 fn is_blank_content(line: &str) -> bool {
     let p = parse_line(line);
-    line[p.content..].trim().is_empty() && p.style == LineStyle::Paragraph
+    p.style == LineStyle::Paragraph && line[p.content.min(line.len())..].trim().is_empty()
+}
+
+fn unchanged(text: &str, sel: Selection) -> EditResult {
+    EditResult {
+        text: text.to_owned(),
+        selection: sel.normalized(text),
+    }
 }
 
 /// Make the lines a selection touches headings, list items or plain text. If they all
 /// already have `style`, they become plain text instead, so each tool toggles. Blank lines in
-/// a selection of several lines are left alone. Quote markers are kept.
+/// a selection of several lines are left alone, and so are lines in code blocks and front
+/// matter. Quote markers are kept.
 pub fn set_line_style(text: &str, sel: Selection, style: LineStyle) -> EditResult {
     let norm = sel.normalized(text);
     let (first, last) = block_range(text, norm);
+    let first_index = line_index(text, first);
+    let protected = protected_lines(text);
     let lines: Vec<&str> = text[first..last].split('\n').collect();
     let several = lines.len() > 1;
-    let target = |l: &str| !several || !is_blank_content(l);
-    let all_have = lines
+    let target = |i: usize, l: &str| !protected[i] && (!several || !is_blank_content(l));
+    let targets: Vec<&str> = lines
         .iter()
-        .filter(|l| target(l))
-        .all(|l| parse_line(l).style == style);
-    let style = if all_have {
+        .enumerate()
+        .filter(|(i, l)| target(first_index + i, l))
+        .map(|(_, l)| *l)
+        .collect();
+    if targets.is_empty() {
+        return unchanged(text, sel);
+    }
+    let style = if targets.iter().all(|l| parse_line(l).style == style) {
         LineStyle::Paragraph
     } else {
         style
@@ -222,15 +383,23 @@ pub fn set_line_style(text: &str, sel: Selection, style: LineStyle) -> EditResul
 
     // Numbering per indentation, restarting deeper levels when a shallower one follows.
     let mut numbers: BTreeMap<usize, usize> = BTreeMap::new();
-    rewrite_lines(text, norm, |line| {
-        if !target(line) {
+    rewrite_lines(text, norm, |i, line| {
+        if !target(i, line) {
             return None;
         }
         let p = parse_line(line);
         let indent = &line[p.quote..p.quote + p.indent];
         let quote = &line[..p.quote];
         let marker = match style {
-            LineStyle::Paragraph => String::new(),
+            LineStyle::Paragraph => {
+                // What's left must not start a different block.
+                if p.style != LineStyle::Paragraph
+                    && let Some((n, escaped)) = escape_block_start(&line[p.content..])
+                {
+                    return Some((p.content + n, format!("{quote}{escaped}")));
+                }
+                String::new()
+            }
             LineStyle::Heading(n) => format!("{} ", "#".repeat(n.clamp(1, 6) as usize)),
             LineStyle::Bullet => format!("{indent}- "),
             LineStyle::Task => format!("{indent}- [ ] "),
@@ -246,16 +415,31 @@ pub fn set_line_style(text: &str, sel: Selection, style: LineStyle) -> EditResul
 }
 
 /// Quote the lines a selection touches, or unquote them (one level) if they're all quoted.
+/// Lines in code blocks and front matter are left alone.
 pub fn toggle_quote(text: &str, sel: Selection) -> EditResult {
     let norm = sel.normalized(text);
     let (first, last) = block_range(text, norm);
+    let first_index = line_index(text, first);
+    let protected = protected_lines(text);
     let lines: Vec<&str> = text[first..last].split('\n').collect();
-    let all_quoted = lines
+    let open: Vec<&str> = lines
         .iter()
-        .filter(|l| !l.trim().is_empty())
-        .all(|l| quote_len(l) > 0)
-        && lines.iter().any(|l| !l.trim().is_empty());
-    rewrite_lines(text, norm, |line| {
+        .enumerate()
+        .filter(|(i, _)| !protected[first_index + i])
+        .map(|(_, l)| *l)
+        .collect();
+    if open.is_empty() {
+        return unchanged(text, sel);
+    }
+    let all_quoted = open.iter().any(|l| !l.trim().is_empty())
+        && open
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .all(|l| quote_len(l) > 0);
+    rewrite_lines(text, norm, |i, line| {
+        if protected[i] {
+            return None;
+        }
         if all_quoted {
             let lead = line.len() - line.trim_start_matches(' ').len();
             let rest = &line[lead..];
@@ -263,6 +447,15 @@ pub fn toggle_quote(text: &str, sel: Selection) -> EditResult {
                 return None;
             }
             let strip = lead + if rest.starts_with("> ") { 2 } else { 1 };
+            let left = &line[strip..];
+            // A rule or underline left on its own would change the line above it.
+            if !left.starts_with('>')
+                && let Some((n, escaped)) = escape_block_start(left)
+                && n == 0
+                && left.trim_start().starts_with(['-', '=', '*', '_'])
+            {
+                return Some((strip, escaped));
+            }
             Some((strip, String::new()))
         } else if line.trim().is_empty() && lines.len() > 1 {
             Some((0, ">".to_owned()))
@@ -272,68 +465,103 @@ pub fn toggle_quote(text: &str, sel: Selection) -> EditResult {
     })
 }
 
-fn is_fence(line: &str) -> bool {
-    let t = line.trim_start();
-    t.starts_with("```") || t.starts_with("~~~")
-}
-
-/// Wrap the lines a selection touches in a fenced code block, or remove the fences if they're
-/// already in one (the fences just outside them, or at their first and last lines). On an
-/// empty line it leaves the cursor inside a new empty block.
+/// Wrap the lines a selection touches in a fenced code block, or, if they touch a code block,
+/// remove that block's fences (each block's, if they touch several). On an empty line it
+/// leaves the cursor inside a new empty block. The new fence is longer than any backtick run
+/// that starts a line inside it.
 pub fn toggle_code_block(text: &str, sel: Selection) -> EditResult {
     let sel = sel.normalized(text);
     let (first, last) = block_range(text, sel);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let first_li = line_index(text, first);
+    let last_li = line_index(text, last);
+    let touched: Vec<Region> = regions(&lines)
+        .into_iter()
+        .filter(|r| r.kind == RegionKind::Code && r.first <= last_li && first_li <= r.last)
+        .collect();
 
-    // The fences right around the lines.
-    if first > 0 && last < text.len() {
-        let (prev_start, _) = line_at(text, first - 1);
-        let (_, next_end) = line_at(text, last + 1);
-        if is_fence(&text[prev_start..first - 1]) && is_fence(&text[last + 1..next_end]) {
-            let removed = first - prev_start;
-            let mut out = String::with_capacity(text.len());
-            out.push_str(&text[..prev_start]);
-            out.push_str(&text[first..last]);
-            out.push_str(&text[next_end..]);
-            return EditResult {
-                text: out,
-                selection: Selection {
-                    start: sel.start - removed,
-                    end: sel.end - removed,
-                },
-            };
+    if !touched.is_empty() {
+        let mut drop = vec![false; lines.len()];
+        for r in &touched {
+            drop[r.first] = true;
+            if r.closed {
+                drop[r.last] = true;
+            }
         }
-    }
-    // The fences are the first and last lines selected.
-    let block = &text[first..last];
-    let lines: Vec<&str> = block.split('\n').collect();
-    if lines.len() >= 2 && is_fence(lines[0]) && is_fence(lines[lines.len() - 1]) {
-        let inner_start = first + lines[0].len() + 1;
-        let inner_end = last - lines[lines.len() - 1].len() - 1;
-        let inner = &text[inner_start..inner_end.max(inner_start)];
+        // Old line starts, and where each line lands (or the next kept line's start).
         let mut out = String::with_capacity(text.len());
-        out.push_str(&text[..first]);
-        out.push_str(inner);
-        out.push_str(&text[last..]);
+        let mut old_starts = Vec::with_capacity(lines.len());
+        let mut new_starts = Vec::with_capacity(lines.len());
+        let mut pos = 0;
+        let mut kept_any = false;
+        for (i, line) in lines.iter().enumerate() {
+            old_starts.push(pos);
+            pos += line.len() + 1;
+            if drop[i] {
+                new_starts.push(None);
+                continue;
+            }
+            if kept_any {
+                out.push('\n');
+            }
+            kept_any = true;
+            new_starts.push(Some(out.len()));
+            out.push_str(line);
+        }
+        let place = |p: usize| -> usize {
+            let li = line_index(text, p);
+            match new_starts[li] {
+                Some(ns) => {
+                    let col = p - old_starts[li];
+                    snap_char_boundary(&out, (ns + col).min(ns + lines[li].len()))
+                }
+                // A removed fence line: the start of the next kept line.
+                None => new_starts[li..]
+                    .iter()
+                    .flatten()
+                    .next()
+                    .copied()
+                    .unwrap_or(out.len()),
+            }
+        };
+        let (a, b) = (place(sel.start), place(sel.end));
         return EditResult {
-            text: out,
             selection: Selection {
-                start: first,
-                end: first + inner.len(),
+                start: a.min(b),
+                end: b.max(a),
             },
+            text: out,
         };
     }
 
-    let mut out = String::with_capacity(text.len() + 8);
+    // A CRLF line's `\r` stays with the text after the block.
+    let last = if text[first..last].ends_with('\r') {
+        last - 1
+    } else {
+        last
+    };
+    let block = &text[first..last];
+    let longest = block
+        .split('\n')
+        .map(|l| l.trim_start().bytes().take_while(|&c| c == b'`').count())
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat((longest + 1).max(3));
+    let nl = eol(text);
+    let mut out = String::with_capacity(text.len() + 2 * fence.len() + 4);
     out.push_str(&text[..first]);
-    out.push_str("```\n");
+    out.push_str(&fence);
+    out.push_str(nl);
     out.push_str(block);
-    out.push_str("\n```");
+    out.push_str(nl);
+    out.push_str(&fence);
     out.push_str(&text[last..]);
+    let shift = fence.len() + nl.len();
     EditResult {
         text: out,
         selection: Selection {
-            start: sel.start + 4,
-            end: sel.end + 4,
+            start: sel.start + shift,
+            end: sel.end + shift,
         },
     }
 }
@@ -347,43 +575,65 @@ pub enum InsertBlock {
     Divider,
 }
 
-const TABLE: &str = "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |";
-
 /// Insert a block after the line the selection ends on (or on that line, if it's blank), with
-/// a blank line on each side so it doesn't join the text around it. Nothing is replaced.
+/// a blank line on each side so it doesn't join the text around it. A table, code block or
+/// front matter isn't split: the block goes after it. Nothing is replaced.
 pub fn insert_block(text: &str, sel: Selection, block: InsertBlock) -> EditResult {
     let sel = sel.normalized(text);
+    let nl = eol(text);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let li = line_index(text, sel.end);
+    let is_table_line = |l: &str| l.trim_start().starts_with('|');
+    // The last line of the structure the cursor is in, if any.
+    let mut end_li = match region_of(&regions(&lines), li) {
+        Some(r) => Some(r.last),
+        None if is_table_line(lines[li]) => {
+            let mut j = li;
+            while j + 1 < lines.len() && is_table_line(lines[j + 1]) {
+                j += 1;
+            }
+            Some(j)
+        }
+        None => None,
+    };
     let (line_start, line_end) = line_at(text, sel.end);
-    let pos = if text[line_start..line_end].trim().is_empty() {
-        line_start
-    } else {
-        line_end
+    if end_li.is_none() && !text[line_start..line_end].trim().is_empty() {
+        end_li = Some(li);
+    }
+    let pos = match end_li {
+        Some(j) => {
+            // The end of line j, before its newline (and its `\r`).
+            let start: usize = lines[..j].iter().map(|l| l.len() + 1).sum();
+            start + lines[j].strip_suffix('\r').map_or(lines[j].len(), str::len)
+        }
+        None => line_start,
     };
     let before = &text[..pos];
     let after = &text[pos..];
-    let prefix = if before.is_empty() || before.ends_with("\n\n") {
-        ""
+    let two = format!("{nl}{nl}");
+    let prefix = if before.is_empty() || before.ends_with(&two) {
+        String::new()
     } else if before.ends_with('\n') {
-        "\n"
+        nl.to_owned()
     } else {
-        "\n\n"
+        two.clone()
     };
-    let suffix = if after.starts_with("\n\n") {
-        ""
-    } else if after.starts_with('\n') || after.is_empty() {
-        "\n"
+    let suffix = if after.starts_with(&two) {
+        String::new()
+    } else if after.starts_with(nl) || after.is_empty() {
+        nl.to_owned()
     } else {
-        "\n\n"
+        two.clone()
     };
     let body = match block {
-        InsertBlock::Table => TABLE,
-        InsertBlock::Divider => "---",
+        InsertBlock::Table => format!("| Column 1 | Column 2 |{nl}| --- | --- |{nl}|  |  |"),
+        InsertBlock::Divider => "---".to_owned(),
     };
-    let mut out = String::with_capacity(text.len() + body.len() + 4);
+    let mut out = String::with_capacity(text.len() + body.len() + 8);
     out.push_str(before);
-    out.push_str(prefix);
-    out.push_str(body);
-    out.push_str(suffix);
+    out.push_str(&prefix);
+    out.push_str(&body);
+    out.push_str(&suffix);
     out.push_str(after);
     let at = pos + prefix.len();
     let selection = match block {
@@ -393,8 +643,7 @@ pub fn insert_block(text: &str, sel: Selection, block: InsertBlock) -> EditResul
         },
         InsertBlock::Divider => {
             // The start of the line after the divider (its blank line).
-            let p = (at + body.len() + 1).min(out.len());
-            Selection::cursor(p)
+            Selection::cursor((at + body.len() + nl.len()).min(out.len()))
         }
     };
     EditResult {
@@ -417,10 +666,14 @@ pub fn insert_image(text: &str, sel: Selection) -> EditResult {
     let (snippet, select) = if selected.is_empty() {
         ("![image](url)".to_owned(), 9..12)
     } else if looks_like_address {
-        (format!("![image]({selected})"), 2..7)
+        (format!("![image](<{selected}>)"), 2..7)
     } else {
-        let s = format!("![{selected}](url)");
-        let u = selected.len() + 4;
+        let alt = selected
+            .replace('\\', "\\\\")
+            .replace('[', "\\[")
+            .replace(']', "\\]");
+        let s = format!("![{alt}](url)");
+        let u = alt.len() + 4;
         (s, u..u + 3)
     };
     let mut out = String::with_capacity(text.len() + snippet.len());
@@ -449,6 +702,7 @@ mod tests {
     /// The text with `|` where the cursor is, or `[`…`]` around a selection.
     fn show(r: &EditResult) -> String {
         let mut t = r.text.clone();
+        assert!(r.selection.end <= t.len(), "selection past the end: {r:?}");
         if r.selection.is_empty() {
             t.insert(r.selection.start, '|');
         } else {
@@ -456,6 +710,9 @@ mod tests {
             t.insert(r.selection.start, '[');
         }
         t
+    }
+    fn at(text: &str, needle: &str) -> usize {
+        text.find(needle).unwrap()
     }
 
     #[test]
@@ -471,6 +728,7 @@ mod tests {
         assert_eq!(style("> - quoted"), (LineStyle::Bullet, true));
         assert_eq!(style("2026 was"), (LineStyle::Paragraph, false));
         assert_eq!(style("---"), (LineStyle::Paragraph, false));
+        assert_eq!(style("#\r"), (LineStyle::Heading(1), false));
         // A position inside a character, or past the end, is safe.
         assert_eq!(line_style_at("# é", 3), (LineStyle::Heading(1), false));
         assert_eq!(line_style_at("- a", 99), (LineStyle::Bullet, false));
@@ -528,6 +786,36 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_marker_keeps_the_line_plain_text() {
+        let off = |t: &str, s| set_line_style(t, cur(0), s).text;
+        assert_eq!(off("- #1 priority", LineStyle::Bullet), "\\#1 priority");
+        assert_eq!(off("# 1. Intro", LineStyle::Heading(1)), "1\\. Intro");
+        assert_eq!(off("- - nested", LineStyle::Bullet), "\\- nested");
+        assert_eq!(off("- > not a quote", LineStyle::Bullet), "\\> not a quote");
+        // Under a paragraph, `---` left alone would make it a heading.
+        let r = set_line_style("Total\n- ---", cur(7), LineStyle::Bullet);
+        assert_eq!(r.text, "Total\n\\---");
+        let r = toggle_quote("a\n> ---", cur(3));
+        assert_eq!(r.text, "a\n\\---");
+        // Ordinary text isn't escaped.
+        assert_eq!(off("- 2026 was good", LineStyle::Bullet), "2026 was good");
+    }
+
+    #[test]
+    fn code_blocks_and_front_matter_are_left_alone() {
+        let text = "```sh\n# install\nmake\n```\nafter";
+        let r = set_line_style(text, cur(at(text, "# install")), LineStyle::Heading(1));
+        assert_eq!(r.text, text, "a comment in code is not a heading");
+        let r = set_line_style(text, sel(0, text.len()), LineStyle::Bullet);
+        assert_eq!(r.text, "```sh\n# install\nmake\n```\n- after");
+        let r = toggle_quote(text, sel(0, 10));
+        assert_eq!(r.text, text);
+        let fm = "---\ntitle: x\n---\nbody";
+        let r = set_line_style(fm, sel(0, fm.len()), LineStyle::Numbered);
+        assert_eq!(r.text, "---\ntitle: x\n---\n1. body");
+    }
+
+    #[test]
     fn quotes_toggle() {
         let r = toggle_quote("one\n\ntwo", sel(0, 8));
         assert_eq!(r.text, "> one\n>\n> two");
@@ -551,6 +839,39 @@ mod tests {
         // An empty line: an empty block with the cursor inside.
         let r = toggle_code_block("a\n\nb", cur(2));
         assert_eq!(show(&r), "a\n```\n|\n```\nb");
+        // A selection ending after the content's newline stays in range.
+        let r = toggle_code_block("```\nx\n```", sel(4, 6));
+        assert_eq!(show(&r), "[x]");
+        // Any line of the block, not only the one next to a fence.
+        let r = toggle_code_block("```\na\nb\n```", cur(4));
+        assert_eq!(show(&r), "|a\nb");
+    }
+
+    #[test]
+    fn code_block_fences_pair_up_properly() {
+        // Text between two blocks is wrapped, not the blocks joined.
+        let t = "```a\nx\n```\nmiddle\n```b\ny\n```";
+        let r = toggle_code_block(t, cur(at(t, "middle")));
+        assert_eq!(r.text, "```a\nx\n```\n```\nmiddle\n```\n```b\ny\n```");
+        // Lines that merely start with backticks aren't fences.
+        let t = "```a``` is code\n```b``` too";
+        let r = toggle_code_block(t, sel(0, t.len()));
+        assert_eq!(
+            r.text,
+            format!("````\n{t}\n````"),
+            "with a fence longer than theirs"
+        );
+        // A ~~~ line doesn't close a ``` block.
+        let t = "```\nx\n~~~\ny";
+        let r = toggle_code_block(t, cur(4));
+        assert_eq!(
+            r.text, "x\n~~~\ny",
+            "an unclosed block loses only its opening fence"
+        );
+        // A selection reaching into a block unwraps it (an unclosed ``` runs to the end).
+        let t = "say\n```\nhi";
+        let r = toggle_code_block(t, sel(0, t.len()));
+        assert_eq!(r.text, "say\nhi");
     }
 
     #[test]
@@ -572,6 +893,29 @@ mod tests {
     }
 
     #[test]
+    fn blocks_go_after_tables_code_and_front_matter() {
+        let t = "| a | b |\n| - | - |\n| 1 | 2 |\nnext";
+        let r = insert_block(t, cur(1), InsertBlock::Divider);
+        assert_eq!(r.text, "| a | b |\n| - | - |\n| 1 | 2 |\n\n---\n\nnext");
+        let t = "```\ncode\n```\nnext";
+        let r = insert_block(t, cur(5), InsertBlock::Divider);
+        assert_eq!(r.text, "```\ncode\n```\n\n---\n\nnext");
+        let t = "---\nt: 1\n---\nbody";
+        let r = insert_block(t, cur(0), InsertBlock::Divider);
+        assert_eq!(r.text, "---\nt: 1\n---\n\n---\n\nbody");
+    }
+
+    #[test]
+    fn crlf_text_gets_crlf() {
+        let r = insert_block("a\r\nb", cur(0), InsertBlock::Divider);
+        assert_eq!(r.text, "a\r\n\r\n---\r\n\r\nb");
+        let r = toggle_code_block("a\r\nb", cur(0));
+        assert_eq!(r.text, "```\r\na\r\n```\r\nb");
+        let r = set_line_style("a\r\nb", sel(0, 4), LineStyle::Bullet);
+        assert_eq!(r.text, "- a\r\n- b");
+    }
+
+    #[test]
     fn images_use_the_selection() {
         assert_eq!(show(&insert_image("", cur(0))), "![image]([url])");
         assert_eq!(
@@ -580,7 +924,12 @@ mod tests {
         );
         assert_eq!(
             show(&insert_image("img/plot.png", sel(0, 12))),
-            "![[image]](img/plot.png)"
+            "![[image]](<img/plot.png>)"
+        );
+        assert_eq!(
+            show(&insert_image("a]b", sel(0, 3))),
+            "![a\\]b]([url])",
+            "brackets are escaped"
         );
     }
 }

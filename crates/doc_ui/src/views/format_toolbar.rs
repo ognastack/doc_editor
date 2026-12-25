@@ -14,11 +14,25 @@ use crate::state::formatting::toolbar_state;
 use crate::theme::EditorTheme;
 
 /// The toolbar's buttons, for a note whose text is `text` with the cursor at `cursor`.
-/// `key` keeps element keys apart between windows.
-pub fn format_toolbar(theme: &EditorTheme, text: &str, cursor: usize, key: &str) -> El {
+/// `key` keeps element keys apart between windows; `editor` is the key of the editor the
+/// buttons act on, which gets the keyboard back after a press.
+pub fn format_toolbar(
+    theme: &EditorTheme,
+    text: &str,
+    cursor: usize,
+    key: &str,
+    editor: &str,
+) -> El {
     let k = &theme.kit;
     let c = &k.c;
     let (style, quoted) = toolbar_state(text, cursor);
+    let run = |cmd: &'static str| {
+        let editor = editor.to_owned();
+        move |s: &mut AppState, tx: &mut Tx| {
+            s.execute_command(cmd, tx);
+            tx.focus(&editor, false);
+        }
+    };
 
     let label_btn = |label: &'static str, help: &'static str, cmd: &'static str, on: bool| {
         Button::new(label)
@@ -29,7 +43,7 @@ pub fn format_toolbar(theme: &EditorTheme, text: &str, cursor: usize, key: &str)
             })
             .control_size(ControlSize::Small)
             .help(help)
-            .on_press(move |s: &mut AppState, tx: &mut Tx| s.execute_command(cmd, tx))
+            .on_press(run(cmd))
             .build(k)
             .key(format!("fmt-{key}-{cmd}"))
     };
@@ -47,7 +61,7 @@ pub fn format_toolbar(theme: &EditorTheme, text: &str, cursor: usize, key: &str)
             .control_size(ControlSize::Small)
             .label(name)
             .help(help)
-            .on_press(move |s: &mut AppState, tx: &mut Tx| s.execute_command(cmd, tx))
+            .on_press(run(cmd))
             .build(k)
             .key(format!("fmt-{key}-{cmd}"))
     };
@@ -57,6 +71,10 @@ pub fn format_toolbar(theme: &EditorTheme, text: &str, cursor: usize, key: &str)
         .key(format!("format-toolbar-{key}"))
         .gap(2.0)
         .center_y()
+        // In a narrow window the toolbar gives way and fades out at its right edge.
+        .shrink()
+        .min_w(0.0)
+        .clip_fade_x_edges(0.0, 16.0)
         .child(label_btn(
             "H1",
             alt_primary!("Heading 1 (", "1", ")"),

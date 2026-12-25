@@ -748,6 +748,44 @@ mod tests {
     }
 
     #[test]
+    fn formatting_is_refused_in_preview_and_kept_in_range() {
+        let dir = vault(&[("Welcome.md", "Welcome"), ("Plan.md", "```\nx\n```")]);
+        let mut s = state_in(&dir);
+        s.open_note(Path::new("Welcome.md"), None);
+        s.kernel.config.view_mode = ViewMode::Preview;
+        in_window(&mut s, crate::windows::MAIN_WINDOW, |s, tx| {
+            s.execute_command(core_commands::FORMAT_HEADING_1, tx)
+        });
+        assert_eq!(
+            buffer_text(&s, "Welcome.md"),
+            "Welcome",
+            "not changed out of sight"
+        );
+        assert!(s.status_message.is_some());
+
+        // A whole line selected inside a code block: the selection stays inside the text.
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
+        {
+            let edit = s.window_edit_mut(&key).unwrap();
+            edit.anchor = 4;
+            edit.focus = 6;
+        }
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::FORMAT_CODE_BLOCK, tx)
+        });
+        assert_eq!(buffer_text(&s, "Plan.md"), "x");
+        let edit = s.window_edit_mut(&key).unwrap();
+        assert!(edit.anchor <= 1 && edit.focus <= 1);
+
+        // In Preview, the window refuses it too.
+        s.set_window_mode(&key, ViewMode::Preview);
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::FORMAT_BULLET_LIST, tx)
+        });
+        assert_eq!(buffer_text(&s, "Plan.md"), "x");
+    }
+
+    #[test]
     fn editing_commands_in_a_window_act_on_its_note() {
         let dir = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "word")]);
         let mut s = state_in(&dir);

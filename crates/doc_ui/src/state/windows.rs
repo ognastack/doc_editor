@@ -679,6 +679,19 @@ mod hook_tests {
     }
 
     #[test]
+    fn formatting_from_a_window_without_an_editor_stays_there() {
+        let mut s = state();
+        let key = s.open_window(probe());
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::FORMAT_HEADING_1, tx)
+        });
+        assert!(
+            s.pending_main_command.is_none(),
+            "not sent to the main window's note"
+        );
+    }
+
+    #[test]
     fn handed_over_commands_run_only_when_main_takes_focus_soon() {
         let mut s = state();
         let key = s.open_window(probe());
