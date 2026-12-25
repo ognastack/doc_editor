@@ -109,6 +109,17 @@ impl ChangeLog {
         self.changes.iter().filter(|c| !c.reverted).count()
     }
 
+    /// Lines added and removed across the changes not reverted.
+    pub fn active_totals(&self) -> LineStats {
+        self.changes
+            .iter()
+            .filter(|c| !c.reverted)
+            .fold(LineStats::default(), |sum, c| LineStats {
+                added: sum.added + c.stats.added,
+                removed: sum.removed + c.stats.removed,
+            })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
     }
@@ -121,6 +132,31 @@ impl ChangeLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn totals_count_only_changes_not_reverted() {
+        let mut log = ChangeLog::default();
+        log.record(Path::new("a.md"), Some("x\n".into()), "x\ny\nz\n".into());
+        log.record(Path::new("b.md"), None, "new\n".into());
+        log.record(Path::new("c.md"), Some("1\n2\n".into()), "1\n".into());
+        assert_eq!(log.active_count(), 3);
+        assert_eq!(
+            log.active_totals(),
+            LineStats {
+                added: 3,
+                removed: 1
+            }
+        );
+        log.mark_reverted(Path::new("b.md"));
+        assert_eq!(log.active_count(), 2);
+        assert_eq!(
+            log.active_totals(),
+            LineStats {
+                added: 2,
+                removed: 1
+            }
+        );
+    }
 
     #[test]
     fn line_stats_count_the_changed_region() {

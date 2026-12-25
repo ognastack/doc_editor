@@ -567,6 +567,42 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
         .child(right_tools)
 }
 
+/// Files agents changed and haven't been kept or reverted, from the coding agent or the `doc`
+/// command: a chip that opens the Changes list. Hidden when there are none.
+fn agent_changes_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
+    let files = s.agent.changes.active_count();
+    if files == 0 {
+        return None;
+    }
+    let k = &theme.kit;
+    let c = &k.c;
+    let totals = s.agent.changes.active_totals();
+    let label = match files {
+        1 => "1 agent change".to_owned(),
+        n => format!("{n} agent changes"),
+    };
+    Some(
+        k.interactive(
+            row()
+                .key("status-agent-changes")
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .gap(5.0)
+                .center_y()
+                .child(icon(&icons::SPARKLE, 11.0).color(theme.accent))
+                .child(text(label).font(k.ty.small_medium).color(c.text_muted))
+                .child(
+                    text(format!("+{} −{}", totals.added, totals.removed))
+                        .font(k.ty.small)
+                        .color(c.text_faint),
+                )
+                .help("Files agents changed: review, open or revert them")
+                .on_press(|s: &mut AppState| s.review_agent_changes()),
+        ),
+    )
+}
+
 fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
@@ -648,6 +684,10 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
                 theme,
             ));
         }
+    }
+
+    if let Some(chip) = agent_changes_chip(s, theme) {
+        left_group = left_group.child(chip);
     }
 
     if !transient.is_empty() {

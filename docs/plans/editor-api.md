@@ -1,6 +1,6 @@
 # Editor API: let agents (and scripts) use the editor, not just its files
 
-Status: **built**: phases 1–3 and 5 (2026-12-24). Builds on the terminal panel (PR #20).
+Status: **built**: phases 1–5 (2026-12-24; the status-bar chip 2026-12-25). Builds on the terminal panel (PR #20).
 
 Decided while building (the plan's open questions):
 
@@ -136,7 +136,9 @@ identical links.
   vaults, existing connections get `vault_changed` and are not silently re-pointed.
 - **Reviewable writes.** API writes go into a change log like the agent panel's (reuse
   `doc_agent::ChangeLog` and `agent_revert`): each change can be shown as a diff and reverted.
-  A status-bar chip "API: 3 changes" opens it.
+  A status-bar chip ("2 agent changes +6 −0") opens it, and **Keep all** clears the list once
+  reviewed. It counts the coding agent's changes and the API's together, since both are in
+  one list.
 - **Destructive operations are rarer and logged.** There is no delete in v1, only rename and
   move. Trash comes later, behind a confirmation in the app.
 - **Concurrency.** `note.write` and `note.edit` take `base_hash`. A stale hash is refused with

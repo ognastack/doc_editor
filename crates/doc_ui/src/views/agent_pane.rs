@@ -828,9 +828,24 @@ fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
         .gap(6.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
         .child(
-            text(format!("CHANGES ({})", s.agent.changes.active_count()))
-                .font(k.ty.small_medium)
-                .color(c.text_faint),
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    text(format!("CHANGES ({})", s.agent.changes.active_count()))
+                        .font(k.ty.small_medium)
+                        .color(c.text_faint),
+                )
+                .child(
+                    Button::new("Keep all")
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .help("Done reviewing: keep these changes and clear the list")
+                        .on_press(|s: &mut AppState| s.agent_keep_changes())
+                        .build(k)
+                        .key("agent-changes-keep"),
+                ),
         )
         .child(
             col()

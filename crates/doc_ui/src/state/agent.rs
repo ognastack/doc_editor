@@ -157,6 +157,25 @@ impl AppState {
         self.agent_refresh_detection();
     }
 
+    /// Show the files agents changed (the status bar's chip): the agent tab, whose Changes list
+    /// has Open and Revert for each.
+    pub fn review_agent_changes(&mut self) {
+        self.open_agent_panel();
+    }
+
+    /// Done reviewing: keep every change as it is and empty the list (Revert is no longer
+    /// offered for them).
+    pub fn agent_keep_changes(&mut self) {
+        let kept = self.agent.changes.active_count();
+        self.agent.changes.clear();
+        if kept > 0 {
+            self.set_status(match kept {
+                1 => "Kept 1 agent change".to_owned(),
+                n => format!("Kept {n} agent changes"),
+            });
+        }
+    }
+
     /// Login-shell `PATH` if it has been resolved yet (see `attach_waker`).
     fn agent_path_env(&self) -> Option<OsString> {
         self.login_path.get().cloned().flatten()
@@ -696,6 +715,38 @@ mod tests {
             vec!["/opt/My Agent/bin/agent", "--flag", "two words", ""]
         );
         assert!(split_command_line("   ").is_empty());
+    }
+
+    #[test]
+    fn the_changes_chip_opens_the_list_and_keep_all_clears_it() {
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.backlinks_open = false;
+        s.inspector_tab = crate::state::InspectorTab::Backlinks;
+        s.agent
+            .changes
+            .record(Path::new("A.md"), Some("a\n".into()), "a\nb\n".into());
+        s.agent
+            .changes
+            .record(Path::new("B.md"), None, "new\n".into());
+
+        s.review_agent_changes();
+        assert!(s.backlinks_open);
+        assert_eq!(s.inspector_tab, crate::state::InspectorTab::Agent);
+
+        s.agent_keep_changes();
+        assert!(s.agent.changes.is_empty());
+        assert_eq!(
+            s.status_message.as_ref().map(|(m, _)| m.as_str()),
+            Some("Kept 2 agent changes")
+        );
+        // Nothing to keep: no message.
+        s.status_message = None;
+        s.agent_keep_changes();
+        assert!(s.status_message.is_none());
     }
 
     #[cfg(unix)]
