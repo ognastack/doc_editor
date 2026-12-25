@@ -69,6 +69,37 @@ pub fn scene_table_editor(s: &mut AppState) {
     }
 }
 
+/// The slash menu, opened on a new line in the Welcome note and filtered by "li".
+pub fn scene_slash_menu(s: &mut AppState) {
+    scene_split_dark(s);
+    s.kernel.config.view_mode = ViewMode::Editor;
+    let typed = |s: &mut AppState, add: &str| {
+        if let Some(edit) = s.active_edit_mut() {
+            let at = edit.focus;
+            let mut text = edit.text.clone();
+            text.insert_str(at, add);
+            edit.replace_text_recorded(&text);
+            edit.focus = at + add.len();
+            edit.anchor = edit.focus;
+        }
+        s.on_active_buffer_changed();
+        s.update_slash_menu();
+    };
+    if let Some(edit) = s.active_edit_mut()
+        && let Some(p) = edit.text.find("\n\n## Core Features")
+    {
+        edit.anchor = p;
+        edit.focus = p;
+    }
+    typed(s, "\n\n");
+    typed(s, "/");
+    typed(s, "li");
+    // A picture only: the demo vault on disk keeps its note as it is.
+    if let Some(idx) = s.kernel.buffers.active_index {
+        s.kernel.buffers.buffers[idx].dirty = false;
+    }
+}
+
 pub fn scene_preview_rich(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
@@ -832,6 +863,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("split-dark", scene_split_dark),
     ("split-light", scene_split_light),
     ("table-editor", scene_table_editor),
+    ("slash-menu", scene_slash_menu),
     ("preview-rich", scene_preview_rich),
     ("find-replace", scene_find_replace),
     ("quick-switcher", scene_quick_switcher),
