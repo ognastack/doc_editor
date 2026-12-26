@@ -55,7 +55,7 @@ impl AppState {
     }
 
     fn run_command(&mut self, command_id: &str, tx: &mut Tx) {
-        if self.main_file.is_some() {
+        if self.files.main.is_some() {
             match command_id {
                 // A shown file sits in place of the editor: closing closes it, not the note
                 // behind it.

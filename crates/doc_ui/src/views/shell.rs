@@ -368,9 +368,10 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
 
     // A vault file that isn't a note shows in place of the editor (and its toolbar).
     let shown_file = s
-        .main_file
+        .files
+        .main
         .as_ref()
-        .filter(|p| s.file_views.contains_key(*p));
+        .filter(|p| s.files.views.contains_key(*p));
 
     let panes = if let Some(path) = shown_file {
         crate::views::file_view::file_view(

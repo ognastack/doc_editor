@@ -167,8 +167,8 @@ impl AppState {
         self.vault_search.in_flight = false;
         // A clip downloading for the old vault must not land in the new one.
         self.clip_dialog = None;
-        self.main_file = None;
-        self.file_views.clear();
+        self.files.main = None;
+        self.files.views.clear();
         self.graph_panel = super::graph::GraphPanel::default();
         self.vault_graph = super::graph::GraphPanel::for_vault();
         self.pending_note_updates.clear();
@@ -396,7 +396,7 @@ impl AppState {
         };
 
         // A note goes back to the editor from a shown file.
-        self.main_file = None;
+        self.files.main = None;
         if let Some(pos) = self.kernel.buffers.position_by_path(&clean) {
             // A note open only for an editor window becomes a tab too.
             let pos = self.kernel.buffers.attach(pos).unwrap_or(pos);
@@ -492,7 +492,7 @@ impl AppState {
     pub fn select_tab(&mut self, id: &str) {
         self.flush_active_if_dirty();
         if self.kernel.buffers.select_by_id(id) {
-            self.main_file = None;
+            self.files.main = None;
             if self.tree.model.contains(id) {
                 self.tree.model.select(id);
             }

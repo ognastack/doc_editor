@@ -202,18 +202,8 @@ pub struct AppState {
     pub callout_folds: HashSet<String>,
     /// The source picker open now puts its pick in a footnote (Cite Source as Footnote…).
     pub cite_as_footnote: bool,
-    /// The vault file shown in the main area in place of the editor (not a note).
-    pub main_file: Option<PathBuf>,
-    /// Every shown file's preview: the main area's and each file window's.
-    pub file_views: HashMap<PathBuf, files::FileView>,
-    /// `vault_files_rev` when the shown files were last checked against the vault.
-    pub files_seen_rev: u64,
-    /// Counts file reads, so each read gets a fresh image (see `FileView::version`).
-    pub file_view_version: u64,
-    /// The shown files the watcher was last told about.
-    pub watched_files: Vec<PathBuf>,
-    /// How a PDF's text is read: the app sets a helper process (see `files::PdfTextReader`).
-    pub pdf_text: files::PdfTextReader,
+    /// Vault files that aren't notes, shown in the main area or in file windows.
+    pub files: files::FilesState,
 
     /// Find and replace in the active note.
     pub find: find::FindState,
@@ -344,12 +334,7 @@ impl AppState {
             retained_images: Rc::new(RefCell::new(images::RetainedImages::default())),
             callout_folds: HashSet::new(),
             cite_as_footnote: false,
-            main_file: None,
-            file_views: HashMap::new(),
-            files_seen_rev: 0,
-            file_view_version: 0,
-            watched_files: Vec::new(),
-            pdf_text: doc_kernel::files::extract_pdf_text,
+            files: Default::default(),
             find: Default::default(),
             vault_search: Default::default(),
             palette: Default::default(),

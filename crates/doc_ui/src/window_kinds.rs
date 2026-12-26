@@ -535,7 +535,7 @@ mod tests {
         assert_eq!(s.window_editors.len(), 1);
         assert_eq!(s.diagram_drafts.len(), 1);
         assert_eq!(s.drawing_pads.len(), 1);
-        assert!(s.file_views.contains_key(Path::new("Notes/pic.svg")));
+        assert!(s.files.views.contains_key(Path::new("Notes/pic.svg")));
 
         // Renamed in the app: every window follows, and so does its state.
         s.commit_tree_rename("Notes", "Work");
@@ -554,8 +554,8 @@ mod tests {
                 .values()
                 .all(|p| p.file == Path::new("Work/sketch.svg"))
         );
-        assert!(s.file_views.contains_key(Path::new("Work/pic.svg")));
-        assert!(!s.file_views.contains_key(Path::new("Notes/pic.svg")));
+        assert!(s.files.views.contains_key(Path::new("Work/pic.svg")));
+        assert!(!s.files.views.contains_key(Path::new("Notes/pic.svg")));
 
         // Deleted outside the app: the windows of files that aren't notes close, with their
         // state. (A note's removal comes from the disk watcher.)
@@ -571,7 +571,7 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["note", "diagram"]);
         assert!(s.drawing_pads.is_empty());
-        assert!(!s.file_views.contains_key(Path::new("Work/pic.svg")));
+        assert!(!s.files.views.contains_key(Path::new("Work/pic.svg")));
         assert!(
             s.status_message
                 .as_ref()
@@ -599,7 +599,7 @@ mod tests {
         assert!(s.window_editors.is_empty());
         assert!(s.diagram_drafts.is_empty());
         assert!(s.drawing_pads.is_empty());
-        assert!(s.file_views.is_empty());
+        assert!(s.files.views.is_empty());
     }
 
     /// Sessions saved before window kinds still open: every kind's saved form is unchanged.
