@@ -57,6 +57,7 @@ impl AppState {
     /// The notes viewer windows show.
     fn viewed_notes(&self) -> Vec<PathBuf> {
         self.windows
+            .registry
             .entries()
             .iter()
             .filter_map(|e| match &e.content {
@@ -167,6 +168,7 @@ impl AppState {
         }
         let mut viewed: Vec<PathBuf> = self
             .windows
+            .registry
             .entries()
             .iter()
             .filter_map(|e| e.content.note().map(Path::to_path_buf))
@@ -195,6 +197,7 @@ impl AppState {
             };
             if self
                 .windows
+                .registry
                 .entries()
                 .iter()
                 .any(|e| e.content.note() == Some(to))
@@ -259,6 +262,7 @@ impl AppState {
         };
         if let Some(other) = self
             .windows
+            .registry
             .entries()
             .iter()
             .find(|e| e.key != key && e.content.shows_same_as(&content))
@@ -266,7 +270,7 @@ impl AppState {
             tx.focus_window(other.key.clone());
             return;
         }
-        if let Some(entry) = self.windows.get_mut(key) {
+        if let Some(entry) = self.windows.registry.get_mut(key) {
             entry.content = content;
         }
         self.sync_viewer_docs();
@@ -383,7 +387,7 @@ mod tests {
     }
 
     fn viewer_note(s: &AppState, key: &str) -> PathBuf {
-        match &s.windows.get(key).unwrap().content {
+        match &s.windows.registry.get(key).unwrap().content {
             WindowContent::NoteViewer { note } => note.clone(),
             other => panic!("not a viewer: {other:?}"),
         }
@@ -398,7 +402,7 @@ mod tests {
         assert_eq!(s.kernel.buffers.tab_count(), tabs, "no tab is opened");
         let idx = s.kernel.buffers.position_by_id("Other.md").unwrap();
         assert!(!s.kernel.buffers.buffers[idx].in_tab);
-        assert_eq!(s.window_editors[&key].view.edit.text, "# Other\n\nBody");
+        assert_eq!(s.windows.editors[&key].view.edit.text, "# Other\n\nBody");
         assert!(s.viewer_docs.is_empty(), "the buffer is the window's copy");
 
         // Opening the note in the main window makes it a tab as well: still one buffer.
@@ -421,7 +425,7 @@ mod tests {
         s.close_window(&key);
         s.sync_window_editors();
         assert!(s.kernel.buffers.position_by_id("Other.md").is_none());
-        assert!(s.window_editors.is_empty());
+        assert!(s.windows.editors.is_empty());
     }
 
     #[test]
@@ -430,13 +434,13 @@ mod tests {
         let b = vault(&[("Welcome.md", "# Welcome"), ("Other.md", "# From B")]);
         let mut s = state_in(&a);
         let key = s.open_note_window(Path::new("Other.md")).unwrap();
-        assert_eq!(s.window_editors[&key].view.edit.text, "# From A");
+        assert_eq!(s.windows.editors[&key].view.edit.text, "# From A");
 
         s.open_vault_path(b.path().to_path_buf());
         s.sync_window_editors();
-        assert!(s.window_editors.is_empty());
+        assert!(s.windows.editors.is_empty());
         let key = s.open_note_window(Path::new("Other.md")).unwrap();
-        assert_eq!(s.window_editors[&key].view.edit.text, "# From B");
+        assert_eq!(s.windows.editors[&key].view.edit.text, "# From B");
     }
 
     #[test]
@@ -460,12 +464,12 @@ mod tests {
 
         s.agent_revert_change(Path::new("Edited.md"));
         s.sync_window_editors();
-        assert_eq!(s.window_editors[&edited].view.edit.text, "# Before");
+        assert_eq!(s.windows.editors[&edited].view.edit.text, "# Before");
 
         s.agent_revert_change(Path::new("Created.md"));
         s.sync_window_editors();
-        assert!(s.windows.get(&created).is_none());
-        assert!(!s.window_editors.contains_key(&created));
+        assert!(s.windows.registry.get(&created).is_none());
+        assert!(!s.windows.editors.contains_key(&created));
         assert!(s.kernel.buffers.position_by_id("Created.md").is_none());
     }
 
@@ -474,7 +478,7 @@ mod tests {
         let dir = vault(&[("Welcome.md", "# Welcome")]);
         let mut s = state_in(&dir);
         assert!(s.open_note_window(Path::new("Missing.md")).is_none());
-        assert!(s.windows.is_empty());
+        assert!(s.windows.registry.is_empty());
     }
 
     #[test]
@@ -484,7 +488,7 @@ mod tests {
         in_window(&mut s, crate::windows::MAIN_WINDOW, |s, tx| {
             s.execute_command(doc_kernel::core_commands::OPEN_NOTE_WINDOW, tx)
         });
-        let key = s.windows.entries()[0].key.clone();
+        let key = s.windows.registry.entries()[0].key.clone();
         assert_eq!(viewer_note(&s, &key), PathBuf::from("Welcome.md"));
     }
 
@@ -549,7 +553,7 @@ mod tests {
         let buf = &s.kernel.buffers.buffers[idx];
         assert_eq!(buf.content, "# Tasks\n- [x] one");
         assert!(buf.dirty, "saved by autosave, like any edit");
-        assert_eq!(s.window_editors[&key].view.edit.text, buf.content);
+        assert_eq!(s.windows.editors[&key].view.edit.text, buf.content);
         assert!(
             s.active_buffer()
                 .unwrap()
@@ -566,7 +570,7 @@ mod tests {
         let buf = &s.kernel.buffers.buffers[idx];
         assert_eq!(buf.content, "# Tasks\n- [ ] one");
         assert_eq!(s.tab_views["Tasks.md"].edit.text, buf.content);
-        assert_eq!(s.window_editors[&key].view.edit.text, buf.content);
+        assert_eq!(s.windows.editors[&key].view.edit.text, buf.content);
         assert_eq!(s.active_buffer().unwrap().id, "Welcome.md");
 
         // A note in conflict with the disk is not edited from a preview.
@@ -635,7 +639,7 @@ mod tests {
                 DiskEvent::Created(PathBuf::from("Other.md")),
             ],
         );
-        assert!(s.windows.get(&key).is_none());
+        assert!(s.windows.registry.get(&key).is_none());
     }
 
     #[test]
@@ -658,7 +662,7 @@ mod tests {
             ],
         );
         assert!(
-            s.windows.get(&key).is_none(),
+            s.windows.registry.get(&key).is_none(),
             "an ambiguous match closes the window"
         );
 
@@ -684,7 +688,7 @@ mod tests {
                 DiskEvent::Modified(PathBuf::from("Sat.md")),
             ],
         );
-        assert!(s.windows.get(&key).is_none());
+        assert!(s.windows.registry.get(&key).is_none());
 
         // A blank note is never matched either.
         std::fs::write(dir.path().join("Empty.md"), "").unwrap();
@@ -698,7 +702,7 @@ mod tests {
                 DiskEvent::Modified(PathBuf::from("Blank.md")),
             ],
         );
-        assert!(s.windows.get(&key).is_none());
+        assert!(s.windows.registry.get(&key).is_none());
     }
 
     #[test]
@@ -749,6 +753,6 @@ mod tests {
         let key = s.open_note_window(Path::new("Plan.md")).unwrap();
         std::fs::write(dir.path().join("Plan.md"), "# Plan v2").unwrap();
         disk_events(&mut s, vec![DiskEvent::Modified(PathBuf::from("Plan.md"))]);
-        assert_eq!(s.window_editors[&key].view.edit.text, "# Plan v2");
+        assert_eq!(s.windows.editors[&key].view.edit.text, "# Plan v2");
     }
 }

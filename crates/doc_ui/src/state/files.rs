@@ -322,6 +322,7 @@ impl AppState {
     /// The files shown in file windows.
     fn shown_file_windows(&self) -> Vec<PathBuf> {
         self.windows
+            .registry
             .entries()
             .iter()
             .filter_map(|e| match &e.content {
@@ -466,6 +467,35 @@ pub fn file_link(rel_path: &Path) -> String {
 }
 
 /// Paths shown by file windows, for tests.
+/// Vault files that aren't notes, shown in the main area or in file windows.
+pub struct FilesState {
+    /// The vault file shown in the main area in place of the editor (not a note).
+    pub main: Option<PathBuf>,
+    /// Every shown file's preview: the main area's and each file window's.
+    pub views: HashMap<PathBuf, FileView>,
+    /// `vault_files_rev` when the shown files were last checked against the vault.
+    pub seen_rev: u64,
+    /// Counts file reads, so each read gets a fresh image (see `FileView::version`).
+    pub view_version: u64,
+    /// The shown files the watcher was last told about.
+    pub watched: Vec<PathBuf>,
+    /// How a PDF's text is read: the app sets a helper process (see `PdfTextReader`).
+    pub pdf_text: PdfTextReader,
+}
+
+impl Default for FilesState {
+    fn default() -> Self {
+        Self {
+            main: None,
+            views: HashMap::new(),
+            seen_rev: 0,
+            view_version: 0,
+            watched: Vec::new(),
+            pdf_text: doc_kernel::files::extract_pdf_text,
+        }
+    }
+}
+
 #[cfg(test)]
 fn shown_views(s: &AppState) -> std::collections::HashMap<PathBuf, bool> {
     s.files
@@ -647,6 +677,7 @@ mod tests {
         assert!(
             !rt.state
                 .windows
+                .registry
                 .entries()
                 .iter()
                 .any(|e| matches!(e.content, WindowContent::FileViewer { .. })),
@@ -686,6 +717,7 @@ mod tests {
         assert!(
             !rt.state
                 .windows
+                .registry
                 .entries()
                 .iter()
                 .any(|e| matches!(e.content, WindowContent::FileViewer { .. }))
@@ -753,34 +785,5 @@ mod tests {
             file_link(Path::new("papers/[draft].pdf")),
             "[\\[draft\\].pdf](<papers/[draft].pdf>)"
         );
-    }
-}
-
-/// Vault files that aren't notes, shown in the main area or in file windows.
-pub struct FilesState {
-    /// The vault file shown in the main area in place of the editor (not a note).
-    pub main: Option<PathBuf>,
-    /// Every shown file's preview: the main area's and each file window's.
-    pub views: HashMap<PathBuf, FileView>,
-    /// `vault_files_rev` when the shown files were last checked against the vault.
-    pub seen_rev: u64,
-    /// Counts file reads, so each read gets a fresh image (see `FileView::version`).
-    pub view_version: u64,
-    /// The shown files the watcher was last told about.
-    pub watched: Vec<PathBuf>,
-    /// How a PDF's text is read: the app sets a helper process (see `PdfTextReader`).
-    pub pdf_text: PdfTextReader,
-}
-
-impl Default for FilesState {
-    fn default() -> Self {
-        Self {
-            main: None,
-            views: HashMap::new(),
-            seen_rev: 0,
-            view_version: 0,
-            watched: Vec::new(),
-            pdf_text: doc_kernel::files::extract_pdf_text,
-        }
     }
 }

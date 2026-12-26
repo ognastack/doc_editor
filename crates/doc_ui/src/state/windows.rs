@@ -9,6 +9,7 @@ use doc_kernel::core_commands;
 use rune::{Tx, WindowPlacement};
 
 use super::AppState;
+use super::{diagrams, drawing, note_windows};
 use crate::windows::{
     MAIN_WINDOW, SavedWindow, WindowContent, WindowEntry, WindowEvent, WindowRequest, WindowScope,
 };
@@ -94,7 +95,7 @@ fn close_native(entry: &WindowEntry) {
 impl AppState {
     /// Open a window showing `content`, or focus the one that already shows it. Returns its key.
     pub fn open_window(&mut self, content: WindowContent) -> String {
-        let key = self.windows.open(content, None);
+        let key = self.windows.registry.open(content, None);
         self.stamp_window_files(&key);
         self.save_current_session();
         key
@@ -120,13 +121,13 @@ impl AppState {
     fn forget_window(&mut self, key: &str) -> Option<WindowEntry> {
         // A diagram window's last edits go into its note while it is still known.
         if matches!(
-            self.windows.get(key).map(|e| &e.content),
+            self.windows.registry.get(key).map(|e| &e.content),
             Some(WindowContent::Diagram { .. })
         ) {
             self.flush_diagram(key);
         }
-        let was_focused = self.windows.is_focused(key);
-        let entry = self.windows.remove(key)?;
+        let was_focused = self.windows.registry.is_focused(key);
+        let entry = self.windows.registry.remove(key)?;
         if entry.content == WindowContent::VaultGraph {
             // A press or hover over the closed window's canvas will never finish.
             self.vault_graph.forget_pointer();
@@ -150,10 +151,10 @@ impl AppState {
     /// Close every window that belongs to the open vault (the vault is being left). The
     /// session must have been saved before, so they reopen with the vault.
     pub(crate) fn close_vault_windows(&mut self) {
-        let focused = self.windows.focused().to_owned();
-        let removed = self.windows.remove_scope(WindowScope::Vault);
-        self.held_plugin_windows.clear();
-        self.failed_windows.clear();
+        let focused = self.windows.registry.focused().to_owned();
+        let removed = self.windows.registry.remove_scope(WindowScope::Vault);
+        self.windows.held_plugin.clear();
+        self.windows.failed.clear();
         self.close_removed(&focused, removed);
     }
 
@@ -161,19 +162,19 @@ impl AppState {
     /// content close.
     pub fn notify_windows(&mut self, event: WindowEvent) {
         self.main_file_follows(&event);
-        let focused = self.windows.focused().to_owned();
-        let removed = self.windows.apply_event(&event);
+        let focused = self.windows.registry.focused().to_owned();
+        let removed = self.windows.registry.apply_event(&event);
         self.close_removed(&focused, removed);
     }
 
     /// Carry out window changes that need a `Tx` (opening, focusing). Called from `poll` in
     /// every window, so a window asked for anywhere opens within the turn.
     pub fn flush_window_requests(&mut self, tx: &mut Tx) {
-        for request in self.windows.take_requests() {
+        for request in self.windows.registry.take_requests() {
             match request {
                 WindowRequest::Open(key) => {
                     let title = self.window_title(&key);
-                    let Some(entry) = self.windows.get_mut(&key) else {
+                    let Some(entry) = self.windows.registry.get_mut(&key) else {
                         continue;
                     };
                     let spec = crate::views::window::window_spec(entry, &title);
@@ -189,7 +190,7 @@ impl AppState {
     /// The title `key`'s window should have now.
     pub fn window_title(&self, key: &str) -> String {
         let vault = self.has_vault().then(|| self.kernel.vault_name());
-        match self.windows.get(key) {
+        match self.windows.registry.get(key) {
             Some(entry) => {
                 let slot_title = match &entry.content {
                     WindowContent::PluginSlot { plugin_id, slot_id } => self
@@ -210,7 +211,7 @@ impl AppState {
     pub fn sync_window_title(&mut self, tx: &mut Tx) {
         let key = tx_window(tx).to_owned();
         let title = self.window_title(&key);
-        if let Some(entry) = self.windows.get_mut(&key)
+        if let Some(entry) = self.windows.registry.get_mut(&key)
             && entry.shown_title.as_deref() != Some(title.as_str())
         {
             tx.set_title(title.clone());
@@ -223,16 +224,16 @@ impl AppState {
     /// waiting for the main window runs once it has focus.
     pub fn window_focus_changed(&mut self, focused: bool, tx: &mut Tx) {
         let key = tx_window(tx).to_owned();
-        if self.windows.set_focus(&key, focused) {
+        if self.windows.registry.set_focus(&key, focused) {
             self.close_transient_overlays();
         }
         // A late event from a window that is already gone says nothing about where the
         // user is: it must not drop work handed to the main window.
-        if !focused || (key != MAIN_WINDOW && self.windows.get(&key).is_none()) {
+        if !focused || (key != MAIN_WINDOW && self.windows.registry.get(&key).is_none()) {
             return;
         }
         // Handed-over work runs only if the main window is what took focus, soon after.
-        if let Some((work, asked_at)) = self.pending_main_command.take()
+        if let Some((work, asked_at)) = self.windows.pending_main_command.take()
             && key == MAIN_WINDOW
             && asked_at.elapsed() <= PENDING_MAIN_COMMAND_TIMEOUT
         {
@@ -246,7 +247,7 @@ impl AppState {
     /// Hand work from an extra window to the main window: it runs once the main window has
     /// focus (see [`Self::window_focus_changed`]).
     pub(crate) fn run_in_main_window(&mut self, work: PendingMain, tx: &mut Tx) {
-        self.pending_main_command = Some((work, Instant::now()));
+        self.windows.pending_main_command = Some((work, Instant::now()));
         tx.focus_window(MAIN_WINDOW);
     }
 
@@ -259,7 +260,7 @@ impl AppState {
 
     /// Whether overlays (palette, dialogs) are drawn in `window`: they follow keyboard focus.
     pub fn shows_overlays_in(&self, window: &str) -> bool {
-        self.windows.focused() == window
+        self.windows.registry.focused() == window
     }
 
     /// The user closed an extra window (its close button, Cmd/Ctrl+W, the menu). It is no
@@ -277,7 +278,7 @@ impl AppState {
         let key = tx_window(tx).to_owned();
         // A move still waiting to be saved is saved now, while this window is still
         // registered: when quitting, no poll comes after the windows close.
-        if self.windows.get(&key).is_some() && self.window_save_due.take().is_some() {
+        if self.windows.registry.get(&key).is_some() && self.windows.save_due.take().is_some() {
             self.save_current_session();
         }
         self.forget_window(&key);
@@ -292,11 +293,12 @@ impl AppState {
         };
         if entry.content.scope() == WindowScope::Vault
             && !self
-                .failed_windows
+                .windows
+                .failed
                 .iter()
                 .any(|w| w.content.shows_same_as(&entry.content))
         {
-            self.failed_windows.push(SavedWindow {
+            self.windows.failed.push(SavedWindow {
                 content: entry.content,
                 placement: entry.placement,
             });
@@ -307,9 +309,9 @@ impl AppState {
     /// An extra window moved or resized: remember where, and save soon after it settles.
     pub fn window_placement_changed(&mut self, placement: WindowPlacement, tx: &mut Tx) {
         let key = tx_window(tx).to_owned();
-        if let Some(entry) = self.windows.get_mut(&key) {
+        if let Some(entry) = self.windows.registry.get_mut(&key) {
             entry.placement = Some(placement.into());
-            self.window_save_due = Some(Instant::now() + PLACEMENT_SAVE_DELAY);
+            self.windows.save_due = Some(Instant::now() + PLACEMENT_SAVE_DELAY);
             tx.wake_after(PLACEMENT_SAVE_DELAY + Duration::from_millis(50));
         }
     }
@@ -318,9 +320,9 @@ impl AppState {
     /// Runs from every window's poll: the `wake_after` scheduled on a move wakes the window
     /// that moved, not the main one.
     pub fn poll_window_save(&mut self) -> bool {
-        match self.window_save_due {
+        match self.windows.save_due {
             Some(due) if Instant::now() >= due => {
-                self.window_save_due = None;
+                self.windows.save_due = None;
                 self.save_current_session();
                 true
             }
@@ -330,14 +332,15 @@ impl AppState {
 
     /// The vault's windows for its saved session.
     pub(crate) fn saved_windows_json(&self) -> Vec<serde_json::Value> {
-        let open = self.windows.saved_vault_windows();
+        let open = self.windows.registry.saved_vault_windows();
         // A failed window opened again since is already in `open`.
         let failed = self
-            .failed_windows
+            .windows
+            .failed
             .iter()
             .filter(|f| !open.iter().any(|w| w.content.shows_same_as(&f.content)));
         open.iter()
-            .chain(&self.held_plugin_windows)
+            .chain(&self.windows.held_plugin)
             .chain(failed)
             .filter_map(|w| serde_json::to_value(w).ok())
             .collect()
@@ -364,6 +367,7 @@ impl AppState {
                 continue;
             }
             self.windows
+                .registry
                 .restore_inactive(window.content, window.placement);
         }
         self.sync_viewer_docs();
@@ -378,7 +382,7 @@ impl AppState {
     /// Run a command issued in the extra window `key`. Returns whether the window handled
     /// it; otherwise it runs as an app command (see [`command_target`]).
     pub(crate) fn window_command(&mut self, key: &str, command_id: &str, _tx: &mut Tx) -> bool {
-        let Some(entry) = self.windows.get(key) else {
+        let Some(entry) = self.windows.registry.get(key) else {
             return false;
         };
         // Cmd/Ctrl+W closes the window, whatever it shows.
@@ -388,6 +392,52 @@ impl AppState {
         }
         let _ = entry;
         self.window_kind_command(key, command_id)
+    }
+}
+
+/// The extra windows: which are open, and each kind's state for them.
+pub struct WindowsState {
+    pub registry: crate::windows::WindowRegistry,
+    /// When to save the session after a window moved (moves arrive in bursts while dragging).
+    pub save_due: Option<Instant>,
+    /// Work from an extra window that needs the main window's UI (a command, a scroll); it
+    /// runs there once the main window has focus (see `state::windows`).
+    pub pending_main_command: Option<(PendingMain, Instant)>,
+    /// Saved windows of plugins that are not active right now (vault not trusted yet, the
+    /// plugin failed to load or faulted). They stay in the session and reopen once the plugin
+    /// is active again (see `state::plugin_windows`).
+    pub held_plugin: Vec<crate::windows::SavedWindow>,
+    /// Vault windows that could not be opened this run. They stay in the session, so a
+    /// passing failure (at launch, say) does not drop them for good.
+    pub failed: Vec<crate::windows::SavedWindow>,
+    /// Each editor window's own view of its note, by window key.
+    pub editors: note_windows::WindowEditors,
+    /// Each diagram window's draft, by window key.
+    pub diagram_drafts: diagrams::DiagramDrafts,
+    /// Drawing windows' canvases, by window key.
+    pub drawing_pads: drawing::DrawingPads,
+    /// For each window that shows a vault file, the vault's file list (`vault_files_rev`) it
+    /// was last checked against (see `window_kinds::close_windows_whose_files_left`).
+    pub files_seen: std::collections::HashMap<String, u64>,
+    /// The editor window an editing helper is running for (see `in_window_editor`); `None`
+    /// means the main window's active tab.
+    pub editing: Option<String>,
+}
+
+impl Default for WindowsState {
+    fn default() -> Self {
+        Self {
+            registry: crate::windows::WindowRegistry::default(),
+            save_due: None,
+            pending_main_command: None,
+            held_plugin: Vec::new(),
+            failed: Vec::new(),
+            editors: Default::default(),
+            diagram_drafts: Default::default(),
+            drawing_pads: Default::default(),
+            files_seen: Default::default(),
+            editing: None,
+        }
     }
 }
 
@@ -446,7 +496,7 @@ mod tests {
     fn saved_windows_round_trip_and_skip_unknown_entries() {
         let mut s = state();
         let key = s.open_window(probe(None));
-        s.windows.get_mut(&key).unwrap().placement = Some(SavedPlacement {
+        s.windows.registry.get_mut(&key).unwrap().placement = Some(SavedPlacement {
             position: (1, 2),
             content_position: (1, 30),
             content_size: (640, 480),
@@ -465,8 +515,8 @@ mod tests {
 
         let mut t = state();
         t.restore_vault_windows(&saved);
-        assert_eq!(t.windows.entries().len(), 1);
-        let restored = &t.windows.entries()[0];
+        assert_eq!(t.windows.registry.entries().len(), 1);
+        let restored = &t.windows.registry.entries()[0];
         assert_eq!(restored.content, probe(None));
         assert_eq!(restored.placement.unwrap().content_size, (640, 480));
     }
@@ -478,7 +528,7 @@ mod tests {
         let saved = s.saved_windows_json();
         let mut t = state();
         t.restore_vault_windows(&saved);
-        assert!(t.windows.is_empty());
+        assert!(t.windows.registry.is_empty());
     }
 
     #[test]
@@ -486,7 +536,7 @@ mod tests {
         let mut s = state();
         assert!(s.shows_overlays_in(MAIN_WINDOW));
         let key = s.open_window(probe(None));
-        s.windows.set_focus(&key, true);
+        s.windows.registry.set_focus(&key, true);
         assert!(s.shows_overlays_in(&key));
         assert!(!s.shows_overlays_in(MAIN_WINDOW));
     }
@@ -549,20 +599,33 @@ mod vault_tests {
 
         s.open_vault_path(a.path().to_path_buf());
         // Gone.md is not in the vault, so only Plan.md's window comes back.
-        let keys: Vec<String> = s.windows.entries().iter().map(|e| e.key.clone()).collect();
+        let keys: Vec<String> = s
+            .windows
+            .registry
+            .entries()
+            .iter()
+            .map(|e| e.key.clone())
+            .collect();
         assert_eq!(keys.len(), 1);
-        assert_eq!(s.windows.get(&keys[0]).unwrap().content, probe("Plan.md"));
+        assert_eq!(
+            s.windows.registry.get(&keys[0]).unwrap().content,
+            probe("Plan.md")
+        );
         assert!(
             s.windows
+                .registry
                 .take_requests()
                 .contains(&WindowRequest::Open(keys[0].clone()))
         );
 
         s.open_vault_path(b.path().to_path_buf());
-        assert!(s.windows.is_empty(), "leaving a vault closes its windows");
+        assert!(
+            s.windows.registry.is_empty(),
+            "leaving a vault closes its windows"
+        );
 
         s.close_vault();
-        assert!(s.windows.is_empty());
+        assert!(s.windows.registry.is_empty());
     }
 
     #[test]
@@ -570,9 +633,9 @@ mod vault_tests {
         let a = vault(&["Welcome.md"]);
         let mut s = state_with_saved_windows(a.path(), &[probe("Welcome.md")]);
         s.open_vault_path(a.path().to_path_buf());
-        assert_eq!(s.windows.entries().len(), 1);
+        assert_eq!(s.windows.registry.entries().len(), 1);
         s.close_vault();
-        assert!(s.windows.is_empty());
+        assert!(s.windows.registry.is_empty());
     }
 
     #[test]
@@ -584,7 +647,10 @@ mod vault_tests {
         assert!(s.window_title(&key).starts_with("Probe: Plan"));
 
         s.commit_tree_rename("Plan.md", "Roadmap.md");
-        assert_eq!(s.windows.get(&key).unwrap().content, probe("Roadmap.md"));
+        assert_eq!(
+            s.windows.registry.get(&key).unwrap().content,
+            probe("Roadmap.md")
+        );
         assert!(s.window_title(&key).starts_with("Probe: Roadmap"));
     }
 }
@@ -648,7 +714,7 @@ mod hook_tests {
         in_window(&mut s, &key, |s, tx| {
             s.execute_command(core_commands::CLOSE_ACTIVE_TAB, tx)
         });
-        assert!(s.windows.is_empty());
+        assert!(s.windows.registry.is_empty());
         assert!(
             s.palette.mode.is_none(),
             "the palette belonged to the closed window"
@@ -677,7 +743,7 @@ mod hook_tests {
             s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
         });
         in_window(&mut s, &gone, |s, tx| s.window_focus_changed(true, tx));
-        assert!(s.pending_main_command.is_some());
+        assert!(s.windows.pending_main_command.is_some());
     }
 
     #[test]
@@ -688,7 +754,7 @@ mod hook_tests {
             s.execute_command(core_commands::FORMAT_HEADING_1, tx)
         });
         assert!(
-            s.pending_main_command.is_none(),
+            s.windows.pending_main_command.is_none(),
             "not sent to the main window's note"
         );
     }
@@ -700,10 +766,10 @@ mod hook_tests {
         in_window(&mut s, &key, |s, tx| {
             s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
         });
-        assert!(s.pending_main_command.is_some());
+        assert!(s.windows.pending_main_command.is_some());
         // Focus went elsewhere first: the command is dropped, not kept for later.
         in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
-        assert!(s.pending_main_command.is_none());
+        assert!(s.windows.pending_main_command.is_none());
         in_window(&mut s, MAIN_WINDOW, |s, tx| {
             s.window_focus_changed(true, tx)
         });
@@ -713,7 +779,7 @@ mod hook_tests {
         in_window(&mut s, &key, |s, tx| {
             s.execute_command(core_commands::TOGGLE_AGENT_PANEL, tx)
         });
-        if let Some((_, at)) = &mut s.pending_main_command {
+        if let Some((_, at)) = &mut s.windows.pending_main_command {
             *at -= PENDING_MAIN_COMMAND_TIMEOUT * 2;
         }
         in_window(&mut s, MAIN_WINDOW, |s, tx| {
@@ -766,7 +832,7 @@ mod hook_tests {
         let root = s.kernel.vault_root().unwrap().to_path_buf();
         assert_eq!(s.kernel.config.session_for(&root).windows.len(), 1);
         in_window(&mut s, &key, |s, tx| s.window_open_failed("no display", tx));
-        assert!(s.windows.is_empty());
+        assert!(s.windows.registry.is_empty());
         assert_eq!(s.kernel.config.session_for(&root).windows.len(), 1);
         // A later save (switching tabs, say) keeps it too.
         s.save_current_session();
@@ -786,8 +852,8 @@ mod hook_tests {
         })
         .unwrap();
         s.restore_vault_windows(&[saved.clone(), saved]);
-        assert_eq!(s.windows.entries().len(), 1);
-        let requests = s.windows.take_requests();
+        assert_eq!(s.windows.registry.entries().len(), 1);
+        let requests = s.windows.registry.take_requests();
         assert!(
             !requests
                 .iter()
@@ -803,7 +869,7 @@ mod hook_tests {
         s.open_vault_path(dir.path().to_path_buf());
         let key = s.open_window(probe());
         let root = s.kernel.vault_root().unwrap().to_path_buf();
-        let mut placement = s.windows.get(&key).unwrap().placement;
+        let mut placement = s.windows.registry.get(&key).unwrap().placement;
         placement.get_or_insert(crate::windows::SavedPlacement {
             position: (10, 20),
             content_position: (10, 48),
@@ -815,9 +881,9 @@ mod hook_tests {
             display: None,
             work_area: None,
         });
-        s.windows.get_mut(&key).unwrap().placement = placement;
+        s.windows.registry.get_mut(&key).unwrap().placement = placement;
         // The move has not settled yet when the app quits and the window closes.
-        s.window_save_due = Some(Instant::now() + Duration::from_secs(60));
+        s.windows.save_due = Some(Instant::now() + Duration::from_secs(60));
         in_window(&mut s, &key, |s, tx| s.window_closed(tx));
         let saved = s.kernel.config.session_for(&root).windows;
         assert_eq!(saved.len(), 1);
@@ -839,22 +905,23 @@ mod hook_tests {
         };
         let key = s.open_window(content.clone());
         // A move settles and is saved by the moved window's own poll.
-        s.windows.get_mut(&key).unwrap().placement = Some(crate::windows::SavedPlacement {
-            position: (40, 50),
-            content_position: (40, 78),
-            content_size: (700, 500),
-            scale: 1.0,
-            maximized: false,
-            full_screen: false,
-            restore: None,
-            display: None,
-            work_area: None,
-        });
-        s.window_save_due = Some(Instant::now());
+        s.windows.registry.get_mut(&key).unwrap().placement =
+            Some(crate::windows::SavedPlacement {
+                position: (40, 50),
+                content_position: (40, 78),
+                content_size: (700, 500),
+                scale: 1.0,
+                maximized: false,
+                full_screen: false,
+                restore: None,
+                display: None,
+                work_area: None,
+            });
+        s.windows.save_due = Some(Instant::now());
         assert!(s.poll_window_save());
 
         s.open_vault_path(b.path().to_path_buf());
-        assert!(s.windows.is_empty());
+        assert!(s.windows.registry.is_empty());
         let session: VaultSession = s
             .kernel
             .config
@@ -862,8 +929,8 @@ mod hook_tests {
         assert_eq!(session.windows.len(), 1);
 
         s.open_vault_path(a.path().to_path_buf());
-        assert_eq!(s.windows.entries().len(), 1);
-        let restored = &s.windows.entries()[0];
+        assert_eq!(s.windows.registry.entries().len(), 1);
+        let restored = &s.windows.registry.entries()[0];
         assert_eq!(restored.content, content);
         assert_eq!(restored.placement.unwrap().position, (40, 50));
         assert!(

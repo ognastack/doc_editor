@@ -253,7 +253,7 @@ impl AppState {
     /// The poll of the window `tx` is drawing, for kinds that have one.
     pub(crate) fn window_kind_poll(&mut self, tx: &mut rune::Tx) -> bool {
         let key = crate::state::tx_window(tx).to_owned();
-        let Some(entry) = self.windows.get(&key) else {
+        let Some(entry) = self.windows.registry.get(&key) else {
             return false;
         };
         match kind_of(&entry.content).poll {
@@ -264,7 +264,7 @@ impl AppState {
 
     /// Run `command_id` in window `key` if its kind takes it.
     pub(crate) fn window_kind_command(&mut self, key: &str, command_id: &str) -> bool {
-        let Some(entry) = self.windows.get(key) else {
+        let Some(entry) = self.windows.registry.get(key) else {
             return false;
         };
         match kind_of(&entry.content).command {
@@ -275,7 +275,7 @@ impl AppState {
 
     /// Give `ev` to window `key` if its kind takes keys. Returns whether it took it.
     pub(crate) fn window_kind_key(&mut self, key: &str, ev: &KeyEvent) -> bool {
-        let Some(entry) = self.windows.get(key) else {
+        let Some(entry) = self.windows.registry.get(key) else {
             return false;
         };
         match kind_of(&entry.content).key {
@@ -290,11 +290,15 @@ impl AppState {
     pub(crate) fn stamp_window_files(&mut self, key: &str) {
         let shows_file = self
             .windows
+            .registry
             .get(key)
             .is_some_and(|e| kind_of(&e.content).file_left != FileLeft::Stays);
         if shows_file {
             let rev = self.kernel.vault_files_rev;
-            self.window_files_seen.entry(key.to_string()).or_insert(rev);
+            self.windows
+                .files_seen
+                .entry(key.to_string())
+                .or_insert(rev);
         }
     }
 
@@ -306,9 +310,9 @@ impl AppState {
     /// even if the list is behind.
     fn close_windows_whose_files_left(&mut self) -> bool {
         let rev = self.kernel.vault_files_rev;
-        let mut seen = std::mem::take(&mut self.window_files_seen);
+        let mut seen = std::mem::take(&mut self.windows.files_seen);
         let mut gone: Vec<(PathBuf, FileLeft)> = Vec::new();
-        for e in self.windows.entries() {
+        for e in self.windows.registry.entries() {
             let left = kind_of(&e.content).file_left;
             let Some(path) = e.content.note().filter(|_| left != FileLeft::Stays) else {
                 continue;
@@ -323,7 +327,7 @@ impl AppState {
                 gone.push((path.to_path_buf(), left));
             }
         }
-        self.window_files_seen = seen;
+        self.windows.files_seen = seen;
         gone.sort_by(|a, b| a.0.cmp(&b.0));
         gone.dedup_by(|a, b| a.0 == b.0);
         let changed = !gone.is_empty();
@@ -336,8 +340,8 @@ impl AppState {
             }
             self.notify_windows(crate::windows::WindowEvent::Removed { path });
         }
-        let open = &self.windows;
-        self.window_files_seen.retain(|k, _| open.get(k).is_some());
+        let open = &self.windows.registry;
+        self.windows.files_seen.retain(|k, _| open.get(k).is_some());
         changed
     }
 }
@@ -458,21 +462,21 @@ mod tests {
         ];
         s.poll();
         assert!(
-            keys.iter().all(|k| s.windows.get(k).is_some()),
+            keys.iter().all(|k| s.windows.registry.get(k).is_some()),
             "kept until the list changes"
         );
         assert_eq!(
-            s.drawing_pads.len(),
+            s.windows.drawing_pads.len(),
             1,
             "the drawing window shows why it can't be read"
         );
 
         s.kernel.vault_files_rev += 1; // the list changed (another file came or went)
         s.poll();
-        assert!(s.windows.entries().is_empty(), "all closed");
-        assert!(s.drawing_pads.is_empty());
+        assert!(s.windows.registry.entries().is_empty(), "all closed");
+        assert!(s.windows.drawing_pads.is_empty());
         assert!(
-            s.window_files_seen.is_empty(),
+            s.windows.files_seen.is_empty(),
             "closed windows are forgotten"
         );
         let status = s
@@ -532,25 +536,27 @@ mod tests {
         s.open_vault_path(dir.path().to_path_buf());
         let keys = open_kinds(&mut s, "Notes");
         assert_eq!(keys.len(), 4, "every kind opened");
-        assert_eq!(s.window_editors.len(), 1);
-        assert_eq!(s.diagram_drafts.len(), 1);
-        assert_eq!(s.drawing_pads.len(), 1);
+        assert_eq!(s.windows.editors.len(), 1);
+        assert_eq!(s.windows.diagram_drafts.len(), 1);
+        assert_eq!(s.windows.drawing_pads.len(), 1);
         assert!(s.files.views.contains_key(Path::new("Notes/pic.svg")));
 
         // Renamed in the app: every window follows, and so does its state.
         s.commit_tree_rename("Notes", "Work");
         s.sync_window_kinds();
         for key in &keys {
-            let note = s.windows.get(key).unwrap().content.note().unwrap();
+            let note = s.windows.registry.get(key).unwrap().content.note().unwrap();
             assert!(note.starts_with("Work"), "{key} follows: {note:?}");
         }
         assert!(
-            s.window_editors
+            s.windows
+                .editors
                 .values()
                 .all(|w| w.note == Path::new("Work/Plan.md"))
         );
         assert!(
-            s.drawing_pads
+            s.windows
+                .drawing_pads
                 .values()
                 .all(|p| p.file == Path::new("Work/sketch.svg"))
         );
@@ -565,12 +571,13 @@ mod tests {
         s.sync_window_kinds();
         let kinds: Vec<&str> = s
             .windows
+            .registry
             .entries()
             .iter()
             .map(|e| kind_of(&e.content).name)
             .collect();
         assert_eq!(kinds, ["note", "diagram"]);
-        assert!(s.drawing_pads.is_empty());
+        assert!(s.windows.drawing_pads.is_empty());
         assert!(!s.files.views.contains_key(Path::new("Work/pic.svg")));
         assert!(
             s.status_message
@@ -589,16 +596,19 @@ mod tests {
         s.sync_window_kinds();
         s.kernel.vault_files_rev += 1;
         s.sync_window_kinds();
-        assert!(s.windows.get(&late).is_some(), "still on disk: kept");
+        assert!(
+            s.windows.registry.get(&late).is_some(),
+            "still on disk: kept"
+        );
 
         // Another vault: every vault window closes, and every kind lets its state go.
         let other = tempfile::TempDir::new().unwrap();
         s.open_vault_path(other.path().to_path_buf());
         s.sync_window_kinds();
-        assert!(s.windows.entries().is_empty());
-        assert!(s.window_editors.is_empty());
-        assert!(s.diagram_drafts.is_empty());
-        assert!(s.drawing_pads.is_empty());
+        assert!(s.windows.registry.entries().is_empty());
+        assert!(s.windows.editors.is_empty());
+        assert!(s.windows.diagram_drafts.is_empty());
+        assert!(s.windows.drawing_pads.is_empty());
         assert!(s.files.views.is_empty());
     }
 

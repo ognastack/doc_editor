@@ -204,7 +204,7 @@ impl AppState {
 
     fn edit_in(&self, window: Option<&str>) -> Option<&rune::TextEdit> {
         match window {
-            Some(key) => self.window_editors.get(key).map(|w| &w.view.edit),
+            Some(key) => self.windows.editors.get(key).map(|w| &w.view.edit),
             None => {
                 let id = &self.kernel.buffers.active()?.id;
                 self.tab_views.get(id).map(|v| &v.edit)
@@ -216,7 +216,7 @@ impl AppState {
     /// and still valid there: the slash is where it was, and the cursor is after it on the
     /// same line with no space typed.
     pub fn slash_query(&self) -> Option<String> {
-        self.slash_query_in(self.editing_window.as_deref())
+        self.slash_query_in(self.windows.editing.as_deref())
     }
 
     fn slash_query_in(&self, window: Option<&str>) -> Option<String> {
@@ -272,8 +272,8 @@ impl AppState {
             && !doc_markdown::block_format::in_code_or_front_matter(&edit.text, slash)
         {
             self.slash_menu = Some(SlashMenu {
-                window: self.editing_window.clone(),
-                note: self.slash_note_id(self.editing_window.as_deref()),
+                window: self.windows.editing.clone(),
+                note: self.slash_note_id(self.windows.editing.as_deref()),
                 slash,
                 selected: 0,
             });
@@ -285,7 +285,7 @@ impl AppState {
         let mine = self
             .slash_menu
             .as_ref()
-            .is_some_and(|m| m.window == self.editing_window);
+            .is_some_and(|m| m.window == self.windows.editing);
         if mine && self.slash_query().is_none() {
             self.slash_menu = None;
         }

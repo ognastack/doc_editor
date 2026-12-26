@@ -25,7 +25,7 @@ pub fn drawing_control_key(key: &str, control: &str) -> String {
 pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(pad) = s.drawing_pads.get(key) else {
+    let Some(pad) = s.windows.drawing_pads.get(key) else {
         return col()
             .w_full()
             .h_full()

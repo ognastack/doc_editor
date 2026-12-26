@@ -21,7 +21,7 @@ impl AppState {
     /// The tab's editor text changed from typing: as [`Self::on_active_buffer_changed`], with
     /// the whole-note work waiting for a pause (see the module docs).
     pub fn on_active_buffer_typed(&mut self, tx: &mut Tx) {
-        if let Some(key) = self.editing_window.clone() {
+        if let Some(key) = self.windows.editing.clone() {
             self.on_window_editor_typed(&key, tx);
             return;
         }

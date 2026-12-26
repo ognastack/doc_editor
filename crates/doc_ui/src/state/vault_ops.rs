@@ -150,13 +150,13 @@ impl AppState {
         self.tab_views.clear();
         // Drafts were written before the vault closed; their paths could name the next
         // vault's notes.
-        self.diagram_drafts.clear();
+        self.windows.diagram_drafts.clear();
         // Viewer documents are keyed by note path, which the next vault can reuse.
         self.viewer_docs.clear();
         // Work handed to the main window, and a pending window save, were for the old
         // vault; its session was saved before the switch.
-        self.pending_main_command = None;
-        self.window_save_due = None;
+        self.windows.pending_main_command = None;
+        self.windows.save_due = None;
         self.retained_images.borrow_mut().clear();
         // A search still running in the old vault must not deliver into the new one.
         if let Some(cancel) = self.vault_search.cancel.take() {
@@ -883,6 +883,56 @@ fn collect_dir_paths(nodes: &[VaultNode], out: &mut Vec<String>) {
     }
 }
 
+/// Full-text search across the vault, run in the background.
+pub struct VaultSearch {
+    pub query: TextEdit,
+    pub case_sensitive: bool,
+    pub results: Vec<FileSearchResult>,
+    pub in_flight: bool,
+    pub generation: u64,
+    pub rx: Option<mpsc::Receiver<(u64, Vec<FileSearchResult>)>>,
+    /// Cancellation flag of the in-flight background search (set when superseded).
+    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Default for VaultSearch {
+    fn default() -> Self {
+        Self {
+            query: TextEdit::new(""),
+            case_sensitive: false,
+            results: Vec::new(),
+            in_flight: false,
+            generation: 0,
+            rx: None,
+            cancel: None,
+        }
+    }
+}
+
+/// The sidebar's file tree: its nodes, filter, menus and the New Note or Folder prompt.
+pub struct FileTreeState {
+    pub model: TreeModel<FileNode<()>>,
+    /// `kernel.vault_files_rev` the file tree was last built from.
+    pub rev: u64,
+    pub filter: TextEdit,
+    pub menu: Option<(String, PointerPress)>,
+    pub background_menu: Option<PointerPress>,
+    pub new_item: Option<NewItemPrompt>,
+}
+
+impl Default for FileTreeState {
+    fn default() -> Self {
+        Self {
+            model: TreeModel::new().key("vault-tree"),
+            rev: 0,
+            filter: TextEdit::new(""),
+            menu: None,
+            background_menu: None,
+            new_item: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1090,54 +1140,4 @@ fn percent_decode(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Full-text search across the vault, run in the background.
-pub struct VaultSearch {
-    pub query: TextEdit,
-    pub case_sensitive: bool,
-    pub results: Vec<FileSearchResult>,
-    pub in_flight: bool,
-    pub generation: u64,
-    pub rx: Option<mpsc::Receiver<(u64, Vec<FileSearchResult>)>>,
-    /// Cancellation flag of the in-flight background search (set when superseded).
-    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
-}
-
-impl Default for VaultSearch {
-    fn default() -> Self {
-        Self {
-            query: TextEdit::new(""),
-            case_sensitive: false,
-            results: Vec::new(),
-            in_flight: false,
-            generation: 0,
-            rx: None,
-            cancel: None,
-        }
-    }
-}
-
-/// The sidebar's file tree: its nodes, filter, menus and the New Note or Folder prompt.
-pub struct FileTreeState {
-    pub model: TreeModel<FileNode<()>>,
-    /// `kernel.vault_files_rev` the file tree was last built from.
-    pub rev: u64,
-    pub filter: TextEdit,
-    pub menu: Option<(String, PointerPress)>,
-    pub background_menu: Option<PointerPress>,
-    pub new_item: Option<NewItemPrompt>,
-}
-
-impl Default for FileTreeState {
-    fn default() -> Self {
-        Self {
-            model: TreeModel::new().key("vault-tree"),
-            rev: 0,
-            filter: TextEdit::new(""),
-            menu: None,
-            background_menu: None,
-            new_item: None,
-        }
-    }
 }

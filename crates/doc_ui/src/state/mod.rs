@@ -233,20 +233,8 @@ pub struct AppState {
     /// Login-shell `PATH`, resolved once in the background (GUI launches get a minimal `PATH`).
     pub login_path: agent::LoginPath,
 
-    // Extra native windows
-    pub windows: crate::windows::WindowRegistry,
-    /// When to save the session after a window moved (moves arrive in bursts while dragging).
-    pub window_save_due: Option<Instant>,
-    /// Work from an extra window that needs the main window's UI (a command, a scroll); it
-    /// runs there once the main window has focus (see `state::windows`).
-    pub pending_main_command: Option<(PendingMain, Instant)>,
-    /// Saved windows of plugins that are not active right now (vault not trusted yet, the
-    /// plugin failed to load or faulted). They stay in the session and reopen once the plugin
-    /// is active again (see `state::plugin_windows`).
-    pub held_plugin_windows: Vec<crate::windows::SavedWindow>,
-    /// Vault windows that could not be opened this run. They stay in the session, so a
-    /// passing failure (at launch, say) does not drop them for good.
-    pub failed_windows: Vec<crate::windows::SavedWindow>,
+    /// The extra windows: which are open, and each kind's state for them.
+    pub windows: windows::WindowsState,
     /// The quick-capture draft, kept while its window is closed unsent.
     pub capture_text: TextEdit,
     /// Why the last capture could not be added, shown in the capture window.
@@ -260,23 +248,11 @@ pub struct AppState {
     pub tables_generation: (u64, u64, u64),
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
-    /// Each editor window's own view of its note, by window key.
-    pub window_editors: note_windows::WindowEditors,
-    /// Each diagram window's draft, by window key.
-    pub diagram_drafts: diagrams::DiagramDrafts,
-    /// Drawing windows' canvases, by window key.
-    pub drawing_pads: drawing::DrawingPads,
-    /// For each window that shows a vault file, the vault's file list (`vault_files_rev`) it
-    /// was last checked against (see `window_kinds::close_windows_whose_files_left`).
-    pub window_files_seen: std::collections::HashMap<String, u64>,
     /// The slash menu, while one is open (see `slash.rs`).
     pub slash_menu: Option<slash::SlashMenu>,
     /// The `/query` a slash pick is replacing, for the formatting edit it runs to take out in
     /// the same undo step.
     pub pending_slash_removal: Option<std::ops::Range<usize>>,
-    /// The editor window an editing helper is running for (see `in_window_editor`); `None`
-    /// means the main window's active tab.
-    pub editing_window: Option<String>,
 
     // Status message
     pub status_message: Option<(String, Instant)>,
@@ -347,24 +323,15 @@ impl AppState {
             api: None,
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
-            windows: crate::windows::WindowRegistry::default(),
-            window_save_due: None,
-            pending_main_command: None,
-            held_plugin_windows: Vec::new(),
-            failed_windows: Vec::new(),
+            windows: Default::default(),
             capture_text: TextEdit::new(""),
             capture_error: None,
             template_parent_dir: None,
             clock_override: None,
             tables_generation: (0, 0, 0),
             viewer_docs: HashMap::new(),
-            window_editors: Default::default(),
-            diagram_drafts: Default::default(),
-            drawing_pads: Default::default(),
-            window_files_seen: Default::default(),
             slash_menu: None,
             pending_slash_removal: None,
-            editing_window: None,
             status_message: None,
             persist_enabled: true,
         };
@@ -476,15 +443,15 @@ impl AppState {
     /// The editor that editing commands act on: a note window's while `editing_window`
     /// names it, else the main window's active tab.
     pub fn active_edit(&self) -> Option<&TextEdit> {
-        if let Some(key) = &self.editing_window {
-            return self.window_editors.get(key).map(|w| &w.view.edit);
+        if let Some(key) = &self.windows.editing {
+            return self.windows.editors.get(key).map(|w| &w.view.edit);
         }
         let id = &self.kernel.buffers.active()?.id;
         self.tab_views.get(id).map(|v| &v.edit)
     }
 
     pub fn active_edit_mut(&mut self) -> Option<&mut TextEdit> {
-        if let Some(key) = self.editing_window.clone() {
+        if let Some(key) = self.windows.editing.clone() {
             return self.window_edit_mut(&key);
         }
         let id = self.kernel.buffers.active()?.id.clone();
@@ -492,7 +459,7 @@ impl AppState {
     }
 
     pub fn on_active_selection_changed(&mut self) {
-        if self.editing_window.is_some() {
+        if self.windows.editing.is_some() {
             // A window's cursor is its own: the buffer's is the tab's.
             return;
         }
@@ -507,7 +474,7 @@ impl AppState {
     }
 
     pub fn on_active_buffer_changed(&mut self) {
-        if let Some(key) = self.editing_window.clone() {
+        if let Some(key) = self.windows.editing.clone() {
             self.on_window_editor_changed(&key);
             return;
         }

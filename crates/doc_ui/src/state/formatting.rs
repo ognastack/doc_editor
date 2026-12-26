@@ -70,7 +70,7 @@ impl AppState {
             self.edit_or_insert_drawing();
             return true;
         }
-        let mode = match self.editing_window.clone() {
+        let mode = match self.windows.editing.clone() {
             Some(key) => self.window_mode(&key),
             None => self.view_mode(),
         };

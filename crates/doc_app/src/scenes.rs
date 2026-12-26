@@ -329,7 +329,7 @@ pub fn scene_graph_local(s: &mut AppState) {
 pub fn scene_graph_vault(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_note(Path::new("Welcome.md"), None);
     s.open_vault_graph();
     s.settle_one_graph_now(doc_ui::state::graph::GraphWhich::Vault);
@@ -659,7 +659,7 @@ pub fn scene_vault_closed(s: &mut AppState) {
 pub fn scene_window_probe(s: &mut AppState) {
     vault_scene_base(s);
     // Start from no windows, so the probe is `win-1` whatever the user's last vault restored.
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_window(WindowContent::Probe {
         label: "Probe window".into(),
         note: Some("Welcome.md".into()),
@@ -695,7 +695,7 @@ pub fn scene_window_probe_new_vault(s: &mut AppState) {
 /// An editor window on a note with no open tab, in Split; capture with `--window win-1`.
 pub fn scene_note_viewer(s: &mut AppState) {
     vault_scene_base(s);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_note_window(Path::new("Design/Renderer.md"));
 }
 
@@ -703,7 +703,7 @@ pub fn scene_note_viewer(s: &mut AppState) {
 pub fn scene_note_viewer_light(s: &mut AppState) {
     vault_scene_base(s);
     s.kernel.config.theme = ThemeMode::Light;
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_note_window(Path::new("Welcome.md"));
 }
 
@@ -712,7 +712,7 @@ pub fn scene_plugin_window(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_plugin_window("reading-stats", "stats-window");
 }
 
@@ -722,7 +722,7 @@ pub fn scene_note_window_toolbar(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     if let Some(key) = s.open_note_window(Path::new("Welcome.md")) {
         s.sync_window_editors();
         s.set_window_mode(&key, ViewMode::Split);
@@ -740,7 +740,7 @@ pub fn scene_drawing_window(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     let shape = |tool: Tool, pts: &[[f32; 2]], color: usize, width: f32, fill: bool| {
         let mut it = Item::new(tool, pts[0], PALETTE[color].1, width, fill);
         for p in &pts[1..] {
@@ -839,6 +839,7 @@ pub fn scene_drawing_window(s: &mut AppState) {
 pub fn scene_drawing_in_note(s: &mut AppState) {
     scene_drawing_window(s);
     let Some(drawing) = s
+        .windows
         .drawing_pads
         .values()
         .next()
@@ -855,8 +856,8 @@ pub fn scene_drawing_in_note(s: &mut AppState) {
     if copy_dir(&src, &copy).is_err() {
         return;
     }
-    s.windows = WindowRegistry::default();
-    s.drawing_pads.clear();
+    s.windows.registry = WindowRegistry::default();
+    s.windows.drawing_pads.clear();
     if let Ok(canonical) = std::fs::canonicalize(&copy) {
         s.kernel.config.set_vault_trusted(&canonical, true);
     }
@@ -902,7 +903,7 @@ pub fn scene_diagram_window(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Architecture.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_diagram_window(Path::new("Architecture.md"), 0);
 }
 
@@ -911,7 +912,7 @@ pub fn scene_diagram_window_items(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Architecture.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     if let Some(key) = s.open_diagram_window(Path::new("Architecture.md"), 0) {
         s.apply_diagram_template(&key, 0);
         if let Some(edit) = s.diagram_edit_mut(&key) {
@@ -926,7 +927,7 @@ pub fn scene_diagram_window_items(s: &mut AppState) {
 /// The diagram window with the Bar Chart template and a line series added over it.
 pub fn scene_diagram_window_chart(s: &mut AppState) {
     scene_diagram_window(s);
-    let key = s.windows.entries()[0].key.clone();
+    let key = s.windows.registry.entries()[0].key.clone();
     let bar = AppState::diagram_template_named("Bar Chart").unwrap_or(0);
     s.apply_diagram_template(&key, bar);
     if let Some(edit) = s.diagram_edit_mut(&key) {
@@ -940,7 +941,7 @@ pub fn scene_diagram_window_chart(s: &mut AppState) {
 pub fn scene_diagram_window_quadrant(s: &mut AppState) {
     scene_diagram_window(s);
     s.kernel.config.theme = ThemeMode::Light;
-    let key = s.windows.entries()[0].key.clone();
+    let key = s.windows.registry.entries()[0].key.clone();
     let quadrant = AppState::diagram_template_named("Quadrant").unwrap_or(0);
     s.apply_diagram_template(&key, quadrant);
 }
@@ -948,7 +949,7 @@ pub fn scene_diagram_window_quadrant(s: &mut AppState) {
 /// The diagram window with a source that can't be drawn: it says why.
 pub fn scene_diagram_window_error(s: &mut AppState) {
     scene_diagram_window(s);
-    let key = s.windows.entries()[0].key.clone();
+    let key = s.windows.registry.entries()[0].key.clone();
     if let Some(edit) = s.diagram_edit_mut(&key) {
         edit.text = "kanban\n  Todo\n    Write the plan".into();
     }
@@ -958,7 +959,7 @@ pub fn scene_diagram_window_error(s: &mut AppState) {
 pub fn scene_diagram_window_light(s: &mut AppState) {
     scene_diagram_window(s);
     s.kernel.config.theme = ThemeMode::Light;
-    let key = s.windows.entries()[0].key.clone();
+    let key = s.windows.registry.entries()[0].key.clone();
     s.apply_diagram_template(&key, 1);
 }
 
@@ -1163,7 +1164,7 @@ pub fn scene_quick_capture(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_quick_capture();
     s.capture_text =
         TextEdit::new("Acme raised prices 20% on the team plan\nhttps://acme.example/pricing");

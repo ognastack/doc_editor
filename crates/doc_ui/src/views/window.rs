@@ -55,7 +55,7 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let theme = EditorTheme::build(s.theme_mode());
     let key = cx.window_key().unwrap_or(MAIN_WINDOW).to_owned();
 
-    let body = match s.windows.get(&key) {
+    let body = match s.windows.registry.get(&key) {
         Some(entry) => content_view(s, cx, &key, &entry.content.clone(), &theme),
         // Closing: the registry forgot the window before Rune dropped it.
         None => col(),
@@ -358,7 +358,7 @@ fn note_window_view(
     let k = &theme.kit;
     let c = &k.c;
     let (Some(w), Some(idx)) = (
-        s.window_editors.get(key),
+        s.windows.editors.get(key),
         s.kernel.buffers.position_by_path(note),
     ) else {
         // Not loaded yet (the next poll opens it), or it can't be read.

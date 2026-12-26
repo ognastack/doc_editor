@@ -12,7 +12,9 @@ impl AppState {
     pub fn open_quick_capture(&mut self) {
         self.capture_error = None;
         self.capture_text.focused = true;
-        self.windows.open(WindowContent::QuickCapture, None);
+        self.windows
+            .registry
+            .open(WindowContent::QuickCapture, None);
     }
 
     /// The vault a capture goes to when none is open: the last one, or else (after Close
@@ -64,6 +66,7 @@ impl AppState {
                 let key = tx_window(tx).to_owned();
                 if self
                     .windows
+                    .registry
                     .get(&key)
                     .is_some_and(|e| e.content == WindowContent::QuickCapture)
                 {
@@ -106,6 +109,7 @@ mod tests {
 
     fn capture_key(s: &AppState) -> Option<String> {
         s.windows
+            .registry
             .entries()
             .iter()
             .find(|e| e.content == WindowContent::QuickCapture)
@@ -121,7 +125,7 @@ mod tests {
         s.open_quick_capture();
         s.open_quick_capture();
         let key = capture_key(&s).unwrap();
-        assert_eq!(s.windows.entries().len(), 1, "one capture window");
+        assert_eq!(s.windows.registry.entries().len(), 1, "one capture window");
 
         s.capture_text = TextEdit::new("  Pricing page says $49/seat  ");
         in_window(&mut s, &key, |s, tx| s.submit_capture(tx));

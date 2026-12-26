@@ -415,6 +415,7 @@ impl AppState {
     /// Whether the vault graph's window is open.
     pub fn vault_graph_showing(&self) -> bool {
         self.windows
+            .registry
             .entries()
             .iter()
             .any(|e| e.content == WindowContent::VaultGraph)
@@ -1349,6 +1350,7 @@ mod tests {
         let key = rt
             .state
             .windows
+            .registry
             .entries()
             .iter()
             .find(|e| e.content == WindowContent::VaultGraph)

@@ -156,6 +156,7 @@ fn locate(draft: &DiagramDraft, text: &str) -> Option<usize> {
 impl AppState {
     pub(crate) fn diagram_windows(&self) -> Vec<(String, PathBuf, usize)> {
         self.windows
+            .registry
             .entries()
             .iter()
             .filter_map(|e| match &e.content {
@@ -173,7 +174,7 @@ impl AppState {
             .diagram_windows()
             .into_iter()
             .map(|(_, note, _)| note)
-            .chain(self.diagram_drafts.values().map(|d| d.note.clone()))
+            .chain(self.windows.diagram_drafts.values().map(|d| d.note.clone()))
             .collect();
         notes.sort();
         notes.dedup();
@@ -199,15 +200,15 @@ impl AppState {
     /// line and open that. Runs on the main window's tab or, within `in_window_editor`, on an
     /// editor window's note.
     pub fn edit_or_insert_diagram(&mut self) {
-        let note = match self.editing_window.clone() {
-            Some(key) => self.window_editors.get(&key).map(|w| w.note.clone()),
+        let note = match self.windows.editing.clone() {
+            Some(key) => self.windows.editors.get(&key).map(|w| w.note.clone()),
             None => self.active_buffer().map(|b| b.rel_path.clone()),
         };
         let Some(note) = note else {
             self.set_status("Open a note to add a diagram");
             return;
         };
-        let preview = match self.editing_window.clone() {
+        let preview = match self.windows.editing.clone() {
             Some(key) => self.window_mode(&key),
             None => self.view_mode(),
         } == doc_storage::config::ViewMode::Preview;
@@ -253,6 +254,7 @@ impl AppState {
 
         // Closed windows (normally flushed as they closed): their last edits go in now.
         let closed: Vec<String> = self
+            .windows
             .diagram_drafts
             .keys()
             .filter(|k| !windows.iter().any(|(w, ..)| w == *k))
@@ -260,23 +262,24 @@ impl AppState {
             .collect();
         for key in closed {
             self.flush_diagram(&key);
-            self.diagram_drafts.remove(&key);
+            self.windows.diagram_drafts.remove(&key);
             changed = true;
         }
 
         for (key, note, index) in windows {
-            if !self.diagram_drafts.contains_key(&key) {
+            if !self.windows.diagram_drafts.contains_key(&key) {
                 let Some(idx) = self.ensure_window_buffer(&note) else {
                     continue;
                 };
                 let text = self.kernel.buffers.buffers[idx].content.clone();
-                self.diagram_drafts
+                self.windows
+                    .diagram_drafts
                     .insert(key.clone(), DiagramDraft::new(note, index, &text));
                 changed = true;
                 continue;
             }
             changed |= self.refresh_diagram(&key);
-            let due = self.diagram_drafts[&key]
+            let due = self.windows.diagram_drafts[&key]
                 .pending_since
                 .is_some_and(|t| t.elapsed() >= DIAGRAM_WRITE_DELAY);
             if due && self.write_diagram(&key) {
@@ -289,11 +292,11 @@ impl AppState {
     /// Bring window `key`'s draft up to date with its note: which note (after a rename), where
     /// its block is, and whether the note changed it. Returns whether anything shown changed.
     fn refresh_diagram(&mut self, key: &str) -> bool {
-        let window_note = match self.windows.get(key).map(|e| &e.content) {
+        let window_note = match self.windows.registry.get(key).map(|e| &e.content) {
             Some(WindowContent::Diagram { note, .. }) => Some(note.clone()),
             _ => None,
         };
-        let Some(draft) = self.diagram_drafts.get(key) else {
+        let Some(draft) = self.windows.diagram_drafts.get(key) else {
             return false;
         };
         let note = window_note.unwrap_or_else(|| draft.note.clone());
@@ -301,7 +304,11 @@ impl AppState {
             return false;
         };
         let text = self.kernel.buffers.buffers[idx].content.clone();
-        let draft = self.diagram_drafts.get_mut(key).expect("checked above");
+        let draft = self
+            .windows
+            .diagram_drafts
+            .get_mut(key)
+            .expect("checked above");
         let mut changed = false;
         if draft.note != note {
             draft.note = note;
@@ -339,7 +346,7 @@ impl AppState {
             }
         }
         let index = draft.index;
-        if index != draft_index_of(&self.windows, key) {
+        if index != draft_index_of(&self.windows.registry, key) {
             self.set_diagram_window_index(key, index);
         }
         changed
@@ -348,7 +355,7 @@ impl AppState {
     /// The window's content follows its block's new position (so reopening finds it, and the
     /// session saves it).
     fn set_diagram_window_index(&mut self, key: &str, index: usize) {
-        if let Some(entry) = self.windows.get_mut(key)
+        if let Some(entry) = self.windows.registry.get_mut(key)
             && let WindowContent::Diagram { note, .. } = &entry.content
         {
             entry.content = WindowContent::Diagram {
@@ -360,7 +367,7 @@ impl AppState {
 
     /// The diagram window's source was typed in.
     pub fn on_diagram_typed(&mut self, key: &str) {
-        if let Some(d) = self.diagram_drafts.get_mut(key) {
+        if let Some(d) = self.windows.diagram_drafts.get_mut(key) {
             d.pending_since = Some(Instant::now());
         }
         if let Some(tx) = &self.autosave_wake_tx {
@@ -373,7 +380,7 @@ impl AppState {
     /// Returns whether the note changed.
     fn write_diagram(&mut self, key: &str) -> bool {
         self.refresh_diagram(key);
-        let Some(draft) = self.diagram_drafts.get_mut(key) else {
+        let Some(draft) = self.windows.diagram_drafts.get_mut(key) else {
             return false;
         };
         draft.pending_since = None;
@@ -405,7 +412,7 @@ impl AppState {
         index: usize,
         source: String,
     ) -> bool {
-        if let Some(d) = self.diagram_drafts.get_mut(key) {
+        if let Some(d) = self.windows.diagram_drafts.get_mut(key) {
             d.saw(&new, index);
             d.synced = mermaid_blocks(&new)
                 .get(index)
@@ -431,7 +438,7 @@ impl AppState {
         if self.write_diagram(key) {
             return;
         }
-        let Some(d) = self.diagram_drafts.get(key) else {
+        let Some(d) = self.windows.diagram_drafts.get(key) else {
             return;
         };
         if !d.has_unwritten() {
@@ -451,7 +458,7 @@ impl AppState {
 
     /// Add the draft as a new block at the end of its note, and point the window at it.
     fn append_diagram_block(&mut self, key: &str) -> bool {
-        let Some(d) = self.diagram_drafts.get(key) else {
+        let Some(d) = self.windows.diagram_drafts.get(key) else {
             return false;
         };
         let (note, source) = (d.note.clone(), normalized(&d.edit.text));
@@ -472,7 +479,7 @@ impl AppState {
     /// Save: write the draft now and save the note.
     pub fn save_diagram_window(&mut self, key: &str) {
         self.write_diagram(key);
-        let Some(note) = self.diagram_drafts.get(key).map(|d| d.note.clone()) else {
+        let Some(note) = self.windows.diagram_drafts.get(key).map(|d| d.note.clone()) else {
             return;
         };
         let Some(idx) = self.kernel.buffers.position_by_path(&note) else {
@@ -496,7 +503,7 @@ impl AppState {
         let Some(t) = DIAGRAM_TEMPLATES.get(template) else {
             return;
         };
-        if let Some(d) = self.diagram_drafts.get_mut(key) {
+        if let Some(d) = self.windows.diagram_drafts.get_mut(key) {
             d.edit.replace_text_recorded(t.source);
             d.edit.anchor = 0;
             d.edit.focus = 0;
@@ -507,7 +514,7 @@ impl AppState {
     /// Add item `item` of the draft's kind of diagram at its cursor, with its text selected
     /// (one undo step in the window's editor).
     pub fn add_diagram_item(&mut self, key: &str, item: usize) {
-        let Some(d) = self.diagram_drafts.get_mut(key) else {
+        let Some(d) = self.windows.diagram_drafts.get_mut(key) else {
             return;
         };
         let Some(kind) = diagram_kind(&d.edit.text) else {
@@ -525,7 +532,7 @@ impl AppState {
 
     /// Resolve a conflict with the note's version of the block.
     pub fn diagram_use_note(&mut self, key: &str) {
-        if let Some(d) = self.diagram_drafts.get_mut(key)
+        if let Some(d) = self.windows.diagram_drafts.get_mut(key)
             && let Some(theirs) = d.conflict.take()
         {
             d.edit.replace_text_recorded(&theirs);
@@ -536,7 +543,7 @@ impl AppState {
 
     /// Resolve a conflict by writing the draft over the note's version.
     pub fn diagram_keep_mine(&mut self, key: &str) {
-        if let Some(d) = self.diagram_drafts.get_mut(key)
+        if let Some(d) = self.windows.diagram_drafts.get_mut(key)
             && let Some(theirs) = d.conflict.take()
         {
             d.synced = theirs;
@@ -553,7 +560,7 @@ impl AppState {
 
     /// Write every draft with unwritten edits now (before the vault closes or the app quits).
     pub fn flush_diagram_windows(&mut self) {
-        let keys: Vec<String> = self.diagram_drafts.keys().cloned().collect();
+        let keys: Vec<String> = self.windows.diagram_drafts.keys().cloned().collect();
         for key in keys {
             self.flush_diagram(&key);
         }
@@ -561,13 +568,16 @@ impl AppState {
 
     /// Set the source's share of window `key`'s width.
     pub fn set_diagram_split(&mut self, key: &str, ratio: f32) {
-        if let Some(d) = self.diagram_drafts.get_mut(key) {
+        if let Some(d) = self.windows.diagram_drafts.get_mut(key) {
             d.split_ratio = ratio.clamp(0.15, 0.85);
         }
     }
 
     pub fn diagram_edit_mut(&mut self, key: &str) -> Option<&mut TextEdit> {
-        self.diagram_drafts.get_mut(key).map(|d| &mut d.edit)
+        self.windows
+            .diagram_drafts
+            .get_mut(key)
+            .map(|d| &mut d.edit)
     }
 
     /// Commands issued in a diagram window. Returns whether it handled `command_id`.
@@ -635,7 +645,7 @@ mod tests {
     fn type_draft(s: &mut AppState, key: &str, text: &str) {
         s.diagram_edit_mut(key).unwrap().text = text.to_owned();
         s.on_diagram_typed(key);
-        s.diagram_drafts.get_mut(key).unwrap().pending_since =
+        s.windows.diagram_drafts.get_mut(key).unwrap().pending_since =
             Some(Instant::now() - DIAGRAM_WRITE_DELAY * 2);
         s.sync_diagram_windows();
     }
@@ -660,7 +670,7 @@ mod tests {
         );
         assert!(text.ends_with("```\n\nintro\n"), "{text}");
         let key = only_window(&s);
-        let d = &s.diagram_drafts[&key];
+        let d = &s.windows.diagram_drafts[&key];
         assert_eq!(d.index, 0);
         assert_eq!(d.edit.text, DIAGRAM_TEMPLATES[0].source);
         assert!(!d.has_unwritten());
@@ -674,8 +684,8 @@ mod tests {
         set_tab_cursor(&mut s, text.find("pie").unwrap());
         s.run_format_command(core_commands::EDIT_DIAGRAM);
         let key = only_window(&s);
-        assert_eq!(s.diagram_drafts[&key].index, 1);
-        assert_eq!(s.diagram_drafts[&key].edit.text, "pie\n\"a\" : 1");
+        assert_eq!(s.windows.diagram_drafts[&key].index, 1);
+        assert_eq!(s.windows.diagram_drafts[&key].edit.text, "pie\n\"a\" : 1");
         assert_eq!(buffer(&s), text, "nothing inserted");
         // Again: the same window, not a second one.
         s.run_format_command(core_commands::EDIT_DIAGRAM);
@@ -695,14 +705,14 @@ mod tests {
         let want = NOTE.replace("graph TD\nA-->B", "graph LR\nA-->C");
         assert_eq!(buffer(&s), want);
         assert_eq!(s.tab_views["Plan.md"].edit.text, want);
-        assert!(!s.diagram_drafts[&key].has_unwritten());
+        assert!(!s.windows.diagram_drafts[&key].has_unwritten());
 
         // Undo in the tab: the note goes back, and the window follows it.
         s.active_edit_mut().unwrap().undo();
         s.on_active_buffer_changed();
         s.sync_diagram_windows();
         assert_eq!(buffer(&s), NOTE);
-        assert_eq!(s.diagram_drafts[&key].edit.text, "graph TD\nA-->B");
+        assert_eq!(s.windows.diagram_drafts[&key].edit.text, "graph TD\nA-->B");
     }
 
     #[test]
@@ -710,9 +720,9 @@ mod tests {
         let (_dir, mut s) = state_with(NOTE);
         let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
         edit_tab(&mut s, &format!("```mermaid\npie\n\"x\" : 1\n```\n{NOTE}"));
-        assert_eq!(s.diagram_drafts[&key].index, 1);
+        assert_eq!(s.windows.diagram_drafts[&key].index, 1);
         assert!(matches!(
-            s.windows.get(&key).unwrap().content,
+            s.windows.registry.get(&key).unwrap().content,
             WindowContent::Diagram { index: 1, .. }
         ));
         type_draft(&mut s, &key, "graph TD\nA-->Z");
@@ -730,28 +740,31 @@ mod tests {
 
         // No edits of its own: the window takes the note's change.
         edit_tab(&mut s, &NOTE.replace("A-->B", "A-->Q"));
-        assert_eq!(s.diagram_drafts[&key].edit.text, "graph TD\nA-->Q");
+        assert_eq!(s.windows.diagram_drafts[&key].edit.text, "graph TD\nA-->Q");
 
         // Both changed: nothing is written until the user picks.
         s.diagram_edit_mut(&key).unwrap().text = "graph TD\nMINE".into();
         s.on_diagram_typed(&key);
         edit_tab(&mut s, &NOTE.replace("A-->B", "THEIRS"));
-        let d = &s.diagram_drafts[&key];
+        let d = &s.windows.diagram_drafts[&key];
         assert_eq!(d.conflict.as_deref(), Some("graph TD\nTHEIRS"));
         type_draft(&mut s, &key, "graph TD\nMINE");
         assert!(buffer(&s).contains("THEIRS"), "not overwritten");
 
         s.diagram_keep_mine(&key);
         assert!(buffer(&s).contains("graph TD\nMINE"));
-        assert!(s.diagram_drafts[&key].conflict.is_none());
+        assert!(s.windows.diagram_drafts[&key].conflict.is_none());
 
         // And the other way.
         s.diagram_edit_mut(&key).unwrap().text = "graph TD\nMINE 2".into();
         s.on_diagram_typed(&key);
         edit_tab(&mut s, &NOTE.replace("A-->B", "THEIRS 2"));
         s.diagram_use_note(&key);
-        assert_eq!(s.diagram_drafts[&key].edit.text, "graph TD\nTHEIRS 2");
-        assert!(!s.diagram_drafts[&key].has_unwritten());
+        assert_eq!(
+            s.windows.diagram_drafts[&key].edit.text,
+            "graph TD\nTHEIRS 2"
+        );
+        assert!(!s.windows.diagram_drafts[&key].has_unwritten());
     }
 
     #[test]
@@ -759,13 +772,13 @@ mod tests {
         let (_dir, mut s) = state_with(NOTE);
         let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
         edit_tab(&mut s, "# Plan\n\nafter\n");
-        assert!(s.diagram_drafts[&key].missing);
+        assert!(s.windows.diagram_drafts[&key].missing);
         type_draft(&mut s, &key, "graph TD\nX");
         assert_eq!(buffer(&s), "# Plan\n\nafter\n", "nowhere to write");
         s.diagram_insert_again(&key);
         let text = buffer(&s);
         assert!(text.ends_with("```mermaid\ngraph TD\nX\n```\n"), "{text}");
-        assert!(!s.diagram_drafts[&key].missing);
+        assert!(!s.windows.diagram_drafts[&key].missing);
     }
 
     #[test]
@@ -777,7 +790,7 @@ mod tests {
         s.close_window(&key);
         s.sync_diagram_windows();
         assert!(buffer(&s).contains("graph TD\nLAST"));
-        assert!(s.diagram_drafts.is_empty());
+        assert!(s.windows.diagram_drafts.is_empty());
 
         let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
         s.diagram_edit_mut(&key).unwrap().text = "graph TD\nSAVED".into();
@@ -821,7 +834,7 @@ mod tests {
         s.diagram_edit_mut(&key).unwrap().text = "AAA mine".into();
         s.on_diagram_typed(&key);
         edit_tab(&mut s, "```mermaid\nBBB\n```\n");
-        let d = &s.diagram_drafts[&key];
+        let d = &s.windows.diagram_drafts[&key];
         assert!(d.missing, "the block is gone, not BBB");
         assert!(d.conflict.is_none());
         type_draft(&mut s, &key, "AAA mine");
@@ -830,8 +843,8 @@ mod tests {
         s.active_edit_mut().unwrap().undo();
         s.on_active_buffer_changed();
         s.sync_diagram_windows();
-        assert!(!s.diagram_drafts[&key].missing);
-        assert_eq!(s.diagram_drafts[&key].index, 0);
+        assert!(!s.windows.diagram_drafts[&key].missing);
+        assert_eq!(s.windows.diagram_drafts[&key].index, 0);
     }
 
     #[test]
@@ -861,8 +874,8 @@ mod tests {
         let second = s.open_diagram_window(Path::new("Plan.md"), 1).unwrap();
         assert_ne!(first, second);
         edit_tab(&mut s, &format!("```mermaid\nY\n```\n\n{t}"));
-        assert_eq!(s.diagram_drafts[&first].index, 1);
-        assert_eq!(s.diagram_drafts[&second].index, 2);
+        assert_eq!(s.windows.diagram_drafts[&first].index, 1);
+        assert_eq!(s.windows.diagram_drafts[&second].index, 2);
         type_draft(&mut s, &second, "X second");
         assert_eq!(
             buffer(&s),
@@ -877,7 +890,7 @@ mod tests {
         s.diagram_edit_mut(&key).unwrap().text = "graph TD\nMINE".into();
         s.on_diagram_typed(&key);
         edit_tab(&mut s, &NOTE.replace("A-->B", "THEIRS"));
-        assert!(s.diagram_drafts[&key].conflict.is_some());
+        assert!(s.windows.diagram_drafts[&key].conflict.is_some());
         s.close_window(&key);
         let text = buffer(&s);
         assert!(text.contains("graph TD\nTHEIRS"), "theirs kept: {text}");
@@ -892,15 +905,15 @@ mod tests {
         let t = "```mermaid\nA-->B\n\n```\ntext\n";
         let (_dir, mut s) = state_with(t);
         let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
-        assert!(!s.diagram_drafts[&key].has_unwritten());
+        assert!(!s.windows.diagram_drafts[&key].has_unwritten());
         edit_tab(&mut s, &t.replace("text", "more text"));
-        assert!(s.diagram_drafts[&key].conflict.is_none());
+        assert!(s.windows.diagram_drafts[&key].conflict.is_none());
         s.close_window(&key);
         assert_eq!(buffer(&s), t.replace("text", "more text"));
         // Trailing newlines typed in the window are written as typed.
         let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
         type_draft(&mut s, &key, "A-->C\n\n");
-        assert!(!s.diagram_drafts[&key].has_unwritten());
+        assert!(!s.windows.diagram_drafts[&key].has_unwritten());
     }
 
     #[test]
@@ -921,7 +934,7 @@ mod tests {
         edit.anchor = edit.focus;
         // Item 5 of a flowchart: Next Step.
         s.add_diagram_item(&key, 5);
-        let d = &s.diagram_drafts[&key];
+        let d = &s.windows.diagram_drafts[&key];
         assert_eq!(d.edit.text, "graph TD\nA-->B\nB --> N1[Next step]");
         assert_eq!(&d.edit.text[d.edit.anchor..d.edit.focus], "Next step");
         assert!(d.pending_since.is_some());
@@ -929,6 +942,6 @@ mod tests {
         assert!(buffer(&s).contains("A-->B\nB --> N1[Next step]\n```"));
         // Undo in the window takes it out again.
         s.diagram_edit_mut(&key).unwrap().undo();
-        assert_eq!(s.diagram_drafts[&key].edit.text, "graph TD\nA-->B");
+        assert_eq!(s.windows.diagram_drafts[&key].edit.text, "graph TD\nA-->B");
     }
 }
