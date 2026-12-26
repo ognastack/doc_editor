@@ -92,6 +92,10 @@ pub mod core_commands {
     pub const OPEN_NOTE_WINDOW: &str = "core.view.open_note_window";
     pub const STOP_AGENT: &str = "core.agent.stop";
     pub const NEW_AGENT_CONVERSATION: &str = "core.agent.new_conversation";
+    pub const AGENT_SETTINGS: &str = "core.agent.settings";
+    pub const AGENT_ACCESS_OFF: &str = "core.agent.access_off";
+    pub const AGENT_ACCESS_READ_ONLY: &str = "core.agent.access_read_only";
+    pub const AGENT_ACCESS_READ_WRITE: &str = "core.agent.access_read_write";
     pub const TOGGLE_TERMINAL: &str = "core.terminal.toggle";
     pub const NEW_TERMINAL: &str = "core.terminal.new";
     pub const CLOSE_TERMINAL: &str = "core.terminal.close";
@@ -346,6 +350,30 @@ impl CommandRegistry {
             (
                 core_commands::NEW_AGENT_CONVERSATION,
                 "Agent: New Conversation",
+                "Agent",
+                "",
+            ),
+            (
+                core_commands::AGENT_SETTINGS,
+                "Agent: Access Settings for This Vault",
+                "Agent",
+                "",
+            ),
+            (
+                core_commands::AGENT_ACCESS_OFF,
+                "Agent: Turn Off Agent and Terminal Tool Access",
+                "Agent",
+                "",
+            ),
+            (
+                core_commands::AGENT_ACCESS_READ_ONLY,
+                "Agent: Let Agents and Terminal Tools Read Notes Only",
+                "Agent",
+                "",
+            ),
+            (
+                core_commands::AGENT_ACCESS_READ_WRITE,
+                "Agent: Let Agents and Terminal Tools Read and Write Notes",
                 "Agent",
                 "",
             ),

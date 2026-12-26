@@ -280,6 +280,10 @@ the files directly:
 A <note> is a vault path (Research/Editors.md) or a link name (Editors). Text arguments given
 as - are read from standard input. Changes go into the editor (undoable, listed for review).
 
+The user decides what you may do: `doc info` shows it (access: read_only, read_write or off,
+and the folders writes are limited to). A refused change says why; tell the user instead of
+working around it (only they can change it, in the editor).
+
 Commands:
 {}",
         METHODS

@@ -1,3 +1,4 @@
+pub mod agent_access;
 pub mod agent_fs;
 pub mod api;
 pub mod buffers;
@@ -17,6 +18,7 @@ pub mod search;
 pub mod slots;
 pub mod workspace;
 
+pub use agent_access::{FolderError, normalize_folder, write_allowed};
 pub use agent_fs::{AgentFsError, AgentWrite, simplify_verbatim};
 pub use api::{ApiError, LinkIssue, LinkProblem, NoteRename, NoteWrite, text_hash};
 pub use buffers::{AUTOSAVE_DEBOUNCE, BufferManager, DocumentBuffer};

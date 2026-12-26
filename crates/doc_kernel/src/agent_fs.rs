@@ -36,6 +36,12 @@ pub enum AgentFsError {
     Changed(PathBuf),
     /// The file no longer exists at this path (renamed or deleted).
     Gone(PathBuf),
+    /// The user lets agents write only in some folders, and `path` is in none of them.
+    NotAllowed {
+        path: PathBuf,
+        /// The allowed folders, as the user entered them.
+        folders: Vec<String>,
+    },
     Io(String),
 }
 
@@ -63,6 +69,9 @@ impl fmt::Display for AgentFsError {
                 p.display()
             ),
             Self::Gone(p) => write!(f, "{} no longer exists (renamed or deleted)", p.display()),
+            Self::NotAllowed { path, folders } => {
+                f.write_str(&crate::agent_access::not_allowed_message(path, folders))
+            }
             Self::Io(e) => write!(f, "{e}"),
         }
     }
@@ -224,9 +233,21 @@ impl WorkspaceKernel {
     }
 
     /// Serve `fs/write_text_file`. Open notes are edited in their buffer; other files are written
-    /// to disk (atomically) and re-indexed.
+    /// to disk (atomically) and re-indexed. Refused outside the vault's allowed folders, if it
+    /// has any (see [`Self::check_agent_write`]).
     pub fn agent_write(&mut self, abs: &Path, content: &str) -> Result<AgentWrite, AgentFsError> {
         let rel = self.agent_rel_path(abs)?;
+        self.check_agent_write(&rel)?;
+        self.write_agent_text(rel, content)
+    }
+
+    /// Write `content` to vault path `rel` (already confined by [`Self::agent_rel_path`]) as an
+    /// agent's edit, without the allowed-folders check: the caller has made it.
+    pub(crate) fn write_agent_text(
+        &mut self,
+        rel: PathBuf,
+        content: &str,
+    ) -> Result<AgentWrite, AgentFsError> {
         if let Some(idx) = self.buffers.position_by_path(&rel) {
             if self.buffers.buffers[idx].conflict_on_disk {
                 // Neither side would be safe: autosave is paused for this note, and the user's

@@ -196,8 +196,37 @@ impl Default for NotePreferences {
     }
 }
 
+/// What programs given the editor API (shells in the terminal panel, the `doc` command, its MCP
+/// server) may do in a vault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiAccess {
+    /// Every call is refused.
+    Off,
+    /// Notes can be read (and shown to the user), not changed.
+    #[default]
+    ReadOnly,
+    /// Notes can be read and changed (within the vault's allowed folders, if it has any).
+    ReadWrite,
+}
+
+impl ApiAccess {
+    /// All levels, from least to most allowed.
+    pub const ALL: [ApiAccess; 3] = [ApiAccess::Off, ApiAccess::ReadOnly, ApiAccess::ReadWrite];
+
+    /// A short name for menus and the status bar.
+    pub fn label(self) -> &'static str {
+        match self {
+            ApiAccess::Off => "Off",
+            ApiAccess::ReadOnly => "Read notes",
+            ApiAccess::ReadWrite => "Read and write notes",
+        }
+    }
+}
+
 /// Coding-agent (ACP) settings. The command lives only in this global config, never in vault
-/// files, so opening a vault can never choose what program runs.
+/// files, so opening a vault can never choose what program runs. For the same reason the
+/// access settings below live here: an agent that can write the vault can't change them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AgentPreferences {
     /// Built-in preset id (`antigravity`, `gemini`, `claude`) or `custom`.
@@ -211,6 +240,34 @@ pub struct AgentPreferences {
     /// Canonical vault roots where the user allowed the agent to run.
     #[serde(default)]
     pub enabled_vaults: HashSet<String>,
+    /// API access per canonical vault root; a vault with no entry is
+    /// [`ApiAccess::ReadOnly`]. A level this version doesn't know reads as read only.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "deserialize_access_map"
+    )]
+    pub api_access: HashMap<String, ApiAccess>,
+    /// Per canonical vault root: the vault-relative folders (`/`-separated) agents may write
+    /// in, through the API and the agent panel. None listed (or no entry): anywhere.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub write_folders: HashMap<String, Vec<String>>,
+}
+
+/// Read [`AgentPreferences::api_access`], taking a level it doesn't know (from a newer
+/// version) as read only rather than failing the whole config.
+fn deserialize_access_map<'de, D>(d: D) -> std::result::Result<HashMap<String, ApiAccess>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: HashMap<String, serde_json::Value> = HashMap::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .map(|(k, v)| {
+            let level = serde_json::from_value(v).unwrap_or(ApiAccess::ReadOnly);
+            (k, level)
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -510,6 +567,42 @@ impl AppConfig {
         }
     }
 
+    /// What the editor API may do in the vault at `vault_root` (read only unless the user
+    /// chose otherwise).
+    pub fn api_access_for(&self, vault_root: &Path) -> ApiAccess {
+        let key = vault_root.to_string_lossy().to_string();
+        self.agent.api_access.get(&key).copied().unwrap_or_default()
+    }
+
+    pub fn set_api_access_for(&mut self, vault_root: &Path, access: ApiAccess) {
+        let key = vault_root.to_string_lossy().to_string();
+        if access == ApiAccess::default() {
+            self.agent.api_access.remove(&key);
+        } else {
+            self.agent.api_access.insert(key, access);
+        }
+    }
+
+    /// The folders agents may write in, in the vault at `vault_root`, as the user entered them
+    /// (vault-relative, `/`-separated). Empty: anywhere in the vault.
+    pub fn agent_write_folders_for(&self, vault_root: &Path) -> &[String] {
+        let key = vault_root.to_string_lossy().to_string();
+        self.agent
+            .write_folders
+            .get(&key)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn set_agent_write_folders_for(&mut self, vault_root: &Path, folders: Vec<String>) {
+        let key = vault_root.to_string_lossy().to_string();
+        if folders.is_empty() {
+            self.agent.write_folders.remove(&key);
+        } else {
+            self.agent.write_folders.insert(key, folders);
+        }
+    }
+
     pub fn is_plugin_enabled(&self, plugin_id: &str) -> bool {
         !self.plugins.disabled_plugins.contains(plugin_id)
     }
@@ -619,6 +712,49 @@ pub fn plugin_dir_fingerprint_with(plugin_dir: &Path, loaded: &[(&str, &[u8])]) 
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn api_access_defaults_to_read_only_and_survives_a_round_trip() {
+        let root = Path::new("/vaults/Work");
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.api_access_for(root), ApiAccess::ReadOnly);
+        // A config from before the setting existed: read only too.
+        let old: AppConfig =
+            serde_json::from_str(r#"{"agent":{"enabled_vaults":["/vaults/Work"]}}"#).unwrap();
+        assert_eq!(old.api_access_for(root), ApiAccess::ReadOnly);
+
+        cfg.set_api_access_for(root, ApiAccess::ReadWrite);
+        cfg.set_api_access_for(Path::new("/vaults/Home"), ApiAccess::Off);
+        cfg.set_agent_write_folders_for(root, vec!["Drafts".into(), "Research/AI".into()]);
+        let back: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.api_access_for(root), ApiAccess::ReadWrite);
+        assert_eq!(
+            back.api_access_for(Path::new("/vaults/Home")),
+            ApiAccess::Off
+        );
+        assert_eq!(
+            back.agent_write_folders_for(root),
+            ["Drafts".to_owned(), "Research/AI".to_owned()]
+        );
+        assert!(
+            back.agent_write_folders_for(Path::new("/vaults/Home"))
+                .is_empty()
+        );
+
+        // Back to the default: no entry left behind.
+        cfg.set_api_access_for(root, ApiAccess::ReadOnly);
+        cfg.set_agent_write_folders_for(root, Vec::new());
+        assert!(!cfg.agent.api_access.contains_key("/vaults/Work"));
+        assert!(cfg.agent.write_folders.is_empty());
+
+        // A level from a newer version is read only, and the rest of the config still loads.
+        let newer: AppConfig = serde_json::from_str(
+            r#"{"theme":"Light","agent":{"api_access":{"/vaults/Work":"ask_first"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(newer.theme, ThemeMode::Light);
+        assert_eq!(newer.api_access_for(root), ApiAccess::ReadOnly);
+    }
 
     #[test]
     fn vault_trust_is_pinned_to_plugin_contents() {

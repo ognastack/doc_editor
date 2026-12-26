@@ -116,12 +116,23 @@ fn tool(m: &MethodSpec) -> Value {
         .filter(|p| p.required)
         .map(|p| p.name)
         .collect();
+    // Every tool is listed whatever the user allows; one that changes notes says it may be
+    // refused, so an agent isn't surprised (and tells the user why).
+    let description = if m.writes() {
+        format!(
+            "{} Changes notes: refused when the user lets agents only read this vault, or \
+             only write in some folders.",
+            m.summary
+        )
+    } else {
+        m.summary.to_owned()
+    };
     json!({
         "name": m.tool_name(),
-        "description": m.summary,
+        "description": description,
         "inputSchema": { "type": "object", "properties": properties, "required": required },
         "annotations": {
-            "readOnlyHint": !m.writes,
+            "readOnlyHint": !m.writes(),
             // Replacing text or moving a note changes what was there; adding doesn't.
             "destructiveHint": matches!(m.name, "note.write" | "note.edit" | "note.rename"),
         },
@@ -156,7 +167,7 @@ fn call_tool(params: &Value, client: &mut Option<Client>) -> Value {
                     "isError": false,
                 });
             }
-            Err(e) if e.code == codes::UNAVAILABLE && attempt == 0 && !m.writes => {
+            Err(e) if e.code == codes::UNAVAILABLE && attempt == 0 && !m.writes() => {
                 *client = None;
             }
             Err(e) if e.code == codes::UNAVAILABLE => {
@@ -206,6 +217,9 @@ mod tests {
         let append = tools.iter().find(|t| t["name"] == "note_append").unwrap();
         assert_eq!(append["inputSchema"]["required"], json!(["note", "text"]));
         assert_eq!(append["annotations"]["readOnlyHint"], false);
+        assert!(append["description"].as_str().unwrap().contains("refused"));
+        let read = tools.iter().find(|t| t["name"] == "note_read").unwrap();
+        assert!(!read["description"].as_str().unwrap().contains("refused"));
     }
 
     #[test]

@@ -50,6 +50,11 @@ pub enum ApiError {
     DiskConflict(PathBuf),
     /// The edit itself can't be applied (heading or text not found, …).
     Edit(EditError),
+    /// The user lets agents write only in some folders, and the note is in none of them.
+    NotAllowed {
+        path: PathBuf,
+        folders: Vec<String>,
+    },
     Io(String),
 }
 
@@ -82,6 +87,9 @@ impl fmt::Display for ApiError {
                 normalize_slash_path(p)
             ),
             ApiError::Edit(e) => e.fmt(f),
+            ApiError::NotAllowed { path, folders } => {
+                f.write_str(&crate::agent_access::not_allowed_message(path, folders))
+            }
             ApiError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -109,6 +117,7 @@ impl From<AgentFsError> for ApiError {
             AgentFsError::NoVault => ApiError::NoVault,
             AgentFsError::NotFound(p) => ApiError::NotFound(normalize_slash_path(&p)),
             AgentFsError::Conflict(p) => ApiError::DiskConflict(p),
+            AgentFsError::NotAllowed { path, folders } => ApiError::NotAllowed { path, folders },
             AgentFsError::NotAbsolute(p)
             | AgentFsError::OutsideVault(p)
             | AgentFsError::Hidden(p)
@@ -426,11 +435,20 @@ impl WorkspaceKernel {
         Ok(())
     }
 
+    /// `rel` (a note path from [`Self::api_note_path`]) checked against the vault's allowed
+    /// folders.
+    fn api_check_write(&self, rel: &Path) -> Result<(), ApiError> {
+        Ok(self.check_agent_write(rel)?)
+    }
+
     /// Put `content` in the note at `rel` (which must exist), as an edit to its open buffer or
-    /// a write to disk.
+    /// a write to disk. Not checked against the allowed folders: the public operations check
+    /// the notes they are asked to change, and a rename's link updates elsewhere may land
+    /// outside them (they only keep links pointing at the moved note).
     fn api_put(&mut self, rel: &Path, content: String) -> Result<NoteWrite, ApiError> {
         let root = self.api_root()?;
-        let write = self.agent_write(&root.join(rel), &content)?;
+        let rel = self.agent_rel_path(&root.join(rel))?;
+        let write = self.write_agent_text(rel, &content)?;
         Ok(NoteWrite {
             rel_path: write.rel_path,
             before: write.before,
@@ -450,6 +468,7 @@ impl WorkspaceKernel {
         base_hash: Option<&str>,
     ) -> Result<NoteWrite, ApiError> {
         let rel = self.api_note_path(&self.resolve_note_ref(note)?)?;
+        self.api_check_write(&rel)?;
         let current = self.api_read(&rel)?;
         self.check_base(&rel, &current, base_hash, true)?;
         self.api_put(&rel, content.to_owned())
@@ -464,6 +483,7 @@ impl WorkspaceKernel {
         base_hash: Option<&str>,
     ) -> Result<NoteWrite, ApiError> {
         let rel = self.api_note_path(&self.resolve_note_ref(note)?)?;
+        self.api_check_write(&rel)?;
         let current = self.api_read(&rel)?;
         self.check_base(&rel, &current, base_hash, false)?;
         let next = append_to_note(&current, text, heading)?;
@@ -479,6 +499,7 @@ impl WorkspaceKernel {
         base_hash: Option<&str>,
     ) -> Result<NoteWrite, ApiError> {
         let rel = self.api_note_path(&self.resolve_note_ref(note)?)?;
+        self.api_check_write(&rel)?;
         let current = self.api_read(&rel)?;
         self.check_base(&rel, &current, base_hash, false)?;
         let next = replace_exactly_once(&current, old, new)?;
@@ -518,6 +539,7 @@ impl WorkspaceKernel {
         };
         let wanted = Self::note_path(&place.join(name))?;
         let wanted = self.api_note_path(&wanted)?;
+        self.api_check_write(&wanted)?;
         if let Some(existing) = self.index.find_note_ignoring_case(&wanted) {
             return Err(ApiError::Exists(existing));
         }
@@ -545,6 +567,21 @@ impl WorkspaceKernel {
         })
     }
 
+    /// Quick capture for an API caller: [`Self::append_capture`], refused when the capture note
+    /// is outside the vault's allowed folders.
+    pub fn api_capture(
+        &mut self,
+        text: &str,
+        now: NaiveDateTime,
+    ) -> Result<crate::notes::CaptureOutcome, ApiError> {
+        if !self.agent_write_folder_names().is_empty() {
+            let path = self.capture_note_path(now)?;
+            let rel = self.api_note_path(&path)?;
+            self.api_check_write(&rel)?;
+        }
+        Ok(self.append_capture(text, now)?)
+    }
+
     /// Move a note to `to` (a vault path; a bare name keeps the folder) and rewrite every
     /// `[[link]]` that pointed at it, keeping each link's heading and alias. Links to other
     /// notes that the new name would take over are rewritten to keep pointing where they did.
@@ -565,6 +602,10 @@ impl WorkspaceKernel {
         };
         let requested = Self::note_path(&to)?;
         let confined = self.api_note_path(&requested)?;
+        // Both ends inside the allowed folders: moving a note out of them is changing a note
+        // outside them, and moving one in would let an agent take any note.
+        self.api_check_write(&from)?;
+        self.api_check_write(&confined)?;
         let lower = |p: &Path| normalize_slash_path(p).to_lowercase();
         // Only the case changes: on a case-insensitive disk `to` *is* `from`, so it moves
         // through a temporary name.
@@ -1218,5 +1259,63 @@ mod tests {
         assert_eq!(edit_distance("editor", "editors"), 1);
         assert_eq!(edit_distance("kitten", "sitting"), 3);
         assert_eq!(edit_distance("", "abc"), 3);
+    }
+
+    #[test]
+    fn allowed_folders_limit_every_api_write() {
+        let (dir, mut k) =
+            kernel_with(&[("Drafts/A.md", "# A\n"), ("Notes/B.md", "# B\nsee [[A]]\n")]);
+        let root = k.vault_root().unwrap().to_path_buf();
+        k.config
+            .set_agent_write_folders_for(&root, vec!["Drafts".into()]);
+        let refused = |r: Result<NoteWrite, ApiError>| matches!(r, Err(ApiError::NotAllowed { ref folders, .. }) if folders == &["Drafts".to_owned()]);
+        assert!(k.api_append("A", "- ok", None, None).is_ok());
+        assert!(refused(k.api_append("B", "- no", None, None)));
+        assert!(refused(k.api_edit("B", "# B", "# C", None)));
+        let hash = text_hash(&k.api_read(&p("Notes/B.md")).unwrap());
+        assert!(refused(k.api_write("B", "x", Some(&hash))));
+        assert!(
+            k.api_create("New", Some("Drafts/Sub"), None, None, now())
+                .is_ok()
+        );
+        assert!(refused(k.api_create(
+            "New",
+            Some("Notes"),
+            None,
+            None,
+            now()
+        )));
+        assert!(refused(k.api_create("Top", None, None, None, now())));
+        assert!(
+            k.api_create("x", Some("Drafts/../Notes"), None, None, now())
+                .is_err()
+        );
+        // A rename needs both ends inside.
+        assert!(matches!(
+            k.api_rename("B", "Drafts/B"),
+            Err(ApiError::NotAllowed { .. })
+        ));
+        assert!(matches!(
+            k.api_rename("A", "Notes/A"),
+            Err(ApiError::NotAllowed { .. })
+        ));
+        // Inside: allowed, and the link to it from outside still follows it.
+        let r = k.api_rename("A", "Drafts/Renamed").unwrap();
+        assert_eq!(r.to, p("Drafts/Renamed.md"));
+        assert_eq!(r.updated.len(), 1);
+        assert!(r.failed.is_empty());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Notes/B.md")).unwrap(),
+            "# B\nsee [[Renamed]]\n"
+        );
+        assert!(!dir.path().join("Notes/New.md").exists());
+        assert!(!dir.path().join("Top.md").exists());
+        // Capture goes to the inbox, at the top: outside.
+        assert!(matches!(
+            k.api_capture("idea", now()),
+            Err(ApiError::NotAllowed { .. })
+        ));
+        k.config.notes.inbox_note = p("Drafts/Inbox.md");
+        assert!(k.api_capture("idea", now()).is_ok());
     }
 }

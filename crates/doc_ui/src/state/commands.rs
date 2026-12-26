@@ -1,6 +1,6 @@
 use doc_kernel::{QuickSwitchItem, core_commands};
 use doc_markdown::editor_ops::Selection;
-use doc_storage::config::ViewMode;
+use doc_storage::config::{ApiAccess, ViewMode};
 use rune::{TextEdit, Tx};
 
 use super::windows::{CommandTarget, PendingMain, command_target, tx_window};
@@ -187,6 +187,13 @@ impl AppState {
                 self.agent_reset();
                 self.open_agent_panel();
             }
+            core_commands::AGENT_SETTINGS if !self.has_vault() => {
+                self.set_status("Open a vault to change what agents can do in it");
+            }
+            core_commands::AGENT_SETTINGS => self.open_agent_settings(),
+            core_commands::AGENT_ACCESS_OFF => self.set_api_access(ApiAccess::Off),
+            core_commands::AGENT_ACCESS_READ_ONLY => self.set_api_access(ApiAccess::ReadOnly),
+            core_commands::AGENT_ACCESS_READ_WRITE => self.set_api_access(ApiAccess::ReadWrite),
             core_commands::SHOW_OUTLINE => self.show_outline(),
             core_commands::SHOW_TAGS => self.show_tags_panel(tx),
             core_commands::TOGGLE_BACKLINKS => {

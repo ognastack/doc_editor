@@ -45,7 +45,11 @@ pub fn help(m: &MethodSpec) -> String {
     out.push_str(&format!(
         "\nMethod: {}{}",
         m.name,
-        if m.writes { " (changes the vault)" } else { "" }
+        if m.writes() {
+            " (changes the vault)"
+        } else {
+            ""
+        }
     ));
     out
 }
@@ -108,6 +112,13 @@ pub fn print(method: &str, v: &Value) {
             println!("folder: {}", s(&v["root"]));
             if let Some(active) = v["active"].as_str() {
                 println!("active: {active}");
+            }
+            if let Some(access) = v["access"].as_str() {
+                let folders: Vec<&str> = list(v, "write_folders").map(s).collect();
+                match folders.as_slice() {
+                    [] => println!("access: {access}"),
+                    some => println!("access: {access} (writes only in {})", some.join(", ")),
+                }
             }
         }
         "notes.list" => {

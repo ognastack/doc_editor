@@ -146,8 +146,13 @@ impl AppState {
     fn reset_vault_ui(&mut self) {
         // Windows showing the old vault close; they were saved with its session.
         self.close_vault_windows();
-        // The agent session belongs to the previous vault.
+        // The agent session belongs to the previous vault, and so do its access settings
+        // as shown (the settings themselves are read per vault on every call).
         self.agent_reset();
+        self.agent.settings_open = false;
+        self.agent.folder_error = None;
+        self.agent.folder_input.replace_text("");
+        self.agent.vault_folders.clear();
         self.tab_views.clear();
         // Drafts were written before the vault closed; their paths could name the next
         // vault's notes.
@@ -898,6 +903,18 @@ impl AppState {
                     w();
                 }
             });
+    }
+}
+
+impl AppState {
+    /// Every folder the vault shows, as `/`-separated vault paths, sorted ignoring case.
+    pub fn vault_folder_paths(&self) -> Vec<String> {
+        let mut dirs = Vec::new();
+        if let Ok(nodes) = self.kernel.scan_tree() {
+            collect_dir_paths(&nodes, &mut dirs);
+        }
+        dirs.sort_by_key(|d| d.to_lowercase());
+        dirs
     }
 }
 

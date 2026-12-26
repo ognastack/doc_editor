@@ -78,6 +78,14 @@ pub struct AgentPanel {
     /// The user pressed Stop; permission requests that arrive before the turn ends are answered
     /// "cancelled" automatically (they may already be queued when Stop is pressed).
     pub cancel_requested: bool,
+    /// The access settings (what agents may do in this vault) are shown in place of the
+    /// conversation.
+    pub settings_open: bool,
+    /// The allowed-folders field, and why the last folder couldn't be added.
+    pub folder_input: TextEdit,
+    pub folder_error: Option<String>,
+    /// The vault's folders when the settings were opened, for the field's suggestions.
+    pub vault_folders: Vec<String>,
 }
 
 impl Default for AgentPanel {
@@ -98,6 +106,10 @@ impl Default for AgentPanel {
             detected: vec![None; PRESETS.len()],
             custom_detected: None,
             cancel_requested: false,
+            settings_open: false,
+            folder_input: TextEdit::new(""),
+            folder_error: None,
+            vault_folders: Vec::new(),
         }
     }
 }
@@ -631,27 +643,7 @@ impl AppState {
                 }
             }
             acp::AgentRequest::WriteTextFileRequest(req) => {
-                let result = match self.kernel.agent_write(&req.path, &req.content) {
-                    Ok(write) => {
-                        let created = write.before.is_none();
-                        if write.before.as_deref() != Some(req.content.as_str()) {
-                            self.agent.changes.record(
-                                &write.rel_path,
-                                write.before,
-                                req.content.clone(),
-                            );
-                        }
-                        if let Some(idx) = write.buffer_index {
-                            self.sync_buffer_view(idx);
-                        }
-                        if created {
-                            // Links to the new note resolve now.
-                            self.refresh_all_previews();
-                        }
-                        Ok(())
-                    }
-                    Err(e) => Err(fs_error(e, &req.path)),
-                };
+                let result = self.agent_write_file(&req.path, &req.content);
                 if let Some(h) = &self.agent.handle {
                     h.respond_write(id, result);
                 }
@@ -675,6 +667,29 @@ impl AppState {
 }
 
 impl AppState {
+    /// Serve the agent's `fs/write_text_file`: the kernel writes it (inside the vault, and the
+    /// allowed folders if it has any), and the change is listed for review.
+    fn agent_write_file(&mut self, path: &Path, content: &str) -> Result<(), acp::Error> {
+        let write = self
+            .kernel
+            .agent_write(path, content)
+            .map_err(|e| fs_error(e, path))?;
+        let created = write.before.is_none();
+        if write.before.as_deref() != Some(content) {
+            self.agent
+                .changes
+                .record(&write.rel_path, write.before, content.to_owned());
+        }
+        if let Some(idx) = write.buffer_index {
+            self.sync_buffer_view(idx);
+        }
+        if created {
+            // Links to the new note resolve now.
+            self.refresh_all_previews();
+        }
+        Ok(())
+    }
+
     /// Open a link from an agent reply: `file://` links into the vault open the note; everything
     /// else follows the same rules as links in notes.
     pub fn agent_open_link(&mut self, url: &str, tx: &mut rune::Tx) {
@@ -764,5 +779,46 @@ mod tests {
         let p = Path::new("/Users/me/My Vault/Café note.md");
         assert_eq!(path_from_file_uri(&file_uri(p)).as_deref(), Some(p));
         assert_eq!(path_from_file_uri("https://example.com"), None);
+    }
+
+    #[test]
+    fn the_panel_agent_cannot_write_outside_the_allowed_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Drafts")).unwrap();
+        std::fs::write(dir.path().join("Top.md"), "top\n").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        assert!(s.agent_add_write_folder("Drafts"));
+        let root = s.kernel.agent_vault_root().unwrap();
+
+        let err = s
+            .agent_write_file(&root.join("Top.md"), "agent\n")
+            .unwrap_err();
+        assert!(
+            err.message
+                .contains("only change notes in these folders of this vault: Drafts")
+                && err.message.contains("Agent panel's settings"),
+            "{}",
+            err.message
+        );
+        assert!(s.agent_write_file(&root.join("New.md"), "x\n").is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Top.md")).unwrap(),
+            "top\n"
+        );
+        assert!(!dir.path().join("New.md").exists());
+        assert!(s.agent.changes.is_empty());
+
+        s.agent_write_file(&root.join("Drafts/Plan.md"), "plan\n")
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Drafts/Plan.md")).unwrap(),
+            "plan\n"
+        );
+        assert!(s.agent.changes.get(Path::new("Drafts/Plan.md")).is_some());
     }
 }
