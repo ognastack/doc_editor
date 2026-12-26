@@ -234,6 +234,10 @@ pub struct AppConfig {
     pub agent: AgentPreferences,
     #[serde(default)]
     pub notes: NotePreferences,
+    /// Set when the config file exists but could not be read (a lock, a permission or mount
+    /// problem): these are defaults, and saving them would wipe the real settings.
+    #[serde(skip)]
+    pub(crate) save_blocked: bool,
 }
 
 impl Default for AppConfig {
@@ -248,6 +252,7 @@ impl Default for AppConfig {
             plugins: PluginPreferences::default(),
             agent: AgentPreferences::default(),
             notes: NotePreferences::default(),
+            save_blocked: false,
         }
     }
 }
@@ -280,17 +285,53 @@ impl AppConfig {
     /// Load `path`; if it exists but cannot be parsed, move it aside to
     /// `<name>.corrupt-<unix-secs>` (so trusted vaults, sessions and plugin data can be recovered
     /// by hand) instead of silently overwriting it with defaults on the next save.
+    ///
+    /// A file that can't be *read* (locked by another program, a permission or mount problem)
+    /// is not corrupt: it is left where it is, and the defaults returned are never saved over
+    /// it by [`Self::save_default`].
     pub fn load_or_recover(path: &Path) -> Self {
-        match Self::load_from(path) {
+        let mut loaded = Self::load_from(path);
+        // A lock (antivirus, sync client) or a full file table is often gone a moment later.
+        for _ in 0..3 {
+            match &loaded {
+                Err(crate::StorageError::Io(e)) if e.kind() != std::io::ErrorKind::InvalidData => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    loaded = Self::load_from(path);
+                }
+                _ => break,
+            }
+        }
+        match loaded {
             Ok(cfg) => cfg,
+            Err(crate::StorageError::Io(err)) if err.kind() != std::io::ErrorKind::InvalidData => {
+                eprintln!(
+                    "doc-editor: could not read config {} ({err}); using defaults this session \
+                     and leaving the file as it is",
+                    path.display()
+                );
+                Self {
+                    save_blocked: true,
+                    ..Self::default()
+                }
+            }
             Err(err) => {
                 let secs = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let mut backup = path.as_os_str().to_owned();
-                backup.push(format!(".corrupt-{secs}"));
-                let moved = fs::rename(path, &backup).is_ok();
+                // Never over an earlier backup (two failures in the same second).
+                let backup = (0..100)
+                    .map(|n| {
+                        let mut b = path.as_os_str().to_owned();
+                        b.push(format!(".corrupt-{secs}"));
+                        if n > 0 {
+                            b.push(format!("-{n}"));
+                        }
+                        PathBuf::from(b)
+                    })
+                    .find(|b| fs::symlink_metadata(b).is_err());
+                let moved = backup.as_ref().is_some_and(|b| fs::rename(path, b).is_ok());
+                let backup = backup.unwrap_or_default();
                 eprintln!(
                     "doc-editor: could not load config {} ({err}); {}",
                     path.display(),
@@ -306,6 +347,11 @@ impl AppConfig {
     }
 
     pub fn save_default(&self) -> Result<()> {
+        if self.save_blocked {
+            return Err(crate::StorageError::PermissionDenied(
+                "the config file could not be read at startup; not overwriting it".into(),
+            ));
+        }
         if let Some(path) = Self::default_config_path() {
             self.save_to(&path)?;
         }
@@ -326,7 +372,8 @@ impl AppConfig {
             fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
-        crate::vault::atomic_write(path, json.as_bytes())?;
+        // It names trusted vaults and holds plugin data: for its owner only.
+        crate::vault::atomic_write_private(path, json.as_bytes())?;
         Ok(())
     }
 
@@ -532,6 +579,48 @@ mod tests {
         assert!(cfg.is_vault_plugin_trusted(vault.path(), &b));
         cfg.set_vault_trusted(vault.path(), false);
         assert!(!cfg.is_vault_plugin_trusted(vault.path(), &a));
+    }
+
+    #[test]
+    fn unreadable_config_is_left_alone_and_never_overwritten() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        // Reading fails with an I/O error that isn't about the content (here: a folder).
+        fs::create_dir(&path).unwrap();
+        let cfg = AppConfig::load_or_recover(&path);
+        assert!(cfg.save_blocked);
+        assert!(cfg.save_default().is_err());
+        assert!(path.is_dir(), "not moved aside");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn corrupt_config_backups_never_overwrite_each_other() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, "{ one").unwrap();
+        AppConfig::load_or_recover(&path);
+        fs::write(&path, "{ two").unwrap();
+        AppConfig::load_or_recover(&path);
+        let mut kept: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["{ one", "{ two"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_is_saved_for_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, "{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        AppConfig::default().save_to(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
