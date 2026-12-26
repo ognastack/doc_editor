@@ -746,6 +746,28 @@ mod tests {
     }
 
     #[test]
+    fn reverting_api_edits_keeps_what_the_user_typed_between_them() {
+        let (_dir, mut s) = state_with_vault(&[("Log.md", "# Log\n")]);
+        assert!(s.open_note(Path::new("Log.md"), None));
+        let idx = s
+            .kernel
+            .buffers
+            .position_by_path(Path::new("Log.md"))
+            .unwrap();
+        s.api_call("note.append", &json!({"note": "Log", "text": "- one"}))
+            .unwrap();
+        let typed = format!("{}typed by hand\n", s.kernel.buffers.buffers[idx].content);
+        s.kernel.replace_buffer_content(idx, typed.clone());
+        s.api_call("note.append", &json!({"note": "Log", "text": "- two"}))
+            .unwrap();
+        s.agent_revert_change(Path::new("Log.md"));
+        assert_eq!(
+            s.kernel.buffers.buffers[idx].content, typed,
+            "only the last API edit is undone; the user's text stays"
+        );
+    }
+
+    #[test]
     fn search_runs_off_the_ui_thread_and_sees_unsaved_text() {
         let (_dir, mut s) =
             state_with_vault(&[("Log.md", "saved\n"), ("Other.md", "[[Log#Top|the log]]\n")]);
