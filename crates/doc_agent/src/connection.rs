@@ -275,6 +275,39 @@ fn kill_tree(pid: u32) {
     }
 }
 
+/// The agent's [`Command`]: piped stdio, the session's `PATH` and environment, the editor API
+/// variables removed, and (on unix) a process group of its own.
+fn agent_command(program: &std::path::Path, opts: &SpawnOptions) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(&opts.command.args)
+        .current_dir(&opts.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(path) = &opts.path_env {
+        cmd.env("PATH", path);
+    }
+    // An editor started from another editor's terminal inherits that editor's API endpoint
+    // and token; its agents must not get them (the API is for the user's own shells).
+    for name in STRIPPED_ENV {
+        cmd.env_remove(name);
+    }
+    cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group, so stopping the agent also stops whatever it spawned.
+        cmd.process_group(0);
+    }
+    cmd
+}
+
 /// A running ACP agent. Dropping the handle kills the process.
 pub struct AgentHandle {
     shared: Arc<Shared>,
@@ -295,33 +328,7 @@ impl AgentHandle {
                     format!("`{}` was not found on PATH", opts.command.program),
                 )
             })?;
-        let mut cmd = Command::new(&program);
-        cmd.args(&opts.command.args)
-            .current_dir(&opts.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(path) = &opts.path_env {
-            cmd.env("PATH", path);
-        }
-        // An editor started from another editor's terminal inherits that editor's API endpoint
-        // and token; its agents must not get them (the API is for the user's own shells).
-        for name in STRIPPED_ENV {
-            cmd.env_remove(name);
-        }
-        cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            // Own process group, so stopping the agent also stops whatever it spawned.
-            cmd.process_group(0);
-        }
+        let mut cmd = agent_command(&program, &opts);
         let mut child = cmd.spawn()?;
         let pid = child.id();
         let stdin = child
@@ -957,45 +964,35 @@ mod tests {
         assert_eq!(read_capped_line(&mut r, &mut buf, 10).unwrap(), 0);
     }
 
-    /// An editor started from another editor's terminal has that editor's API token; its
-    /// agents don't get it.
-    #[cfg(unix)]
-    #[test]
-    fn agents_never_inherit_the_editor_api_token() {
-        // SAFETY: no other test in this crate reads or writes these variables.
-        unsafe {
-            std::env::set_var("DOC_EDITOR_ENDPOINT", "/tmp/outer.sock");
-            std::env::set_var("DOC_EDITOR_TOKEN", "outer-token");
-        }
-        let handle = AgentHandle::spawn(SpawnOptions {
-            command: AgentCommand::new(
-                "sh",
-                [
-                    "-c",
-                    "echo \"seen=[$DOC_EDITOR_ENDPOINT$DOC_EDITOR_TOKEN]\" >&2; sleep 5",
-                ],
-            ),
+    fn test_options(command: AgentCommand) -> SpawnOptions {
+        SpawnOptions {
+            command,
             cwd: std::env::temp_dir(),
             path_env: None,
             env: Vec::new(),
             client_name: "test".into(),
             client_version: "0".into(),
             wake: None,
-        })
-        .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let seen = loop {
-            let line = handle.drain_events().into_iter().find_map(|e| match e {
-                AgentEvent::Log(line) if line.starts_with("seen=") => Some(line),
-                _ => None,
-            });
-            if let Some(line) = line {
-                break line;
-            }
-            assert!(Instant::now() < deadline, "the agent printed nothing");
-            thread::sleep(Duration::from_millis(20));
-        };
-        assert_eq!(seen, "seen=[]");
+        }
+    }
+
+    /// An editor started from another editor's terminal has that editor's API token; its
+    /// agents don't get it. Checked on the command the agent is started with, so the test
+    /// never changes this process's environment while other tests spawn processes.
+    #[test]
+    fn agents_never_inherit_the_editor_api_token() {
+        let cmd = agent_command(
+            std::path::Path::new("agent"),
+            &test_options(AgentCommand::new("agent", ["--acp"])),
+        );
+        let envs: HashMap<_, _> = cmd.get_envs().collect();
+        for name in STRIPPED_ENV {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(name)),
+                Some(&None),
+                "{name} is not removed from the agent's environment"
+            );
+        }
     }
 
     /// An agent that never reads its stdin: writes to it must not block the caller (the UI
