@@ -110,6 +110,61 @@ fn strip_quote_markers(line: &str, depth: usize) -> Option<&str> {
     Some(rest)
 }
 
+/// The inline code spans on one line (outside fenced blocks), as CommonMark reads them: a run
+/// of backticks opens a span only if a run of the same length follows on the line, and a
+/// backtick escaped as `` \` `` opens nothing. An unmatched run is plain text, so it doesn't
+/// hide the rest of the line. Linear in the line's length.
+pub(crate) fn code_spans(line: &str) -> Vec<std::ops::Range<usize>> {
+    let b = line.as_bytes();
+    // Every run of backticks: where it starts, how long it is, and whether a backslash
+    // escapes its first backtick (an odd number of backslashes before it).
+    let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'`' {
+            let start = i;
+            while i < b.len() && b[i] == b'`' {
+                i += 1;
+            }
+            let slashes = b[..start].iter().rev().take_while(|&&c| c == b'\\').count();
+            runs.push((start, i - start, slashes % 2 == 1));
+        } else {
+            i += 1;
+        }
+    }
+    let mut ahead: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for &(_, len, _) in &runs {
+        *ahead.entry(len).or_default() += 1;
+    }
+    let mut out = Vec::new();
+    let mut open: Option<(usize, usize)> = None;
+    for &(start, len, escaped) in &runs {
+        if let Some(n) = ahead.get_mut(&len) {
+            *n -= 1;
+        }
+        match open {
+            // Inside a span backslashes are literal: any run of the same length closes it.
+            Some((at, want)) => {
+                if len == want {
+                    out.push(at..start + len);
+                    open = None;
+                }
+            }
+            None => {
+                let (at, len) = if escaped {
+                    (start + 1, len - 1)
+                } else {
+                    (start, len)
+                };
+                if len > 0 && ahead.get(&len).is_some_and(|&n| n > 0) {
+                    open = Some((at, len));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +196,19 @@ mod tests {
     fn closing_fence_must_match_char_and_have_no_trailing_text() {
         let src = "~~~\n```\n~~~ not a close\n~~~~\nafter";
         assert_eq!(kinds(src), ["open", "in", "in", "close", "out"]);
+    }
+
+    #[test]
+    fn code_spans_follow_commonmark() {
+        assert_eq!(code_spans("a `b` c"), [2..5]);
+        // Unmatched or escaped backticks are text.
+        assert_eq!(code_spans("it's ` alone [[L]]"), []);
+        assert_eq!(code_spans("\\`x` y`"), [3..7]);
+        assert_eq!(code_spans("\\\\`x`"), [2..5]);
+        // A run of another length doesn't close; the next of the same length does.
+        assert_eq!(code_spans("``a`b`` `c`"), [0..7, 8..11]);
+        assert_eq!(code_spans("` a `` b"), []);
+        assert_eq!(code_spans("`a\\`b`"), [0..4]);
     }
 
     #[test]

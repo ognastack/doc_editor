@@ -68,25 +68,17 @@ pub fn parse_wikilinks(source: &str) -> Vec<ParsedWikilink> {
 
         let bytes = line.as_bytes();
         let mut i = 0usize;
-        let mut inline_code_ticks = 0usize;
+        let spans = crate::fence::code_spans(line);
+        let mut next_span = 0usize;
 
         while i < bytes.len() {
-            if bytes[i] == b'`' {
-                let start = i;
-                while i < bytes.len() && bytes[i] == b'`' {
-                    i += 1;
-                }
-                let run = i - start;
-                if inline_code_ticks == 0 {
-                    inline_code_ticks = run;
-                } else if inline_code_ticks == run {
-                    inline_code_ticks = 0;
-                }
-                continue;
+            // Inline code is skipped whole.
+            while spans.get(next_span).is_some_and(|r| r.start < i) {
+                next_span += 1;
             }
-
-            if inline_code_ticks > 0 {
-                i += 1;
+            if let Some(span) = spans.get(next_span).filter(|r| r.start == i) {
+                i = span.end;
+                next_span += 1;
                 continue;
             }
 
@@ -548,25 +540,22 @@ fn rewrite_images_in_line(line: &str, note_dir: &Path, vault_root: &Path) -> Str
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0usize;
-    let mut inline_ticks = 0usize;
+    let spans = crate::fence::code_spans(line);
+    let mut next_span = 0usize;
 
     while i < bytes.len() {
-        if bytes[i] == b'`' {
-            let start = i;
-            while i < bytes.len() && bytes[i] == b'`' {
-                i += 1;
-            }
-            let run = i - start;
-            if inline_ticks == 0 {
-                inline_ticks = run;
-            } else if inline_ticks == run {
-                inline_ticks = 0;
-            }
-            out.push_str(&line[start..i]);
+        // Inline code is copied whole.
+        while spans.get(next_span).is_some_and(|r| r.start < i) {
+            next_span += 1;
+        }
+        if let Some(span) = spans.get(next_span).filter(|r| r.start == i) {
+            out.push_str(&line[span.clone()]);
+            i = span.end;
+            next_span += 1;
             continue;
         }
 
-        if inline_ticks == 0 && i + 1 < bytes.len() && bytes[i] == b'!' && bytes[i + 1] == b'[' {
+        if i + 1 < bytes.len() && bytes[i] == b'!' && bytes[i + 1] == b'[' {
             if let Some(close_bracket) = line[i + 2..].find("](") {
                 let alt_end = i + 2 + close_bracket;
                 let url_start = alt_end + 2;
@@ -806,6 +795,24 @@ Also ![[badge.svg]] and [[Missing Note]].
         let headings = parse_headings(md);
         assert_eq!(headings.len(), 1);
         assert_eq!((headings[0].title.as_str(), headings[0].line), ("Real", 5));
+    }
+
+    #[test]
+    fn unmatched_or_escaped_backticks_do_not_hide_links() {
+        let targets = |md: &str| {
+            parse_wikilinks(md)
+                .into_iter()
+                .map(|l| l.target)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(targets("it's a ` tick [[A]]\n"), ["A"]);
+        assert_eq!(targets("\\`not code [[B]] `[[C]]`\n"), ["B"]);
+        assert_eq!(targets("`[[D]]` and ``[[E]]` `` [[F]]\n"), ["F"]);
+        let root = Path::new("/v");
+        assert_eq!(
+            rewrite_relative_md_images("a ` b ![x](i.png)\n`![y](j.png)`", root, root),
+            "a ` b ![x](/v/i.png)\n`![y](j.png)`"
+        );
     }
 
     #[test]

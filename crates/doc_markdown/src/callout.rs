@@ -203,28 +203,11 @@ fn code_ranges(text: &str) -> Vec<Range<usize>> {
             at += raw.len();
             continue;
         }
-        let b = line.as_bytes();
-        let mut i = 0usize;
-        let mut open: Option<(usize, usize)> = None;
-        while i < b.len() {
-            if b[i] == b'`' {
-                let s = i;
-                while i < b.len() && b[i] == b'`' {
-                    i += 1;
-                }
-                let run = i - s;
-                match open {
-                    None => open = Some((s, run)),
-                    Some((os, orun)) if orun == run => {
-                        out.push(at + os..at + i);
-                        open = None;
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            i += 1;
-        }
+        out.extend(
+            crate::fence::code_spans(line)
+                .into_iter()
+                .map(|r| at + r.start..at + r.end),
+        );
         at += raw.len();
     }
     out

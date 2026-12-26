@@ -558,30 +558,25 @@ fn svg_links(line: &str) -> Vec<(std::ops::Range<usize>, String)> {
 fn literal_spans(line: &str) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let b = line.as_bytes();
+    let spans = crate::fence::code_spans(line);
+    let mut next_span = 0usize;
     let mut i = 0usize;
-    let mut open: Option<(usize, usize)> = None;
     while i < b.len() {
-        if open.is_none() && b[i..].starts_with(b"<!--") {
+        while spans.get(next_span).is_some_and(|r| r.start < i) {
+            next_span += 1;
+        }
+        if let Some(span) = spans.get(next_span).filter(|r| r.start == i) {
+            out.push(span.clone());
+            i = span.end;
+            next_span += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"<!--") {
             let end = line[i + 4..]
                 .find("-->")
                 .map_or(line.len(), |e| i + 4 + e + 3);
             out.push(i..end);
             i = end;
-            continue;
-        }
-        if b[i] == b'`' {
-            let s = i;
-            while i < b.len() && b[i] == b'`' {
-                i += 1;
-            }
-            match open {
-                None => open = Some((s, i - s)),
-                Some((os, run)) if run == i - s => {
-                    out.push(os..i);
-                    open = None;
-                }
-                _ => {}
-            }
             continue;
         }
         i += 1;

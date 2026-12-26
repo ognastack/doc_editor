@@ -353,30 +353,21 @@ fn escape_hashtags(md: &str) -> String {
             continue;
         }
         let bytes = line.as_bytes();
-        let mut ticks = 0usize;
+        let spans = crate::fence::code_spans(line);
+        let mut next_span = 0usize;
         let mut i = 0usize;
         let mut last = 0usize;
         while i < bytes.len() {
-            if bytes[i] == b'`' {
-                let start = i;
-                while i < bytes.len() && bytes[i] == b'`' {
-                    i += 1;
-                }
-                let run = i - start;
-                ticks = if ticks == 0 {
-                    run
-                } else if ticks == run {
-                    0
-                } else {
-                    ticks
-                };
+            // Inline code is left whole.
+            while spans.get(next_span).is_some_and(|r| r.start < i) {
+                next_span += 1;
+            }
+            if let Some(span) = spans.get(next_span).filter(|r| r.start == i) {
+                i = span.end;
+                next_span += 1;
                 continue;
             }
-            if ticks == 0
-                && bytes[i] == b'#'
-                && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'(' | b'[' | b',' | b'-'))
-                && bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic)
-            {
+            if bytes[i] == b'#' && crate::metadata::starts_inline_tag(line, i) {
                 out.push_str(&line[last..i]);
                 out.push('\\');
                 last = i;
@@ -844,6 +835,11 @@ mod tests {
         assert_eq!(
             escape_hashtags("```\n#not escaped\n```\n#yes\n"),
             "```\n#not escaped\n```\n\\#yes\n"
+        );
+        // A link's anchor isn't a tag; a tag in another script is.
+        assert_eq!(
+            escape_hashtags("[Contents](#toc) #émile it's ` #x\n"),
+            "[Contents](#toc) \\#émile it's ` \\#x\n"
         );
         assert_eq!(
             meta.frontmatter["title"].as_str(),

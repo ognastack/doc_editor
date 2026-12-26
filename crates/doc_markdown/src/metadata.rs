@@ -343,6 +343,21 @@ fn collect_aliases_from_value(val: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
+/// Whether the `#` at byte `i` of `line` starts an inline tag: a letter follows, and it comes
+/// at the start, after white space or `(`, `[`, `,`, `-`, but not as a link's heading anchor
+/// (`[Jump](#sec)`, `[[#Heading]]`).
+pub(crate) fn starts_inline_tag(line: &str, i: usize) -> bool {
+    let b = line.as_bytes();
+    let prev_ok = i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'(' | b'[' | b',' | b'-');
+    let anchor = i >= 2 && matches!(&b[i - 2..i], b"](" | b"[[");
+    prev_ok
+        && !anchor
+        && line[i + 1..]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphabetic)
+}
+
 fn extract_inline_tags(body: &str, out: &mut BTreeSet<String>) {
     let mut fences = FenceTracker::new();
 
@@ -353,46 +368,32 @@ fn extract_inline_tags(body: &str, out: &mut BTreeSet<String>) {
 
         let bytes = raw_line.as_bytes();
         let mut i = 0usize;
-        let mut inline_code_ticks = 0usize;
+        let spans = crate::fence::code_spans(raw_line);
+        let mut next_span = 0usize;
 
         while i < bytes.len() {
-            if bytes[i] == b'`' {
-                let start = i;
-                while i < bytes.len() && bytes[i] == b'`' {
-                    i += 1;
-                }
-                let run = i - start;
-                if inline_code_ticks == 0 {
-                    inline_code_ticks = run;
-                } else if inline_code_ticks == run {
-                    inline_code_ticks = 0;
-                }
-                continue;
+            // Inline code is skipped whole.
+            while spans.get(next_span).is_some_and(|r| r.start < i) {
+                next_span += 1;
             }
-            if inline_code_ticks > 0 {
-                i += 1;
+            if let Some(span) = spans.get(next_span).filter(|r| r.start == i) {
+                i = span.end;
+                next_span += 1;
                 continue;
             }
 
-            if bytes[i] == b'#' {
-                let prev_ok =
-                    i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'(' | b'[' | b',' | b'-');
-                if prev_ok && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
-                    let start = i + 1;
-                    let mut end = start;
-                    while end < bytes.len()
-                        && (bytes[end].is_ascii_alphanumeric()
-                            || matches!(bytes[end], b'-' | b'_' | b'/'))
-                    {
-                        end += 1;
-                    }
-                    let candidate = raw_line[start..end].trim_end_matches('/');
-                    if let Some(tag) = normalize_tag(candidate) {
-                        out.insert(tag);
-                    }
-                    i = end;
-                    continue;
+            if bytes[i] == b'#' && starts_inline_tag(raw_line, i) {
+                let start = i + 1;
+                // Letters, digits, `-`, `_` and `/` in any script (`#café`, `#日本`).
+                let end = raw_line[start..]
+                    .find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '/')))
+                    .map_or(raw_line.len(), |n| start + n);
+                let candidate = raw_line[start..end].trim_end_matches('/');
+                if let Some(tag) = normalize_tag(candidate) {
+                    out.insert(tag);
                 }
+                i = end;
+                continue;
             }
             i += 1;
         }
@@ -402,6 +403,26 @@ fn extract_inline_tags(body: &str, out: &mut BTreeSet<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unmatched_backticks_do_not_hide_tags() {
+        let mut tags = BTreeSet::new();
+        extract_inline_tags("a ` b #seen\n`#code` \\`x #also\n", &mut tags);
+        assert_eq!(tags.into_iter().collect::<Vec<_>>(), ["also", "seen"]);
+    }
+
+    #[test]
+    fn inline_tags_in_any_script_and_not_link_anchors() {
+        let mut tags = BTreeSet::new();
+        extract_inline_tags(
+            "#café #日本 [Jump](#sec) [[#Heading]] [[Note#Part]] (#paren) [#square]\n",
+            &mut tags,
+        );
+        assert_eq!(
+            tags.into_iter().collect::<Vec<_>>(),
+            ["café", "paren", "square", "日本"]
+        );
+    }
 
     #[test]
     fn parses_yaml_frontmatter_lists_scalars_and_inline_tags() {
