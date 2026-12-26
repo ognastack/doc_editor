@@ -343,26 +343,7 @@ impl AppState {
         let timer_wake = wake.clone();
         let _ = thread::Builder::new()
             .name("autosave-timer".into())
-            .spawn(move || {
-                let mut next_deadline: Option<Instant> = None;
-                loop {
-                    let wait = next_deadline.map(|d| d.saturating_duration_since(Instant::now()));
-                    match wait {
-                        Some(dur) => match rx.recv_timeout(dur) {
-                            Ok(new_dl) => next_deadline = Some(new_dl),
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
-                                next_deadline = None;
-                                timer_wake();
-                            }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        },
-                        None => match rx.recv() {
-                            Ok(new_dl) => next_deadline = Some(new_dl),
-                            Err(_) => break,
-                        },
-                    }
-                }
-            });
+            .spawn(move || run_wake_timer(rx, move || timer_wake()));
         self.autosave_wake_tx = Some(tx);
         self.waker = Some(wake.clone());
 
@@ -743,5 +724,59 @@ impl AppState {
         if self.persist_enabled {
             let _ = self.kernel.config.save_default();
         }
+    }
+}
+
+/// Wake the UI at every deadline sent on `rx` (autosaves of notes and diagram drafts), until
+/// the sender is dropped. Every deadline is kept: an earlier one arriving (a diagram's shorter
+/// delay) must not replace a later one still to come, or that note waits for the next key.
+fn run_wake_timer(rx: mpsc::Receiver<Instant>, wake: impl Fn()) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let mut deadlines: BinaryHeap<Reverse<Instant>> = BinaryHeap::new();
+    loop {
+        let next = deadlines.peek().map(|Reverse(d)| *d);
+        let received = match next {
+            Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        match received {
+            Ok(deadline) => deadlines.push(Reverse(deadline)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let now = Instant::now();
+                while deadlines.peek().is_some_and(|Reverse(d)| *d <= now) {
+                    deadlines.pop();
+                }
+                wake();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn an_earlier_deadline_does_not_cancel_a_later_one() {
+        let (tx, rx) = mpsc::channel::<Instant>();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let timer = thread::spawn(move || {
+            run_wake_timer(rx, move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        let start = Instant::now();
+        // A note's autosave, then a diagram's shorter one sent just after.
+        tx.send(start + Duration::from_millis(250)).unwrap();
+        tx.send(start + Duration::from_millis(60)).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(wakes.load(Ordering::SeqCst), 2, "woken for both deadlines");
+        drop(tx);
+        timer.join().unwrap();
     }
 }
