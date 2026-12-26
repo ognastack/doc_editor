@@ -300,6 +300,9 @@ pub struct AppState {
     pub diagram_drafts: diagrams::DiagramDrafts,
     /// Drawing windows' canvases, by window key.
     pub drawing_pads: drawing::DrawingPads,
+    /// The vault's file list as windows last checked it (see
+    /// `window_kinds::close_windows_whose_files_left`).
+    pub window_files_rev: u64,
     /// The slash menu, while one is open (see `slash.rs`).
     pub slash_menu: Option<slash::SlashMenu>,
     /// The `/query` a slash pick is replacing, for the formatting edit it runs to take out in
@@ -414,9 +417,10 @@ impl AppState {
             clock_override: None,
             tables_generation: (0, 0, 0),
             viewer_docs: HashMap::new(),
-            window_editors: HashMap::new(),
-            diagram_drafts: HashMap::new(),
-            drawing_pads: HashMap::new(),
+            window_editors: Default::default(),
+            diagram_drafts: Default::default(),
+            drawing_pads: Default::default(),
+            window_files_rev: 0,
             slash_menu: None,
             pending_slash_removal: None,
             editing_window: None,
@@ -699,18 +703,8 @@ impl AppState {
         if self.poll_window_save() {
             changed = true;
         }
-        // Before editor windows: a closed diagram window's last edits reach its note while
-        // the note's buffer is still open.
-        if self.sync_diagram_windows() {
-            changed = true;
-        }
-        if self.sync_drawing_windows() {
-            changed = true;
-        }
-        if self.sync_window_editors() {
-            changed = true;
-        }
-        if self.sync_viewer_docs() {
+        // Every kind of window, in `window_kinds::KINDS` order.
+        if self.sync_window_kinds() {
             changed = true;
         }
         if self.refresh_property_tables() {
@@ -741,10 +735,13 @@ impl AppState {
             || !outcome.changed_paths.is_empty()
             || !outcome.attachments_changed.is_empty()
         {
-            self.reload_changed_files(&outcome.attachments_changed);
-            self.reload_changed_drawings(&outcome.attachments_changed);
-            // A tree change re-prepares every preview below; only refresh the text here then.
-            self.reload_viewer_docs(&outcome.changed_paths, !outcome.tree_changed);
+            // A tree change re-prepares every preview below; windows only refresh their text
+            // then.
+            self.window_files_changed(&crate::window_kinds::DiskChanges {
+                notes: &outcome.changed_paths,
+                files: &outcome.attachments_changed,
+                tree_changed: outcome.tree_changed,
+            });
             self.follow_outside_renames(
                 &outcome.removed_paths,
                 &outcome.removed_hashes,

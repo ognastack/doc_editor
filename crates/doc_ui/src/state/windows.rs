@@ -385,16 +385,8 @@ impl AppState {
             self.close_window(key);
             return true;
         }
-        match &entry.content {
-            WindowContent::NoteViewer { .. } => self.note_window_command(key, command_id),
-            WindowContent::Diagram { .. } => self.diagram_window_command(key, command_id),
-            WindowContent::Drawing { .. } => self.drawing_window_command(key, command_id),
-            WindowContent::Probe { .. }
-            | WindowContent::PluginSlot { .. }
-            | WindowContent::QuickCapture
-            | WindowContent::FileViewer { .. }
-            | WindowContent::VaultGraph => false,
-        }
+        let _ = entry;
+        self.window_kind_command(key, command_id)
     }
 }
 

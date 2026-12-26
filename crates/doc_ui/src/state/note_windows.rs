@@ -6,7 +6,6 @@
 //! scroll and undo history. An edit in one place goes to the buffer at once, and every other
 //! place takes it in with `amend_text`, which keeps its cursor where it was in the text.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -28,7 +27,7 @@ pub struct WindowEditor {
     pub split_ratio: f32,
 }
 
-pub type WindowEditors = HashMap<String, WindowEditor>;
+pub type WindowEditors = crate::window_kinds::WindowStates<WindowEditor>;
 
 /// Where a change to a note's text was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,10 +149,10 @@ impl AppState {
         let windows = self.note_windows();
         let mut changed = false;
 
-        let before = self.window_editors.len();
-        self.window_editors
-            .retain(|key, _| windows.iter().any(|(k, _)| k == key));
-        changed |= before != self.window_editors.len();
+        changed |= !self
+            .window_editors
+            .take_closed(windows.iter().map(|(k, _)| k.as_str()))
+            .is_empty();
 
         for (key, note) in &windows {
             let Some(idx) = self.ensure_window_buffer(note) else {

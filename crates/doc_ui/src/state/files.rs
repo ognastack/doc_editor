@@ -243,8 +243,8 @@ impl AppState {
         }
     }
 
-    /// Pick up finished previews, follow files that went away, and drop views nothing shows.
-    /// True when something to draw changed.
+    /// Pick up finished previews, and close the main area's file if it went away. True when
+    /// something to draw changed.
     pub fn poll_files(&mut self) -> bool {
         let mut changed = false;
         for view in self.file_views.values_mut() {
@@ -274,16 +274,16 @@ impl AppState {
                 self.close_main_file();
                 changed = true;
             }
-            let gone_windows: Vec<PathBuf> = self
-                .shown_file_windows()
-                .into_iter()
-                .filter(|p| !self.kernel.attachment_files.contains(p))
-                .collect();
-            for path in gone_windows {
-                self.notify_windows(crate::windows::WindowEvent::Removed { path });
-                changed = true;
-            }
+            // File windows close through `sync_window_kinds`, like other file windows.
         }
+        changed
+    }
+
+    /// The file kind's window sync: read the file of a window that has no view yet (restored
+    /// with the session, or renamed), drop views nothing shows, and watch what is shown.
+    /// Returns whether anything shown changed.
+    pub(crate) fn sync_file_views(&mut self) -> bool {
+        let mut changed = false;
         // A file window without a view (restored with the session, or renamed): read it.
         let missing: Vec<PathBuf> = self
             .shown_file_windows()
@@ -610,6 +610,7 @@ mod tests {
         });
         rt.update(|s, _| {
             s.poll_files();
+            s.sync_window_kinds();
         });
         let shown = shown_views(&rt.state);
         assert!(shown.contains_key(Path::new("code/main.rs")));
@@ -630,6 +631,7 @@ mod tests {
                 path: "code/main.rs".into(),
             });
             s.poll_files();
+            s.sync_window_kinds();
         });
         assert!(
             !rt.state
@@ -655,6 +657,7 @@ mod tests {
                 to: "src".into(),
             });
             s.poll_files();
+            s.sync_window_kinds();
         });
         let view = rt.state.file_views.get(Path::new("src/main.rs"));
         assert!(
@@ -667,6 +670,7 @@ mod tests {
         rt.update(|s, _| {
             s.kernel.refresh_file_list().unwrap();
             s.poll_files();
+            s.sync_window_kinds();
         });
         assert!(
             !rt.state

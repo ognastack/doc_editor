@@ -52,55 +52,65 @@ Three things show the cost:
 
 ## Phase 1: window kinds (the main one)
 
-**Goal:** a new kind of window is one module plus one line that registers it. Lifecycle rules
-are written once, for every kind.
+**Goal:** wiring a new kind of window can't be left half done, and the lifecycle rules are
+written once.
 
-- **Keep the enum, move the behaviour.** `WindowContent` stays the window's saved identity. Each
-  kind gets a static table of operations, and the enum gets one `match` that returns it:
+**As built** (`crates/doc_ui/src/window_kinds.rs`):
+
+- **`windows.rs` keeps the pure facts.** `WindowContent` stays the window's saved identity.
+  Its title, scope, size, the note it follows and its reactions to renames stay in
+  `windows.rs`. That module has no `AppState` and has its own tests, and its `match`es are
+  exhaustive, so a new variant can't miss one.
+- **A table per kind for what a window does.** Each kind gets one static `WindowKind`, and
+  `kind_of()` maps every variant to its table with one exhaustive `match`:
 
   ```rust
-  /// What a kind of window does. One static per kind, in that kind's module.
-  pub(crate) struct WindowKind {
-      pub scope: WindowScope,
-      pub default_size: (f32, f32),
-      pub view: fn(&AppState, &mut Cx, &str, &WindowContent, &EditorTheme) -> El,
-      /// Commands run while it's focused. `false` passes the command on.
-      pub command: fn(&mut AppState, &str, &str) -> bool,
-      /// Keys it takes before the global shortcuts (Undo in a drawing).
-      pub key: Option<fn(&mut AppState, &str, &KeyEvent, &mut Tx) -> bool>,
-      /// Bring its per-window state up to date with the open windows (in `poll`).
-      pub sync: Option<fn(&mut AppState) -> bool>,
-      /// Vault files changed on disk (the watcher's report, the app's own writes).
-      pub files_changed: Option<fn(&mut AppState, &[PathBuf])>,
-  }
-
-  impl WindowContent {
-      pub(crate) fn kind(&self) -> &'static WindowKind { match self { … } }
+  pub struct WindowKind {
+      pub name: &'static str,
+      pub view: fn(&AppState, &mut Cx<AppState>, &str, &WindowContent, &EditorTheme) -> El,
+      pub command: Option<fn(&mut AppState, &str, &str) -> bool>,
+      pub key: Option<fn(&mut AppState, &str, &KeyEvent) -> bool>,
+      pub sync: Option<fn(&mut AppState) -> bool>,          // every poll, in KINDS order
+      pub poll: Option<fn(&mut AppState, &mut Tx) -> bool>, // the window's own poll
+      pub files_changed: Option<fn(&mut AppState, &DiskChanges)>,
+      pub closes_when_file_leaves: bool,
   }
   ```
 
-  Each field is a function pointer, not a trait object stored in `AppState`, so a kind's
-  functions can take `&mut AppState` without borrow problems. `title`, `note` and `with_note`
-  stay on the enum, because they read the variant's fields.
-- **Dispatch through the table.** The view dispatch, `window_command`, the window shortcuts and
-  `poll` call the kind's functions instead of matching on the variant. `poll` runs every kind's
-  `sync`, and `apply_disk_outcome` calls every kind's `files_changed`.
-- **One rule for files that go away.** Any window whose `note()` names a vault file closes when
-  that file leaves the vault outside the app, and it says so in the status bar. This replaces
-  the copies in `poll_files` (file viewers), `sync_drawing_windows` and editor windows. Renames
-  made in the app keep following through `with_note`, as they do today.
-- **A shared map for per-window state.** `WindowStates<T>` holds state by window key. It creates
-  state for new windows (restored ones included), follows renames, and drops the state of
-  closed windows. The diagram drafts, drawing pads, editor windows, file views and viewer
-  documents all move onto it, with their own code only for what differs.
-- **A test that covers every kind.** It opens each kind through the registry, renames its file,
-  deletes its file outside the app, and switches vaults, then checks that each one followed
-  the rename, closed when its file went, and closed on the vault switch. A new kind gets this
-  test by registering.
+  The fields are function pointers rather than trait objects stored in `AppState`, so a kind's
+  functions can take `&mut AppState` without borrow problems. The module sits beside `state/`
+  and `views/` and refers to both, so state code still never calls view code.
+- **Everything goes through the tables:**
+  - the window view;
+  - window commands (the `_ => false` arm is gone);
+  - window keys (a drawing's Undo and Redo);
+  - the window poll (the vault graph);
+  - `poll`, which now makes one `sync_window_kinds()` call instead of a list kept by hand;
+  - disk changes, via `window_files_changed()`.
+- **Sync order is explicit.** `KINDS` sets the order the syncs run in: diagram drafts reach
+  their note before editor windows can close its buffer.
+- **One rule for files that aren't notes and leave the vault.** Kinds marked
+  `closes_when_file_leaves` (file viewers and drawings) close when the vault's file list
+  changes and their file is gone from both the list and the disk, and the status bar says so.
+  This replaces the two copies in `poll_files` and `sync_drawing_windows`. Notes keep the
+  watcher's removal events, which already apply to every kind through `react`. The disk check
+  means a list that is behind never closes a window by mistake.
+- **`WindowStates<T>`.** Drawing pads, diagram drafts and editor windows now share the per-window
+  state map and its "take out the state of closed windows" step.
+- **Tests:**
+  - every kind is in `KINDS` exactly once;
+  - every kind's saved session form is pinned;
+  - one test takes every file-following kind through an app rename, a deletion outside the
+    app, a file list that's behind, and a vault switch.
 
-Moves: `Diagram`, `Drawing`, `FileViewer`, `NoteViewer`, `VaultGraph`, `QuickCapture` and
-`Probe`. `PluginSlot` moves too, but its plugin bookkeeping (held and failed windows) stays its
-own.
+**What a new kind of window needs now:**
+
+1. a variant, whose exhaustive arms in `windows.rs` the compiler asks for;
+2. a `WindowKind` table;
+3. an arm in `kind_of`, which the compiler also asks for;
+4. a line in `KINDS`, which the test checks.
+
+Before, it took hand edits in about eight places that nothing checked.
 
 ## Phase 2: `AppState` grouped by feature
 
