@@ -106,19 +106,39 @@ fn is_hidden_rel(rel: &Path) -> bool {
 /// different case than the canonical vault root.
 #[cfg(windows)]
 fn strip_root_case_insensitive(abs: &Path, root: &Path) -> Option<PathBuf> {
-    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
-    let (a, r) = (norm(abs), norm(root));
-    let rest = a.strip_prefix(r.trim_end_matches('\\'))?;
-    let rest = rest.strip_prefix('\\')?;
-    // Re-slice the original (case-preserved) string by the same byte length.
-    let original = abs.to_string_lossy();
-    let cut = original.len() - rest.len();
-    Some(PathBuf::from(&original[cut..]))
+    strip_root_ignoring_case(&abs.to_string_lossy(), &root.to_string_lossy()).map(PathBuf::from)
 }
 
 #[cfg(not(windows))]
 fn strip_root_case_insensitive(_abs: &Path, _root: &Path) -> Option<PathBuf> {
     None
+}
+
+/// `abs` without its leading `root`, matching components without regard to case or to `/`
+/// versus `\\`; the rest keeps its own case, joined with `\\`. Compared component by
+/// component: lowercasing can change a string's byte length (`İ`, `K`), so offsets into a
+/// lowercased copy don't fit the original. `None` unless something follows the root.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn strip_root_ignoring_case(abs: &str, root: &str) -> Option<String> {
+    let parts = |s: &str| {
+        s.split(['/', '\\'])
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let (abs, root) = (parts(abs), parts(root));
+    if abs.len() <= root.len() {
+        return None;
+    }
+    let same = |a: &str, b: &str| {
+        a.chars()
+            .flat_map(char::to_lowercase)
+            .eq(b.chars().flat_map(char::to_lowercase))
+    };
+    if !abs.iter().zip(&root).all(|(a, r)| same(a, r)) {
+        return None;
+    }
+    Some(abs[root.len()..].join("\\"))
 }
 
 /// Keep `limit` lines starting at 1-based `line` (both optional), preserving line endings.
@@ -336,6 +356,35 @@ impl WorkspaceKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_is_stripped_by_component_whatever_the_case() {
+        let strip = strip_root_ignoring_case;
+        assert_eq!(
+            strip(r"c:\V\Notes\A.md", r"C:\v").as_deref(),
+            Some(r"Notes\A.md")
+        );
+        assert_eq!(strip("C:/v/A.md", r"C:\v\").as_deref(), Some("A.md"));
+        // Characters whose lowercase has another byte length, in the root or after it.
+        assert_eq!(
+            strip(r"C:\v\İİİİİİ.md", r"c:\V").as_deref(),
+            Some("İİİİİİ.md")
+        );
+        // U+212A KELVIN SIGN lowercases to a one-byte `k`.
+        assert_eq!(
+            strip("C:\\v\\\u{212A}.md", r"c:\V").as_deref(),
+            Some("\u{212A}.md")
+        );
+        assert_eq!(
+            strip("C:\\v\\abc\u{212A}\u{212A}\u{212A}.md", r"c:\V").as_deref(),
+            Some("abc\u{212A}\u{212A}\u{212A}.md")
+        );
+        assert_eq!(strip(r"C:\İ\x.md", r"C:\i̇").as_deref(), Some("x.md"));
+        // Not under the root, or the root itself.
+        assert_eq!(strip(r"C:\vault2\A.md", r"C:\vault"), None);
+        assert_eq!(strip(r"C:\v", r"c:\V"), None);
+        assert_eq!(strip(r"D:\v\A.md", r"C:\v"), None);
+    }
     use std::fs;
     use tempfile::TempDir;
 
