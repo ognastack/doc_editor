@@ -39,6 +39,10 @@ const EXIT_GRACE: Duration = Duration::from_secs(2);
 /// How long the exit notice waits for the last stderr lines.
 const STDERR_DRAIN: Duration = Duration::from_millis(500);
 
+/// Variables never passed on to an agent: the editor API's endpoint and token (the names
+/// `doc_api` uses, which this crate doesn't depend on).
+pub const STRIPPED_ENV: &[&str] = &["DOC_EDITOR_ENDPOINT", "DOC_EDITOR_TOKEN"];
+
 type RpcResult = Result<Value, acp::Error>;
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -299,6 +303,11 @@ impl AgentHandle {
             .stderr(Stdio::piped());
         if let Some(path) = &opts.path_env {
             cmd.env("PATH", path);
+        }
+        // An editor started from another editor's terminal inherits that editor's API endpoint
+        // and token; its agents must not get them (the API is for the user's own shells).
+        for name in STRIPPED_ENV {
+            cmd.env_remove(name);
         }
         cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
         #[cfg(windows)]
@@ -946,6 +955,47 @@ mod tests {
         assert_eq!(buf, b"next\n");
         buf.clear();
         assert_eq!(read_capped_line(&mut r, &mut buf, 10).unwrap(), 0);
+    }
+
+    /// An editor started from another editor's terminal has that editor's API token; its
+    /// agents don't get it.
+    #[cfg(unix)]
+    #[test]
+    fn agents_never_inherit_the_editor_api_token() {
+        // SAFETY: no other test in this crate reads or writes these variables.
+        unsafe {
+            std::env::set_var("DOC_EDITOR_ENDPOINT", "/tmp/outer.sock");
+            std::env::set_var("DOC_EDITOR_TOKEN", "outer-token");
+        }
+        let handle = AgentHandle::spawn(SpawnOptions {
+            command: AgentCommand::new(
+                "sh",
+                [
+                    "-c",
+                    "echo \"seen=[$DOC_EDITOR_ENDPOINT$DOC_EDITOR_TOKEN]\" >&2; sleep 5",
+                ],
+            ),
+            cwd: std::env::temp_dir(),
+            path_env: None,
+            env: Vec::new(),
+            client_name: "test".into(),
+            client_version: "0".into(),
+            wake: None,
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let seen = loop {
+            let line = handle.drain_events().into_iter().find_map(|e| match e {
+                AgentEvent::Log(line) if line.starts_with("seen=") => Some(line),
+                _ => None,
+            });
+            if let Some(line) = line {
+                break line;
+            }
+            assert!(Instant::now() < deadline, "the agent printed nothing");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(seen, "seen=[]");
     }
 
     /// An agent that never reads its stdin: writes to it must not block the caller (the UI

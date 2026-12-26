@@ -26,5 +26,5 @@ pub use changes::{AgentChange, ChangeLog, LineStats, line_stats};
 pub use command::{
     AgentCommand, AgentPreset, PRESETS, find_program, login_shell_path, preset_by_id,
 };
-pub use connection::{AgentEvent, AgentHandle, AuthMethodInfo, SpawnOptions};
+pub use connection::{AgentEvent, AgentHandle, AuthMethodInfo, STRIPPED_ENV, SpawnOptions};
 pub use transcript::{PermissionChoice, PlanItem, ToolDiff, Transcript, TranscriptItem, file_uri};

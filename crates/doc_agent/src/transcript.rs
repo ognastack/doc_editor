@@ -91,6 +91,17 @@ fn truncate(text: String, max: usize) -> String {
     }
 }
 
+/// Cut `text` to at most `max` bytes, at a character boundary.
+fn cap_bytes(text: &mut String, max: usize) {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+}
+
 fn tool_content(entry: &mut ToolEntry, content: &[acp::ToolCallContent]) {
     let mut diffs = Vec::new();
     let mut text = String::new();
@@ -158,8 +169,11 @@ impl Transcript {
                 if let Some(TranscriptItem::Thought { text: last }) = self.items.last_mut() {
                     if last.len() < MAX_THOUGHT_TEXT {
                         last.push_str(&text);
+                        cap_bytes(last, MAX_THOUGHT_TEXT);
                     }
                 } else if !text.is_empty() {
+                    let mut text = text;
+                    cap_bytes(&mut text, MAX_THOUGHT_TEXT);
                     self.items.push(TranscriptItem::Thought { text });
                 }
             }
@@ -327,7 +341,24 @@ impl Transcript {
 /// `file://` URI for an absolute path (each component percent-encoded). Handles Unix paths,
 /// Windows drive paths (`file:///C:/…`) and UNC shares (`file://server/share/…`).
 pub fn file_uri(path: &Path) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
+    file_uri_for(&path.to_string_lossy(), cfg!(windows))
+}
+
+/// [`file_uri`] for a path written out, on Windows (`windows`) or not.
+fn file_uri_for(path: &str, windows: bool) -> String {
+    let raw = if windows {
+        // Canonical Windows paths are verbatim (`\\?\C:\…`, `\\?\UNC\server\…`): the prefix
+        // isn't part of the location.
+        let plain = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{unc}")
+        } else {
+            path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
+        };
+        plain.replace('\\', "/")
+    } else {
+        // On Unix a backslash is an ordinary file-name character (percent-encoded below).
+        path.to_string()
+    };
     let (mut uri, rest) = if let Some(unc) = raw.strip_prefix("//") {
         (String::from("file://"), unc.to_string())
     } else if raw.starts_with('/') {
@@ -426,18 +457,46 @@ mod tests {
     }
 
     #[test]
+    fn thinking_text_stays_bounded() {
+        let thought = |t: &str| acp::SessionUpdate::AgentThoughtChunk(text_chunk(t));
+        let mut tr = Transcript::default();
+        // A first chunk bigger than the cap, of two-byte characters.
+        tr.apply_update(thought(&"é".repeat(MAX_THOUGHT_TEXT)));
+        tr.apply_update(thought("more"));
+        let TranscriptItem::Thought { text } = &tr.items[0] else {
+            panic!("expected a thought");
+        };
+        assert!(text.len() <= MAX_THOUGHT_TEXT);
+        assert!(text.starts_with('é'));
+    }
+
+    #[test]
     fn file_uris_are_percent_encoded() {
         assert_eq!(
             file_uri(Path::new("/Users/me/My Vault/Ünïcode note.md")),
             "file:///Users/me/My%20Vault/%C3%9Cn%C3%AFcode%20note.md"
         );
         assert_eq!(
-            file_uri(Path::new("C:\\Vault\\a b.md")),
+            file_uri_for("C:\\Vault\\a b.md", true),
             "file:///C:/Vault/a%20b.md"
         );
         assert_eq!(
-            file_uri(Path::new("\\\\server\\share\\a b.md")),
+            file_uri_for("\\\\server\\share\\a b.md", true),
             "file://server/share/a%20b.md"
+        );
+        // Canonical (verbatim) Windows paths, as the vault root is on Windows.
+        assert_eq!(
+            file_uri_for(r"\\?\C:\Vault\a.md", true),
+            "file:///C:/Vault/a.md"
+        );
+        assert_eq!(
+            file_uri_for(r"\\?\UNC\server\share\a.md", true),
+            "file://server/share/a.md"
+        );
+        // A Unix file name may contain a backslash.
+        assert_eq!(
+            file_uri_for("/notes/a\\b.md", false),
+            "file:///notes/a%5Cb.md"
         );
     }
 
