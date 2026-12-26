@@ -204,10 +204,11 @@ impl AppState {
             env.push(("PATH".to_owned(), joined.to_string_lossy().into_owned()));
         }
         // How `doc` reaches this editor.
-        if let Some((endpoint, token)) = self.api_endpoint() {
-            env.push((doc_api::ENV_ENDPOINT.to_owned(), endpoint));
-            env.push((doc_api::ENV_TOKEN.to_owned(), token));
-        }
+        // Without an API, set them empty: an editor started from another editor's terminal
+        // must not hand that editor's token on to its own shells.
+        let (endpoint, token) = self.api_endpoint().unwrap_or_default();
+        env.push((doc_api::ENV_ENDPOINT.to_owned(), endpoint));
+        env.push((doc_api::ENV_TOKEN.to_owned(), token));
         let (cols, rows) = self.terminal.size;
         let cell_px = (
             self.terminal.cell_w.round() as u16,

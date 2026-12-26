@@ -6,7 +6,9 @@
 //!   and answers unsupported agent requests itself;
 //! - **driver**: runs `initialize`, `session/new` (+ `authenticate` when asked to) and each
 //!   `session/prompt` turn, blocking on responses so the UI thread never does;
-//! - **stderr**: drains the agent's stderr into [`AgentEvent::Log`] lines.
+//! - **stderr**: drains the agent's stderr into [`AgentEvent::Log`] lines;
+//! - **writer**: writes queued messages to the agent's stdin, so no other thread (above all the
+//!   UI thread) ever blocks on a full pipe when the agent stops reading.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -36,6 +38,10 @@ const MAX_LOG_LINE: usize = 4096;
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 /// How long the exit notice waits for the last stderr lines.
 const STDERR_DRAIN: Duration = Duration::from_millis(500);
+
+/// Variables never passed on to an agent: the editor API's endpoint and token (the names
+/// `doc_api` uses, which this crate doesn't depend on).
+pub const STRIPPED_ENV: &[&str] = &["DOC_EDITOR_ENDPOINT", "DOC_EDITOR_TOKEN"];
 
 type RpcResult = Result<Value, acp::Error>;
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -117,7 +123,9 @@ struct RpcState {
 }
 
 struct Shared {
-    stdin: Mutex<Option<ChildStdin>>,
+    /// Lines for the writer thread; `None` once the connection is closed. The lock is only held
+    /// to queue a line (never across a write), so closing the connection can't block.
+    outgoing: Mutex<Option<Sender<Vec<u8>>>>,
     next_id: AtomicI64,
     rpc: Mutex<RpcState>,
     prompting: AtomicBool,
@@ -158,12 +166,12 @@ impl Shared {
     fn write_message(&self, message: &Value) -> io::Result<()> {
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
-        let mut stdin = lock(&self.stdin);
-        let pipe = stdin
-            .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "agent stdin closed"))?;
-        pipe.write_all(&line)?;
-        pipe.flush()
+        let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "agent stdin closed");
+        lock(&self.outgoing)
+            .as_ref()
+            .ok_or_else(closed)?
+            .send(line)
+            .map_err(|_| closed())
     }
 
     fn request(&self, method: &str, params: Value) -> (i64, Receiver<RpcResult>) {
@@ -217,10 +225,11 @@ impl Shared {
         }
     }
 
-    /// Close the connection for good: stdin is closed, every waiting call fails with `message`,
-    /// and later requests are refused immediately.
+    /// Close the connection for good: stdin is closed (once the writer has sent what is already
+    /// queued), every waiting call fails with `message`, and later requests are refused
+    /// immediately. Never blocks, even when the agent stopped reading its stdin.
     fn mark_dead(&self, message: &str) {
-        *lock(&self.stdin) = None;
+        *lock(&self.outgoing) = None;
         let pending: Vec<_> = {
             let mut rpc = lock(&self.rpc);
             rpc.dead = true;
@@ -239,7 +248,9 @@ fn kill_tree(pid: u32) {
     #[cfg(unix)]
     {
         // The agent leads its own process group (see `process_group(0)` at spawn).
-        if let Ok(pgid) = i32::try_from(pid) {
+        if let Ok(pgid) = i32::try_from(pid)
+            && pgid > 0
+        {
             // SAFETY: plain FFI call; a stale or invalid group id only yields ESRCH.
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
@@ -264,6 +275,59 @@ fn kill_tree(pid: u32) {
     }
 }
 
+/// The agent's [`Command`]: piped stdio, the session's `PATH` and environment, the editor API
+/// variables removed, and (on unix) a process group of its own.
+fn agent_command(program: &std::path::Path, opts: &SpawnOptions) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(&opts.command.args)
+        .current_dir(&opts.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(path) = &opts.path_env {
+        cmd.env("PATH", path);
+    }
+    // An editor started from another editor's terminal inherits that editor's API endpoint
+    // and token; its agents must not get them (the API is for the user's own shells).
+    for name in STRIPPED_ENV {
+        cmd.env_remove(name);
+    }
+    cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Own process group, so stopping the agent also stops whatever it spawned.
+        cmd.process_group(0);
+    }
+    cmd
+}
+
+/// `true` once the agent has exited, without reaping it. Until it is reaped its process id,
+/// and so its process group id, cannot be reused, so the group can still be signalled safely.
+#[cfg(unix)]
+fn exited_unreaped(pid: u32) -> bool {
+    #[allow(clippy::unnecessary_cast)] // `id_t` is `u32` on Linux and macOS.
+    let id = pid as libc::id_t;
+    // SAFETY: `siginfo_t` is plain data, valid when zeroed; `waitid` only writes into it.
+    // `WNOWAIT` leaves the child waitable, so `Child::try_wait` still reaps it.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let rc = libc::waitid(
+            libc::P_PID,
+            id,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        );
+        rc == 0 && info.si_pid() != 0
+    }
+}
+
 /// A running ACP agent. Dropping the handle kills the process.
 pub struct AgentHandle {
     shared: Arc<Shared>,
@@ -284,31 +348,13 @@ impl AgentHandle {
                     format!("`{}` was not found on PATH", opts.command.program),
                 )
             })?;
-        let mut cmd = Command::new(&program);
-        cmd.args(&opts.command.args)
-            .current_dir(&opts.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(path) = &opts.path_env {
-            cmd.env("PATH", path);
-        }
-        cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            // Own process group, so stopping the agent also stops whatever it spawned.
-            cmd.process_group(0);
-        }
+        let mut cmd = agent_command(&program, &opts);
         let mut child = cmd.spawn()?;
         let pid = child.id();
-        let stdin = child.stdin.take();
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("agent stdin unavailable"))?;
         let stdout = child
             .stdout
             .take()
@@ -316,8 +362,9 @@ impl AgentHandle {
         let stderr = child.stderr.take();
 
         let (event_tx, event_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
         let shared = Arc::new(Shared {
-            stdin: Mutex::new(stdin),
+            outgoing: Mutex::new(Some(out_tx)),
             next_id: AtomicI64::new(1),
             rpc: Mutex::new(RpcState::default()),
             prompting: AtomicBool::new(false),
@@ -332,6 +379,12 @@ impl AgentHandle {
         let (cmd_tx, cmd_rx) = mpsc::channel();
 
         let started = (|| -> io::Result<()> {
+            {
+                let shared = Arc::clone(&shared);
+                thread::Builder::new()
+                    .name("acp-writer".into())
+                    .spawn(move || writer_loop(&shared, stdin, &out_rx))?;
+            }
             let (stderr_done_tx, stderr_done_rx) = mpsc::channel::<()>();
             if let Some(stderr) = stderr {
                 let shared = Arc::clone(&shared);
@@ -479,9 +532,11 @@ impl AgentHandle {
     pub fn kill(&self) {
         self.shared.stopped_by_user.store(true, Ordering::SeqCst);
         self.shared.mark_dead("agent stopped");
-        kill_tree(self.pid);
-        // The reader only holds this lock for non-blocking `try_wait` calls.
+        // The reader only holds this lock for non-blocking `try_wait` calls. Once it has reaped
+        // the agent the slot is empty: its process id (and group id) may then belong to an
+        // unrelated process, so nothing is signalled.
         if let Some(child) = lock(&self.child).as_mut() {
+            kill_tree(self.pid);
             let _ = child.kill();
         }
     }
@@ -583,8 +638,18 @@ fn reap(child: &Mutex<Option<Child>>, pid: u32) -> Option<std::process::ExitStat
         {
             let mut guard = lock(child);
             let c = guard.as_mut()?;
+            // Once the agent has exited, stop what it left running in its group (MCP servers,
+            // language servers…) before reaping it: after that, `kill` can no longer reach them.
+            #[cfg(unix)]
+            if exited_unreaped(pid) {
+                kill_tree(pid);
+            }
             match c.try_wait() {
-                Ok(Some(status)) => return Some(status),
+                Ok(Some(status)) => {
+                    // Reaped: its id is free for reuse, so `kill` must not signal it any more.
+                    *guard = None;
+                    return Some(status);
+                }
                 Ok(None) => {}
                 Err(_) => return None,
             }
@@ -599,6 +664,18 @@ fn reap(child: &Mutex<Option<Child>>, pid: u32) -> Option<std::process::ExitStat
         }
         thread::sleep(Duration::from_millis(15));
     }
+}
+
+/// Write queued lines to the agent's stdin until the connection closes. A failed write (the
+/// agent closed its stdin, or died) closes the connection.
+fn writer_loop(shared: &Shared, mut stdin: ChildStdin, lines: &Receiver<Vec<u8>>) {
+    for line in lines {
+        if let Err(e) = stdin.write_all(&line).and_then(|()| stdin.flush()) {
+            shared.mark_dead(&format!("could not write to agent: {e}"));
+            break;
+        }
+    }
+    // Dropping `stdin` closes the pipe: the agent sees end of input.
 }
 
 fn handle_incoming(shared: &Shared, message: Value) {
@@ -660,12 +737,44 @@ fn handle_incoming(shared: &Shared, message: Value) {
     }
 }
 
+/// Read one `\n`-terminated line, keeping at most `max` bytes of it and discarding the rest,
+/// so an endless line costs no memory and doesn't end the reading. `Ok(0)` at end of input.
+fn read_capped_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> io::Result<usize> {
+    let mut total = 0;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            return Ok(total);
+        }
+        let (taken, done) = match available.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (available.len(), false),
+        };
+        let room = max.saturating_sub(buf.len());
+        buf.extend_from_slice(&available[..taken.min(room)]);
+        reader.consume(taken);
+        total += taken;
+        if done {
+            return Ok(total);
+        }
+    }
+}
+
 fn stderr_loop(shared: &Shared, stderr: impl Read) {
     let mut reader = BufReader::new(stderr);
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        match read_bounded_line(&mut reader, &mut buf, 1024 * 1024) {
+        // Keep reading past an overlong line: closing stderr could kill the agent (SIGPIPE).
+        match read_capped_line(&mut reader, &mut buf, MAX_LOG_LINE * 4) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
@@ -864,5 +973,163 @@ mod tests {
         let mut buf = Vec::new();
         assert!(read_bounded_line(&mut big, &mut buf, 64).is_err());
         assert!(buf.len() <= 65);
+    }
+
+    #[test]
+    fn overlong_stderr_lines_are_cut_and_reading_goes_on() {
+        let mut input = vec![b'x'; 100];
+        input.extend_from_slice(b"\nnext\n");
+        let mut r = io::Cursor::new(input);
+        let mut buf = Vec::new();
+        assert_eq!(read_capped_line(&mut r, &mut buf, 10).unwrap(), 101);
+        assert_eq!(buf, b"xxxxxxxxxx");
+        buf.clear();
+        assert_eq!(read_capped_line(&mut r, &mut buf, 10).unwrap(), 5);
+        assert_eq!(buf, b"next\n");
+        buf.clear();
+        assert_eq!(read_capped_line(&mut r, &mut buf, 10).unwrap(), 0);
+    }
+
+    fn test_options(command: AgentCommand) -> SpawnOptions {
+        SpawnOptions {
+            command,
+            cwd: std::env::temp_dir(),
+            path_env: None,
+            env: Vec::new(),
+            client_name: "test".into(),
+            client_version: "0".into(),
+            wake: None,
+        }
+    }
+
+    /// An editor started from another editor's terminal has that editor's API token; its
+    /// agents don't get it. Checked on the command the agent is started with, so the test
+    /// never changes this process's environment while other tests spawn processes.
+    #[test]
+    fn agents_never_inherit_the_editor_api_token() {
+        let cmd = agent_command(
+            std::path::Path::new("agent"),
+            &test_options(AgentCommand::new("agent", ["--acp"])),
+        );
+        let envs: HashMap<_, _> = cmd.get_envs().collect();
+        for name in STRIPPED_ENV {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(name)),
+                Some(&None),
+                "{name} is not removed from the agent's environment"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    fn process_is_gone(pid: &str) -> bool {
+        // A killed process that nobody reaps yet (an orphan in a container without an init
+        // that reaps) stays a zombie: that counts as gone.
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+            Err(_) => {
+                // No procfs (macOS): ask the kernel.
+                let Ok(pid) = pid.parse::<i32>() else {
+                    return true;
+                };
+                // SAFETY: signal 0 only checks that the process exists.
+                unsafe { libc::kill(pid, 0) != 0 }
+            }
+        }
+    }
+
+    /// An agent that exits on its own must not leave the helpers it started running: once it
+    /// is reaped its group can no longer be signalled, so a later Stop could not reach them.
+    #[cfg(unix)]
+    #[test]
+    fn helpers_an_agent_started_stop_when_it_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("helper.pid");
+        let script = format!(
+            "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '{}'; exit 0",
+            pid_file.display()
+        );
+        let handle = AgentHandle::spawn(test_options(AgentCommand::new(
+            "sh",
+            ["-c".to_string(), script],
+        )))
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !handle
+            .drain_events()
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Exited { .. }))
+        {
+            assert!(Instant::now() < deadline, "the agent never exited");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let helper = std::fs::read_to_string(&pid_file).unwrap();
+        let helper = helper.trim();
+        assert!(!helper.is_empty());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !process_is_gone(helper) {
+            if Instant::now() >= deadline {
+                // Don't leave it behind for the rest of the test run.
+                let _ = Command::new("kill").args(["-9", helper]).status();
+                panic!("the agent's helper process {helper} outlived the agent");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// An agent that never reads its stdin: writes to it must not block the caller (the UI
+    /// thread), and stopping it must not wait for the full pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_full_stdin_pipe_blocks_neither_answers_nor_kill() {
+        let handle = AgentHandle::spawn(SpawnOptions {
+            command: AgentCommand::new("sleep", ["30"]),
+            cwd: std::env::temp_dir(),
+            path_env: None,
+            env: Vec::new(),
+            client_name: "test".into(),
+            client_version: "0".into(),
+            wake: None,
+        })
+        .unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            // Far more than any pipe buffer (64 KiB on Linux, 16 KiB on macOS).
+            let big = "x".repeat(1024 * 1024);
+            for i in 0..4 {
+                handle.respond_read(acp::RequestId::Number(i), Ok(big.clone()));
+            }
+            let _ = done_tx.send("answered");
+            handle.kill();
+            let _ = done_tx.send("killed");
+            // The reader reports the exit once the killed agent's stdout closes.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if handle
+                    .drain_events()
+                    .iter()
+                    .any(|e| matches!(e, AgentEvent::Exited { .. }))
+                {
+                    let _ = done_tx.send("exited");
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let wait = Duration::from_secs(10);
+        assert_eq!(
+            done_rx.recv_timeout(wait),
+            Ok("answered"),
+            "an answer blocked"
+        );
+        assert_eq!(done_rx.recv_timeout(wait), Ok("killed"), "kill blocked");
+        assert_eq!(
+            done_rx.recv_timeout(wait),
+            Ok("exited"),
+            "the agent kept running"
+        );
+        worker.join().unwrap();
     }
 }

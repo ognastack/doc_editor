@@ -61,7 +61,10 @@ impl AgentChange {
 }
 
 /// Files changed by the agent, in first-change order. Revert restores the content from before
-/// the *first* change in the session, however many times the agent edited the file since.
+/// the *first* change in the session, however many times the agent edited the file since, as
+/// long as each change continued from the agent's last one. When something else (the user, or
+/// another tool) changed the file in between, the record starts again from that content, so a
+/// revert never discards work that wasn't the agent's.
 #[derive(Debug, Clone, Default)]
 pub struct ChangeLog {
     changes: Vec<AgentChange>,
@@ -70,10 +73,14 @@ pub struct ChangeLog {
 impl ChangeLog {
     pub fn record(&mut self, rel_path: &Path, before: Option<String>, after: String) {
         match self.changes.iter_mut().find(|c| c.rel_path == rel_path) {
-            Some(existing) if !existing.reverted => {
+            // The file still held what the agent left: one run of agent edits.
+            Some(existing)
+                if !existing.reverted && before.as_deref() == Some(existing.after.as_str()) =>
+            {
                 existing.stats = line_stats(existing.before.as_deref().unwrap_or(""), &after);
                 existing.after = after;
             }
+            // Reverted, or edited by someone else since: start from what the file held now.
             Some(existing) => *existing = AgentChange::new(rel_path, before, after),
             None => self.changes.push(AgentChange::new(rel_path, before, after)),
         }
@@ -81,14 +88,33 @@ impl ChangeLog {
 
     /// Follow a rename or move (of the file itself or of a folder containing it), so Revert
     /// acts on the file's new location.
+    /// A record already at a destination (a file the agent changed that was since deleted or
+    /// reverted away) is dropped, so each path has one record.
     pub fn rename_prefix(&mut self, old: &Path, new: &Path) {
+        let mut moved = Vec::with_capacity(self.changes.len());
         for c in &mut self.changes {
-            if c.rel_path == old {
-                c.rel_path = new.to_path_buf();
-            } else if let Ok(rest) = c.rel_path.strip_prefix(old) {
-                c.rel_path = new.join(rest);
+            let to = if c.rel_path == old {
+                Some(new.to_path_buf())
+            } else {
+                c.rel_path.strip_prefix(old).ok().map(|rest| new.join(rest))
+            };
+            moved.push(to.is_some());
+            if let Some(to) = to {
+                c.rel_path = to;
             }
         }
+        let destinations: Vec<PathBuf> = self
+            .changes
+            .iter()
+            .zip(&moved)
+            .filter(|(_, m)| **m)
+            .map(|(c, _)| c.rel_path.clone())
+            .collect();
+        let mut moved = moved.into_iter();
+        self.changes.retain(|c| {
+            let was_moved = moved.next().unwrap_or(false);
+            was_moved || !destinations.contains(&c.rel_path)
+        });
     }
 
     pub fn changes(&self) -> &[AgentChange] {
@@ -132,6 +158,44 @@ impl ChangeLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_between_agent_edits_is_never_reverted_away() {
+        let mut log = ChangeLog::default();
+        let p = Path::new("Note.md");
+        log.record(p, Some("v0".into()), "v1".into());
+        // The user edits, then the agent edits again on top of the user's text.
+        log.record(p, Some("v1 + mine".into()), "v1 + mine + v2".into());
+        let c = log.get(p).unwrap();
+        assert_eq!(c.before.as_deref(), Some("v1 + mine"));
+        assert_eq!(c.after, "v1 + mine + v2");
+
+        // A file the agent created, then the user wrote in: reverting must not trash it.
+        let q = Path::new("New.md");
+        log.record(q, None, "draft".into());
+        log.record(q, Some("draft + mine".into()), "draft + mine + more".into());
+        assert!(!log.get(q).unwrap().is_new_file());
+    }
+
+    #[test]
+    fn renaming_onto_an_old_record_leaves_one_record() {
+        let mut log = ChangeLog::default();
+        log.record(Path::new("A.md"), None, "a".into());
+        log.record(Path::new("B.md"), Some("b0".into()), "b1".into());
+        log.mark_reverted(Path::new("A.md"));
+        log.rename_prefix(Path::new("B.md"), Path::new("A.md"));
+        assert_eq!(log.changes().len(), 1);
+        let c = log.get(Path::new("A.md")).unwrap();
+        assert!(!c.reverted);
+        assert_eq!(c.after, "b1");
+
+        // Folder moves keep every file inside, and drop what they land on.
+        log.record(Path::new("Dir/x.md"), Some("x0".into()), "x1".into());
+        log.record(Path::new("Other/x.md"), Some("o0".into()), "o1".into());
+        log.rename_prefix(Path::new("Dir"), Path::new("Other"));
+        assert_eq!(log.changes().len(), 2);
+        assert_eq!(log.get(Path::new("Other/x.md")).unwrap().after, "x1");
+    }
 
     #[test]
     fn totals_count_only_changes_not_reverted() {

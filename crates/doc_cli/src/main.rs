@@ -10,7 +10,7 @@ mod mcp;
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
 
-use doc_api::{Client, METHODS, MethodSpec, ParamKind, RpcError, codes};
+use doc_api::{Client, METHODS, MethodSpec, ParamKind, ParamSpec, RpcError, codes};
 use serde_json::{Map, Value, json};
 
 const USAGE: &str = "\
@@ -100,10 +100,11 @@ fn usage_error(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// Turn `args` into the method's parameters: positionals in order, then `--name value`.
+/// Turn `args` into the method's parameters: `--name value` options, and positionals in
+/// order for the positional parameters no option gave (so `--note N text` works).
 fn parse_args(m: &MethodSpec, args: &[String]) -> Result<Value, String> {
     let mut params = Map::new();
-    let mut positionals = m.params.iter().filter(|p| p.positional);
+    let mut loose = Vec::new();
     let mut stdin_used = false;
     let mut options_done = false;
     let mut i = 0;
@@ -126,7 +127,7 @@ fn parse_args(m: &MethodSpec, args: &[String]) -> Result<Value, String> {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             });
-        let (spec, value) = if let Some(flag) = flag {
+        if let Some(flag) = flag {
             let (name, inline) = match flag.split_once('=') {
                 Some((n, v)) => (n, Some(v.to_owned())),
                 None => (flag, None),
@@ -147,34 +148,20 @@ fn parse_args(m: &MethodSpec, args: &[String]) -> Result<Value, String> {
                         .ok_or_else(|| format!("--{name} needs a value"))?
                 }
             };
-            (spec, value)
+            store(&mut params, &mut stdin_used, spec, value)?;
         } else {
-            let spec = positionals
-                .next()
-                .ok_or_else(|| format!("too many arguments: {arg}"))?;
-            (spec, arg.clone())
-        };
-        let value = if spec.kind == ParamKind::Text && value == "-" {
-            if stdin_used {
-                return Err("only one argument can come from standard input".into());
-            }
-            stdin_used = true;
-            read_stdin()?
-        } else {
-            value
-        };
-        let value = match spec.kind {
-            ParamKind::Integer => json!(
-                value
-                    .parse::<i64>()
-                    .map_err(|_| format!("{} must be a number", spec.name))?
-            ),
-            _ => json!(value),
-        };
-        if params.insert(spec.name.to_owned(), value).is_some() {
-            return Err(format!("{} is given twice", spec.name));
+            loose.push(arg.clone());
         }
         i += 1;
+    }
+    for arg in loose {
+        let spec = m
+            .params
+            .iter()
+            .filter(|p| p.positional)
+            .find(|p| !params.contains_key(p.name))
+            .ok_or_else(|| format!("too many arguments: {arg}"))?;
+        store(&mut params, &mut stdin_used, spec, arg)?;
     }
     for p in m.params.iter().filter(|p| p.required) {
         if !params.contains_key(p.name) {
@@ -186,6 +173,36 @@ fn parse_args(m: &MethodSpec, args: &[String]) -> Result<Value, String> {
         }
     }
     Ok(Value::Object(params))
+}
+
+/// Set parameter `spec` to `value` (`-` reads standard input for text).
+fn store(
+    params: &mut Map<String, Value>,
+    stdin_used: &mut bool,
+    spec: &ParamSpec,
+    value: String,
+) -> Result<(), String> {
+    let value = if spec.kind == ParamKind::Text && value == "-" {
+        if *stdin_used {
+            return Err("only one argument can come from standard input".into());
+        }
+        *stdin_used = true;
+        read_stdin()?
+    } else {
+        value
+    };
+    let value = match spec.kind {
+        ParamKind::Integer => json!(
+            value
+                .parse::<i64>()
+                .map_err(|_| format!("{} must be a number", spec.name))?
+        ),
+        _ => json!(value),
+    };
+    if params.insert(spec.name.to_owned(), value).is_some() {
+        return Err(format!("{} is given twice", spec.name));
+    }
+    Ok(())
 }
 
 fn read_stdin() -> Result<String, String> {
@@ -329,6 +346,16 @@ mod tests {
             parse_args(m, &args(&["N", "t", "--heading", "a", "--heading", "b"]))
                 .unwrap_err()
                 .contains("twice")
+        );
+        // Options and positionals mix: positionals fill what the options left.
+        assert_eq!(
+            parse_args(m, &args(&["--note", "Notes", "- item"])).unwrap(),
+            json!({"note": "Notes", "text": "- item"})
+        );
+        assert!(
+            parse_args(m, &args(&["--note", "N", "a", "b"]))
+                .unwrap_err()
+                .contains("too many")
         );
     }
 

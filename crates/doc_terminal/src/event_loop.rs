@@ -33,6 +33,10 @@ use polling::{Event as PollingEvent, Events, PollMode, Poller};
 /// Max bytes to read from the PTY before forced terminal synchronization.
 const READ_BUFFER_SIZE: usize = 0x10_0000;
 
+/// Most bytes of input queued for a program that isn't reading it; more is dropped. Keeps a
+/// program that floods queries (`CSI 6 n`) without reading the answers from using up memory.
+const MAX_QUEUED_INPUT: usize = 16 * 1024 * 1024;
+
 /// Max bytes to read from the PTY while the terminal is locked.
 const MAX_LOCKED_READ: usize = u16::MAX as usize;
 
@@ -299,9 +303,9 @@ impl<L: EventListener> Handler for Guarded<'_, L> {
     fn text_area_size_chars(&mut self) {
         self.0.text_area_size_chars()
     }
-    fn set_hyperlink(&mut self, a0: Option<Hyperlink>) {
-        self.0.set_hyperlink(a0)
-    }
+    // OSC 8 links aren't shown or followed; storing them would only let output pin large URIs
+    // in every cell of the scrollback.
+    fn set_hyperlink(&mut self, _: Option<Hyperlink>) {}
     fn set_mouse_cursor_icon(&mut self, a0: CursorIcon) {
         self.0.set_mouse_cursor_icon(a0)
     }
@@ -371,7 +375,7 @@ where
     fn drain_recv_channel(&mut self, state: &mut State) -> bool {
         while let Some(msg) = self.rx.recv() {
             match msg {
-                Msg::Input(input) => state.write_list.push_back(input),
+                Msg::Input(input) => state.queue(input),
                 Msg::Resize(window_size) => self.pty.on_resize(window_size),
                 Msg::Shutdown => return false,
             }
@@ -472,20 +476,26 @@ where
         Ok(())
     }
 
-    pub fn spawn(mut self) {
-        let spawned = std::thread::Builder::new()
+    pub fn spawn(mut self) -> io::Result<()> {
+        std::thread::Builder::new()
             .name("terminal-pty".into())
             .spawn(move || {
-                self.run();
-                self.hang_up();
+                let end = self.run();
+                if end != LoopEnd::ChildExited {
+                    self.hang_up();
+                }
+                if end == LoopEnd::Failed {
+                    // The loop broke (a PTY error): the terminal is done, so say so, rather
+                    // than leave the UI waiting for an exit that will never be reported.
+                    self.terminal.lock().exit();
+                    self.event_proxy.send_event(Event::Wakeup);
+                }
                 // Dropping the PTY closes it and waits for the program.
-            });
-        if let Err(e) = spawned {
-            eprintln!("doc_terminal: could not start the PTY thread: {e}");
-        }
+            })?;
+        Ok(())
     }
 
-    fn run(&mut self) {
+    fn run(&mut self) -> LoopEnd {
         let mut state = State::default();
         let mut buf = vec![0u8; READ_BUFFER_SIZE];
 
@@ -495,8 +505,9 @@ where
         // SAFETY: the PTY is deregistered below, before it is dropped.
         if let Err(err) = unsafe { self.pty.register(&self.poll, interest, poll_opts) } {
             eprintln!("doc_terminal: event loop registration error: {err}");
-            return;
+            return LoopEnd::Failed;
         }
+        let mut end = LoopEnd::Failed;
 
         let mut events = Events::with_capacity(NonZeroUsize::new(1024).unwrap());
 
@@ -529,6 +540,7 @@ where
             }
 
             if !self.drain_recv_channel(&mut state) {
+                end = LoopEnd::Shutdown;
                 break;
             }
 
@@ -543,6 +555,7 @@ where
                             }
                             self.terminal.lock().exit();
                             self.event_proxy.send_event(Event::Wakeup);
+                            end = LoopEnd::ChildExited;
                             break 'event_loop;
                         }
                     }
@@ -587,11 +600,13 @@ where
         }
 
         let _ = self.pty.deregister(&self.poll);
+        end
     }
 
     /// Hang up the program and the processes it started in its group, then kill them if they
     /// are still running shortly after, so dropping the PTY (which waits for the program)
-    /// doesn't wait forever.
+    /// doesn't wait forever. Not called once the program was reaped: its id may then be
+    /// another process's.
     #[cfg(unix)]
     fn hang_up(&mut self) {
         let pid = self.pty.child().id() as libc::pid_t;
@@ -623,17 +638,33 @@ where
 /// Whether `pid` has exited (without reaping it: dropping the PTY does).
 #[cfg(unix)]
 fn exited(pid: libc::pid_t) -> bool {
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let r = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    // An error means there is no such child (already reaped).
-    r != 0 || unsafe { info.si_pid() } != 0
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if r != 0 && io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+            continue;
+        }
+        // An error means there is no such child (already reaped).
+        return r != 0 || unsafe { info.si_pid() } != 0;
+    }
+}
+
+/// Why the loop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoopEnd {
+    /// The program exited and the exit was reported.
+    ChildExited,
+    /// The session asked it to stop.
+    Shutdown,
+    /// An error broke it; the exit isn't reported yet.
+    Failed,
 }
 
 struct Writing {
@@ -665,11 +696,22 @@ impl Writing {
 #[derive(Default)]
 struct State {
     write_list: VecDeque<Cow<'static, [u8]>>,
+    /// Bytes in `write_list`.
+    queued: usize,
     writing: Option<Writing>,
     parser: ansi::Processor,
 }
 
 impl State {
+    /// Queue input for the program, unless [`MAX_QUEUED_INPUT`] is already waiting.
+    fn queue(&mut self, input: Cow<'static, [u8]>) {
+        if self.queued + input.len() > MAX_QUEUED_INPUT {
+            return;
+        }
+        self.queued += input.len();
+        self.write_list.push_back(input);
+    }
+
     fn ensure_next(&mut self) {
         if self.writing.is_none() {
             self.goto_next();
@@ -677,7 +719,11 @@ impl State {
     }
 
     fn goto_next(&mut self) {
-        self.writing = self.write_list.pop_front().map(Writing::new);
+        let next = self.write_list.pop_front();
+        if let Some(next) = &next {
+            self.queued -= next.len();
+        }
+        self.writing = next.map(Writing::new);
     }
 
     fn take_current(&mut self) -> Option<Writing> {
@@ -726,6 +772,20 @@ impl<T> PeekableReceiver<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_input_is_capped() {
+        let mut state = State::default();
+        state.queue(Cow::Owned(vec![0; MAX_QUEUED_INPUT - 10]));
+        state.queue(Cow::Borrowed(b"0123456789"));
+        state.queue(Cow::Borrowed(b"x"));
+        assert_eq!(state.write_list.len(), 2);
+        state.goto_next();
+        state.goto_next();
+        assert_eq!(state.queued, 0);
+        state.queue(Cow::Borrowed(b"x"));
+        assert_eq!(state.write_list.len(), 1);
+    }
 
     #[test]
     fn titles_are_cleaned_and_capped() {

@@ -192,6 +192,9 @@ impl AppState {
         self.dialogs.vault_change = None;
         // Terminals run in the vault they were opened in.
         self.terminal.clear();
+        // Their shells (and anything they left running) hold the API's token: stop that
+        // server, so they can't reach the next vault. The next terminal starts a new one.
+        self.api = None;
         self.palette.mode = None;
         self.find.matches.clear();
         self.layout.sidebar_mode = SidebarMode::Files;
