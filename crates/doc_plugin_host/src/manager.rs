@@ -62,18 +62,24 @@ impl RegistrationSnapshot {
     }
 }
 
+/// One plugin call's KV writes: `(kv scope, values, sequence number)`.
+pub(crate) type KvUpdate = (String, HashMap<String, serde_json::Value>, u64);
+
 /// Aggregated host-side mutations returned from off-thread plugin calls.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DetachedMutations {
-    pub kv_updates: Vec<(String, HashMap<String, serde_json::Value>)>,
+    pub kv_updates: Vec<KvUpdate>,
     pub written_paths: Vec<PathBuf>,
 }
 
+/// Sequence number of the newest write applied to each `(kv scope, key)`.
+pub(crate) type KvApplied = HashMap<(String, String), u64>;
+
 impl DetachedMutations {
-    pub(crate) fn merge(&mut self, plugin_id: &str, muts: HostCallMutations) {
+    pub(crate) fn merge(&mut self, muts: HostCallMutations) {
         if !muts.kv_updates.is_empty() {
             self.kv_updates
-                .push((plugin_id.to_string(), muts.kv_updates));
+                .push((muts.kv_scope, muts.kv_updates, muts.kv_seq));
         }
         self.written_paths.extend(muts.written_paths);
     }
@@ -83,11 +89,22 @@ impl DetachedMutations {
         self.written_paths.extend(other.written_paths);
     }
 
-    pub(crate) fn apply_to_kernel(&self, kernel: &mut WorkspaceKernel) -> bool {
+    /// Apply to the kernel. A KV write older than one already applied to the same key (a
+    /// background result that arrived after a later command's) is skipped.
+    pub(crate) fn apply_to_kernel(
+        &self,
+        kernel: &mut WorkspaceKernel,
+        kv_applied: &mut KvApplied,
+    ) -> bool {
         let mut changed = false;
-        for (pid, updates) in &self.kv_updates {
+        for (scope, updates, seq) in &self.kv_updates {
             for (k, v) in updates {
-                kernel.config.plugin_kv_set(pid, k.clone(), v.clone());
+                let last = kv_applied.entry((scope.clone(), k.clone())).or_insert(0);
+                if *seq < *last {
+                    continue;
+                }
+                *last = *seq;
+                kernel.config.plugin_kv_set(scope, k.clone(), v.clone());
                 changed = true;
             }
         }
@@ -132,6 +149,8 @@ enum LoadedBackend {
 struct ManagedPlugin {
     manifest: PluginManifest,
     source_label: String,
+    /// Where the plugin's KV store lives in the config (see [`kv_scope_for`]).
+    kv_scope: String,
     status: PluginStatus,
     backend: LoadedBackend,
 }
@@ -150,6 +169,11 @@ pub struct PluginManager {
     /// config snapshot each call receives. Without it, a call made before the UI applied an
     /// earlier call's `KvSet` would read a stale value and overwrite it (lost update).
     kv_overlay: HashMap<String, HashMap<String, serde_json::Value>>,
+    /// Stamps each call's KV writes in the order they happened (see
+    /// [`HostCallMutations::kv_seq`]).
+    kv_seq: u64,
+    /// The newest KV write applied per key on the synchronous path.
+    kv_applied: KvApplied,
     /// Bumped on every reload, so work prepared for the previous plugin set can tell it is
     /// stale.
     load_epoch: u64,
@@ -170,6 +194,8 @@ impl PluginManager {
             command_owners: HashMap::new(),
             block_owners: HashMap::new(),
             kv_overlay: HashMap::new(),
+            kv_seq: 0,
+            kv_applied: KvApplied::new(),
             load_epoch: 0,
         }
     }
@@ -208,10 +234,12 @@ impl PluginManager {
             ),
             Err(e) => (PluginStatus::Faulted(e.to_string()), LoadedBackend::Broken),
         };
+        let source_label = source_label.into();
         self.plugins.retain(|p| p.manifest.id != id);
         self.plugins.push(ManagedPlugin {
+            kv_scope: kv_scope_for(&id, &source_label, kernel.vault_root()),
             manifest,
-            source_label: source_label.into(),
+            source_label,
             status,
             backend,
         });
@@ -309,22 +337,23 @@ impl PluginManager {
             return None;
         }
         bridge.scope = CallScope::for_request(&req);
-        let pid = plugin.manifest.id.clone();
-        if let Some(overlay) = self.kv_overlay.get(&pid) {
+        let kv_scope = plugin.kv_scope.clone();
+        if let Some(overlay) = self.kv_overlay.get(&kv_scope) {
             bridge
                 .kv_snapshot
                 .extend(overlay.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
-        let result = match &mut plugin.backend {
-            LoadedBackend::Wasm(wasm) => match wasm.invoke(&req, bridge) {
-                Ok(res) => Some(res),
-                Err(err) => {
+        let mut result = match &mut plugin.backend {
+            LoadedBackend::Wasm(wasm) => match wasm.invoke_collecting(&req, bridge) {
+                (Ok(resp), muts) => Some((resp, muts)),
+                (Err(err), muts) => {
+                    // `muts` keeps only the notes the plugin wrote before it failed.
                     plugin.status = PluginStatus::Faulted(err.to_string());
                     Some((
                         PluginResponse::Error {
                             message: err.to_string(),
                         },
-                        HostCallMutations::default(),
+                        muts,
                     ))
                 }
             },
@@ -334,11 +363,13 @@ impl PluginManager {
             }
             LoadedBackend::UntrustedWasm | LoadedBackend::Broken => None,
         };
-        if let Some((_, muts)) = &result
+        if let Some((_, muts)) = &mut result
             && !muts.kv_updates.is_empty()
         {
+            self.kv_seq += 1;
+            muts.kv_seq = self.kv_seq;
             self.kv_overlay
-                .entry(pid)
+                .entry(kv_scope)
                 .or_default()
                 .extend(muts.kv_updates.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
@@ -355,8 +386,9 @@ impl PluginManager {
         if plugin.status != PluginStatus::Active {
             return None;
         }
-        let bridge = HostCallBridge::new(
+        let bridge = HostCallBridge::new_with_kv_scope(
             &plugin.manifest.id,
+            &plugin.kv_scope,
             plugin.manifest.capability_set(),
             kernel.store.clone(),
             kernel.active_note_snapshot(),
@@ -375,8 +407,9 @@ impl PluginManager {
         if plugin.status != PluginStatus::Active {
             return None;
         }
-        let bridge = HostCallBridge::new(
+        let bridge = HostCallBridge::new_with_kv_scope(
             &plugin.manifest.id,
+            &plugin.kv_scope,
             plugin.manifest.capability_set(),
             snap.store.clone(),
             snap.active_note.clone(),
@@ -403,6 +436,7 @@ impl PluginManager {
             let manifest = native.manifest();
             let enabled = snap.config.is_plugin_enabled(&manifest.id);
             self.plugins.push(ManagedPlugin {
+                kv_scope: manifest.id.clone(),
                 manifest,
                 source_label: "Built-in".into(),
                 status: if enabled {
@@ -453,6 +487,7 @@ impl PluginManager {
                 }
             };
             self.plugins.push(ManagedPlugin {
+                kv_scope: kv_scope_for(&id, &pkg.source_label, snap.vault_root.as_deref()),
                 manifest: pkg.manifest,
                 source_label: pkg.source_label,
                 status,
@@ -465,7 +500,6 @@ impl PluginManager {
         // Send Init lifecycle hook to each active plugin
         for i in 0..self.plugins.len() {
             if self.plugins[i].status == PluginStatus::Active {
-                let pid = self.plugins[i].manifest.id.clone();
                 if let Some((_, muts)) = self.invoke_plugin_detached(
                     i,
                     PluginRequest::Init {
@@ -473,7 +507,7 @@ impl PluginManager {
                     },
                     snap,
                 ) {
-                    mutations.merge(&pid, muts);
+                    mutations.merge(muts);
                 }
             }
         }
@@ -543,7 +577,7 @@ impl PluginManager {
         forward_host_effects(&mut resp, &muts);
 
         let mut dm = DetachedMutations::default();
-        dm.merge(&plugin_id, muts);
+        dm.merge(muts);
         let updated_reg = matches!(self.plugins[idx].status, PluginStatus::Faulted(_))
             .then(|| self.build_registration_snapshot());
         Some((resp, dm, updated_reg))
@@ -619,7 +653,7 @@ impl PluginManager {
                 self.invoke_plugin_detached(idx, req, snap)
             {
                 updates.push((plugin_id.clone(), slot_id.clone(), node));
-                mutations.merge(plugin_id, muts);
+                mutations.merge(muts);
             }
         }
         (updates, mutations)
@@ -649,7 +683,7 @@ impl PluginManager {
         forward_host_effects(&mut resp, &muts);
 
         let mut dm = DetachedMutations::default();
-        dm.merge(plugin_id, muts);
+        dm.merge(muts);
         let (slot_updates, slot_muts) = self.refresh_slots_detached(slot_keys, snap);
         dm.extend(slot_muts);
         Some((resp, slot_updates, dm))
@@ -672,13 +706,12 @@ impl PluginManager {
                 {
                     continue;
                 }
-                let pid = self.plugins[i].manifest.id.clone();
                 if let Some((_, muts)) = self.invoke_plugin_detached(
                     i,
                     PluginRequest::OnEvent { event: ev.clone() },
                     snap,
                 ) {
-                    mutations.merge(&pid, muts);
+                    mutations.merge(muts);
                 }
             }
         }
@@ -687,14 +720,13 @@ impl PluginManager {
 
     fn apply_mutations(
         &mut self,
-        plugin_id: &str,
+        _plugin_id: &str,
         mutations: HostCallMutations,
         kernel: &mut WorkspaceKernel,
     ) {
-        for (k, v) in mutations.kv_updates {
-            kernel.config.plugin_kv_set(plugin_id, k, v);
-        }
-        apply_vault_writes(kernel, &mutations.written_paths);
+        let mut dm = DetachedMutations::default();
+        dm.merge(mutations);
+        dm.apply_to_kernel(kernel, &mut self.kv_applied);
     }
 
     fn plugin_index(&self, plugin_id: &str) -> Option<usize> {
@@ -740,7 +772,7 @@ impl PluginRuntime for PluginManager {
         for (pid, sid, node) in slot_renders {
             kernel.slots.set_rendered(&pid, &sid, node);
         }
-        muts.apply_to_kernel(kernel);
+        muts.apply_to_kernel(kernel, &mut self.kv_applied);
     }
 
     fn execute_command(
@@ -885,6 +917,17 @@ impl PluginRuntime for PluginManager {
                 }
             }
         }
+    }
+}
+
+/// Where a plugin's KV store lives in the config. Installed and built-in plugins keep their
+/// bare ID; a vault plugin's store is per vault, so a plugin in one vault can never read or
+/// overwrite what a same-ID plugin stored for another vault (or an installed plugin).
+fn kv_scope_for(plugin_id: &str, source_label: &str, vault_root: Option<&Path>) -> String {
+    match (source_label, vault_root) {
+        ("Vault", Some(root)) => format!("{plugin_id}@vault:{}", root.to_string_lossy()),
+        ("Vault", None) => format!("{plugin_id}@vault:"),
+        _ => plugin_id.to_string(),
     }
 }
 
@@ -1153,5 +1196,100 @@ mod tests {
         mgr.set_plugin_enabled("demo-stats", false, &mut kernel);
         assert!(kernel.commands.get("demo-stats.try-write").is_none());
         assert!(kernel.slots.all().is_empty());
+    }
+
+    /// Write `<vault>/.doc-editor/plugins/<id>/` with the given manifest parts and module.
+    pub(crate) fn write_vault_plugin(
+        vault: &Path,
+        id: &str,
+        caps: &str,
+        contributes: &str,
+        wasm: &[u8],
+    ) -> PathBuf {
+        let dir = AppConfig::vault_plugins_dir(vault).join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            format!(
+                r#"{{"id":"{id}","name":"{id}","version":"0.1.0","api_version":1,
+                    "entry":"plugin.wasm","capabilities":[{caps}],"contributes":{{{contributes}}}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("plugin.wasm"), wasm).unwrap();
+        dir
+    }
+
+    fn trusted_vault_kernel(vault: &Path) -> WorkspaceKernel {
+        std::fs::write(vault.join("Note.md"), "# Note\n").unwrap();
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_local_vault(vault, None).unwrap();
+        let root = kernel.vault_root().unwrap().to_path_buf();
+        kernel.config.set_vault_trusted(&root, true);
+        kernel
+    }
+
+    #[test]
+    fn same_id_vault_plugins_get_separate_kv_stores_per_vault() {
+        let kv_set = crate::wasm_runtime::tests::wasm_host_call_once_module(
+            br#"{"call":"kv_set","key":"k","value":1}"#,
+            false,
+            None,
+        );
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        write_vault_plugin(a.path(), "helper", r#""storage:kv""#, "", &kv_set);
+        let mut kernel = trusted_vault_kernel(a.path());
+        let mut mgr = PluginManager::new();
+        mgr.reload_plugins(&mut kernel); // Init writes k=1
+
+        let root_a = kernel.vault_root().unwrap().to_path_buf();
+        let scope_a = kv_scope_for("helper", "Vault", Some(&root_a));
+        assert_eq!(
+            kernel.config.plugin_kv_get(&scope_a, "k"),
+            Some(&serde_json::json!(1))
+        );
+        assert!(
+            kernel.config.plugin_kv_get("helper", "k").is_none(),
+            "a vault plugin must not write the store an installed plugin with its ID would use"
+        );
+
+        // The same plugin ID in another vault starts with an empty store.
+        let mut config = kernel.config.clone();
+        let root_b = std::fs::canonicalize(b.path()).unwrap();
+        config.set_vault_trusted(&root_b, true);
+        let bridge = HostCallBridge::new_with_kv_scope(
+            "helper",
+            &kv_scope_for("helper", "Vault", Some(&root_b)),
+            HashSet::from([Capability::StorageKv]),
+            None,
+            None,
+            &config,
+        );
+        assert!(bridge.kv_snapshot.is_empty());
+    }
+
+    #[test]
+    fn notes_written_before_a_plugin_faults_are_still_indexed() {
+        let write_then_trap = crate::wasm_runtime::tests::wasm_host_call_once_module(
+            br#"{"call":"write_note","rel_path":"Late.md","content":"x"}"#,
+            true,
+            Some(b'e'),
+        );
+        let vault = tempfile::tempdir().unwrap();
+        write_vault_plugin(
+            vault.path(),
+            "writer",
+            r#""vault:write","commands:register""#,
+            r#""commands":[{"id":"writer.go","title":"Go","category":"T"}]"#,
+            &write_then_trap,
+        );
+        let mut kernel = trusted_vault_kernel(vault.path());
+        let mut mgr = PluginManager::new();
+        mgr.reload_plugins(&mut kernel);
+        let resp = mgr.execute_command("writer.go", &mut kernel);
+        assert!(matches!(resp, Some(PluginResponse::Error { .. })));
+        assert!(vault.path().join("Late.md").is_file());
+        assert!(kernel.vault_files.contains(&PathBuf::from("Late.md")));
     }
 }

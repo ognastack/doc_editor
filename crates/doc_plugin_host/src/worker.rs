@@ -1,4 +1,6 @@
-use crate::manager::{DetachedMutations, KernelSnapshot, PluginManager, RegistrationSnapshot};
+use crate::manager::{
+    DetachedMutations, KernelSnapshot, KvApplied, PluginManager, RegistrationSnapshot,
+};
 use doc_kernel::{PluginRuntime, WorkspaceKernel};
 use doc_markdown::{BlockReplacement, FencedCodeBlock};
 use doc_plugin_api::{PluginEvent, PluginInfo, PluginResponse, UiNode};
@@ -173,6 +175,9 @@ pub struct ThreadedPluginRuntime {
     seen_status_revision: u64,
     cached_block_langs: HashSet<String>,
     has_markdown_transformers: bool,
+    /// The newest KV write applied per key, so a late background result never reverts a
+    /// newer write.
+    kv_applied: KvApplied,
 }
 
 impl ThreadedPluginRuntime {
@@ -213,6 +218,7 @@ impl ThreadedPluginRuntime {
             seen_status_revision: 0,
             cached_block_langs: HashSet::new(),
             has_markdown_transformers: false,
+            kv_applied: KvApplied::new(),
         }
     }
 
@@ -288,7 +294,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
                 kernel.slots.set_rendered(&pid, &sid, node);
             }
             self.applied_generation = self.applied_generation.max(generation);
-            muts.apply_to_kernel(kernel);
+            muts.apply_to_kernel(kernel, &mut self.kv_applied);
         }
         self.mark_status_seen();
     }
@@ -317,7 +323,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
                 kernel.slots.set_rendered(&pid, &sid, node);
             }
             self.applied_generation = self.applied_generation.max(generation);
-            muts.apply_to_kernel(kernel);
+            muts.apply_to_kernel(kernel, &mut self.kv_applied);
         }
         self.mark_status_seen();
     }
@@ -336,7 +342,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
         let reply = rx.recv().ok();
         self.mark_status_seen();
         let (resp, muts, updated_reg) = reply??;
-        muts.apply_to_kernel(kernel);
+        muts.apply_to_kernel(kernel, &mut self.kv_applied);
         if let Some(reg) = updated_reg {
             self.apply_registration_cache(&reg);
             reg.apply_to_kernel(kernel);
@@ -408,7 +414,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
                 kernel.slots.set_rendered(&pid, &sid, node);
             }
             self.applied_generation = self.applied_generation.max(generation);
-            muts.apply_to_kernel(kernel);
+            muts.apply_to_kernel(kernel, &mut self.kv_applied);
         }
         self.mark_status_seen();
     }
@@ -445,7 +451,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
             kernel.slots.set_rendered(&pid, &sid, node);
         }
         self.applied_generation = self.applied_generation.max(generation);
-        muts.apply_to_kernel(kernel);
+        muts.apply_to_kernel(kernel, &mut self.kv_applied);
         Some(resp)
     }
 
@@ -461,7 +467,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
             reply: tx,
         });
         if let Ok(muts) = rx.recv() {
-            muts.apply_to_kernel(kernel);
+            muts.apply_to_kernel(kernel, &mut self.kv_applied);
         }
         self.mark_status_seen();
     }
@@ -524,7 +530,7 @@ impl PluginRuntime for ThreadedPluginRuntime {
                 res.mutations.written_paths.clear();
             }
             // Plugin side effects already happened on the worker: always reflect them.
-            if res.mutations.apply_to_kernel(kernel) {
+            if res.mutations.apply_to_kernel(kernel, &mut self.kv_applied) {
                 changed = true;
             }
             // UI state only moves forward: a render from an older snapshot than one already
@@ -1073,6 +1079,7 @@ mod tests {
         stale_muts.kv_updates.push((
             "kvcount".into(),
             HashMap::from([("late".to_string(), serde_json::json!(true))]),
+            0,
         ));
         lock_shared(&runtime.shared.0)
             .completed_bg
@@ -1376,6 +1383,46 @@ mod tests {
         assert_eq!(
             a_calls, 1,
             "only the call already running sees vault A: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_late_background_kv_write_never_reverts_a_newer_one() {
+        let store = Arc::new(MemoryStore::with_notes("V", [("Note.md", "one")]).unwrap());
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store, None).unwrap();
+        kernel.open_note(Path::new("Note.md")).unwrap();
+        let mut mgr = PluginManager::new();
+        mgr.register_native_factory(|| Box::new(KvCounterPlugin));
+        let mut runtime = ThreadedPluginRuntime::with_debounce(mgr, Duration::from_millis(5));
+        runtime.reload_plugins(&mut kernel);
+        let _ = kernel.events.drain();
+
+        // Background event handler writes count=1; its result waits to be polled...
+        kernel.update_active_content_with("edit".into(), 0, 0, |_| None);
+        assert!(runtime.schedule_background_sync(&mut kernel));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while lock_shared(&runtime.shared.0).completed_bg.is_empty() {
+            assert!(Instant::now() < deadline, "background batch did not run");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // ...while a synchronous dispatch writes count=2 and is applied at once.
+        kernel.events.emit(PluginEvent::NoteChanged {
+            rel_path: "Note.md".into(),
+            word_count: 1,
+            char_count: 4,
+        });
+        runtime.dispatch_events(&mut kernel);
+        assert_eq!(
+            kernel.config.plugin_kv_get("kvcount", "count"),
+            Some(&serde_json::json!(2))
+        );
+
+        runtime.poll_async_updates(&mut kernel);
+        assert_eq!(
+            kernel.config.plugin_kv_get("kvcount", "count"),
+            Some(&serde_json::json!(2)),
+            "the older background write must not win"
         );
     }
 }

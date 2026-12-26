@@ -136,6 +136,47 @@ impl WasmPluginInstance {
         request: &PluginRequest,
         bridge: HostCallBridge,
     ) -> Result<(PluginResponse, HostCallMutations)> {
+        let (result, mutations) = self.invoke_collecting(request, bridge);
+        result.map(|resp| (resp, mutations))
+    }
+
+    /// Like [`Self::invoke`], but also returns the call's mutations when it fails. After a
+    /// failure they hold only the notes already written to disk (`written_paths`), which the
+    /// host must still re-index; queued effects and KV writes are discarded.
+    pub fn invoke_collecting(
+        &mut self,
+        request: &PluginRequest,
+        bridge: HostCallBridge,
+    ) -> (Result<PluginResponse>, HostCallMutations) {
+        let scope = bridge.mutations.kv_scope.clone();
+        let result = self.invoke_attempt(request, bridge);
+        match result {
+            Ok((resp, muts)) => (Ok(resp), muts),
+            Err(err) => {
+                // The bridge (and the writes it recorded) is still in the store after a trap.
+                let written_paths = self
+                    .slot
+                    .as_mut()
+                    .and_then(|(store, _)| store.data_mut().bridge.take())
+                    .map(|b| b.mutations.written_paths)
+                    .unwrap_or_default();
+                // Reset potentially poisoned guest linear memory after any trap or fuel exhaustion
+                self.slot = None;
+                let muts = HostCallMutations {
+                    written_paths,
+                    kv_scope: scope,
+                    ..Default::default()
+                };
+                (Err(err), muts)
+            }
+        }
+    }
+
+    fn invoke_attempt(
+        &mut self,
+        request: &PluginRequest,
+        bridge: HostCallBridge,
+    ) -> Result<(PluginResponse, HostCallMutations)> {
         self.ensure_instance()?;
 
         let req_bytes = serde_json::to_vec(request)
@@ -146,12 +187,7 @@ impl WasmPluginInstance {
             ));
         }
 
-        let result = self.invoke_inner(&req_bytes, bridge);
-        if result.is_err() {
-            // Reset potentially poisoned guest linear memory after any trap or fuel exhaustion
-            self.slot = None;
-        }
-        result
+        self.invoke_inner(&req_bytes, bridge)
     }
 
     fn invoke_inner(
@@ -489,6 +525,70 @@ pub(crate) mod tests {
         push_vec(&mut code, &body1);
         push_section(&mut w, 10, &code);
         let mut data = vec![0x01, 0x00, 0x41, 32, 0x0B];
+        data.push(resp.len() as u8);
+        data.extend_from_slice(resp);
+        push_section(&mut w, 11, &data);
+        w
+    }
+
+    /// Wasm module whose `doc_handle` makes one `doc_host::host_call` with the JSON `req`,
+    /// then either answers `{"status":"ok"}` or, with `trap_after`, traps. With `only_op`, it
+    /// does so only for requests whose `op` starts with that letter (`{"op":"e…` is byte 7)
+    /// and just answers ok to the rest.
+    pub(crate) fn wasm_host_call_once_module(
+        req: &[u8],
+        trap_after: bool,
+        only_op: Option<u8>,
+    ) -> Vec<u8> {
+        let resp = br#"{"status":"ok"}"#;
+        assert!(req.len() < 100);
+        let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let type_sec = vec![
+            0x02, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7E,
+        ];
+        push_section(&mut w, 1, &type_sec);
+        let mut imp = vec![0x01];
+        push_vec(&mut imp, b"doc_host");
+        push_vec(&mut imp, b"host_call");
+        imp.extend_from_slice(&[0x00, 0x01]);
+        push_section(&mut w, 2, &imp);
+        push_section(&mut w, 3, &[0x02, 0x00, 0x01]);
+        push_section(&mut w, 5, &[0x01, 0x00, 0x01]);
+        let mut exp = vec![0x03];
+        push_export(&mut exp, "memory", 0x02, 0);
+        push_export(&mut exp, "doc_alloc", 0x00, 1);
+        push_export(&mut exp, "doc_handle", 0x00, 2);
+        push_section(&mut w, 7, &exp);
+        let body0 = vec![0x00, 0x41, 0x80, 0x10, 0x0B]; // i32.const 2048
+        let mut body1 = vec![0x00];
+        if let Some(op) = only_op {
+            // local.get 0; i32.load8_u offset=7; i32.const op; i32.ne; if; return ok; end
+            body1.extend_from_slice(&[0x20, 0x00, 0x2D, 0x00, 0x07, 0x41]);
+            encode_sleb128(&mut body1, op as i64);
+            body1.extend_from_slice(&[0x47, 0x04, 0x40, 0x42]);
+            encode_sleb128(&mut body1, pack_ptr_len(512, resp.len()));
+            body1.extend_from_slice(&[0x0F, 0x0B]);
+        }
+        // i32.const 16; i32.const len; call 0; drop; then trap or return packed response
+        body1.extend_from_slice(&[0x41, 16, 0x41, req.len() as u8, 0x10, 0x00, 0x1A]);
+        if trap_after {
+            body1.extend_from_slice(&[0x00, 0x0B]);
+        } else {
+            body1.push(0x42);
+            encode_sleb128(&mut body1, pack_ptr_len(512, resp.len()));
+            body1.push(0x0B);
+        }
+        let mut code = vec![0x02];
+        push_vec(&mut code, &body0);
+        push_vec(&mut code, &body1);
+        push_section(&mut w, 10, &code);
+        // Two active segments: the request at 16, the response at 512.
+        let mut data = vec![0x02, 0x00, 0x41, 16, 0x0B];
+        data.push(req.len() as u8);
+        data.extend_from_slice(req);
+        data.extend_from_slice(&[0x00, 0x41]);
+        encode_sleb128(&mut data, 512);
+        data.push(0x0B);
         data.push(resp.len() as u8);
         data.extend_from_slice(resp);
         push_section(&mut w, 11, &data);
