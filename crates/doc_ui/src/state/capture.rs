@@ -10,8 +10,8 @@ use crate::windows::WindowContent;
 impl AppState {
     /// Show the capture window (or bring it forward), keeping any unsent draft.
     pub fn open_quick_capture(&mut self) {
-        self.capture_error = None;
-        self.capture_text.focused = true;
+        self.capture.error = None;
+        self.capture.draft.focused = true;
         self.windows
             .registry
             .open(WindowContent::QuickCapture, None);
@@ -31,7 +31,7 @@ impl AppState {
     /// Add the draft to the capture note and close the capture window. With no vault open,
     /// the last vault ([`Self::capture_fallback_vault`]) is opened first.
     pub fn submit_capture(&mut self, tx: &mut Tx) {
-        let draft = self.capture_text.text.trim().to_owned();
+        let draft = self.capture.draft.text.trim().to_owned();
         if draft.is_empty() {
             return;
         }
@@ -39,12 +39,12 @@ impl AppState {
             match self.capture_fallback_vault() {
                 Some(last) => self.open_vault_path(last),
                 None => {
-                    self.capture_error = Some("Open or create a vault first.".into());
+                    self.capture.error = Some("Open or create a vault first.".into());
                     return;
                 }
             }
             if !self.has_vault() {
-                self.capture_error = Some("Could not open your last vault.".into());
+                self.capture.error = Some("Could not open your last vault.".into());
                 return;
             }
         }
@@ -61,8 +61,8 @@ impl AppState {
                     self.sync_plugins_after_change();
                 }
                 self.set_status(format!("Captured to {}", outcome.path.display()));
-                self.capture_text = TextEdit::new("");
-                self.capture_error = None;
+                self.capture.draft = TextEdit::new("");
+                self.capture.error = None;
                 let key = tx_window(tx).to_owned();
                 if self
                     .windows
@@ -73,7 +73,24 @@ impl AppState {
                     self.close_window(&key);
                 }
             }
-            Err(e) => self.capture_error = Some(format!("Not captured: {e}")),
+            Err(e) => self.capture.error = Some(format!("Not captured: {e}")),
+        }
+    }
+}
+
+/// The quick-capture window's draft and its last error.
+pub struct CaptureState {
+    /// The quick-capture draft, kept while its window is closed unsent.
+    pub draft: TextEdit,
+    /// Why the last capture could not be added, shown in the capture window.
+    pub error: Option<String>,
+}
+
+impl Default for CaptureState {
+    fn default() -> Self {
+        Self {
+            draft: TextEdit::new(""),
+            error: None,
         }
     }
 }
@@ -127,14 +144,14 @@ mod tests {
         let key = capture_key(&s).unwrap();
         assert_eq!(s.windows.registry.entries().len(), 1, "one capture window");
 
-        s.capture_text = TextEdit::new("  Pricing page says $49/seat  ");
+        s.capture.draft = TextEdit::new("  Pricing page says $49/seat  ");
         in_window(&mut s, &key, |s, tx| s.submit_capture(tx));
         assert_eq!(
             std::fs::read_to_string(dir.path().join("Inbox.md")).unwrap(),
             "# Inbox\n\n- 14:32 Pricing page says $49/seat\n"
         );
         assert!(capture_key(&s).is_none());
-        assert!(s.capture_text.text.is_empty());
+        assert!(s.capture.draft.text.is_empty());
         assert!(s.tree.model.contains("Inbox.md"));
     }
 
@@ -147,7 +164,7 @@ mod tests {
         s.open_note(std::path::Path::new("Inbox.md"), None);
         s.open_quick_capture();
         let key = capture_key(&s).unwrap();
-        s.capture_text = TextEdit::new("idea");
+        s.capture.draft = TextEdit::new("idea");
         in_window(&mut s, &key, |s, tx| s.submit_capture(tx));
         let buf = s.active_buffer().unwrap();
         assert_eq!(buf.content, "# Inbox\n\n- 14:32 idea\n");
@@ -164,7 +181,7 @@ mod tests {
         assert!(!s.has_vault());
         s.open_quick_capture();
         let key = capture_key(&s).unwrap();
-        s.capture_text = TextEdit::new("later");
+        s.capture.draft = TextEdit::new("later");
         in_window(&mut s, &key, |s, tx| s.submit_capture(tx));
         assert!(s.has_vault());
         assert!(
@@ -177,10 +194,10 @@ mod tests {
         let mut s = state();
         s.open_quick_capture();
         let key = capture_key(&s).unwrap();
-        s.capture_text = TextEdit::new("lost?");
+        s.capture.draft = TextEdit::new("lost?");
         in_window(&mut s, &key, |s, tx| s.submit_capture(tx));
-        assert!(s.capture_error.is_some());
-        assert_eq!(s.capture_text.text, "lost?");
+        assert!(s.capture.error.is_some());
+        assert_eq!(s.capture.draft.text, "lost?");
         assert!(capture_key(&s).is_some());
     }
 }

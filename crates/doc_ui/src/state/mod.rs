@@ -235,10 +235,8 @@ pub struct AppState {
 
     /// The extra windows: which are open, and each kind's state for them.
     pub windows: windows::WindowsState,
-    /// The quick-capture draft, kept while its window is closed unsent.
-    pub capture_text: TextEdit,
-    /// Why the last capture could not be added, shown in the capture window.
-    pub capture_error: Option<String>,
+    /// The quick-capture window's draft and its last error.
+    pub capture: capture::CaptureState,
     /// Folder a note from the template picker goes in, if the template names none.
     pub template_parent_dir: Option<PathBuf>,
     /// A fixed time for templates and daily notes, in tests and snapshot scenes.
@@ -324,8 +322,7 @@ impl AppState {
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
             windows: Default::default(),
-            capture_text: TextEdit::new(""),
-            capture_error: None,
+            capture: Default::default(),
             template_parent_dir: None,
             clock_override: None,
             tables_generation: (0, 0, 0),

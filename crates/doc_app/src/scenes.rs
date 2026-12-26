@@ -1166,7 +1166,7 @@ pub fn scene_quick_capture(s: &mut AppState) {
     s.open_note(Path::new("Welcome.md"), None);
     s.windows.registry = WindowRegistry::default();
     s.open_quick_capture();
-    s.capture_text =
+    s.capture.draft =
         TextEdit::new("Acme raised prices 20% on the team plan\nhttps://acme.example/pricing");
 }
 
