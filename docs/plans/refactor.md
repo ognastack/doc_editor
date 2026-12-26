@@ -143,28 +143,35 @@ groups:
 changing types like `AgentPanel`, which is more than a mechanical move, so it's left for when
 those features change.
 
-## Phase 3: one description per insert tool
+## Phase 3: one description per insert tool (as built)
 
 **Goal:** a tool like Drawing or Diagram is described once, and the toolbar, slash menu and
 format dispatch are all built from that description.
 
+`crates/doc_ui/src/insert_tools.rs` holds `INSERT_TOOLS`, one `InsertTool` per tool:
+
 ```rust
-pub(crate) struct InsertTool {
-    pub command: &'static str,           // the kernel's id (its palette entry stays in the kernel)
-    pub icon: &'static Icon,
-    pub toolbar: Option<ToolbarGroup>,    // where its button goes, if it has one
-    pub slash: Option<SlashMeta>,         // name, hint, aliases
+pub struct InsertTool {
+    pub command: &'static str,          // the kernel's id (its palette entry stays in the kernel)
     pub run: fn(&mut AppState),
+    pub edits_in_place: bool,           // false: opens its own window, so it runs in Preview too
+    pub toolbar: Option<ToolbarButton>, // icon, label, help
+    pub slash: Option<SlashEntry>,      // name, hint, aliases
 }
-pub(crate) static INSERT_TOOLS: &[InsertTool] = &[ … ];
 ```
 
-- `FORMAT_COMMANDS`, the `if` chain in `run_format_command`, the slash menu's list and the
-  toolbar's insert group all read `INSERT_TOOLS`.
-- The headings, bold and list buttons keep their own rows. Only the insert tools (link, image,
-  table, divider, diagram, drawing, property table, chart) move.
-- A test checks that every kernel command in the Edit and Insert groups has a handler, so a
-  command can't be added without one.
+- The ten tools: link, image, table, divider, callout, footnote, diagram, drawing, property
+  table and chart.
+- `run_format_command` runs a tool from the table. Tools that open a window run in Preview
+  too, as Diagram and Drawing did before. `FORMAT_COMMANDS` keeps only the line and inline
+  styles and the table row's commands.
+- The toolbar's insert group is built from the table: the in-place tools, a gap, then the
+  tools that open a window.
+- The slash menu is its line styles followed by every tool with a slash entry.
+- One visible change: in the full slash menu, Image now comes before Table, in toolbar order.
+  Filtering works as before.
+- Tests: the kernel's "Insert …" commands and the tools are the same set, so one can't be
+  added without the other, and no tool is also in `FORMAT_COMMANDS`.
 - The layers don't change: command ids and palette entries stay in `doc_kernel`, while icons
   and handlers stay in `doc_ui`.
 

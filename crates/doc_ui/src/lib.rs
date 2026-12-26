@@ -1,5 +1,6 @@
 pub mod graph_layout;
 pub mod icons;
+pub mod insert_tools;
 pub mod plugin_ui;
 pub mod shortcuts;
 pub mod state;
