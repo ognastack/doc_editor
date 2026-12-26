@@ -894,6 +894,61 @@ mod tests {
     }
 
     #[test]
+    fn windows_verbatim_roots_match_preview_urls() {
+        let rel = |root, abs| relative_to_root_spelling(root, abs);
+        // The canonical root against the preview's URL form of a file in it.
+        assert_eq!(
+            rel(r"\\?\C:\v", "C:/v/img/b.png").as_deref(),
+            Some("img/b.png")
+        );
+        assert_eq!(
+            rel(r"\\?\C:\v\", r"\\?\C:\v\a.png").as_deref(),
+            Some("a.png")
+        );
+        assert_eq!(rel("C:/v", r"C:\v\a.png").as_deref(), Some("a.png"));
+        assert_eq!(
+            rel(r"\\?\UNC\srv\share\v", "//srv/share/v/a.png").as_deref(),
+            Some("a.png")
+        );
+        // Not inside: a sibling sharing the prefix, the root itself, elsewhere.
+        assert_eq!(rel(r"\\?\C:\v", "C:/vault2/a.png"), None);
+        assert_eq!(rel(r"\\?\C:\v", "C:/v"), None);
+        assert_eq!(rel(r"\\?\C:\v", "C:/v/"), None);
+        assert_eq!(rel(r"\\?\C:\v", "D:/v/a.png"), None);
+        assert_eq!(rel(r"\\?\C:\v", "//srv/share/v/a.png"), None);
+        assert_eq!(plain_windows_spelling(r"\\?\C:\v"), "C:/v");
+        assert_eq!(plain_windows_spelling("/home/v"), "/home/v");
+    }
+
+    #[test]
+    fn preview_image_urls_pass_the_visible_file_check() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("img")).unwrap();
+        std::fs::write(dir.path().join("Note.md"), "# Note").unwrap();
+        std::fs::write(dir.path().join("img/b.png"), "png").unwrap();
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_local_vault(dir.path(), None).unwrap();
+        let note = Path::new("Note.md");
+        let prepared = doc_markdown::prepare_for_preview(
+            "![b](img/b.png) ![[img/b.png]]",
+            |_| None,
+            |raw| kernel.resolve_note_asset(note, raw),
+        );
+        // Each URL the preview hands its image callback is one the check accepts.
+        let urls: Vec<&str> = prepared
+            .rendered_markdown
+            .split("](")
+            .skip(1)
+            .map(|rest| rest.split(')').next().unwrap())
+            .collect();
+        assert_eq!(urls.len(), 2, "{}", prepared.rendered_markdown);
+        let store = kernel.store.as_deref().unwrap();
+        for url in urls {
+            assert!(is_visible_vault_file(store, Path::new(url)), "{url}");
+        }
+    }
+
+    #[test]
     fn disk_changes_report_notes_outside_the_buffers() {
         let store = Arc::new(
             MemoryStore::with_notes("V", [("Open.md", "# Open"), ("Closed.md", "# Closed")])
@@ -1120,14 +1175,45 @@ mod tests {
 ///
 /// Decided from the path's spelling before anything is looked up, so a path elsewhere
 /// (`\\server\share\x.png` on Windows) is never touched.
+///
+/// On Windows the vault root is spelled `\\?\C:\v` (canonical) while the preview hands back
+/// `C:/v/...` (its Markdown URL form), so there the two are also compared with the verbatim
+/// prefix and slash direction taken away.
 pub fn is_visible_vault_file(store: &dyn VaultStore, abs: &Path) -> bool {
-    let Some(rel) = store
-        .root_path()
-        .and_then(|root| abs.strip_prefix(root).ok())
-    else {
+    let Some(root) = store.root_path() else {
         return false;
     };
-    store.file_info(rel).is_some()
+    if let Ok(rel) = abs.strip_prefix(root) {
+        return store.file_info(rel).is_some();
+    }
+    // Elsewhere `\` is an ordinary file-name character, so the spellings are only
+    // loosened on Windows.
+    if cfg!(windows)
+        && let (Some(root), Some(abs)) = (root.to_str(), abs.to_str())
+        && let Some(rel) = relative_to_root_spelling(root, abs)
+    {
+        return store.file_info(Path::new(&rel)).is_some();
+    }
+    false
+}
+
+/// A Windows path spelled plainly: the verbatim prefix taken away
+/// ([`crate::agent_fs::simplify_verbatim`]: `\\?\C:\v` → `C:\v`), then `/` for `\`.
+fn plain_windows_spelling(path: &str) -> String {
+    crate::agent_fs::simplify_verbatim(Path::new(path))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// `abs` relative to `root` (`/`-separated) once both are spelled plainly; `None` when it
+/// is not strictly inside. Pure string work: nothing is looked up.
+fn relative_to_root_spelling(root: &str, abs: &str) -> Option<String> {
+    let root = plain_windows_spelling(root);
+    let abs = plain_windows_spelling(abs);
+    let root = root.trim_end_matches('/');
+    let rest = abs.strip_prefix(root)?.strip_prefix('/')?;
+    let rest = rest.trim_start_matches('/');
+    (!rest.is_empty()).then(|| rest.to_owned())
 }
 
 /// `raw` (a relative path from a note) joined to vault folder `base`, `..` taken away as it

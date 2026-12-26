@@ -607,6 +607,9 @@ where
 
 fn path_to_md_url(path: &Path) -> String {
     let raw = path.to_string_lossy().replace('\\', "/");
+    if let Some(rest) = raw.strip_prefix("//?/UNC/") {
+        return format!("//{rest}");
+    }
     raw.strip_prefix("//?/").unwrap_or(&raw).to_string()
 }
 
@@ -623,6 +626,14 @@ fn is_relative_asset_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verbatim_windows_paths_become_plain_urls() {
+        let url = |p: &str| path_to_md_url(Path::new(p));
+        assert_eq!(url(r"\\?\C:\v\img\b.png"), "C:/v/img/b.png");
+        assert_eq!(url(r"\\?\UNC\srv\share\v\b.png"), "//srv/share/v/b.png");
+        assert_eq!(url("/home/v/b.png"), "/home/v/b.png");
+    }
 
     #[test]
     fn only_web_and_mail_links_are_opened_externally() {
