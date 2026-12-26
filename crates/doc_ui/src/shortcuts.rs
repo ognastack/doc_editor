@@ -105,6 +105,24 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
+    // A drawing window's Undo and Redo go over its strokes (it has no text to undo).
+    if let Some(window) = tx.window_key().map(str::to_owned)
+        && s.drawing_pads.contains_key(&window)
+        && !app_overlay_open(s)
+        && !ev.mods.alt
+    {
+        match ev.key {
+            Key::Command('z') if !ev.mods.shift => {
+                s.drawing_undo(&window);
+                return true;
+            }
+            Key::Command('z' | 'Z' | 'y') => {
+                s.drawing_redo(&window);
+                return true;
+            }
+            _ => {}
+        }
+    }
     if ev.key == Key::Escape && ev.mods.is_empty() {
         if s.plugin_manager_open {
             s.plugin_manager_open = false;

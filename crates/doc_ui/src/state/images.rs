@@ -119,6 +119,24 @@ impl<I: Retainable> RetainedImages<I> {
         self.entries.clear();
     }
 
+    /// The keys held (the paths the preview resolved).
+    pub fn keys(&self) -> Vec<String> {
+        self.entries.keys().cloned().collect()
+    }
+
+    /// Drop the images whose key `matches` (a file that changed); returns their handles.
+    pub fn remove_matching(&mut self, matches: impl Fn(&str) -> bool) -> Vec<I> {
+        let keys: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|k| matches(k))
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|k| self.entries.remove(&k).map(|e| e.image))
+            .collect()
+    }
+
     fn evict(&mut self, source: ImageSource) {
         let cap = match source {
             ImageSource::File => self.max_files,

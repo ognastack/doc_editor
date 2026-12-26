@@ -3,6 +3,7 @@ pub mod api;
 pub mod buffers;
 pub mod clip;
 pub mod commands;
+pub mod drawing;
 pub mod events;
 pub mod files;
 pub mod graph;

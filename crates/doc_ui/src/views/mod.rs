@@ -2,6 +2,7 @@ pub mod agent_pane;
 pub mod backlinks_pane;
 pub mod clip;
 pub mod diagram_window;
+pub mod drawing_window;
 pub mod editor_pane;
 pub mod file_view;
 pub mod format_toolbar;

@@ -1,0 +1,376 @@
+//! The drawing window: a toolbar (tools, colours, widths, fill, undo) over a canvas with the
+//! drawing's page (see [`crate::state::drawing`]).
+
+use std::path::Path;
+
+use doc_markdown::drawing::{Item, PALETTE, Tool, WIDTHS, corners, parse_hex};
+use rune::{Color, El, LineCap, Phase, Shape, Tx, col, row, text};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant};
+
+use crate::icons;
+use crate::state::AppState;
+use crate::state::drawing::{PadCanvas, PadTool, page_fit};
+use crate::theme::EditorTheme;
+
+/// Key of window `key`'s canvas.
+pub fn drawing_canvas_key(key: &str) -> String {
+    format!("drawing-canvas-{key}")
+}
+
+/// Key of a toolbar control in window `key`: `tool-pen`, `color-2`, `width-0`, `undo`…
+pub fn drawing_control_key(key: &str, control: &str) -> String {
+    format!("drawing-{control}-{key}")
+}
+
+pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let Some(pad) = s.drawing_pads.get(key) else {
+        return col()
+            .w_full()
+            .h_full()
+            .center()
+            .fill(theme.editor_bg)
+            .child(
+                text(format!("Opening {}…", file.display()))
+                    .font(k.ty.text_small)
+                    .color(c.text_muted),
+            );
+    };
+    if let Some(err) = &pad.error {
+        return col()
+            .w_full()
+            .h_full()
+            .center()
+            .gap(6.0)
+            .fill(theme.editor_bg)
+            .child(text(err.clone()).font(k.ty.body).color(c.danger.fg).wrap())
+            .child(
+                text("Close the window and try again.")
+                    .font(k.ty.text_small)
+                    .color(c.text_muted),
+            );
+    }
+
+    let mut bar = row()
+        .key(format!("drawing-toolbar-{key}"))
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(4.0)
+        .items_center()
+        .fill(theme.sidebar_bg)
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted);
+
+    // Tools.
+    let tools: [(PadTool, &'static rune::Icon, &str, &str); 6] = [
+        (PadTool::Draw(Tool::Pen), &icons::DRAW_PEN, "Pen", "pen"),
+        (PadTool::Draw(Tool::Line), &icons::DRAW_LINE, "Line", "line"),
+        (
+            PadTool::Draw(Tool::Arrow),
+            &icons::DRAW_ARROW,
+            "Arrow",
+            "arrow",
+        ),
+        (
+            PadTool::Draw(Tool::Rect),
+            &icons::DRAW_RECT,
+            "Rectangle",
+            "rect",
+        ),
+        (
+            PadTool::Draw(Tool::Ellipse),
+            &icons::DRAW_ELLIPSE,
+            "Ellipse",
+            "ellipse",
+        ),
+        (
+            PadTool::Eraser,
+            &icons::DRAW_ERASER,
+            "Eraser: click or drag over a shape to remove it",
+            "eraser",
+        ),
+    ];
+    for (tool, glyph, help, name) in tools {
+        let wkey = key.to_owned();
+        let on = pad.tool == tool;
+        bar = bar.child(
+            IconButton::new(glyph)
+                .variant(if on {
+                    IconButtonVariant::Neutral
+                } else {
+                    IconButtonVariant::GhostMuted
+                })
+                .control_size(ControlSize::Regular)
+                .pressed(on)
+                .label(help.split(':').next().unwrap_or(help))
+                .help(help)
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_drawing_tool(&wkey, tool))
+                .build(k)
+                .key(drawing_control_key(key, &format!("tool-{name}"))),
+        );
+    }
+    bar = bar.child(separator(theme));
+
+    // Colours.
+    for (i, (name, hex)) in PALETTE.iter().enumerate() {
+        let wkey = key.to_owned();
+        let on = pad.color == *hex && pad.tool != PadTool::Eraser;
+        let swatch = row()
+            .w(18.0)
+            .h(18.0)
+            .radius(999.0)
+            .fill(hex_color(hex))
+            .border(
+                if on { 2.0 } else { 1.0 },
+                if on { c.text_base } else { c.border_muted },
+            );
+        let cell = row()
+            .key(drawing_control_key(key, &format!("color-{i}")))
+            .w(26.0)
+            .h(26.0)
+            .center()
+            .radius(6.0)
+            .label(format!("{name}{}", if on { " (chosen)" } else { "" }))
+            .child(swatch);
+        bar = bar.child(k.interactive(
+            cell.on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_drawing_color(&wkey, hex)),
+        ));
+    }
+    bar = bar.child(separator(theme));
+
+    // Widths: a short line as thick as each.
+    for (i, (name, width)) in WIDTHS.iter().enumerate() {
+        let wkey = key.to_owned();
+        let on = (pad.width - width).abs() < 0.01;
+        let sample = row()
+            .w(16.0)
+            .h((width / 2.0 + 1.0).min(7.0))
+            .radius(4.0)
+            .fill(if on { c.text_base } else { c.text_muted });
+        let cell = row()
+            .key(drawing_control_key(key, &format!("width-{i}")))
+            .w(28.0)
+            .h(26.0)
+            .center()
+            .radius(6.0)
+            .fill(if on {
+                c.text_base.alpha(0.12)
+            } else {
+                Color::TRANSPARENT
+            })
+            .label(format!("{name} line{}", if on { " (chosen)" } else { "" }))
+            .child(sample);
+        let width = *width;
+        bar = bar.child(k.interactive(
+            cell.on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_drawing_width(&wkey, width)),
+        ));
+    }
+    {
+        let wkey = key.to_owned();
+        bar = bar.child(
+            IconButton::new(&icons::DRAW_FILL)
+                .variant(if pad.fill {
+                    IconButtonVariant::Neutral
+                } else {
+                    IconButtonVariant::GhostMuted
+                })
+                .control_size(ControlSize::Regular)
+                .pressed(pad.fill)
+                .label("Fill")
+                .help("Fill rectangles and ellipses with a wash of their colour")
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.toggle_drawing_fill(&wkey))
+                .build(k)
+                .key(drawing_control_key(key, "fill")),
+        );
+    }
+    bar = bar.child(row().grow(1.0));
+
+    let action = |glyph: &'static rune::Icon,
+                  label: &str,
+                  help: &str,
+                  name: &str,
+                  enabled: bool,
+                  f: fn(&mut AppState, &str)| {
+        let wkey = key.to_owned();
+        IconButton::new(glyph)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Regular)
+            .disabled(!enabled)
+            .label(label.to_owned())
+            .help(help.to_owned())
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| f(s, &wkey))
+            .build(k)
+            .key(drawing_control_key(key, name))
+    };
+    bar = bar
+        .child(action(
+            &icons::UNDO,
+            "Undo",
+            "Undo (Cmd/Ctrl+Z)",
+            "undo",
+            pad.can_undo(),
+            |s, k| s.drawing_undo(k),
+        ))
+        .child(action(
+            &icons::REDO,
+            "Redo",
+            "Redo (Cmd/Ctrl+Shift+Z)",
+            "redo",
+            pad.can_redo(),
+            |s, k| s.drawing_redo(k),
+        ))
+        .child(action(
+            &icons::CLEAR,
+            "Clear",
+            "Clear the page",
+            "clear",
+            !pad.is_empty(),
+            |s, k| s.drawing_clear(k),
+        ));
+
+    // The canvas.
+    let live = pad.canvas.clone();
+    let size_cell = pad.canvas_size.clone();
+    let desk = theme.editor_bg;
+    let edge = c.border_muted;
+    let wkey = key.to_owned();
+    let canvas = col()
+        .key(drawing_canvas_key(key))
+        .w_full()
+        .grow(1.0)
+        .min_h(120.0)
+        .clip_rounded(0.0)
+        .label(format!("Drawing canvas for {}", file.display()))
+        .shape_with_live(&pad.rev, move |size, _scale, shape| {
+            size_cell.set(size);
+            paint(shape, size, &live.borrow(), desk, edge)
+        })
+        .on_drag(move |s: &mut AppState, d: &mut rune::Drag, _tx: &mut Tx| {
+            let (at, size) = ([d.x, d.y], [d.w, d.h]);
+            match d.phase {
+                Phase::Down => s.drawing_press(&wkey, at, size),
+                Phase::Move => s.drawing_drag(&wkey, at, size),
+                Phase::Up => s.drawing_release(&wkey, d.cancelled()),
+            }
+        });
+
+    let footer = row()
+        .w_full()
+        .px(12.0)
+        .py(5.0)
+        .fill(theme.sidebar_bg)
+        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .child(
+            text(format!("{} · saved after every stroke", file.display()))
+                .font(k.ty.text_small)
+                .color(c.text_muted)
+                .truncate(),
+        );
+
+    col()
+        .key(format!("drawing-window-{key}"))
+        .w_full()
+        .h_full()
+        .fill(theme.editor_bg)
+        .child(bar)
+        .child(canvas)
+        .child(footer)
+}
+
+fn separator(theme: &EditorTheme) -> El {
+    row().w(1.0).h(18.0).mx(6.0).fill(theme.kit.c.border_muted)
+}
+
+/// A `#rrggbb` colour (black when it isn't one).
+pub fn hex_color(hex: &str) -> Color {
+    let [r, g, b] = parse_hex(hex).unwrap_or([0x1f, 0x23, 0x28]);
+    Color::srgb_u8(r, g, b)
+}
+
+/// The desk, the page and its shapes, the stroke being drawn on top.
+fn paint(mut shape: Shape, size: [f32; 2], canvas: &PadCanvas, desk: Color, edge: Color) -> Shape {
+    let d = &canvas.drawing;
+    let (scale, origin) = page_fit(size, (d.width, d.height));
+    let at = |p: [f32; 2]| [origin[0] + p[0] * scale, origin[1] + p[1] * scale];
+    shape = shape.rect([0.0, 0.0, size[0], size[1]], desk);
+    let page = [origin[0], origin[1], d.width * scale, d.height * scale];
+    shape = shape.rect(
+        [page[0] - 1.0, page[1] - 1.0, page[2] + 2.0, page[3] + 2.0],
+        edge,
+    );
+    shape = shape.rect(page, Color::srgb_u8(0xff, 0xff, 0xff));
+    for item in d.items.iter().chain(canvas.current.iter()) {
+        shape = paint_item(shape, item, &at, scale);
+    }
+    shape
+}
+
+fn paint_item(
+    mut shape: Shape,
+    item: &Item,
+    at: &impl Fn([f32; 2]) -> [f32; 2],
+    scale: f32,
+) -> Shape {
+    let color = hex_color(&item.color);
+    let width = (item.width * scale).max(0.75);
+    let (a, b) = item.ends();
+    match item.tool {
+        Tool::Pen => {
+            if item.points.len() == 1 {
+                let p = at(a);
+                let r = width / 2.0;
+                return shape.rounded_rect([p[0] - r, p[1] - r, 2.0 * r, 2.0 * r], r, color);
+            }
+            let mut path = rune::Path::new().move_to(at(a));
+            for (c, e) in item.smooth() {
+                path = path.quad_to(at(c), at(e));
+            }
+            shape = shape.stroke_path(&path, width, LineCap::Round, color);
+        }
+        Tool::Line => {
+            shape = shape.line(at(a), at(b), width, LineCap::Round, color);
+        }
+        Tool::Arrow => {
+            shape = shape.line(at(a), at(b), width, LineCap::Round, color);
+            if let Some((l, r)) = item.arrow_head() {
+                let path = rune::Path::new()
+                    .move_to(at(l))
+                    .line_to(at(b))
+                    .line_to(at(r));
+                shape = shape.stroke_path(&path, width, LineCap::Round, color);
+            }
+        }
+        Tool::Rect => {
+            let (x0, y0, x1, y1) = corners(a, b);
+            let path = rune::Path::new()
+                .move_to(at([x0, y0]))
+                .line_to(at([x1, y0]))
+                .line_to(at([x1, y1]))
+                .line_to(at([x0, y1]))
+                .close();
+            if item.fill {
+                shape = shape.fill_path(&path, color.alpha(0.25));
+            }
+            shape = shape.stroke_path(&path, width, LineCap::Round, color);
+        }
+        Tool::Ellipse => {
+            let (x0, y0, x1, y1) = corners(a, b);
+            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let (rx, ry) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
+            let n = 72;
+            let pts: Vec<[f32; 2]> = (0..n)
+                .map(|i| {
+                    let t = i as f32 / n as f32 * std::f32::consts::TAU;
+                    at([cx + rx * t.cos(), cy + ry * t.sin()])
+                })
+                .collect();
+            let path = rune::Path::new().polygon(pts);
+            if item.fill {
+                shape = shape.fill_path(&path, color.alpha(0.25));
+            }
+            shape = shape.stroke_path(&path, width, LineCap::Round, color);
+        }
+    }
+    shape
+}

@@ -3,6 +3,7 @@ mod capture;
 pub mod clip;
 mod commands;
 pub mod diagrams;
+pub mod drawing;
 pub mod files;
 mod find;
 pub mod formatting;
@@ -280,6 +281,8 @@ pub struct AppState {
     pub window_editors: note_windows::WindowEditors,
     /// Each diagram window's draft, by window key.
     pub diagram_drafts: diagrams::DiagramDrafts,
+    /// Drawing windows' canvases, by window key.
+    pub drawing_pads: drawing::DrawingPads,
     /// The slash menu, while one is open (see `slash.rs`).
     pub slash_menu: Option<slash::SlashMenu>,
     /// The `/query` a slash pick is replacing, for the formatting edit it runs to take out in
@@ -393,6 +396,7 @@ impl AppState {
             viewer_docs: HashMap::new(),
             window_editors: HashMap::new(),
             diagram_drafts: HashMap::new(),
+            drawing_pads: HashMap::new(),
             slash_menu: None,
             pending_slash_removal: None,
             editing_window: None,
@@ -678,6 +682,9 @@ impl AppState {
         // Before editor windows: a closed diagram window's last edits reach its note while
         // the note's buffer is still open.
         if self.sync_diagram_windows() {
+            changed = true;
+        }
+        if self.sync_drawing_windows() {
             changed = true;
         }
         if self.sync_window_editors() {

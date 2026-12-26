@@ -32,6 +32,7 @@ pub const FORMAT_COMMANDS: &[&str] = &[
     core_commands::INSERT_IMAGE,
     core_commands::INSERT_PROPERTY_TABLE,
     core_commands::EDIT_DIAGRAM,
+    core_commands::EDIT_DRAWING,
     core_commands::TABLE_ROW_ABOVE,
     core_commands::TABLE_ROW_BELOW,
     core_commands::TABLE_DELETE_ROW,
@@ -60,6 +61,10 @@ impl AppState {
         if id == core_commands::EDIT_DIAGRAM {
             // Opening a diagram doesn't need the editor's text in view.
             self.edit_or_insert_diagram();
+            return true;
+        }
+        if id == core_commands::EDIT_DRAWING {
+            self.edit_or_insert_drawing();
             return true;
         }
         let mode = match self.editing_window.clone() {
@@ -193,7 +198,7 @@ impl AppState {
     }
 
     /// Apply a text transform to the note being edited, as one undoable change.
-    fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {
+    pub(super) fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {
         let removal = self.pending_slash_removal.take();
         let Some(edit) = self.active_edit_mut() else {
             return;

@@ -197,6 +197,18 @@ pub fn format_toolbar(
                 .build(k)
                 .key(format!("fmt-{key}-{}", core_commands::EDIT_DIAGRAM)),
         )
+        .child(
+            IconButton::new(&icons::DRAWING)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Drawing")
+                .help("Drawing: edit the one at the cursor, or draw a new one, in its own window")
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    s.execute_command(core_commands::EDIT_DRAWING, tx)
+                })
+                .build(k)
+                .key(format!("fmt-{key}-{}", core_commands::EDIT_DRAWING)),
+        )
 }
 
 /// The table row: shown under the formatting toolbar while the cursor is in a table. It says

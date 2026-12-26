@@ -191,3 +191,69 @@ pub static DIVIDER: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2 8h12" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M4 4.5h8M4 11.5h8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.45"/>"#,
 };
+
+pub static DRAWING: Icon = Icon {
+    name: "doc-drawing",
+    view: 16.0,
+    body: r#"<path d="M10.5 2.5l3 3-7.75 7.75H2.75v-3z" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M9 4l3 3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static DRAW_PEN: Icon = Icon {
+    name: "doc-draw-pen",
+    view: 16.0,
+    body: r#"<path d="M2.5 11.5c2-4 3.5-6 5-6s.5 4 2 4 2.5-3 4-5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static DRAW_LINE: Icon = Icon {
+    name: "doc-draw-line",
+    view: 16.0,
+    body: r#"<path d="M3 13L13 3" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static DRAW_ARROW: Icon = Icon {
+    name: "doc-draw-arrow",
+    view: 16.0,
+    body: r#"<path d="M3 13L13 3M7.5 3H13v5.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static DRAW_RECT: Icon = Icon {
+    name: "doc-draw-rect",
+    view: 16.0,
+    body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static DRAW_ELLIPSE: Icon = Icon {
+    name: "doc-draw-ellipse",
+    view: 16.0,
+    body: r#"<ellipse cx="8" cy="8" rx="5.75" ry="4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static DRAW_ERASER: Icon = Icon {
+    name: "doc-draw-eraser",
+    view: 16.0,
+    body: r#"<path d="M6 13.25h7.5M2.75 9.5l6-6.25 4.5 4.5-5.75 6H5.5z" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M5.5 6.25l4.25 4.25" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static DRAW_FILL: Icon = Icon {
+    name: "doc-draw-fill",
+    view: 16.0,
+    body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><rect x="4.5" y="5.5" width="7" height="5" rx=".5" fill="currentColor" opacity="0.45"/>"#,
+};
+
+pub static UNDO: Icon = Icon {
+    name: "doc-undo",
+    view: 16.0,
+    body: r#"<path d="M5.5 3.5L2.75 6.25 5.5 9" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M3 6.25h6.25a3.75 3.75 0 0 1 0 7.5H6.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static REDO: Icon = Icon {
+    name: "doc-redo",
+    view: 16.0,
+    body: r#"<path d="M10.5 3.5l2.75 2.75L10.5 9" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M13 6.25H6.75a3.75 3.75 0 0 0 0 7.5H9.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static CLEAR: Icon = Icon {
+    name: "doc-clear",
+    view: 16.0,
+    body: r#"<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};

@@ -132,7 +132,14 @@ pub fn note_preview_view(
                             }
                             let path = std::path::Path::new(src);
                             if path.exists() {
-                                let img = cache.file(path, 260.0, scale.max(1.0));
+                                // An SVG is drawn at the size it's shown (a drawing fills the
+                                // column); other pictures decode at their own size.
+                                let size_pt = if is_svg(path) {
+                                    col_width.unwrap_or(740.0).clamp(260.0, 1400.0)
+                                } else {
+                                    260.0
+                                };
+                                let img = cache.file(path, size_pt, scale.max(1.0));
                                 retained.insert(src.to_owned(), img.clone(), ImageSource::File);
                                 Some(img)
                             } else {
@@ -497,4 +504,10 @@ mod tests {
         rt.frame(0.216);
         assert!(shows(&rt, "Zebra"));
     }
+}
+
+/// Whether `path` names an SVG picture.
+fn is_svg(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
 }

@@ -324,6 +324,47 @@ impl LocalFsStore {
         Ok(content_hash(content))
     }
 
+    /// Write a file that isn't a note (see [`VaultStore::write_file_bytes`]). Notes are
+    /// refused: they go through [`Self::write_note`], which the index and buffers follow.
+    pub fn write_file_bytes(
+        &self,
+        rel_path: &Path,
+        bytes: &[u8],
+        create_new: bool,
+    ) -> Result<PathBuf> {
+        let normalized = self.normalize_rel_path(rel_path)?;
+        if is_markdown_path(&normalized) {
+            return Err(StorageError::InvalidName(normalized.display().to_string()));
+        }
+        let abs = self.resolve_visible(&normalized)?;
+        if let Some(parent) = abs.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if !create_new {
+            atomic_write(&abs, bytes)?;
+            return Ok(normalized);
+        }
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&abs)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(StorageError::AlreadyExists(normalized));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        use std::io::Write;
+        // A file half written (the disk filled up) isn't left behind.
+        if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&abs);
+            return Err(e.into());
+        }
+        Ok(normalized)
+    }
+
     pub fn create_note(&self, rel_path: &Path, initial_content: &str) -> Result<PathBuf> {
         let mut normalized = self.normalize_rel_path(rel_path)?;
         if !is_markdown_path(&normalized) {
@@ -462,6 +503,10 @@ impl VaultStore for LocalFsStore {
 
     fn create_folder(&self, rel_path: &Path) -> Result<PathBuf> {
         LocalFsStore::create_folder(self, rel_path)
+    }
+
+    fn write_file_bytes(&self, rel_path: &Path, bytes: &[u8], create_new: bool) -> Result<PathBuf> {
+        LocalFsStore::write_file_bytes(self, rel_path, bytes, create_new)
     }
 
     fn rename_entry(&self, old_rel: &Path, new_rel: &Path) -> Result<PathBuf> {
@@ -655,6 +700,47 @@ pub(crate) fn sort_nodes(nodes: &mut [VaultNode]) {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn other_files_are_written_but_never_over_notes_or_out_of_the_vault() {
+        let dir = TempDir::new().unwrap();
+        let store = LocalFsStore::open(dir.path()).unwrap();
+        let rel = store
+            .write_file_bytes(Path::new("Drawings/a.svg"), b"<svg/>", true)
+            .unwrap();
+        assert_eq!(rel, Path::new("Drawings/a.svg"));
+        assert_eq!(
+            fs::read(dir.path().join("Drawings/a.svg")).unwrap(),
+            b"<svg/>"
+        );
+        assert!(matches!(
+            store.write_file_bytes(Path::new("Drawings/a.svg"), b"x", true),
+            Err(StorageError::AlreadyExists(_))
+        ));
+        store
+            .write_file_bytes(Path::new("Drawings/a.svg"), b"<svg>2</svg>", false)
+            .unwrap();
+        assert_eq!(
+            fs::read(dir.path().join("Drawings/a.svg")).unwrap(),
+            b"<svg>2</svg>"
+        );
+        assert!(
+            store
+                .write_file_bytes(Path::new("n.md"), b"x", false)
+                .is_err()
+        );
+        assert!(
+            store
+                .write_file_bytes(Path::new("../out.svg"), b"x", false)
+                .is_err()
+        );
+        assert!(
+            store
+                .write_file_bytes(Path::new(".hidden/x.svg"), b"x", false)
+                .is_err()
+        );
+        assert!(!dir.path().join("../out.svg").exists());
+    }
 
     #[test]
     fn crud_tree_and_path_traversal_guard() {
