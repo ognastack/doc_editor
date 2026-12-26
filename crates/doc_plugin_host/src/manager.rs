@@ -223,7 +223,12 @@ impl PluginManager {
     ) {
         let id = manifest.id.clone();
         let enabled = kernel.config.is_plugin_enabled(&id);
-        let (status, backend) = match WasmPluginInstance::from_bytes(wasm_bytes) {
+        let loaded = if enabled {
+            WasmPluginInstance::from_bytes(wasm_bytes)
+        } else {
+            WasmPluginInstance::compile(wasm_bytes)
+        };
+        let (status, backend) = match loaded {
             Ok(inst) => (
                 if enabled {
                     PluginStatus::Active
@@ -501,7 +506,14 @@ impl PluginManager {
                 // Restricted Mode: never compile or execute untrusted vault Wasm binaries
                 (PluginStatus::PendingTrust, LoadedBackend::UntrustedWasm)
             } else {
-                match WasmPluginInstance::from_bytes(&pkg.wasm_bytes) {
+                // A disabled plugin is only compiled: its guest code (a `start` function) must
+                // not run until it is enabled.
+                let loaded = if enabled {
+                    WasmPluginInstance::from_bytes(&pkg.wasm_bytes)
+                } else {
+                    WasmPluginInstance::compile(&pkg.wasm_bytes)
+                };
+                match loaded {
                     Ok(inst) => (
                         if enabled {
                             PluginStatus::Active
@@ -1457,5 +1469,28 @@ mod tests {
         assert_eq!(effects.len(), 2, "{effects:?}");
         assert!(matches!(&effects[0], PluginEffect::Notify { message } if message.len() == 500));
         assert_eq!(effects[1], PluginEffect::RefreshSlots);
+    }
+
+    #[test]
+    fn a_disabled_wasm_plugin_runs_no_code_until_enabled() {
+        let manifest = PluginManifest {
+            id: "starter".into(),
+            name: "Starter".into(),
+            version: "0.1.0".into(),
+            api_version: doc_plugin_api::API_VERSION,
+            entry: "plugin.wasm".into(),
+            description: String::new(),
+            capabilities: Vec::new(),
+            contributes: Default::default(),
+        };
+        let wasm = crate::wasm_runtime::tests::wasm_start_trap_module();
+        let mut kernel = WorkspaceKernel::default();
+        kernel.config.set_plugin_enabled("starter", false);
+        let mut mgr = PluginManager::new();
+        mgr.load_wasm_in_memory(manifest, "User", &wasm, &mut kernel);
+        let status = |mgr: &PluginManager| mgr.list_plugins()[0].status.clone();
+        assert_eq!(status(&mgr), PluginStatus::Disabled);
+        mgr.set_plugin_enabled("starter", true, &mut kernel);
+        assert_eq!(status(&mgr), PluginStatus::Active);
     }
 }
