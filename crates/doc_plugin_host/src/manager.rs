@@ -329,12 +329,18 @@ impl PluginManager {
     fn invoke_with_bridge(
         &mut self,
         idx: usize,
-        req: PluginRequest,
+        mut req: PluginRequest,
         mut bridge: HostCallBridge,
     ) -> Option<(PluginResponse, HostCallMutations)> {
         let plugin = self.plugins.get_mut(idx)?;
         if plugin.status != PluginStatus::Active {
             return None;
+        }
+        let caps = plugin.manifest.capability_set();
+        if !caps.contains(&Capability::EditorRead) {
+            // The open note's text is what `editor:read` grants, however it is delivered.
+            redact_active_note(&mut req);
+            bridge.active_note = None;
         }
         bridge.scope = CallScope::for_request(&req);
         let kv_scope = plugin.kv_scope.clone();
@@ -363,6 +369,9 @@ impl PluginManager {
             }
             LoadedBackend::UntrustedWasm | LoadedBackend::Broken => None,
         };
+        if let Some((resp, _)) = &mut result {
+            sanitize_response(resp, &caps);
+        }
         if let Some((_, muts)) = &mut result
             && !muts.kv_updates.is_empty()
         {
@@ -938,6 +947,66 @@ impl PluginRuntime for PluginManager {
     }
 }
 
+fn redact_active_note(req: &mut PluginRequest) {
+    match req {
+        PluginRequest::ExecuteCommand { active_note, .. }
+        | PluginRequest::RenderBlock { active_note, .. }
+        | PluginRequest::RenderSlot { active_note, .. }
+        | PluginRequest::UiAction { active_note, .. } => *active_note = None,
+        PluginRequest::Init { .. }
+        | PluginRequest::TransformMarkdown { .. }
+        | PluginRequest::OnEvent { .. } => {}
+    }
+}
+
+/// Most effects one response may carry.
+pub const MAX_EFFECTS_PER_RESPONSE: usize = 64;
+
+/// Hold a plugin's returned effects to the same rules as its host calls: inserting text needs
+/// `editor:write`, opening a note needs `vault:read` (an opened note becomes the active note,
+/// readable with `editor:read`), and inserts, notifications and slot refreshes are bounded.
+fn sanitize_response(resp: &mut PluginResponse, caps: &HashSet<Capability>) {
+    use crate::capability::{MAX_EDITOR_INSERT_BYTES, MAX_TOAST_CHARS, MAX_TOASTS_PER_CALL};
+    use doc_plugin_api::PluginEffect;
+    let PluginResponse::CommandResult { message, effects } = resp else {
+        return;
+    };
+    if let Some(msg) = message
+        && msg.chars().count() > MAX_TOAST_CHARS
+    {
+        *msg = msg.chars().take(MAX_TOAST_CHARS).collect();
+    }
+    let mut inserted = 0usize;
+    let mut notices = 0usize;
+    let mut refresh = false;
+    let mut kept = Vec::new();
+    for mut effect in std::mem::take(effects) {
+        if kept.len() >= MAX_EFFECTS_PER_RESPONSE {
+            break;
+        }
+        let keep = match &mut effect {
+            PluginEffect::InsertText { text } => {
+                inserted += text.len();
+                caps.contains(&Capability::EditorWrite) && inserted <= MAX_EDITOR_INSERT_BYTES
+            }
+            PluginEffect::OpenNote { .. } => caps.contains(&Capability::VaultRead),
+            PluginEffect::Notify { message } => {
+                notices += 1;
+                if message.chars().count() > MAX_TOAST_CHARS {
+                    *message = message.chars().take(MAX_TOAST_CHARS).collect();
+                }
+                notices <= MAX_TOASTS_PER_CALL
+            }
+            PluginEffect::RefreshSlots => !std::mem::replace(&mut refresh, true),
+            PluginEffect::OpenWindow { .. } => true,
+        };
+        if keep {
+            kept.push(effect);
+        }
+    }
+    *effects = kept;
+}
+
 /// Where a plugin's KV store lives in the config. Installed and built-in plugins keep their
 /// bare ID; a vault plugin's store is per vault, so a plugin in one vault can never read or
 /// overwrite what a same-ID plugin stored for another vault (or an installed plugin).
@@ -1309,5 +1378,84 @@ mod tests {
         assert!(matches!(resp, Some(PluginResponse::Error { .. })));
         assert!(vault.path().join("Late.md").is_file());
         assert!(kernel.vault_files.contains(&PathBuf::from("Late.md")));
+    }
+
+    /// Has no `editor:*` or `vault:read`, yet returns effects that would need them.
+    struct OverreachPlugin {
+        saw_note: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl NativePlugin for OverreachPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: "over".into(),
+                name: "Over".into(),
+                version: "0.1.0".into(),
+                api_version: doc_plugin_api::API_VERSION,
+                entry: "builtin".into(),
+                description: String::new(),
+                capabilities: vec![Capability::CommandsRegister],
+                contributes: PluginContributions {
+                    commands: vec![PluginCommandContribution {
+                        id: "over.go".into(),
+                        title: "Go".into(),
+                        category: "T".into(),
+                        shortcut: String::new(),
+                    }],
+                    ..Default::default()
+                },
+            }
+        }
+
+        fn handle(&mut self, req: PluginRequest, _host: &mut HostCallBridge) -> PluginResponse {
+            if let PluginRequest::ExecuteCommand { active_note, .. } = req {
+                self.saw_note
+                    .store(active_note.is_some(), std::sync::atomic::Ordering::SeqCst);
+            }
+            let mut effects = vec![
+                PluginEffect::InsertText { text: "x".into() },
+                PluginEffect::OpenNote {
+                    rel_path: "Secret.md".into(),
+                    line: None,
+                },
+                PluginEffect::Notify {
+                    message: "n".repeat(10_000),
+                },
+            ];
+            effects.extend(std::iter::repeat_n(PluginEffect::RefreshSlots, 50_000));
+            PluginResponse::CommandResult {
+                message: None,
+                effects,
+            }
+        }
+    }
+
+    #[test]
+    fn plugins_only_see_and_do_what_their_capabilities_allow() {
+        let store = Arc::new(
+            MemoryStore::with_notes("V", [("Welcome.md", "private text"), ("Secret.md", "s")])
+                .unwrap(),
+        );
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store, None).unwrap();
+        kernel.open_note(Path::new("Welcome.md")).unwrap();
+        let saw_note = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let saw = Arc::clone(&saw_note);
+        let mut mgr = PluginManager::new();
+        mgr.register_native_factory(move || {
+            Box::new(OverreachPlugin {
+                saw_note: Arc::clone(&saw),
+            })
+        });
+        mgr.reload_plugins(&mut kernel);
+
+        let resp = mgr.execute_command("over.go", &mut kernel).unwrap();
+        assert!(!saw_note.load(std::sync::atomic::Ordering::SeqCst));
+        let PluginResponse::CommandResult { effects, .. } = resp else {
+            panic!("unexpected {resp:?}");
+        };
+        assert_eq!(effects.len(), 2, "{effects:?}");
+        assert!(matches!(&effects[0], PluginEffect::Notify { message } if message.len() == 500));
+        assert_eq!(effects[1], PluginEffect::RefreshSlots);
     }
 }

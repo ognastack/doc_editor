@@ -236,6 +236,8 @@ mod tests {
         plugins: Vec<(String, PluginStatus, Vec<String>)>,
         /// Effects a UI action answers with.
         ui_effects: Vec<PluginEffect>,
+        /// How many times the UI asked for a slot refresh.
+        slot_refreshes: usize,
     }
 
     struct FakeRuntime(Rc<RefCell<World>>);
@@ -313,7 +315,9 @@ mod tests {
         ) -> Option<BlockReplacement> {
             None
         }
-        fn refresh_slots(&mut self, _: &mut WorkspaceKernel) {}
+        fn refresh_slots(&mut self, _: &mut WorkspaceKernel) {
+            self.0.borrow_mut().slot_refreshes += 1;
+        }
         fn handle_ui_action(
             &mut self,
             _: &str,
@@ -341,6 +345,7 @@ mod tests {
                 .map(|(pid, status, ids)| (pid.to_string(), status.clone(), slots(ids)))
                 .collect(),
             ui_effects: Vec::new(),
+            slot_refreshes: 0,
         }))
     }
 
@@ -585,5 +590,20 @@ mod tests {
             s.window_focus_changed(true, tx)
         });
         assert!(s.windows.pending_main_command.is_none());
+    }
+
+    #[test]
+    fn a_response_full_of_refresh_requests_refreshes_slots_once() {
+        let w = world(&[("p", PluginStatus::Active, &["win"])]);
+        let mut s = state(&w);
+        let resp = PluginResponse::CommandResult {
+            message: None,
+            effects: vec![PluginEffect::RefreshSlots; 1000],
+        };
+        let before = w.borrow().slot_refreshes;
+        in_window(&mut s, MAIN_WINDOW, |s, tx| {
+            s.apply_plugin_response(Some("p"), resp, tx)
+        });
+        assert_eq!(w.borrow().slot_refreshes - before, 1);
     }
 }

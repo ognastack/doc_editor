@@ -159,9 +159,9 @@ impl AppState {
                         PluginEffect::Notify { message } => {
                             self.set_status(message);
                         }
-                        PluginEffect::RefreshSlots => {
-                            self.plugins.refresh_slots(&mut self.kernel);
-                        }
+                        // Slots are refreshed once below, after every response: refreshing per
+                        // effect would let one response freeze the UI with thousands of them.
+                        PluginEffect::RefreshSlots => {}
                         PluginEffect::OpenWindow { slot_id } => match plugin_id {
                             Some(pid) => {
                                 self.open_plugin_window(pid, &slot_id);
