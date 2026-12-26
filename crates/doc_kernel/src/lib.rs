@@ -9,6 +9,7 @@ pub mod files;
 pub mod graph;
 pub mod index;
 pub mod notes;
+pub mod paste;
 pub mod query;
 pub mod runtime;
 pub mod search;

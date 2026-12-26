@@ -1,5 +1,8 @@
 use doc_kernel::core_commands;
-use rune::{El, Key, KeyEvent, ScrollPos, ScrollSpec, Span, TextHighlight, Tx, col, row, text};
+use rune::{
+    ClipboardContent, El, Key, KeyEvent, ScrollPos, ScrollSpec, Span, TextHighlight, Tx, col, row,
+    text,
+};
 use rune_kit::{
     Button, ButtonVariant, CodeEditor, ControlSize, IconButton, IconButtonVariant, ScrollBar,
     TextInput, glyphs,
@@ -129,9 +132,17 @@ pub fn note_code_editor(
                 s.check_slash_menu();
                 s.sync_preview_from_editor(tx);
             })
-            .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| handle_editor_key(s, ev, tx)),
+            .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| handle_editor_key(s, ev, tx))
+            .on_input_paste(|s: &mut AppState, content: &ClipboardContent, _: &mut Tx| {
+                s.smart_paste(content)
+            }),
         Some(key) => {
-            let (k1, k2, k3) = (key.to_owned(), key.to_owned(), key.to_owned());
+            let (k1, k2, k3, k4) = (
+                key.to_owned(),
+                key.to_owned(),
+                key.to_owned(),
+                key.to_owned(),
+            );
             editor
                 .on_edit_opt(move |s: &mut AppState| s.window_edit_mut(&k1))
                 .on_change(move |s: &mut AppState, tx: &mut Tx| {
@@ -142,6 +153,11 @@ pub fn note_code_editor(
                 .on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
                     s.in_window_editor(&k3, |s| handle_editor_key(s, ev, tx))
                 })
+                .on_input_paste(
+                    move |s: &mut AppState, content: &ClipboardContent, _: &mut Tx| {
+                        s.in_window_editor(&k4, |s| s.smart_paste(content))
+                    },
+                )
         }
     };
     let editor = editor.build(k);

@@ -12,6 +12,7 @@ pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 pub mod api;
 mod new_vault;
 pub mod note_windows;
+pub mod paste;
 mod plugin_bridge;
 mod plugin_windows;
 mod scroll;
