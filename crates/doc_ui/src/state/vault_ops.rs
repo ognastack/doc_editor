@@ -512,12 +512,19 @@ impl AppState {
     }
 
     pub fn reload_active_from_disk(&mut self) {
+        if let Some(idx) = self.kernel.buffers.active_index {
+            self.reload_note_from_disk(idx);
+        }
+    }
+
+    /// Replace buffer `idx`'s text with the disk's, dropping its unsaved edits (Reload).
+    pub fn reload_note_from_disk(&mut self, idx: usize) {
         let Some(store) = self.kernel.store.clone() else {
             return;
         };
-        let Some(idx) = self.kernel.buffers.active_index else {
+        if idx >= self.kernel.buffers.buffers.len() {
             return;
-        };
+        }
         let rel = self.kernel.buffers.buffers[idx].rel_path.clone();
         let id = self.kernel.buffers.buffers[idx].id.clone();
         match store.read_note(&rel) {
@@ -534,6 +541,9 @@ impl AppState {
                 buf.dirty = false;
                 buf.last_edit_at = None;
                 buf.conflict_on_disk = false;
+                // Its windows take the disk's text now: a keystroke there before the next
+                // sync would otherwise put the dropped edits back.
+                self.sync_note_views(idx, super::note_windows::EditFrom::Tab);
                 self.recompute_find_matches();
                 self.sync_plugins_after_change();
                 self.set_status("Reloaded from disk");

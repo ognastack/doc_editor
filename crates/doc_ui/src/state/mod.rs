@@ -467,8 +467,11 @@ impl AppState {
         self.reprepare_viewer_docs();
     }
 
+    /// Save the active tab's edits (switching tabs). A tab in conflict with the disk is left
+    /// alone: it waits for Reload or Keep Mine, like autosave does.
     pub fn flush_active_if_dirty(&mut self) {
         if let Some(idx) = self.kernel.buffers.active_index
+            && !self.kernel.buffers.buffers[idx].conflict_on_disk
             && let Err(e) = self.kernel.save_buffer(idx)
         {
             self.set_status(format!("Save failed: {e}"));
@@ -483,10 +486,35 @@ impl AppState {
         }
     }
 
+    /// Save the active tab now (`Cmd/Ctrl+S`). A tab whose file changed on disk while it had
+    /// unsaved edits is not saved over the other version: that takes Keep Mine.
+    pub fn save_active_note(&mut self) {
+        let Some(idx) = self.kernel.buffers.active_index else {
+            return;
+        };
+        if self.kernel.buffers.buffers[idx].conflict_on_disk {
+            let name = self.kernel.buffers.buffers[idx].id.clone();
+            self.set_status(format!(
+                "{name} changed on disk: Reload from Disk or Keep Mine to resolve it"
+            ));
+            return;
+        }
+        self.force_save_active();
+    }
+
+    /// Write the active tab to disk, over the disk's version if that changed (Keep Mine).
     pub fn force_save_active(&mut self) {
         let Some(idx) = self.kernel.buffers.active_index else {
             return;
         };
+        self.overwrite_note_to_disk(idx);
+    }
+
+    /// Write buffer `idx` to disk, over the disk's version if that changed (Keep Mine).
+    pub fn overwrite_note_to_disk(&mut self, idx: usize) {
+        if idx >= self.kernel.buffers.buffers.len() {
+            return;
+        }
         self.kernel.buffers.buffers[idx].dirty = true;
         match self.kernel.save_buffer(idx) {
             Ok(_) => {

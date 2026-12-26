@@ -236,7 +236,7 @@ On macOS use `Cmd`; on Linux and Windows use `Ctrl`.
 | `Cmd/Ctrl+Shift+Space` | Quick Capture (also system-wide) |
 | `Cmd/Ctrl+Shift+L` | Clip Web Page |
 | `Cmd/Ctrl+W` | Close active tab (in an extra window: close that window) |
-| `Cmd/Ctrl+S` | Force immediate save |
+| `Cmd/Ctrl+S` | Force immediate save (a note that changed on disk waits for Reload or Keep Mine) |
 | `Cmd/Ctrl+E` | Cycle Editor / Split / Preview |
 | `Cmd/Ctrl+1` / `2` / `3` | Switch to Editor / Split / Preview |
 | `Cmd/Ctrl+\` | Toggle Left Sidebar |
