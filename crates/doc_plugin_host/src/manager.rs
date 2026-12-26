@@ -155,6 +155,23 @@ struct ManagedPlugin {
     backend: LoadedBackend,
 }
 
+impl ManagedPlugin {
+    /// Mark the plugin enabled or disabled. A Wasm plugin is instantiated as it is enabled
+    /// (a disabled one is only compiled), so a module that cannot start shows as Faulted
+    /// rather than Active. Broken and untrusted plugins keep their status.
+    fn set_enabled(&mut self, enabled: bool) {
+        self.status = match &mut self.backend {
+            LoadedBackend::Broken | LoadedBackend::UntrustedWasm => return,
+            _ if !enabled => PluginStatus::Disabled,
+            LoadedBackend::Wasm(wasm) => match wasm.ensure_instance() {
+                Ok(()) => PluginStatus::Active,
+                Err(err) => PluginStatus::Faulted(err.to_string()),
+            },
+            LoadedBackend::Native(_) => PluginStatus::Active,
+        };
+    }
+}
+
 /// Layer 4 Plugin Manager implementing [`doc_kernel::PluginRuntime`].
 ///
 /// Discovers Wasm plugins from global and vault-local plugin folders, supports built-in
@@ -587,17 +604,7 @@ impl PluginManager {
         DetachedMutations,
     ) {
         if let Some(idx) = self.plugin_index(plugin_id) {
-            let plugin = &mut self.plugins[idx];
-            if !matches!(
-                plugin.backend,
-                LoadedBackend::Broken | LoadedBackend::UntrustedWasm
-            ) {
-                plugin.status = if enabled {
-                    PluginStatus::Active
-                } else {
-                    PluginStatus::Disabled
-                };
-            }
+            self.plugins[idx].set_enabled(enabled);
         }
         let reg = self.build_registration_snapshot();
         let slot_keys: Vec<(String, String)> = reg
@@ -826,17 +833,7 @@ impl PluginRuntime for PluginManager {
     fn set_plugin_enabled(&mut self, plugin_id: &str, enabled: bool, kernel: &mut WorkspaceKernel) {
         kernel.config.set_plugin_enabled(plugin_id, enabled);
         if let Some(idx) = self.plugin_index(plugin_id) {
-            let plugin = &mut self.plugins[idx];
-            if !matches!(
-                plugin.backend,
-                LoadedBackend::Broken | LoadedBackend::UntrustedWasm
-            ) {
-                plugin.status = if enabled {
-                    PluginStatus::Active
-                } else {
-                    PluginStatus::Disabled
-                };
-            }
+            self.plugins[idx].set_enabled(enabled);
         }
         self.sync_registrations(kernel);
         self.refresh_slots(kernel);
@@ -1562,9 +1559,18 @@ mod tests {
         let mut mgr = PluginManager::new();
         mgr.load_wasm_in_memory(manifest, "User", &wasm, &mut kernel);
         let status = |mgr: &PluginManager| mgr.list_plugins()[0].status.clone();
+        // Disabled: the trapping `start` function has not run, or it would show as Faulted.
         assert_eq!(status(&mgr), PluginStatus::Disabled);
         mgr.set_plugin_enabled("starter", true, &mut kernel);
-        assert_eq!(status(&mgr), PluginStatus::Active);
+        // Enabling instantiates it, so the trap shows at once rather than an Active plugin.
+        assert!(
+            matches!(status(&mgr), PluginStatus::Faulted(_)),
+            "got {:?}",
+            status(&mgr)
+        );
+        // Disabling again runs nothing and reads as Disabled.
+        mgr.set_plugin_enabled("starter", false, &mut kernel);
+        assert_eq!(status(&mgr), PluginStatus::Disabled);
     }
 
     #[test]

@@ -110,7 +110,9 @@ impl WasmPluginInstance {
         })
     }
 
-    fn ensure_instance(&mut self) -> Result<()> {
+    /// Instantiate the module now (running its `start` function) unless it already is. An
+    /// error means the plugin cannot run.
+    pub fn ensure_instance(&mut self) -> Result<()> {
         if self.slot.is_some() {
             return Ok(());
         }
