@@ -224,12 +224,22 @@ pub fn parse_headings(source: &str) -> Vec<HeadingAnchor> {
             continue;
         }
 
-        let trimmed = line.trim_start();
+        // Up to three spaces before the `#`s; four (or a tab) make an indented code line.
+        let trimmed = line.trim_start_matches(' ');
+        let indented = line.len() - trimmed.len() > 3 || trimmed.starts_with('\t');
         let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) {
+        if !indented && (1..=6).contains(&hashes) {
             let rest = &trimmed[hashes..];
             if rest.starts_with(' ') || rest.starts_with('\t') {
-                let title = rest.trim().trim_end_matches('#').trim().to_string();
+                // A closing run of `#`s goes only after white space: `## C#` is `C#`.
+                let text = rest.trim();
+                let unclosed = text.trim_end_matches('#');
+                let title = if unclosed.is_empty() || unclosed.ends_with([' ', '\t']) {
+                    unclosed.trim()
+                } else {
+                    text
+                };
+                let title = title.to_string();
                 if !title.is_empty() {
                     out.push(HeadingAnchor {
                         level: hashes as u8,
@@ -796,5 +806,42 @@ Also ![[badge.svg]] and [[Missing Note]].
         let headings = parse_headings(md);
         assert_eq!(headings.len(), 1);
         assert_eq!((headings[0].title.as_str(), headings[0].line), ("Real", 5));
+    }
+
+    #[test]
+    fn heading_closing_hashes_and_indented_code() {
+        let titles = |md: &str| {
+            parse_headings(md)
+                .into_iter()
+                .map(|h| h.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            titles(
+                "## C#
+## F# ##
+# Done ###
+"
+            ),
+            ["C#", "F#", "Done"]
+        );
+        assert_eq!(
+            titles(
+                "# a #b
+#  x\\#
+"
+            ),
+            ["a #b", "x\\#"]
+        );
+        // Four spaces or a tab: an indented code line, not a heading.
+        assert_eq!(
+            titles(
+                "    # comment
+\t# also
+   # Kept
+"
+            ),
+            ["Kept"]
+        );
     }
 }
