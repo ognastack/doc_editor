@@ -310,6 +310,9 @@ impl AppState {
             ));
             return;
         }
+        if self.preview_click_is_stale(&doc_storage::normalize_slash_path(note)) {
+            return;
+        }
         let Some(raw) = self.shown_note_text(note) else {
             return;
         };

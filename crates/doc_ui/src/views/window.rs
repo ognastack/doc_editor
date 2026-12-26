@@ -577,7 +577,10 @@ fn secondary_poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
     let graph = s.window_kind_poll(tx);
     // Typing in one place reaches the others at once; this catches any other change.
     let editors = s.sync_window_editors();
-    s.poll_window_save() | graph | editors
+    // Typing in this window wakes this window after its pause: the note's preview, index and
+    // plugins catch up here, not only when the main window next polls.
+    let typed = s.poll_note_updates(false);
+    s.poll_window_save() | graph | editors | typed
 }
 
 fn secondary_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {

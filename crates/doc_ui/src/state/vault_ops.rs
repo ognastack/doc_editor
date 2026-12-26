@@ -643,6 +643,12 @@ impl AppState {
             return;
         };
         let id = buf.id.clone();
+        if self.preview_click_is_stale(&id) {
+            return;
+        }
+        let Some(buf) = self.active_buffer() else {
+            return;
+        };
         let raw = buf.content.clone();
         if let Some((updated, _checked)) =
             toggle_checkbox_in_segment(&raw, segment_markdown, task_map, open_bracket_offset)
