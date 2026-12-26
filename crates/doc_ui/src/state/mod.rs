@@ -164,7 +164,7 @@ pub struct AppState {
     pub plugins: Box<dyn PluginRuntime>,
 
     pub waker: Option<Waker>,
-    pub autosave_wake_tx: Option<Sender<Instant>>,
+    pub autosave_wake_tx: Option<Sender<(WakeKind, Instant)>>,
     /// Notes typed in whose index, preview and plugins update once typing pauses, with when
     /// (see `state::typing`).
     pub pending_note_updates: Vec<(String, Instant)>,
@@ -339,7 +339,7 @@ impl AppState {
         self.preview.images = Some(Arc::new(ImageCache::new(wake.clone())));
         self.plugins.attach_wake(Some(wake.clone()));
 
-        let (tx, rx) = mpsc::channel::<Instant>();
+        let (tx, rx) = mpsc::channel::<(WakeKind, Instant)>();
         let timer_wake = wake.clone();
         let _ = thread::Builder::new()
             .name("autosave-timer".into())
@@ -732,25 +732,53 @@ impl AppState {
     }
 }
 
-/// Wake the UI at every deadline sent on `rx` (autosaves of notes and diagram drafts), until
-/// the sender is dropped. Every deadline is kept: an earlier one arriving (a diagram's shorter
-/// delay) must not replace a later one still to come, or that note waits for the next key.
-fn run_wake_timer(rx: mpsc::Receiver<Instant>, wake: impl Fn()) {
-    use std::cmp::Reverse;
-    use std::collections::BinaryHeap;
-    let mut deadlines: BinaryHeap<Reverse<Instant>> = BinaryHeap::new();
+/// What a wake-up deadline is for: each kind has its own delay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeKind {
+    /// A note's autosave (typing in a tab or a window, an agent's edit).
+    Note,
+    /// A diagram window's draft going into its note.
+    Diagram,
+}
+
+impl AppState {
+    /// Have the UI woken at `at` for an autosave of this kind.
+    pub(crate) fn schedule_wake(&self, kind: WakeKind, at: Instant) {
+        if let Some(tx) = &self.autosave_wake_tx {
+            let _ = tx.send((kind, at));
+        }
+    }
+}
+
+/// Wake the UI at the deadlines sent on `rx` (autosaves of notes and diagram drafts), until
+/// the sender is dropped. Only the latest deadline of each kind is kept: a later one of the
+/// same kind (the next key typed) makes the earlier one moot, since a wake-up saves everything
+/// due, so typing doesn't wake the app once per key. But an earlier deadline of the other kind
+/// (a diagram's shorter delay) never replaces a later one still to come, or that note would
+/// wait for the next key.
+fn run_wake_timer(rx: mpsc::Receiver<(WakeKind, Instant)>, wake: impl Fn()) {
+    let mut deadlines: [Option<Instant>; 2] = [None, None];
+    let slot = |kind: WakeKind| match kind {
+        WakeKind::Note => 0,
+        WakeKind::Diagram => 1,
+    };
     loop {
-        let next = deadlines.peek().map(|Reverse(d)| *d);
+        let next = deadlines.iter().flatten().min().copied();
         let received = match next {
             Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())),
             None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
         };
         match received {
-            Ok(deadline) => deadlines.push(Reverse(deadline)),
+            Ok((kind, deadline)) => {
+                let d = &mut deadlines[slot(kind)];
+                *d = Some(d.map_or(deadline, |old| old.max(deadline)));
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let now = Instant::now();
-                while deadlines.peek().is_some_and(|Reverse(d)| *d <= now) {
-                    deadlines.pop();
+                for d in &mut deadlines {
+                    if d.is_some_and(|d| d <= now) {
+                        *d = None;
+                    }
                 }
                 wake();
             }
@@ -765,9 +793,12 @@ mod timer_tests {
 
     use super::*;
 
-    #[test]
-    fn an_earlier_deadline_does_not_cancel_a_later_one() {
-        let (tx, rx) = mpsc::channel::<Instant>();
+    fn counting_timer() -> (
+        mpsc::Sender<(WakeKind, Instant)>,
+        Arc<AtomicUsize>,
+        thread::JoinHandle<()>,
+    ) {
+        let (tx, rx) = mpsc::channel::<(WakeKind, Instant)>();
         let wakes = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&wakes);
         let timer = thread::spawn(move || {
@@ -775,12 +806,36 @@ mod timer_tests {
                 counted.fetch_add(1, Ordering::SeqCst);
             })
         });
+        (tx, wakes, timer)
+    }
+
+    #[test]
+    fn an_earlier_deadline_does_not_cancel_a_later_one() {
+        let (tx, wakes, timer) = counting_timer();
         let start = Instant::now();
         // A note's autosave, then a diagram's shorter one sent just after.
-        tx.send(start + Duration::from_millis(250)).unwrap();
-        tx.send(start + Duration::from_millis(60)).unwrap();
+        tx.send((WakeKind::Note, start + Duration::from_millis(250)))
+            .unwrap();
+        tx.send((WakeKind::Diagram, start + Duration::from_millis(60)))
+            .unwrap();
         thread::sleep(Duration::from_millis(500));
         assert_eq!(wakes.load(Ordering::SeqCst), 2, "woken for both deadlines");
+        drop(tx);
+        timer.join().unwrap();
+    }
+
+    #[test]
+    fn typing_wakes_once_after_the_last_key_not_once_per_key() {
+        let (tx, wakes, timer) = counting_timer();
+        let start = Instant::now();
+        // Twenty keys 5 ms apart, each pushing the note's autosave 150 ms on.
+        for i in 0..20u64 {
+            tx.send((WakeKind::Note, start + Duration::from_millis(5 * i + 150)))
+                .unwrap();
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
         drop(tx);
         timer.join().unwrap();
     }

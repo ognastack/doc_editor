@@ -65,9 +65,10 @@ impl AppState {
             buf.id.clone()
         };
         self.sync_note_views(idx, from);
-        if let Some(tx) = &self.autosave_wake_tx {
-            let _ = tx.send(now + doc_kernel::AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
-        }
+        self.schedule_wake(
+            super::WakeKind::Note,
+            now + doc_kernel::AUTOSAVE_DEBOUNCE + Duration::from_millis(25),
+        );
         if self.find.open {
             self.recompute_find_matches();
         }

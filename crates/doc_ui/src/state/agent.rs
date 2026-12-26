@@ -509,9 +509,10 @@ impl AppState {
         // text back to the buffer, undoing the change.
         self.sync_note_views(idx, super::note_windows::EditFrom::Tab);
         self.prepare_buffer_at(idx);
-        if let Some(tx) = &self.autosave_wake_tx {
-            let _ = tx.send(Instant::now() + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
-        }
+        self.schedule_wake(
+            super::WakeKind::Note,
+            Instant::now() + AUTOSAVE_DEBOUNCE + Duration::from_millis(25),
+        );
         if self.find.open {
             self.recompute_find_matches();
         }

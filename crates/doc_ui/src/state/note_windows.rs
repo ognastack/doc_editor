@@ -390,9 +390,10 @@ impl AppState {
             word_count: words,
             char_count: chars,
         });
-        if let Some(tx) = &self.autosave_wake_tx {
-            let _ = tx.send(now + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
-        }
+        self.schedule_wake(
+            super::WakeKind::Note,
+            now + AUTOSAVE_DEBOUNCE + Duration::from_millis(25),
+        );
         if self.find.open {
             self.recompute_find_matches();
         }

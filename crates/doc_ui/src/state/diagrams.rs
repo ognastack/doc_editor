@@ -375,9 +375,10 @@ impl AppState {
         if let Some(d) = self.windows.diagram_drafts.get_mut(key) {
             d.pending_since = Some(Instant::now());
         }
-        if let Some(tx) = &self.autosave_wake_tx {
-            let _ = tx.send(Instant::now() + DIAGRAM_WRITE_DELAY + Duration::from_millis(20));
-        }
+        self.schedule_wake(
+            super::WakeKind::Diagram,
+            Instant::now() + DIAGRAM_WRITE_DELAY + Duration::from_millis(20),
+        );
     }
 
     /// Write window `key`'s draft into its note's block, after finding the block again.
