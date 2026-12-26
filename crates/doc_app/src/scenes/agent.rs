@@ -1,6 +1,7 @@
 //! The coding agent panel.
 
 use super::*;
+use doc_storage::config::ApiAccess;
 
 fn agent_scene_base(s: &mut AppState) {
     load_demo_vault(s);
@@ -102,8 +103,52 @@ pub fn scene_agent_session(s: &mut AppState) {
         .record(Path::new("Ideas/Roadmap.md"), None, "x\ny\n".into());
 }
 
+/// The access settings, open in the agent panel, at `access`.
+fn access_scene_base(s: &mut AppState, access: ApiAccess) {
+    agent_scene_base(s);
+    s.set_api_access(access);
+    s.status_message = None;
+    s.open_agent_settings();
+}
+
+/// The default for every vault: agents and terminal tools can read.
+pub fn scene_agent_access_read_only(s: &mut AppState) {
+    access_scene_base(s, ApiAccess::ReadOnly);
+}
+
+pub fn scene_agent_access_off(s: &mut AppState) {
+    access_scene_base(s, ApiAccess::Off);
+}
+
+/// Read and write, limited to two folders, with a folder typed that isn't in the vault.
+pub fn scene_agent_access_folders(s: &mut AppState) {
+    access_scene_base(s, ApiAccess::ReadWrite);
+    s.agent_add_write_folder("Research");
+    s.agent_add_write_folder("Design");
+    s.agent.folder_input = TextEdit::new("Drafts");
+    s.agent_add_typed_folder();
+}
+
+/// The status bar's access indicator with the panel closed: read and write, in some folders.
+pub fn scene_agent_access_status(s: &mut AppState) {
+    agent_scene_base(s);
+    s.layout.backlinks_open = false;
+    s.set_api_access(ApiAccess::ReadWrite);
+    s.agent_add_write_folder("Research");
+    s.status_message = None;
+    s.agent.changes.record(
+        Path::new("Research/Pricing.md"),
+        None,
+        "# Pricing\n\n- see [[Competitors]]\n".into(),
+    );
+}
+
 pub(super) const SCENES: &[Scene] = &[
     ("agent-setup", scene_agent_setup),
     ("agent-session", scene_agent_session),
     ("agent-changes", scene_agent_changes),
+    ("agent-access-read-only", scene_agent_access_read_only),
+    ("agent-access-off", scene_agent_access_off),
+    ("agent-access-folders", scene_agent_access_folders),
+    ("agent-access-status", scene_agent_access_status),
 ];

@@ -1,6 +1,6 @@
 use doc_kernel::core_commands;
 use doc_plugin_api::{PluginStatus, SlotLocation};
-use doc_storage::config::ViewMode;
+use doc_storage::config::{ApiAccess, ViewMode};
 use doc_storage::normalize_slash_path;
 use rune::{Cx, El, Tx, col, icon, row, text};
 use rune_kit::shell::{
@@ -589,6 +589,42 @@ fn agent_changes_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     )
 }
 
+/// What agents and terminal tools may do in this vault, always shown while a vault is open:
+/// a chip that opens the agent panel's access settings.
+fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
+    if !s.has_vault() {
+        return None;
+    }
+    let k = &theme.kit;
+    let c = &k.c;
+    let access = s.api_access();
+    let mut label = crate::state::agent_access::access_status_label(access).to_owned();
+    let limited = !s.agent_write_folders().is_empty();
+    if limited && access == ApiAccess::ReadWrite {
+        label.push_str(" (some folders)");
+    }
+    let icon_color = match access {
+        ApiAccess::Off => c.icon_faint,
+        ApiAccess::ReadOnly => c.icon_muted,
+        ApiAccess::ReadWrite => c.warning.icon,
+    };
+    Some(
+        k.interactive(
+            row()
+                .key("status-agent-access")
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .gap(5.0)
+                .center_y()
+                .child(icon(&icons::SHIELD, 11.0).color(icon_color))
+                .child(text(label).font(k.ty.small).color(c.text_muted))
+                .help("What agents and terminal tools can do in this vault")
+                .on_press(|s: &mut AppState| s.open_agent_settings()),
+        ),
+    )
+}
+
 fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
@@ -672,6 +708,9 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
         }
     }
 
+    if let Some(chip) = agent_access_chip(s, theme) {
+        left_group = left_group.child(chip);
+    }
     if let Some(chip) = agent_changes_chip(s, theme) {
         left_group = left_group.child(chip);
     }
