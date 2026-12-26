@@ -192,6 +192,42 @@ pub static DIVIDER: Icon = Icon {
     body: r#"<path d="M2 8h12" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M4 4.5h8M4 11.5h8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.45"/>"#,
 };
 
+pub static CALLOUT_INFO: Icon = Icon {
+    name: "doc-callout-info",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M8 7.25v4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="5" r="0.85" fill="currentColor"/>"#,
+};
+
+pub static CALLOUT_TIP: Icon = Icon {
+    name: "doc-callout-tip",
+    view: 16.0,
+    body: r#"<path d="M5.5 10.5c-1.1-.9-1.75-2.1-1.75-3.5a4.25 4.25 0 0 1 8.5 0c0 1.4-.65 2.6-1.75 3.5v1.25h-5V10.5Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/><path d="M6.25 14h3.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
+};
+
+pub static CALLOUT_IMPORTANT: Icon = Icon {
+    name: "doc-callout-important",
+    view: 16.0,
+    body: r#"<path d="M3 2.75h10a.75.75 0 0 1 .75.75v7a.75.75 0 0 1-.75.75H8l-3 2.5v-2.5H3a.75.75 0 0 1-.75-.75v-7A.75.75 0 0 1 3 2.75Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/><path d="M8 5v2.75" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="9.4" r="0.8" fill="currentColor"/>"#,
+};
+
+pub static CALLOUT_WARNING: Icon = Icon {
+    name: "doc-callout-warning",
+    view: 16.0,
+    body: r#"<path d="M7.13 2.75a1 1 0 0 1 1.74 0l5.5 9.75a1 1 0 0 1-.87 1.5H2.5a1 1 0 0 1-.87-1.5l5.5-9.75Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/><path d="M8 6.25v3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="11.4" r="0.8" fill="currentColor"/>"#,
+};
+
+pub static CALLOUT_DANGER: Icon = Icon {
+    name: "doc-callout-danger",
+    view: 16.0,
+    body: r#"<path d="M5.4 2h5.2L14 5.4v5.2L10.6 14H5.4L2 10.6V5.4L5.4 2Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/><path d="M6 6l4 4M10 6l-4 4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
+};
+
+pub static FOOTNOTE: Icon = Icon {
+    name: "doc-footnote",
+    view: 16.0,
+    body: r#"<path d="M2.5 4h7M2.5 7h7M2.5 10h4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/><path d="M11.5 3.25 12.75 2.5v4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M2.5 13.5h11" stroke="currentColor" stroke-width="1" stroke-linecap="round" opacity="0.5"/>"#,
+};
+
 pub static HASH: Icon = Icon {
     name: "doc-hash",
     view: 16.0,

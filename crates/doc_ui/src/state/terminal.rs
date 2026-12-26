@@ -710,7 +710,12 @@ mod tests {
         loop {
             s.poll_terminals();
             let text = s.terminal.tabs[0].screen().text();
-            if text.lines().any(|l| l.trim() == want) {
+            // Typed before the shell's first prompt, the output can follow that prompt on
+            // its line (`$ /tmp/…`).
+            if text
+                .lines()
+                .any(|l| l.trim().trim_start_matches(['$', '#', '%', '>']).trim() == want)
+            {
                 break;
             }
             assert!(Instant::now() < deadline, "no pwd output:\n{text}");

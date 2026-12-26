@@ -365,7 +365,16 @@ impl AppState {
         }
         self.close_transient_overlays();
         self.source_picker_cache.replace(None);
+        self.cite_as_footnote = false;
         self.open_palette(PaletteMode::SourcePicker, tx);
+    }
+
+    /// "Cite Source as Footnote…": as Cite Source, with the link going in a new footnote.
+    pub fn open_source_footnote_picker(&mut self, tx: &mut Tx) {
+        self.open_source_picker(tx);
+        if self.palette.is_some() {
+            self.cite_as_footnote = true;
+        }
     }
 
     /// Put a link to `source` at the cursor of the active note.
@@ -376,6 +385,12 @@ impl AppState {
             return;
         }
         match cite_link(source) {
+            Some(link) if std::mem::take(&mut self.cite_as_footnote) => {
+                self.apply_block_edit(|t, s| {
+                    doc_markdown::callout::insert_footnote(t, s, Some(&link))
+                });
+                self.set_status(format!("Cited {} in a footnote", source.title));
+            }
             Some(link) => {
                 self.insert_text_in_active(&link);
                 // Also seen in Preview, where the inserted link is not on screen.
