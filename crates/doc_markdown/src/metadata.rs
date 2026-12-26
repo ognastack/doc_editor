@@ -306,6 +306,25 @@ fn parse_yaml_scalar(raw: &str) -> serde_json::Value {
     serde_json::Value::String(trimmed.to_string())
 }
 
+/// A character a tag may hold after its first: letters, digits, `-`, `_`, `/`, and the
+/// combining marks that letters carry (decomposed `café`, Devanagari vowel signs).
+fn is_tag_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '_' | '/') || is_combining_mark(c)
+}
+
+/// The common combining marks, as std has no general-category lookup: the combining
+/// diacritical blocks, and the vowel signs and viramas of the Indic scripts (U+0900–0DFF)
+/// that aren't letters or digits.
+fn is_combining_mark(c: char) -> bool {
+    matches!(c,
+        '\u{0300}'..='\u{036F}'
+        | '\u{1AB0}'..='\u{1AFF}'
+        | '\u{1DC0}'..='\u{1DFF}'
+        | '\u{20D0}'..='\u{20FF}'
+        | '\u{FE20}'..='\u{FE2F}')
+        || (('\u{0900}'..='\u{0DFF}').contains(&c) && !c.is_alphanumeric())
+}
+
 fn normalize_tag(raw: &str) -> Option<String> {
     let cleaned = raw
         .trim()
@@ -314,15 +333,13 @@ fn normalize_tag(raw: &str) -> Option<String> {
     if cleaned.is_empty() {
         return None;
     }
-    // A letter first, then letters, digits, `-`, `_` and `/` (any script: `café`, `日本`).
+    // A letter first, then letters, digits, marks, `-`, `_` and `/` (any script: `café`,
+    // `日本`).
     let first = cleaned.chars().next()?;
     if !first.is_alphabetic() {
         return None;
     }
-    if cleaned
-        .chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/'))
-    {
+    if cleaned.chars().all(is_tag_char) {
         Some(cleaned.to_lowercase())
     } else {
         None
@@ -416,9 +433,9 @@ fn extract_inline_tags(body: &str, out: &mut BTreeSet<String>) {
 
             if bytes[i] == b'#' && starts_inline_tag(raw_line, i) {
                 let start = i + 1;
-                // Letters, digits, `-`, `_` and `/` in any script (`#café`, `#日本`).
+                // Letters, digits, marks, `-`, `_` and `/` in any script (`#café`, `#日本`).
                 let end = raw_line[start..]
-                    .find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '/')))
+                    .find(|c: char| !is_tag_char(c))
                     .map_or(raw_line.len(), |n| start + n);
                 let candidate = raw_line[start..end].trim_end_matches('/');
                 if let Some(tag) = normalize_tag(candidate) {
@@ -464,6 +481,20 @@ mod tests {
         assert_eq!(meta.frontmatter["items"][0].as_str(), Some("Issue"));
         assert_eq!(meta.frontmatter["items"][1].as_str(), Some("a#b"));
         assert!(meta.frontmatter["note"].is_null());
+    }
+
+    #[test]
+    fn tags_keep_their_combining_marks() {
+        let nfd = "cafe\u{301}";
+        let hindi = "हिन्दी";
+        let mut tags = BTreeSet::new();
+        extract_inline_tags(&format!("#{nfd} #{hindi} next\n"), &mut tags);
+        assert_eq!(tags.len(), 2, "{tags:?}");
+        assert!(tags.contains(nfd), "{tags:?}");
+        assert!(tags.contains(hindi), "{tags:?}");
+        assert_eq!(normalize_tag(nfd).as_deref(), Some(nfd));
+        // A mark can't start a tag.
+        assert_eq!(normalize_tag("\u{301}x"), None);
     }
 
     #[test]
