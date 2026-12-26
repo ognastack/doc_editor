@@ -122,7 +122,8 @@ pub fn parse_response(line: &str) -> Result<(Value, Result<Value, RpcError>), Rp
     Ok((id, Ok(msg.get("result").cloned().unwrap_or(Value::Null))))
 }
 
-/// Read one line of at most [`MAX_MESSAGE`] bytes. `Ok(None)` at the end of the stream.
+/// Read one line of at most [`MAX_MESSAGE`] bytes. `Ok(None)` at the end of the stream. A
+/// line that isn't UTF-8 is an error (JSON is UTF-8; replacing bytes would change the text).
 pub fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
     read_line_within(reader, MAX_MESSAGE)
 }
@@ -140,7 +141,7 @@ pub fn read_line_within(reader: &mut impl BufRead, max: usize) -> io::Result<Opt
             return if buf.is_empty() {
                 Ok(None)
             } else {
-                Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+                utf8(buf).map(Some)
             };
         }
         let (taken, done) = match available.iter().position(|&b| b == b'\n') {
@@ -160,9 +161,14 @@ pub fn read_line_within(reader: &mut impl BufRead, max: usize) -> io::Result<Opt
             if buf.last() == Some(&b'\r') {
                 buf.pop();
             }
-            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+            return utf8(buf).map(Some);
         }
     }
+}
+
+fn utf8(bytes: Vec<u8>) -> io::Result<String> {
+    String::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "message is not UTF-8"))
 }
 
 #[cfg(test)]
@@ -192,5 +198,7 @@ mod tests {
         assert_eq!(read_line(&mut r).unwrap().as_deref(), Some("one"));
         assert_eq!(read_line(&mut r).unwrap().as_deref(), Some("two"));
         assert_eq!(read_line(&mut r).unwrap(), None);
+        let mut r = io::BufReader::new(&b"{\"text\": \"\xff\"}\n"[..]);
+        assert!(read_line(&mut r).is_err(), "not UTF-8");
     }
 }

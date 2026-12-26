@@ -137,6 +137,47 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(30));
     }
 
+    /// A client that sends a byte now and then, but never `hello`, still loses its slot.
+    #[cfg(unix)]
+    #[test]
+    fn a_trickling_connection_is_dropped_too() {
+        use std::io::Write;
+        let (server, _) = running_server();
+        let mut stream = raw_connection(&server);
+        let start = std::time::Instant::now();
+        let closed = loop {
+            // Each byte arrives well inside the per-read timeout.
+            if stream
+                .write_all(b" ")
+                .and_then(|()| stream.flush())
+                .is_err()
+            {
+                break true;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(15) {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        };
+        assert!(closed, "the connection was kept past the hello deadline");
+        assert!(start.elapsed() < std::time::Duration::from_secs(12));
+    }
+
+    #[test]
+    fn junk_before_hello_closes_the_connection() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let (server, _) = running_server();
+        let mut stream = BufReader::new(raw_connection(&server));
+        stream.get_mut().write_all(b"not json\n").unwrap();
+        let mut line = String::new();
+        stream.read_line(&mut line).unwrap();
+        let (_, result) = protocol::parse_response(line.trim()).unwrap();
+        assert_eq!(result.unwrap_err().code, codes::PARSE_ERROR);
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest);
+        assert!(rest.is_empty());
+    }
+
     #[test]
     fn a_cancelled_call_says_so() {
         let (call, _rx) = Call::for_test("note.append", json!({}));
