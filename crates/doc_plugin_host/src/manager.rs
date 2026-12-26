@@ -1,5 +1,5 @@
 use crate::capability::{CallScope, HostCallBridge, HostCallMutations};
-use crate::loader::discover_plugins;
+use crate::loader::discover_plugins_with;
 use crate::native::NativePlugin;
 use crate::wasm_runtime::WasmPluginInstance;
 use doc_kernel::{PluginRuntime, WorkspaceKernel};
@@ -450,7 +450,23 @@ impl PluginManager {
 
         // 2. Discover Wasm plugins from global, extra, and vault directories
         let roots = self.search_roots_for(snap.vault_root.as_deref());
-        let discovered = discover_plugins(&roots);
+        // An untrusted vault plugin's module is never read, let alone compiled. Each verdict
+        // is remembered: checking it hashes the whole plugin folder.
+        let verdicts = std::cell::RefCell::new(HashMap::<PathBuf, bool>::new());
+        let vault_trusted = |label: &str, dir: &Path| {
+            if label != "Vault" {
+                return true;
+            }
+            *verdicts
+                .borrow_mut()
+                .entry(dir.to_path_buf())
+                .or_insert_with(|| {
+                    snap.vault_root
+                        .as_deref()
+                        .is_some_and(|r| snap.config.is_vault_plugin_trusted(r, dir))
+                })
+        };
+        let discovered = discover_plugins_with(&roots, vault_trusted);
         for (pkg, load_err) in discovered {
             let id = pkg.manifest.id.clone();
             if self.plugin_index(&id).is_some() {
@@ -463,12 +479,14 @@ impl PluginManager {
             }
             let enabled = snap.config.is_plugin_enabled(&id);
             // Restricted Mode: vault plugins run only if their exact contents were approved.
-            let requires_trust = pkg.source_label == "Vault"
-                && !snap
-                    .vault_root
-                    .as_deref()
-                    .is_some_and(|r| snap.config.is_vault_plugin_trusted(r, &pkg.plugin_dir));
-            let (status, backend) = if let Some(err) = load_err {
+            let requires_trust = !vault_trusted(&pkg.source_label, &pkg.plugin_dir);
+            let (status, backend) = if requires_trust && pkg.wasm_bytes.is_empty() {
+                // Restricted Mode: a broken manifest still shows as an error.
+                match load_err {
+                    Some(err) => (PluginStatus::Faulted(err), LoadedBackend::Broken),
+                    None => (PluginStatus::PendingTrust, LoadedBackend::UntrustedWasm),
+                }
+            } else if let Some(err) = load_err {
                 (PluginStatus::Faulted(err), LoadedBackend::Broken)
             } else if requires_trust {
                 // Restricted Mode: never compile or execute untrusted vault Wasm binaries

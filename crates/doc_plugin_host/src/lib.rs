@@ -8,7 +8,7 @@ pub mod worker;
 
 pub use capability::{CapabilityGuard, HostCallBridge};
 pub use error::{PluginHostError, Result};
-pub use loader::{DiscoveredPlugin, discover_plugins};
+pub use loader::{DiscoveredPlugin, discover_plugins, discover_plugins_with};
 pub use manager::PluginManager;
 pub use native::NativePlugin;
 pub use wasm_runtime::{DEFAULT_FUEL_BUDGET, DEFAULT_MAX_MEMORY_BYTES, WasmPluginInstance};

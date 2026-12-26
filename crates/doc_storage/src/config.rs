@@ -470,18 +470,22 @@ pub fn fingerprint_plugin_dirs(plugins_root: &Path) -> HashMap<String, String> {
 
 /// BLAKE3 over every file in a plugin directory (relative path + length + bytes, in sorted
 /// order). File symlinks are hashed by the content they point to, since that is what the
-/// loader reads.
+/// loader reads. A folder symlink is not followed, so its contents could change without
+/// changing the hash: a plugin directory containing one (or one that cannot be fully read)
+/// has no fingerprint and can never be trusted.
 pub fn plugin_dir_fingerprint(plugin_dir: &Path) -> Option<String> {
-    let mut files: Vec<(String, PathBuf)> = walkdir::WalkDir::new(plugin_dir)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_file())
-        .filter_map(|e| {
-            let rel = e.path().strip_prefix(plugin_dir).ok()?;
-            Some((crate::normalize_slash_path(rel), e.path().to_path_buf()))
-        })
-        .collect();
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for entry in walkdir::WalkDir::new(plugin_dir).follow_links(false) {
+        let entry = entry.ok()?;
+        if entry.path_is_symlink() && entry.path().is_dir() {
+            return None;
+        }
+        if !entry.path().is_file() {
+            continue;
+        }
+        let rel = entry.path().strip_prefix(plugin_dir).ok()?;
+        files.push((crate::normalize_slash_path(rel), entry.path().to_path_buf()));
+    }
     if files.is_empty() {
         return None;
     }
@@ -620,5 +624,22 @@ mod tests {
             loaded.plugin_kv_get("demo", "wpm"),
             Some(&serde_json::json!(220))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_folder_with_a_folder_symlink_cannot_be_trusted() {
+        let vault = TempDir::new().unwrap();
+        let plugins = AppConfig::vault_plugins_dir(vault.path());
+        let p = plugins.join("p");
+        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(plugins.join("mutable")).unwrap();
+        fs::write(plugins.join("mutable/plugin.wasm"), "v1").unwrap();
+        fs::write(p.join("plugin.json"), "{}").unwrap();
+        std::os::unix::fs::symlink("../mutable", p.join("sub")).unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.set_vault_trusted(vault.path(), true);
+        assert!(!cfg.is_vault_plugin_trusted(vault.path(), &p));
     }
 }

@@ -2,7 +2,13 @@ use crate::error::{PluginHostError, Result};
 use doc_plugin_api::{API_VERSION, PluginManifest};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+
+/// Largest `plugin.json` the loader reads.
+pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+/// Largest plugin module the loader reads.
+pub const MAX_WASM_BYTES: u64 = 32 * 1024 * 1024;
 
 /// A validated plugin package discovered on disk (`plugin.json` + `.wasm` bytes).
 #[derive(Debug, Clone)]
@@ -20,6 +26,16 @@ pub struct DiscoveredPlugin {
 /// would inherit its enabled state and its per-ID key-value storage.
 pub fn discover_plugins(
     search_roots: &[(String, PathBuf)],
+) -> Vec<(DiscoveredPlugin, Option<String>)> {
+    discover_plugins_with(search_roots, |_, _| true)
+}
+
+/// Like [`discover_plugins`], but reads a plugin's module only if `load_module(source_label,
+/// plugin_dir)` allows it; otherwise `wasm_bytes` stays empty. Used so the module of a vault
+/// plugin that is not trusted is never even read.
+pub fn discover_plugins_with(
+    search_roots: &[(String, PathBuf)],
+    load_module: impl Fn(&str, &Path) -> bool,
 ) -> Vec<(DiscoveredPlugin, Option<String>)> {
     let mut by_id: BTreeMap<String, (DiscoveredPlugin, Option<String>)> = BTreeMap::new();
 
@@ -46,6 +62,15 @@ pub fn discover_plugins(
             // A manifest that parses keeps its own ID even if the module can't be read, so
             // the plugin keeps its enabled state and windows while it is broken.
             let (plugin, error) = match read_manifest(&plugin_dir) {
+                Ok(manifest) if !load_module(label, &plugin_dir) => (
+                    DiscoveredPlugin {
+                        manifest,
+                        source_label: label.clone(),
+                        plugin_dir,
+                        wasm_bytes: Vec::new(),
+                    },
+                    None,
+                ),
                 Ok(manifest) => match read_wasm(&plugin_dir, &manifest) {
                     Ok(wasm_bytes) => (
                         DiscoveredPlugin {
@@ -123,8 +148,9 @@ pub fn load_plugin_dir(plugin_dir: &Path, source_label: &str) -> Result<Discover
 /// Parse and check `plugin.json`.
 fn read_manifest(plugin_dir: &Path) -> Result<PluginManifest> {
     let manifest_path = plugin_dir.join("plugin.json");
-    let raw = fs::read_to_string(&manifest_path)
-        .map_err(|e| PluginHostError::Io(manifest_path.clone(), e))?;
+    let raw = read_regular_file(&manifest_path, MAX_MANIFEST_BYTES)?;
+    let raw = String::from_utf8(raw)
+        .map_err(|e| PluginHostError::InvalidManifest(manifest_path.clone(), e.to_string()))?;
     let manifest: PluginManifest = serde_json::from_str(&raw)
         .map_err(|e| PluginHostError::InvalidManifest(manifest_path.clone(), e.to_string()))?;
 
@@ -152,8 +178,53 @@ fn read_wasm(plugin_dir: &Path, manifest: &PluginManifest) -> Result<Vec<u8>> {
             _ => return Err(PluginHostError::InvalidEntryPath(manifest.entry.clone())),
         }
     }
-    let wasm_path = plugin_dir.join(entry_rel);
-    fs::read(&wasm_path).map_err(|e| PluginHostError::Io(wasm_path.clone(), e))
+    // A symlinked folder on the way to the module would let the module change without
+    // changing the plugin folder's trust fingerprint, which does not follow folder links.
+    let mut dir = plugin_dir.to_path_buf();
+    if let Some(parent) = entry_rel.parent() {
+        for comp in parent.components() {
+            dir.push(comp);
+            let is_link = fs::symlink_metadata(&dir)
+                .map_err(|e| PluginHostError::Io(dir.clone(), e))?
+                .file_type()
+                .is_symlink();
+            if is_link {
+                return Err(PluginHostError::InvalidEntryPath(manifest.entry.clone()));
+            }
+        }
+    }
+    read_regular_file(&plugin_dir.join(entry_rel), MAX_WASM_BYTES)
+}
+
+/// Read a regular file of at most `max` bytes. Anything else (a FIFO, a device such as
+/// `/dev/zero`, a huge file) is refused before it can block or exhaust memory.
+fn read_regular_file(path: &Path, max: u64) -> Result<Vec<u8>> {
+    let io_err = |e| PluginHostError::Io(path.to_path_buf(), e);
+    let invalid = |msg: String| {
+        PluginHostError::Io(
+            path.to_path_buf(),
+            std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
+        )
+    };
+    // Checked before opening: opening a FIFO for reading blocks until a writer appears.
+    let meta = fs::metadata(path).map_err(io_err)?;
+    if !meta.is_file() {
+        return Err(invalid("not a regular file".into()));
+    }
+    if meta.len() > max {
+        return Err(invalid(format!("larger than {max} bytes")));
+    }
+    let file = fs::File::open(path).map_err(io_err)?;
+    let opened = file.metadata().map_err(io_err)?;
+    if !opened.is_file() {
+        return Err(invalid("not a regular file".into()));
+    }
+    let mut bytes = Vec::with_capacity(opened.len().min(max) as usize);
+    file.take(max + 1).read_to_end(&mut bytes).map_err(io_err)?;
+    if bytes.len() as u64 > max {
+        return Err(invalid(format!("larger than {max} bytes")));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -219,6 +290,72 @@ mod tests {
         let found = discover_plugins(&[("User".into(), user), ("Vault".into(), vault)]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0.source_label, "User");
+        assert!(found[0].1.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_module_behind_a_symlinked_folder_is_refused() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("p");
+        fs::create_dir_all(tmp.path().join("mutable")).unwrap();
+        fs::write(tmp.path().join("mutable/plugin.wasm"), b"\0asm").unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("../mutable", dir.join("sub")).unwrap();
+        fs::write(
+            dir.join("plugin.json"),
+            format!(
+                r#"{{"id":"p","name":"p","version":"1","api_version":{API_VERSION},"entry":"sub/plugin.wasm"}}"#
+            ),
+        )
+        .unwrap();
+        let found = discover_plugins(&[("Vault".into(), tmp.path().to_path_buf())]);
+        let (plugin, error) = found.iter().find(|(p, _)| p.manifest.id == "p").unwrap();
+        assert!(plugin.wasm_bytes.is_empty());
+        assert!(error.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn special_files_are_refused_without_blocking() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        write_plugin(tmp.path(), "fifo", "fifo");
+        let wasm = tmp.path().join("fifo/plugin.wasm");
+        fs::remove_file(&wasm).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(&wasm)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        write_plugin(tmp.path(), "zero", "zero");
+        let wasm = tmp.path().join("zero/plugin.wasm");
+        fs::remove_file(&wasm).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", &wasm).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = tmp.path().to_path_buf();
+        std::thread::spawn(move || {
+            let _ = tx.send(discover_plugins(&[("Vault".into(), root)]));
+        });
+        let found = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("discovery blocked on a special file");
+        assert_eq!(found.len(), 2);
+        assert!(
+            found
+                .iter()
+                .all(|(p, e)| p.wasm_bytes.is_empty() && e.is_some())
+        );
+    }
+
+    #[test]
+    fn modules_the_caller_does_not_allow_are_never_read() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        write_plugin(tmp.path(), "a", "a");
+        let found =
+            discover_plugins_with(&[("Vault".into(), tmp.path().to_path_buf())], |_, _| false);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].0.wasm_bytes.is_empty());
         assert!(found[0].1.is_none());
     }
 }
