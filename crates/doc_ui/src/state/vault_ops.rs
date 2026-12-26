@@ -740,6 +740,9 @@ impl AppState {
             Some(p) if !p.as_os_str().is_empty() => p.join(trimmed),
             _ => PathBuf::from(trimmed),
         };
+        // A pending update for what was just typed names the note by its old path: run it
+        // now, so the index the rename works from has the note's latest text and links.
+        self.poll_note_updates(true);
         match self.kernel.rename_entry(&old_rel, &new_rel) {
             Ok(final_rel) => {
                 self.after_rename_in_ui(&old_rel, &final_rel);

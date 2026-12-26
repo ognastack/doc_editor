@@ -270,6 +270,33 @@ mod tests {
     }
 
     #[test]
+    fn renaming_right_after_typing_keeps_what_was_typed_in_the_index() {
+        use std::path::Path;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("Note.md"), "Start ").unwrap();
+        std::fs::write(dir.path().join("Other.md"), "# Other\n").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s.open_note(Path::new("Note.md"), None);
+        let idx = s.kernel.buffers.active_index.unwrap();
+        let typed = "Start [[Other]]".to_owned();
+        s.active_edit_mut().unwrap().replace_text(&typed);
+        s.note_text_typed(idx, typed, (15, 15), EditFrom::Tab);
+        s.commit_tree_rename("Note.md", "Renamed.md");
+        assert!(s.pending_note_updates.is_empty());
+        assert_eq!(
+            s.kernel.index.outgoing_for(Path::new("Renamed.md")).len(),
+            1,
+            "the typed link is indexed under the new name"
+        );
+    }
+
+    #[test]
     fn typing_updates_the_text_now_and_the_index_after_a_pause() {
         use rune::{Env, Key, KeyEvent, Mods, Runtime};
         use std::path::Path;
