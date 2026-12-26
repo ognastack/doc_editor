@@ -44,6 +44,7 @@ impl AppState {
     /// The note windows, by key, with the note each shows.
     pub(crate) fn note_windows(&self) -> Vec<(String, PathBuf)> {
         self.windows
+            .registry
             .entries()
             .iter()
             .filter_map(|e| match &e.content {
@@ -75,7 +76,7 @@ impl AppState {
             self.tab_views
                 .get(&id)
                 .map(|v| (v.edit.focus, v.edit.anchor)),
-            self.window_editors.get_mut(&key),
+            self.windows.editors.get_mut(&key),
         ) && win.view.edit.focus == 0
             && win.view.edit.anchor == 0
         {
@@ -122,12 +123,13 @@ impl AppState {
     /// Put a window's note back in a tab of the main window (activating it), and close the
     /// window.
     pub fn open_window_note_in_main(&mut self, key: &str, tx: &mut Tx) {
-        let Some(note) = self.window_editors.get(key).map(|w| w.note.clone()) else {
+        let Some(note) = self.windows.editors.get(key).map(|w| w.note.clone()) else {
             return;
         };
         // Hand the window's cursor to the tab.
         let cursor = self
-            .window_editors
+            .windows
+            .editors
             .get(key)
             .map(|w| (w.view.edit.focus, w.view.edit.anchor));
         self.open_note(&note, None);
@@ -150,7 +152,8 @@ impl AppState {
         let mut changed = false;
 
         changed |= !self
-            .window_editors
+            .windows
+            .editors
             .take_closed(windows.iter().map(|(k, _)| k.as_str()))
             .is_empty();
 
@@ -159,7 +162,7 @@ impl AppState {
                 continue;
             };
             let text = &self.kernel.buffers.buffers[idx].content;
-            match self.window_editors.get_mut(key) {
+            match self.windows.editors.get_mut(key) {
                 Some(w) => {
                     // The window followed a rename.
                     if &w.note != note {
@@ -172,7 +175,7 @@ impl AppState {
                     }
                 }
                 None => {
-                    self.window_editors.insert(
+                    self.windows.editors.insert(
                         key.clone(),
                         WindowEditor {
                             note: note.clone(),
@@ -281,15 +284,15 @@ impl AppState {
 
     /// The text edit of window `key`'s editor, for its `CodeEditor`.
     pub fn window_edit_mut(&mut self, key: &str) -> Option<&mut TextEdit> {
-        self.window_editors.get_mut(key).map(|w| &mut w.view.edit)
+        self.windows.editors.get_mut(key).map(|w| &mut w.view.edit)
     }
 
     /// Run `f` as if window `key`'s editor were the one being edited: editing helpers
     /// (`active_edit_mut`, formatting, smart Enter, indenting) act on it.
     pub fn in_window_editor<R>(&mut self, key: &str, f: impl FnOnce(&mut Self) -> R) -> R {
-        let previous = self.editing_window.replace(key.to_owned());
+        let previous = self.windows.editing.replace(key.to_owned());
         let out = f(self);
-        self.editing_window = previous;
+        self.windows.editing = previous;
         out
     }
 
@@ -311,20 +314,25 @@ impl AppState {
     fn window_editor_changed(&mut self, key: &str, typed: bool) -> bool {
         // The window's own note: it follows a rename at once, before the next sync updates
         // `w.note`, so a keystroke right after a rename still reaches the buffer.
-        let Some(note) = self.windows.get(key).and_then(|e| match &e.content {
-            WindowContent::NoteViewer { note } => Some(note.clone()),
-            _ => None,
-        }) else {
+        let Some(note) = self
+            .windows
+            .registry
+            .get(key)
+            .and_then(|e| match &e.content {
+                WindowContent::NoteViewer { note } => Some(note.clone()),
+                _ => None,
+            })
+        else {
             return false;
         };
-        let Some(w) = self.window_editors.get_mut(key) else {
+        let Some(w) = self.windows.editors.get_mut(key) else {
             return false;
         };
         w.note = note.clone();
         let Some(idx) = self.kernel.buffers.position_by_path(&note) else {
             return false;
         };
-        let w = &self.window_editors[key];
+        let w = &self.windows.editors[key];
         let (text, focus, anchor) = (
             w.view.edit.text.clone(),
             w.view.edit.focus,
@@ -385,7 +393,7 @@ impl AppState {
         if let Some(tx) = &self.autosave_wake_tx {
             let _ = tx.send(now + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
         }
-        if self.find_open {
+        if self.find.open {
             self.recompute_find_matches();
         }
         self.schedule_plugins_after_edit();
@@ -406,7 +414,7 @@ impl AppState {
         {
             view.edit.amend_text(text.clone());
         }
-        for (key, w) in self.window_editors.iter_mut() {
+        for (key, w) in self.windows.editors.iter_mut() {
             if Some(key.as_str()) != except && w.note == note && w.view.edit.text != text {
                 w.view.edit.amend_text(text.clone());
             }
@@ -439,7 +447,7 @@ impl AppState {
 
     /// Save window `key`'s note now.
     pub fn save_window_note(&mut self, key: &str) {
-        let Some(note) = self.window_editors.get(key).map(|w| w.note.clone()) else {
+        let Some(note) = self.windows.editors.get(key).map(|w| w.note.clone()) else {
             return;
         };
         let Some(idx) = self.kernel.buffers.position_by_path(&note) else {
@@ -456,28 +464,29 @@ impl AppState {
 
     /// Window `key`'s editor scrolled: its layout handle needs to know which line is at the top.
     pub fn window_editor_scrolled(&mut self, key: &str, offset: [f32; 2]) {
-        if let Some(w) = self.window_editors.get_mut(key) {
+        if let Some(w) = self.windows.editors.get_mut(key) {
             w.view.layout_handle.set_scroll_offset(offset);
         }
     }
 
     /// Set the editor's share of window `key`'s width in Split.
     pub fn set_window_split(&mut self, key: &str, ratio: f32) {
-        if let Some(w) = self.window_editors.get_mut(key) {
+        if let Some(w) = self.windows.editors.get_mut(key) {
             w.split_ratio = ratio.clamp(0.1, 0.9);
         }
     }
 
     /// Set window `key`'s Editor / Split / Preview.
     pub fn set_window_mode(&mut self, key: &str, mode: ViewMode) {
-        if let Some(w) = self.window_editors.get_mut(key) {
+        if let Some(w) = self.windows.editors.get_mut(key) {
             w.mode = mode;
         }
     }
 
     /// The mode of window `key`'s editor.
     pub fn window_mode(&self, key: &str) -> ViewMode {
-        self.window_editors
+        self.windows
+            .editors
             .get(key)
             .map(|w| w.mode)
             .unwrap_or(ViewMode::Preview)
@@ -565,13 +574,13 @@ mod tests {
 
         // Typed in the tab, before the window's cursor: the window's cursor stays on the
         // same text.
-        let window_cursor = s.window_editors[&key].view.edit.focus;
+        let window_cursor = s.windows.editors[&key].view.edit.focus;
         type_in_tab(&mut s, 0, "> ");
         assert_eq!(
-            s.window_editors[&key].view.edit.text,
+            s.windows.editors[&key].view.edit.text,
             "> # Welcome\n\nhello world"
         );
-        assert_eq!(s.window_editors[&key].view.edit.focus, window_cursor + 2);
+        assert_eq!(s.windows.editors[&key].view.edit.focus, window_cursor + 2);
 
         // One save writes it.
         s.kernel.flush_all_dirty();
@@ -633,7 +642,7 @@ mod tests {
         s.active_edit_mut().unwrap().undo();
         s.on_active_buffer_changed();
         assert_eq!(buffer_text(&s, "Welcome.md"), "a");
-        assert_eq!(s.window_editors[&key].view.edit.text, "a");
+        assert_eq!(s.windows.editors[&key].view.edit.text, "a");
     }
 
     #[test]
@@ -648,7 +657,7 @@ mod tests {
         assert_eq!(s.kernel.buffers.tab_count(), tabs - 1, "the tab went");
         assert_eq!(s.active_buffer().unwrap().id, "Welcome.md");
         let (key, _) = s.note_windows().into_iter().next().unwrap();
-        let w = &s.window_editors[&key];
+        let w = &s.windows.editors[&key];
         assert_eq!(w.view.edit.text, "# Plan draft", "unsaved edits come along");
         assert_eq!(w.view.edit.focus, 12, "and so does the cursor");
         let session = s.kernel.config.sessions.values().next().unwrap();
@@ -662,8 +671,8 @@ mod tests {
         assert_eq!(s.kernel.buffers.tab_count(), tabs);
         assert_eq!(s.active_buffer().unwrap().id, "Plan.md");
         assert_eq!(s.tab_views["Plan.md"].edit.text, "# Plan draft");
-        assert!(s.windows.get(&key).is_none());
-        assert!(s.window_editors.is_empty());
+        assert!(s.windows.registry.get(&key).is_none());
+        assert!(s.windows.editors.is_empty());
     }
 
     #[test]
@@ -841,7 +850,7 @@ mod tests {
         type_in_window(&mut s, &key, "?");
         assert_eq!(buffer_text(&s, "Roadmap.md"), "# Plan edit?");
         s.sync_window_editors();
-        assert_eq!(s.window_editors[&key].note, PathBuf::from("Roadmap.md"));
+        assert_eq!(s.windows.editors[&key].note, PathBuf::from("Roadmap.md"));
         type_in_window(&mut s, &key, "!");
         assert_eq!(buffer_text(&s, "Roadmap.md"), "# Plan edit?!");
     }
@@ -859,7 +868,7 @@ mod tests {
             "# Plan kept"
         );
         s.sync_window_editors();
-        assert!(s.window_editors.is_empty());
+        assert!(s.windows.editors.is_empty());
         assert!(s.kernel.buffers.position_by_id("Plan.md").is_none());
     }
 }

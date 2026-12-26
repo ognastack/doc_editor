@@ -84,7 +84,7 @@ fn top_bar_view(
     let c = &k.c;
 
     let toggle_sidebar = IconButton::new(&icons::SIDEBAR_LEFT)
-        .variant(if s.sidebar_open {
+        .variant(if s.layout.sidebar_open {
             IconButtonVariant::Neutral
         } else {
             IconButtonVariant::GhostMuted
@@ -216,7 +216,7 @@ fn top_bar_view(
     .build(k)
     .key("top-theme-toggle");
 
-    let agent_active = s.backlinks_open && s.inspector_tab == InspectorTab::Agent;
+    let agent_active = s.layout.backlinks_open && s.layout.inspector_tab == InspectorTab::Agent;
     let agent_btn = IconButton::new(&icons::SPARKLE)
         .variant(if agent_active {
             IconButtonVariant::Neutral
@@ -233,7 +233,7 @@ fn top_bar_view(
         .key("top-agent");
 
     let backlinks_btn = IconButton::new(&icons::SIDEBAR_RIGHT)
-        .variant(if s.backlinks_open {
+        .variant(if s.layout.backlinks_open {
             IconButtonVariant::Neutral
         } else {
             IconButtonVariant::GhostMuted
@@ -319,16 +319,16 @@ fn workspace_body_view(
         center
     };
 
-    let center_with_backlinks = if s.backlinks_open {
-        SplitPane::horizontal(s.backlinks_ratio, center, backlinks_view(s, theme))
+    let center_with_backlinks = if s.layout.backlinks_open {
+        SplitPane::horizontal(s.layout.backlinks_ratio, center, backlinks_view(s, theme))
             .key("backlinks-split")
             .min_sizes(360.0, 220.0)
             .label("Resize inspector")
             .on_change(|s: &mut AppState, r| {
-                s.backlinks_ratio = r;
+                s.layout.backlinks_ratio = r;
             })
             .on_double_press(|s: &mut AppState| {
-                s.backlinks_ratio = 0.78;
+                s.layout.backlinks_ratio = 0.78;
                 s.save_current_session();
             })
             .build(k)
@@ -336,17 +336,17 @@ fn workspace_body_view(
         center
     };
 
-    let body = if s.sidebar_open {
+    let body = if s.layout.sidebar_open {
         let sidebar = sidebar_view(s, theme, layer);
-        SplitPane::horizontal(s.sidebar_ratio, sidebar, center_with_backlinks)
+        SplitPane::horizontal(s.layout.sidebar_ratio, sidebar, center_with_backlinks)
             .key("sidebar-split")
             .min_sizes(180.0, 420.0)
             .label("Resize vault sidebar")
             .on_change(|s: &mut AppState, r| {
-                s.sidebar_ratio = r;
+                s.layout.sidebar_ratio = r;
             })
             .on_double_press(|s: &mut AppState| {
-                s.sidebar_ratio = 0.21;
+                s.layout.sidebar_ratio = 0.21;
                 s.save_current_session();
             })
             .build(k)
@@ -368,9 +368,10 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
 
     // A vault file that isn't a note shows in place of the editor (and its toolbar).
     let shown_file = s
-        .main_file
+        .files
+        .main
         .as_ref()
-        .filter(|p| s.file_views.contains_key(*p));
+        .filter(|p| s.files.views.contains_key(*p));
 
     let panes = if let Some(path) = shown_file {
         crate::views::file_view::file_view(
@@ -384,7 +385,7 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
             ViewMode::Editor => editor_pane_view(s, theme),
             ViewMode::Preview => preview_pane_view(s, cx, theme),
             ViewMode::Split => SplitPane::horizontal(
-                s.split_ratio,
+                s.layout.split_ratio,
                 editor_pane_view(s, theme),
                 preview_pane_view(s, cx, theme),
             )
@@ -392,10 +393,10 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
             .min_sizes(240.0, 240.0)
             .label("Resize editor and preview")
             .on_change(|s: &mut AppState, r| {
-                s.split_ratio = r;
+                s.layout.split_ratio = r;
             })
             .on_double_press(|s: &mut AppState| {
-                s.split_ratio = 0.50;
+                s.layout.split_ratio = 0.50;
                 s.save_current_session();
             })
             .build(k),
@@ -510,7 +511,7 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
             .child(col().w(1.0).h(16.0).mx(4.0).fill(c.border_muted))
             .child(
                 IconButton::new(&icons::SEARCH)
-                    .variant(if s.find_open {
+                    .variant(if s.find.open {
                         IconButtonVariant::Neutral
                     } else {
                         IconButtonVariant::GhostMuted

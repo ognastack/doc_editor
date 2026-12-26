@@ -4,12 +4,14 @@ mod capture;
 pub mod clip;
 mod commands;
 pub mod diagrams;
+pub mod dialogs;
 pub mod drawing;
 pub mod files;
 mod find;
 pub mod formatting;
 pub mod graph;
 pub mod images;
+pub mod layout;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 pub mod api;
 mod new_vault;
@@ -17,6 +19,7 @@ pub mod note_windows;
 pub mod paste;
 mod plugin_bridge;
 mod plugin_windows;
+pub mod preview;
 mod scroll;
 pub mod slash;
 mod tables;
@@ -30,27 +33,27 @@ mod viewer;
 pub use viewer::{ViewerDoc, ViewerSource};
 mod windows;
 pub use windows::{PendingMain, tx_window};
+// The group types of `AppState`'s fields, nameable from outside the crate.
+pub use capture::CaptureState;
+pub use commands::PaletteState;
+pub use find::FindState;
+pub use vault_ops::{FileTreeState, VaultSearch};
+pub use windows::WindowsState;
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::ops::Range;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use doc_kernel::{
-    DocumentBuffer, FileSearchResult, NoopPluginRuntime, PluginRuntime, WorkspaceKernel,
-};
+use doc_kernel::{DocumentBuffer, NoopPluginRuntime, PluginRuntime, WorkspaceKernel};
 use doc_storage::config::{AppConfig, ThemeMode, VaultSession, ViewMode};
 use doc_storage::normalize_slash_path;
 
-use rune::{ImageCache, PointerPress, TextEdit, Waker};
+use rune::{ImageCache, TextEdit, Waker};
 use rune_kit::code_editor::CodeLayoutHandle;
 use rune_kit::shell::TabDragState;
-use rune_kit::{FileNode, TreeModel, math};
 
 pub const SCROLL_SYNC_LOCKOUT: Duration = Duration::from_millis(160);
 
@@ -166,92 +169,43 @@ pub struct AppState {
     pub pending_note_updates: Vec<(String, Instant)>,
 
     // Layout & chrome
-    pub sidebar_open: bool,
-    pub sidebar_ratio: f32,
-    pub sidebar_mode: SidebarMode,
+    /// How the main window is laid out: sidebar, split and inspector.
+    pub layout: layout::Layout,
     pub tags_panel: tags::TagsPanel,
-    pub split_ratio: f32,
-    pub backlinks_open: bool,
-    pub backlinks_ratio: f32,
-    pub inspector_tab: InspectorTab,
     /// The local graph tab's state.
     pub graph_panel: graph::GraphPanel,
     /// The whole vault's graph, shown in its own window.
     pub vault_graph: graph::GraphPanel,
 
-    // File tree
-    pub file_tree: TreeModel<FileNode<()>>,
-    /// `kernel.vault_files_rev` the file tree was last built from.
-    pub file_tree_rev: u64,
-    pub tree_filter: TextEdit,
-    pub tree_menu: Option<(String, PointerPress)>,
-    pub tree_bg_menu: Option<PointerPress>,
-    pub new_item_dialog: Option<NewItemPrompt>,
-    /// The "New Vault…" dialog, while open (`state::new_vault`).
-    pub new_vault_dialog: Option<NewVaultDialog>,
-    /// "Clip Web Page…" or "Paste as Clipping", while open (`state::clip`).
-    pub clip_dialog: Option<clip::ClipDialog>,
+    /// The sidebar's file tree: its nodes, filter, menus and the New Note or Folder prompt.
+    pub tree: vault_ops::FileTreeState,
+    /// The dialogs and confirmations the main window can show.
+    pub dialogs: dialogs::Dialogs,
     /// Downloads a page for Clip Web Page (tests put a stand-in here).
     pub clip_fetch: clip::ClipFetch,
-    /// The source notes, read once while the Cite Source picker is open.
-    pub source_picker_cache: RefCell<Option<Vec<doc_kernel::SourceEntry>>>,
-    pub delete_confirm: Option<PathBuf>,
 
     // Rune per-tab UI adapters keyed by buffer ID (`normalize_slash_path`)
     pub tab_views: HashMap<String, TabViewState>,
     pub tab_drag: TabDragState,
 
     // Preview engines
-    pub math: math::Client,
-    pub images: Option<Arc<ImageCache>>,
-    pub retained_images: Rc<RefCell<images::RetainedImages>>,
-    /// Folding callouts (`[!kind]-` / `+`) the reader opened or closed, as their
-    /// [`crate::views::preview_pane::callout_fold_key`]:
-    /// each is the other way from how its note writes it.
-    pub callout_folds: HashSet<String>,
-    /// The source picker open now puts its pick in a footnote (Cite Source as Footnote…).
-    pub cite_as_footnote: bool,
-    /// The vault file shown in the main area in place of the editor (not a note).
-    pub main_file: Option<PathBuf>,
-    /// Every shown file's preview: the main area's and each file window's.
-    pub file_views: HashMap<PathBuf, files::FileView>,
-    /// `vault_files_rev` when the shown files were last checked against the vault.
-    pub files_seen_rev: u64,
-    /// Counts file reads, so each read gets a fresh image (see `FileView::version`).
-    pub file_view_version: u64,
-    /// The shown files the watcher was last told about.
-    pub watched_files: Vec<PathBuf>,
-    /// How a PDF's text is read: the app sets a helper process (see `files::PdfTextReader`).
-    pub pdf_text: files::PdfTextReader,
+    /// What the preview keeps between frames.
+    pub preview: preview::PreviewState,
+    /// Vault files that aren't notes, shown in the main area or in file windows.
+    pub files: files::FilesState,
 
-    // Find & replace in active note
-    pub find_open: bool,
-    pub find_replace_open: bool,
-    pub find_query: TextEdit,
-    pub replace_query: TextEdit,
-    pub find_case_sensitive: bool,
-    pub find_whole_word: bool,
-    pub find_matches: Vec<Range<usize>>,
-    pub find_current: usize,
+    /// Find and replace in the active note.
+    pub find: find::FindState,
 
-    // Vault full-text search
-    pub vault_search_query: TextEdit,
-    pub vault_search_case: bool,
-    pub vault_search_results: Vec<FileSearchResult>,
-    pub vault_search_in_flight: bool,
-    pub vault_search_gen: u64,
-    pub vault_search_rx: Option<Receiver<(u64, Vec<FileSearchResult>)>>,
-    /// Cancellation flag of the in-flight background search (set when superseded).
-    pub vault_search_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Full-text search across the vault, run in the background.
+    pub vault_search: vault_ops::VaultSearch,
 
     // Overlays
-    pub palette: Option<PaletteMode>,
-    pub palette_query: TextEdit,
-    pub palette_selected: usize,
+    /// The command palette and its other modes (quick switcher, template picker...), while open.
+    pub palette: commands::PaletteState,
     pub plugin_manager_open: bool,
     /// The vault switcher menu under the vault name in the sidebar.
     pub vault_menu_open: bool,
-    pub vault_change_confirm: Option<VaultChange>,
     /// Recent vaults whose folders existed at the last [`AppState::refresh_recent_vaults`].
     /// Views read this instead of touching the disk on every frame (a recent vault on an
     /// offline network share can block a `stat` for seconds).
@@ -267,24 +221,10 @@ pub struct AppState {
     /// Login-shell `PATH`, resolved once in the background (GUI launches get a minimal `PATH`).
     pub login_path: agent::LoginPath,
 
-    // Extra native windows
-    pub windows: crate::windows::WindowRegistry,
-    /// When to save the session after a window moved (moves arrive in bursts while dragging).
-    pub window_save_due: Option<Instant>,
-    /// Work from an extra window that needs the main window's UI (a command, a scroll); it
-    /// runs there once the main window has focus (see `state::windows`).
-    pub pending_main_command: Option<(PendingMain, Instant)>,
-    /// Saved windows of plugins that are not active right now (vault not trusted yet, the
-    /// plugin failed to load or faulted). They stay in the session and reopen once the plugin
-    /// is active again (see `state::plugin_windows`).
-    pub held_plugin_windows: Vec<crate::windows::SavedWindow>,
-    /// Vault windows that could not be opened this run. They stay in the session, so a
-    /// passing failure (at launch, say) does not drop them for good.
-    pub failed_windows: Vec<crate::windows::SavedWindow>,
-    /// The quick-capture draft, kept while its window is closed unsent.
-    pub capture_text: TextEdit,
-    /// Why the last capture could not be added, shown in the capture window.
-    pub capture_error: Option<String>,
+    /// The extra windows: which are open, and each kind's state for them.
+    pub windows: windows::WindowsState,
+    /// The quick-capture window's draft and its last error.
+    pub capture: capture::CaptureState,
     /// Folder a note from the template picker goes in, if the template names none.
     pub template_parent_dir: Option<PathBuf>,
     /// A fixed time for templates and daily notes, in tests and snapshot scenes.
@@ -294,23 +234,8 @@ pub struct AppState {
     pub tables_generation: (u64, u64, u64),
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
-    /// Each editor window's own view of its note, by window key.
-    pub window_editors: note_windows::WindowEditors,
-    /// Each diagram window's draft, by window key.
-    pub diagram_drafts: diagrams::DiagramDrafts,
-    /// Drawing windows' canvases, by window key.
-    pub drawing_pads: drawing::DrawingPads,
-    /// For each window that shows a vault file, the vault's file list (`vault_files_rev`) it
-    /// was last checked against (see `window_kinds::close_windows_whose_files_left`).
-    pub window_files_seen: std::collections::HashMap<String, u64>,
-    /// The slash menu, while one is open (see `slash.rs`).
-    pub slash_menu: Option<slash::SlashMenu>,
-    /// The `/query` a slash pick is replacing, for the formatting edit it runs to take out in
-    /// the same undo step.
-    pub pending_slash_removal: Option<std::ops::Range<usize>>,
-    /// The editor window an editing helper is running for (see `in_window_editor`); `None`
-    /// means the main window's active tab.
-    pub editing_window: Option<String>,
+    /// The slash menu, while open, and the `/query` a pick replaces.
+    pub slash: slash::SlashState,
 
     // Status message
     pub status_message: Option<(String, Instant)>,
@@ -345,85 +270,35 @@ impl AppState {
             waker: None,
             autosave_wake_tx: None,
             pending_note_updates: Vec::new(),
-            sidebar_open: true,
-            sidebar_ratio: 0.21,
-            sidebar_mode: SidebarMode::Files,
+            layout: Default::default(),
             tags_panel: Default::default(),
-            split_ratio: 0.50,
-            backlinks_open: false,
-            backlinks_ratio: 0.78,
-            inspector_tab: InspectorTab::Backlinks,
             graph_panel: graph::GraphPanel::default(),
             vault_graph: graph::GraphPanel::for_vault(),
-            file_tree: TreeModel::new().key("vault-tree"),
-            file_tree_rev: 0,
-            tree_filter: TextEdit::new(""),
-            tree_menu: None,
-            tree_bg_menu: None,
-            new_item_dialog: None,
-            new_vault_dialog: None,
-            clip_dialog: None,
+            tree: Default::default(),
+            dialogs: Default::default(),
             clip_fetch: doc_kernel::download_clipping_cancellable,
-            source_picker_cache: RefCell::new(None),
-            delete_confirm: None,
             tab_views: HashMap::new(),
             tab_drag: TabDragState::new(),
-            math: math::Client::default(),
-            images: None,
-            retained_images: Rc::new(RefCell::new(images::RetainedImages::default())),
-            callout_folds: HashSet::new(),
-            cite_as_footnote: false,
-            main_file: None,
-            file_views: HashMap::new(),
-            files_seen_rev: 0,
-            file_view_version: 0,
-            watched_files: Vec::new(),
-            pdf_text: doc_kernel::files::extract_pdf_text,
-            find_open: false,
-            find_replace_open: false,
-            find_query: TextEdit::new(""),
-            replace_query: TextEdit::new(""),
-            find_case_sensitive: false,
-            find_whole_word: false,
-            find_matches: Vec::new(),
-            find_current: 0,
-            vault_search_query: TextEdit::new(""),
-            vault_search_case: false,
-            vault_search_results: Vec::new(),
-            vault_search_in_flight: false,
-            vault_search_gen: 0,
-            vault_search_rx: None,
-            vault_search_cancel: None,
-            palette: None,
-            palette_query: TextEdit::new(""),
-            palette_selected: 0,
+            preview: Default::default(),
+            files: Default::default(),
+            find: Default::default(),
+            vault_search: Default::default(),
+            palette: Default::default(),
             plugin_manager_open: false,
             vault_menu_open: false,
-            vault_change_confirm: None,
             recent_vaults: Vec::new(),
             agent: AgentPanel::default(),
             terminal: terminal::TerminalPanel::default(),
             api: None,
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
-            windows: crate::windows::WindowRegistry::default(),
-            window_save_due: None,
-            pending_main_command: None,
-            held_plugin_windows: Vec::new(),
-            failed_windows: Vec::new(),
-            capture_text: TextEdit::new(""),
-            capture_error: None,
+            windows: Default::default(),
+            capture: Default::default(),
             template_parent_dir: None,
             clock_override: None,
             tables_generation: (0, 0, 0),
             viewer_docs: HashMap::new(),
-            window_editors: Default::default(),
-            diagram_drafts: Default::default(),
-            drawing_pads: Default::default(),
-            window_files_seen: Default::default(),
-            slash_menu: None,
-            pending_slash_removal: None,
-            editing_window: None,
+            slash: Default::default(),
             status_message: None,
             persist_enabled: true,
         };
@@ -456,8 +331,8 @@ impl AppState {
     }
 
     pub fn attach_waker(&mut self, wake: Waker) {
-        self.math.set_waker(wake.clone());
-        self.images = Some(Arc::new(ImageCache::new(wake.clone())));
+        self.preview.math.set_waker(wake.clone());
+        self.preview.images = Some(Arc::new(ImageCache::new(wake.clone())));
         self.plugins.attach_wake(Some(wake.clone()));
 
         let (tx, rx) = mpsc::channel::<Instant>();
@@ -532,18 +407,18 @@ impl AppState {
 
     /// The text edit being edited: the active tab's, or an editor window's while one runs an
     /// editing helper (see [`Self::in_window_editor`]).
-    /// The editor that editing commands act on: a note window's while `editing_window`
+    /// The editor that editing commands act on: a note window's while `windows.editing`
     /// names it, else the main window's active tab.
     pub fn active_edit(&self) -> Option<&TextEdit> {
-        if let Some(key) = &self.editing_window {
-            return self.window_editors.get(key).map(|w| &w.view.edit);
+        if let Some(key) = &self.windows.editing {
+            return self.windows.editors.get(key).map(|w| &w.view.edit);
         }
         let id = &self.kernel.buffers.active()?.id;
         self.tab_views.get(id).map(|v| &v.edit)
     }
 
     pub fn active_edit_mut(&mut self) -> Option<&mut TextEdit> {
-        if let Some(key) = self.editing_window.clone() {
+        if let Some(key) = self.windows.editing.clone() {
             return self.window_edit_mut(&key);
         }
         let id = self.kernel.buffers.active()?.id.clone();
@@ -551,7 +426,7 @@ impl AppState {
     }
 
     pub fn on_active_selection_changed(&mut self) {
-        if self.editing_window.is_some() {
+        if self.windows.editing.is_some() {
             // A window's cursor is its own: the buffer's is the tab's.
             return;
         }
@@ -566,7 +441,7 @@ impl AppState {
     }
 
     pub fn on_active_buffer_changed(&mut self) {
-        if let Some(key) = self.editing_window.clone() {
+        if let Some(key) = self.windows.editing.clone() {
             self.on_window_editor_changed(&key);
             return;
         }
@@ -625,7 +500,7 @@ impl AppState {
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
 
-        if self.math.changed() {
+        if self.preview.math.changed() {
             changed = true;
         }
 
@@ -659,12 +534,12 @@ impl AppState {
         }
         // Notes created or removed by plugin host calls change the file list without a
         // watcher-driven tree event.
-        if self.kernel.vault_files_rev != self.file_tree_rev {
+        if self.kernel.vault_files_rev != self.tree.rev {
             self.rebuild_file_tree();
             changed = true;
         }
 
-        if self.retained_images.borrow_mut().begin_frame() {
+        if self.preview.retained_images.borrow_mut().begin_frame() {
             changed = true;
         }
 
@@ -686,16 +561,16 @@ impl AppState {
         }
 
         // 3. Drain background full-text vault search results
-        if let Some(rx) = &self.vault_search_rx {
+        if let Some(rx) = &self.vault_search.rx {
             let mut latest = None;
             while let Ok(item) = rx.try_recv() {
                 latest = Some(item);
             }
             if let Some((gen_id, results)) = latest
-                && gen_id == self.vault_search_gen
+                && gen_id == self.vault_search.generation
             {
-                self.vault_search_results = results;
-                self.vault_search_in_flight = false;
+                self.vault_search.results = results;
+                self.vault_search.in_flight = false;
                 changed = true;
             }
         }
@@ -710,7 +585,9 @@ impl AppState {
         if self.refresh_property_tables() {
             changed = true;
         }
-        if self.sidebar_open && self.sidebar_mode == SidebarMode::Tags && self.refresh_tags_panel()
+        if self.layout.sidebar_open
+            && self.layout.sidebar_mode == SidebarMode::Tags
+            && self.refresh_tags_panel()
         {
             changed = true;
         }
@@ -764,7 +641,7 @@ impl AppState {
             }
             if outcome.tree_changed {
                 // Images may have been added, replaced or removed on disk.
-                self.retained_images.borrow_mut().clear_files();
+                self.preview.retained_images.borrow_mut().clear_files();
                 self.rebuild_file_tree();
                 self.refresh_all_previews();
             }
@@ -804,11 +681,11 @@ impl AppState {
                     .map(|b| b.rel_path.clone())
                     .collect(),
                 active_tab: self.active_buffer().map(|b| b.rel_path.clone()),
-                sidebar_open: self.sidebar_open,
-                sidebar_ratio: self.sidebar_ratio,
-                split_ratio: self.split_ratio,
-                backlinks_open: self.backlinks_open,
-                backlinks_ratio: self.backlinks_ratio,
+                sidebar_open: self.layout.sidebar_open,
+                sidebar_ratio: self.layout.sidebar_ratio,
+                split_ratio: self.layout.split_ratio,
+                backlinks_open: self.layout.backlinks_open,
+                backlinks_ratio: self.layout.backlinks_ratio,
                 terminal_ratio: self.terminal.ratio,
                 windows: self.saved_windows_json(),
             };

@@ -725,7 +725,7 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         s.request_open_vault(other.path().to_path_buf());
         assert!(
-            s.vault_change_confirm.is_some(),
+            s.dialogs.vault_change.is_some(),
             "asks before stopping the shell"
         );
         assert!(s.kernel.is_open_vault(&root));

@@ -24,7 +24,7 @@ pub enum FileViewPlace {
 pub fn file_view(s: &AppState, path: &Path, place: FileViewPlace, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(view) = s.file_views.get(path) else {
+    let Some(view) = s.files.views.get(path) else {
         return col()
             .key("file-view")
             .w_full()
@@ -255,15 +255,15 @@ fn image_view(s: &AppState, view: &FileView, theme: &EditorTheme) -> El {
         .store
         .as_ref()
         .and_then(|st| st.resolve_safe(&view.rel_path).ok());
-    let (Some(cache), Some(abs)) = (s.images.as_ref(), abs) else {
+    let (Some(cache), Some(abs)) = (s.preview.images.as_ref(), abs) else {
         return details_view(s, view, Some("Images can't be shown here."), theme);
     };
     // Kept across frames, as the preview keeps its images, so it doesn't reload each draw.
     let key = format!("file-view:{}:{}", view.version, abs.display());
-    let retained = s.retained_images.borrow_mut().get(&key);
+    let retained = s.preview.retained_images.borrow_mut().get(&key);
     let image = retained.unwrap_or_else(|| {
         let image = cache.file(&abs, 2048.0, 2.0);
-        s.retained_images.borrow_mut().insert(
+        s.preview.retained_images.borrow_mut().insert(
             key,
             image.clone(),
             crate::state::images::ImageSource::File,
@@ -400,7 +400,7 @@ fn table_view(view: &FileView, table: &TablePreview, theme: &EditorTheme) -> El 
     let count = table.rows.len();
     let build = move |s: &AppState, i: usize| {
         let (border, head_fill, stripe) = (colors.2, colors.3, colors.4);
-        let cells: &[String] = match s.file_views.get(&path).map(|v| &v.load) {
+        let cells: &[String] = match s.files.views.get(&path).map(|v| &v.load) {
             Some(FileLoad::Ready(FilePreview::Table { table, .. })) => {
                 table.rows.get(i).map(Vec::as_slice).unwrap_or(&[])
             }

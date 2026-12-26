@@ -16,8 +16,8 @@ use super::AppState;
 impl AppState {
     /// The note being edited: an editor window's (within `in_window_editor`) or the active tab's.
     fn editing_note_path(&self) -> Option<PathBuf> {
-        match &self.editing_window {
-            Some(key) => self.window_editors.get(key).map(|w| w.note.clone()),
+        match &self.windows.editing {
+            Some(key) => self.windows.editors.get(key).map(|w| w.note.clone()),
             None => self.active_buffer().map(|b| b.rel_path.clone()),
         }
     }
@@ -91,7 +91,7 @@ impl AppState {
         if self.active_edit().is_none() {
             return;
         }
-        let window = self.editing_window.clone();
+        let window = self.windows.editing.clone();
         // The clipboard answers later: the paste goes to the note it was asked in, or nowhere.
         let note = self.editing_note_path();
         tx.read_clipboard(move |s: &mut AppState, content: &ClipboardContent, _| {

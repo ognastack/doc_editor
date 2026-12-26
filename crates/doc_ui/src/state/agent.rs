@@ -149,9 +149,9 @@ fn fs_error(err: AgentFsError, path: &Path) -> acp::Error {
 impl AppState {
     /// Show the agent tab in the inspector.
     pub fn open_agent_panel(&mut self) {
-        self.inspector_tab = super::InspectorTab::Agent;
-        if !self.backlinks_open {
-            self.backlinks_open = true;
+        self.layout.inspector_tab = super::InspectorTab::Agent;
+        if !self.layout.backlinks_open {
+            self.layout.backlinks_open = true;
             self.save_current_session();
         }
         self.agent_refresh_detection();
@@ -509,7 +509,7 @@ impl AppState {
         if let Some(tx) = &self.autosave_wake_tx {
             let _ = tx.send(Instant::now() + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
         }
-        if self.find_open {
+        if self.find.open {
             self.recompute_find_matches();
         }
         self.schedule_plugins_after_edit();
@@ -724,8 +724,8 @@ mod tests {
             Box::new(doc_kernel::NoopPluginRuntime),
         );
         s.persist_enabled = false;
-        s.backlinks_open = false;
-        s.inspector_tab = crate::state::InspectorTab::Backlinks;
+        s.layout.backlinks_open = false;
+        s.layout.inspector_tab = crate::state::InspectorTab::Backlinks;
         s.agent
             .changes
             .record(Path::new("A.md"), Some("a\n".into()), "a\nb\n".into());
@@ -734,8 +734,8 @@ mod tests {
             .record(Path::new("B.md"), None, "new\n".into());
 
         s.review_agent_changes();
-        assert!(s.backlinks_open);
-        assert_eq!(s.inspector_tab, crate::state::InspectorTab::Agent);
+        assert!(s.layout.backlinks_open);
+        assert_eq!(s.layout.inspector_tab, crate::state::InspectorTab::Agent);
 
         s.agent_keep_changes();
         assert!(s.agent.changes.is_empty());

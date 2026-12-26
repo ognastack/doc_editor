@@ -8,6 +8,7 @@ use rune::{El, Icon, Tx, col, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 
 use crate::icons;
+use crate::insert_tools::INSERT_TOOLS;
 use crate::shortcuts::{alt_primary, primary, shift_primary};
 use crate::state::AppState;
 use crate::state::formatting::toolbar_state;
@@ -154,61 +155,47 @@ pub fn format_toolbar(
             core_commands::FORMAT_CODE_BLOCK,
             false,
         ))
-        .child(gap())
-        .child(icon_btn(
-            &icons::LINK,
-            "Link",
-            primary!("Link (", "K", ")"),
-            core_commands::FORMAT_LINK,
-            false,
-        ))
-        .child(icon_btn(
-            &icons::IMAGE,
-            "Image",
-            "Image",
-            core_commands::INSERT_IMAGE,
-            false,
-        ))
-        .child(icon_btn(
-            &icons::TABLE,
-            "Table",
-            "Table",
-            core_commands::INSERT_MARKDOWN_TABLE,
-            false,
-        ))
-        .child(icon_btn(
-            &icons::DIVIDER,
-            "Divider",
-            "Divider",
-            core_commands::INSERT_DIVIDER,
-            false,
-        ))
-        .child(gap())
-        .child(
+        .children(insert_buttons(k, key, &icon_btn, gap))
+}
+
+/// The insert tools' buttons: those that edit in place (which give the editor the keyboard
+/// back), a gap, then those that open a window.
+fn insert_buttons(
+    k: &rune_kit::Kit,
+    key: &str,
+    in_place: &dyn Fn(&'static Icon, &'static str, &'static str, &'static str, bool) -> El,
+    gap: impl Fn() -> El,
+) -> Vec<El> {
+    let tools = || {
+        INSERT_TOOLS
+            .iter()
+            .filter_map(|t| Some((t, t.toolbar.as_ref()?)))
+    };
+    let mut out = Vec::new();
+    for (i, (tool, b)) in tools().filter(|(t, _)| t.edits_in_place).enumerate() {
+        if i == 0 {
+            out.push(gap());
+        }
+        out.push(in_place(b.icon, b.label, b.help, tool.command, false));
+    }
+    for (i, (tool, b)) in tools().filter(|(t, _)| !t.edits_in_place).enumerate() {
+        if i == 0 {
+            out.push(gap());
+        }
+        let cmd = tool.command;
+        out.push(
             // Opens a window, so the editor isn't refocused.
-            IconButton::new(&icons::DIAGRAM)
+            IconButton::new(b.icon)
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .label("Diagram")
-                .help("Diagram: edit the one at the cursor, or insert one, in a live editor window")
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    s.execute_command(core_commands::EDIT_DIAGRAM, tx)
-                })
+                .label(b.label)
+                .help(b.help)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.execute_command(cmd, tx))
                 .build(k)
-                .key(format!("fmt-{key}-{}", core_commands::EDIT_DIAGRAM)),
-        )
-        .child(
-            IconButton::new(&icons::DRAWING)
-                .variant(IconButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .label("Drawing")
-                .help("Drawing: edit the one at the cursor, or draw a new one, in its own window")
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    s.execute_command(core_commands::EDIT_DRAWING, tx)
-                })
-                .build(k)
-                .key(format!("fmt-{key}-{}", core_commands::EDIT_DRAWING)),
-        )
+                .key(format!("fmt-{key}-{cmd}")),
+        );
+    }
+    out
 }
 
 /// The table row: shown under the formatting toolbar while the cursor is in a table. It says

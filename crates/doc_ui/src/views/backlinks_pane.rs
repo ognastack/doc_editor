@@ -36,28 +36,28 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
         // The open tab shows its name; the others only their icon, so all four fit.
         let tabs: [(bool, &'static rune::Icon, &str, &str, fn(&mut AppState)); 4] = [
             (
-                matches!(s.inspector_tab, InspectorTab::Backlinks),
+                matches!(s.layout.inspector_tab, InspectorTab::Backlinks),
                 &icons::LINK,
                 backlinks_label.as_str(),
                 "inspector-tab-backlinks",
-                |s| s.inspector_tab = InspectorTab::Backlinks,
+                |s| s.layout.inspector_tab = InspectorTab::Backlinks,
             ),
             (
-                matches!(s.inspector_tab, InspectorTab::Outline),
+                matches!(s.layout.inspector_tab, InspectorTab::Outline),
                 &icons::OUTLINE,
                 "Outline",
                 "inspector-tab-outline",
-                |s| s.inspector_tab = InspectorTab::Outline,
+                |s| s.layout.inspector_tab = InspectorTab::Outline,
             ),
             (
-                matches!(s.inspector_tab, InspectorTab::Graph),
+                matches!(s.layout.inspector_tab, InspectorTab::Graph),
                 &icons::GRAPH,
                 "Graph",
                 "inspector-tab-graph",
                 |s| s.open_graph_tab(),
             ),
             (
-                matches!(s.inspector_tab, InspectorTab::Agent),
+                matches!(s.layout.inspector_tab, InspectorTab::Agent),
                 &icons::SPARKLE,
                 "Agent",
                 "inspector-tab-agent",
@@ -88,7 +88,7 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
             let pid = slot.plugin_id.clone();
             let sid = slot.slot_id.clone();
             let active = matches!(
-                &s.inspector_tab,
+                &s.layout.inspector_tab,
                 InspectorTab::PluginSlot { plugin_id, slot_id }
                     if plugin_id == &pid && slot_id == &sid
             );
@@ -109,7 +109,7 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
                         c.icon_muted
                     }))
                     .on_press(move |s: &mut AppState| {
-                        s.inspector_tab = InspectorTab::PluginSlot {
+                        s.layout.inspector_tab = InspectorTab::PluginSlot {
                             plugin_id: pid_cb.clone(),
                             slot_id: sid_cb.clone(),
                         };
@@ -121,7 +121,7 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
         tab_row
     };
 
-    if matches!(s.inspector_tab, InspectorTab::Graph) {
+    if matches!(s.layout.inspector_tab, InspectorTab::Graph) {
         return col()
             .key("backlinks-pane")
             .w_full()
@@ -132,7 +132,7 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
             .child(graph_view(s, theme));
     }
 
-    if matches!(s.inspector_tab, InspectorTab::Agent) {
+    if matches!(s.layout.inspector_tab, InspectorTab::Agent) {
         return col()
             .key("backlinks-pane")
             .w_full()
@@ -143,7 +143,7 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
             .child(agent_view(s, theme));
     }
 
-    let body_content = match &s.inspector_tab {
+    let body_content = match &s.layout.inspector_tab {
         InspectorTab::PluginSlot { plugin_id, slot_id } => {
             if let Some(slot) = s.kernel.slots.find(plugin_id, slot_id) {
                 let mut panel = col().w_full().padding(12.0).gap(12.0);

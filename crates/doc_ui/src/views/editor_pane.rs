@@ -28,12 +28,13 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
             .child(text("No note open").font(k.ty.ui).color(c.text_faint));
     };
 
-    let find_highlights: Vec<TextHighlight> = if s.find_open && !s.find_matches.is_empty() {
-        s.find_matches
+    let find_highlights: Vec<TextHighlight> = if s.find.open && !s.find.matches.is_empty() {
+        s.find
+            .matches
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                if i == s.find_current {
+                if i == s.find.current {
                     let mut h = TextHighlight::new(r.clone(), theme.find_current_bg);
                     h.ring = Some((theme.find_current_ring, 1.0));
                     h
@@ -54,7 +55,7 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
         .min_h(0.0)
         .fill(theme.editor_bg);
 
-    if s.find_open {
+    if s.find.open {
         root = root.child(find_replace_bar(s, theme));
     }
     if s.view_mode() != doc_storage::config::ViewMode::Preview
@@ -254,20 +255,20 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
 
-    let count_label = if s.find_query.text.is_empty() {
+    let count_label = if s.find.query.text.is_empty() {
         String::new()
-    } else if s.find_matches.is_empty() {
+    } else if s.find.matches.is_empty() {
         "0 matches".to_string()
     } else {
-        format!("{} of {}", s.find_current + 1, s.find_matches.len())
+        format!("{} of {}", s.find.current + 1, s.find.matches.len())
     };
 
-    let find_input = TextInput::new(&s.find_query)
+    let find_input = TextInput::new(&s.find.query)
         .placeholder("Find in note…")
         .leading_icon(k.glyph.search)
         .clear_button()
         .width(Some(220.0))
-        .on_edit(|s: &mut AppState| &mut s.find_query)
+        .on_edit(|s: &mut AppState| &mut s.find.query)
         .on_change(|s: &mut AppState, tx: &mut Tx| {
             s.recompute_find_matches();
             s.jump_to_current_find_match(tx);
@@ -279,7 +280,7 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
                     true
                 }
                 Key::Escape => {
-                    s.find_open = false;
+                    s.find.open = false;
                     true
                 }
                 _ => false,
@@ -289,7 +290,7 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
         .key("find-query-input");
 
     let toggle_replace = IconButton::new(&icons::REPLACE)
-        .variant(if s.find_replace_open {
+        .variant(if s.find.replace_open {
             IconButtonVariant::Neutral
         } else {
             IconButtonVariant::GhostMuted
@@ -297,12 +298,12 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
         .control_size(ControlSize::Small)
         .label("Toggle Replace")
         .help(primary!("Toggle Replace (", "H", ")"))
-        .on_press(|s: &mut AppState| s.find_replace_open = !s.find_replace_open)
+        .on_press(|s: &mut AppState| s.find.replace_open = !s.find.replace_open)
         .build(k)
         .key("find-toggle-replace");
 
     let case_btn = Button::new("Aa")
-        .variant(if s.find_case_sensitive {
+        .variant(if s.find.case_sensitive {
             ButtonVariant::Contrast
         } else {
             ButtonVariant::Ghost
@@ -310,14 +311,14 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
         .control_size(ControlSize::Small)
         .help("Match Case")
         .on_press(|s: &mut AppState| {
-            s.find_case_sensitive = !s.find_case_sensitive;
+            s.find.case_sensitive = !s.find.case_sensitive;
             s.recompute_find_matches();
         })
         .build(k)
         .key("find-case");
 
     let word_btn = Button::new("W")
-        .variant(if s.find_whole_word {
+        .variant(if s.find.whole_word {
             ButtonVariant::Contrast
         } else {
             ButtonVariant::Ghost
@@ -325,7 +326,7 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
         .control_size(ControlSize::Small)
         .help("Whole Word")
         .on_press(|s: &mut AppState| {
-            s.find_whole_word = !s.find_whole_word;
+            s.find.whole_word = !s.find.whole_word;
             s.recompute_find_matches();
         })
         .build(k)
@@ -354,7 +355,7 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
         .control_size(ControlSize::Small)
         .label("Close Find")
         .help("Close (Esc)")
-        .on_press(|s: &mut AppState| s.find_open = false)
+        .on_press(|s: &mut AppState| s.find.open = false)
         .build(k)
         .key("find-close");
 
@@ -370,7 +371,7 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
             text(count_label)
                 .font(k.ty.small)
                 .color(
-                    if s.find_matches.is_empty() && !s.find_query.text.is_empty() {
+                    if s.find.matches.is_empty() && !s.find.query.text.is_empty() {
                         c.danger.fg
                     } else {
                         c.text_muted
@@ -392,11 +393,11 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
         .child(find_row);
 
-    if s.find_replace_open {
-        let replace_input = TextInput::new(&s.replace_query)
+    if s.find.replace_open {
+        let replace_input = TextInput::new(&s.find.replacement)
             .placeholder("Replace with…")
             .width(Some(220.0))
-            .on_edit(|s: &mut AppState| &mut s.replace_query)
+            .on_edit(|s: &mut AppState| &mut s.find.replacement)
             .on_key_preview(
                 |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| match ev.key {
                     Key::Enter => {
@@ -404,7 +405,7 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
                         true
                     }
                     Key::Escape => {
-                        s.find_open = false;
+                        s.find.open = false;
                         true
                     }
                     _ => false,

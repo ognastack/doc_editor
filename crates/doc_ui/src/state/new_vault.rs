@@ -30,7 +30,7 @@ impl AppState {
     /// Open the dialog, or keep the one already open (with what was typed in it).
     pub fn open_new_vault_dialog(&mut self) {
         self.close_transient_overlays();
-        if let Some(dialog) = &mut self.new_vault_dialog {
+        if let Some(dialog) = &mut self.dialogs.new_vault {
             dialog.name.focused = true;
             return;
         }
@@ -38,7 +38,7 @@ impl AppState {
         name.focused = true;
         let parent = self.default_new_vault_parent();
         let location_problem = self.new_vault_location_problem(&parent);
-        self.new_vault_dialog = Some(NewVaultDialog {
+        self.dialogs.new_vault = Some(NewVaultDialog {
             name,
             parent,
             location_problem,
@@ -104,7 +104,7 @@ impl AppState {
     /// The folder Create would make, or why it can't. Checked on every frame while the
     /// dialog is open, so it does no more than one look at the disk.
     pub fn new_vault_target(&self) -> Result<PathBuf, String> {
-        let Some(dialog) = &self.new_vault_dialog else {
+        let Some(dialog) = &self.dialogs.new_vault else {
             return Err(String::new());
         };
         let name =
@@ -122,14 +122,14 @@ impl AppState {
     }
 
     pub fn set_new_vault_template(&mut self, template: VaultTemplate) {
-        if let Some(dialog) = &mut self.new_vault_dialog {
+        if let Some(dialog) = &mut self.dialogs.new_vault {
             dialog.template = template;
         }
     }
 
     /// Pick the location with the system folder picker.
     pub fn choose_new_vault_location(&mut self, tx: &mut Tx) {
-        let Some(dialog) = &self.new_vault_dialog else {
+        let Some(dialog) = &self.dialogs.new_vault else {
             return;
         };
         let start = Some(&dialog.parent)
@@ -149,11 +149,11 @@ impl AppState {
     }
 
     pub fn set_new_vault_parent(&mut self, parent: PathBuf) {
-        if self.new_vault_dialog.is_none() {
+        if self.dialogs.new_vault.is_none() {
             return;
         }
         let problem = self.new_vault_location_problem(&parent);
-        if let Some(dialog) = &mut self.new_vault_dialog {
+        if let Some(dialog) = &mut self.dialogs.new_vault {
             dialog.parent = parent;
             dialog.location_problem = problem;
             dialog.error = None;
@@ -165,13 +165,13 @@ impl AppState {
         let target = match self.new_vault_target() {
             Ok(target) => target,
             Err(reason) => {
-                if let Some(dialog) = &mut self.new_vault_dialog {
+                if let Some(dialog) = &mut self.dialogs.new_vault {
                     dialog.error = Some(reason);
                 }
                 return;
             }
         };
-        let Some(dialog) = &self.new_vault_dialog else {
+        let Some(dialog) = &self.dialogs.new_vault else {
             return;
         };
         let (parent, template) = (dialog.parent.clone(), dialog.template);
@@ -181,7 +181,7 @@ impl AppState {
             .unwrap_or_default();
         match create_vault(&parent, &name, template) {
             Ok(root) => {
-                self.new_vault_dialog = None;
+                self.dialogs.new_vault = None;
                 self.kernel.config.new_vault_parent = Some(parent);
                 // Listed right away, so it isn't lost if opening it waits on a question
                 // (a running agent) that the user then cancels.
@@ -213,7 +213,7 @@ impl AppState {
                     }
                     other => format!("Could not create the vault: {other}"),
                 };
-                if let Some(dialog) = &mut self.new_vault_dialog {
+                if let Some(dialog) = &mut self.dialogs.new_vault {
                     dialog.error = Some(reason);
                 }
             }
@@ -241,7 +241,7 @@ mod tests {
     fn dialog_at(s: &mut AppState, parent: &Path, name: &str) {
         s.open_new_vault_dialog();
         s.set_new_vault_parent(parent.to_path_buf());
-        s.new_vault_dialog.as_mut().unwrap().name = TextEdit::new(name);
+        s.dialogs.new_vault.as_mut().unwrap().name = TextEdit::new(name);
     }
 
     #[test]
@@ -251,7 +251,7 @@ mod tests {
         dialog_at(&mut s, dir.path(), "Thesis");
         s.submit_new_vault_dialog();
         let root = dir.path().join("Thesis");
-        assert!(s.new_vault_dialog.is_none());
+        assert!(s.dialogs.new_vault.is_none());
         assert!(s.kernel.is_open_vault(&root));
         assert!(root.join(STARTER_NOTE).is_file());
         assert_eq!(
@@ -272,7 +272,7 @@ mod tests {
         dialog_at(&mut s, dir.path(), "One");
         s.submit_new_vault_dialog();
         s.open_new_vault_dialog();
-        assert_eq!(s.new_vault_dialog.as_ref().unwrap().parent, dir.path());
+        assert_eq!(s.dialogs.new_vault.as_ref().unwrap().parent, dir.path());
     }
 
     #[test]
@@ -297,7 +297,7 @@ mod tests {
             dialog_at(&mut s, dir.path(), name);
             assert!(s.new_vault_target().is_err(), "{name:?} should be refused");
             s.submit_new_vault_dialog();
-            let dialog = s.new_vault_dialog.as_ref().expect("dialog stays open");
+            let dialog = s.dialogs.new_vault.as_ref().expect("dialog stays open");
             assert!(dialog.error.is_some());
         }
         assert!(s.kernel.vault_root().is_none());
@@ -368,11 +368,11 @@ mod tests {
             rune::Key::Text("o".into()),
             rune::Mods::CMD.union(rune::Mods::SHIFT),
         );
-        assert!(s.new_item_dialog.is_none());
-        assert!(s.palette.is_none());
-        assert!(s.new_vault_dialog.is_some());
+        assert!(s.tree.new_item.is_none());
+        assert!(s.palette.mode.is_none());
+        assert!(s.dialogs.new_vault.is_some());
         s = press(s, rune::Key::Escape, rune::Mods::NONE);
-        assert!(s.new_vault_dialog.is_none());
+        assert!(s.dialogs.new_vault.is_none());
     }
 
     #[test]
@@ -382,7 +382,7 @@ mod tests {
         dialog_at(&mut s, dir.path(), "Half typed");
         s.set_new_vault_template(VaultTemplate::Empty);
         s.open_new_vault_dialog();
-        let dialog = s.new_vault_dialog.as_ref().unwrap();
+        let dialog = s.dialogs.new_vault.as_ref().unwrap();
         assert_eq!(dialog.name.text, "Half typed");
         assert_eq!(dialog.parent, dir.path());
         assert_eq!(dialog.template, VaultTemplate::Empty);

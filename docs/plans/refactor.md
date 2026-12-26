@@ -114,68 +114,84 @@ written once.
 
 Before, it took hand edits in about eight places that nothing checked.
 
-## Phase 2: `AppState` grouped by feature
+## Phase 2: `AppState` grouped by feature (as built)
 
 **Goal:** a feature's state lives in one struct, `s.find.query` rather than `s.find_query`, and
 the borrow checker can see that separate groups don't overlap.
 
-The groups, taken from the current fields:
+Done one group per commit, mechanically: each group struct sits in its feature's module with a
+`Default` that holds the old initial values, and every use was renamed. No logic changed. The
+groups:
 
-- `find`: the 8 find and replace fields.
-- `vault_search`: 7 fields.
-- `palette`: 3 fields.
-- `tree`: the file tree, its rev, filter, menus and the new-item dialog.
-- `files`: the main file, file views, `files_seen_rev`, the view version, watched files and
-  PDF text.
-- `windows`: the registry, the save timer, held and failed plugin windows, pending main
-  commands, `editing_window`, and the phase 1 `WindowStates` maps.
-- `dialogs`: new vault, clip, delete and vault-change confirmations, and the source picker.
-- `capture`, `slash`, `layout` (sidebar, split, inspector and backlinks sizes), and `preview`
-  (images, retained images, math, callout folds).
+| Group | Module | Holds |
+| --- | --- | --- |
+| `find` | `find` | find and replace (8 fields) |
+| `vault_search` | `vault_ops` | the background full-text search (7) |
+| `palette` | `commands` | the palette's mode, query and selection (3) |
+| `tree` | `vault_ops` | the file tree, its rev, filter, menus and New Note or Folder prompt (6) |
+| `files` | `files` | the main file, file views, watched files and PDF text (6) |
+| `windows` | `windows` | the registry, save timer, held and failed windows, pending main command, the editing window, and each kind's `WindowStates` (10) |
+| `capture` | `capture` | the quick-capture draft and error (2) |
+| `slash` | `slash` | the slash menu and the `/query` it replaces (2) |
+| `dialogs` | `dialogs` | new vault, clip, delete and vault-change confirmations, the source picker (6) |
+| `layout` | `layout` | sidebar, split, backlinks and inspector (7) |
+| `preview` | `preview` | math, images, retained images, callout folds (4) |
 
-It's done one group per commit, mechanically, with no logic edits. It ends with about 15
-top-level fields instead of 93. Because the diff is large, it should land when no other branch
-is open.
+`AppState` went from 86 fields to 36. What's left is mostly one field per feature already
+(`kernel`, `agent`, `terminal`, `tags_panel`, `graph_panel`...) plus a few app-wide ones
+(`status_message`, `persist_enabled`, `clock_override`). Grouping those further would mean
+changing types like `AgentPanel`, which is more than a mechanical move, so it's left for when
+those features change.
 
-## Phase 3: one description per insert tool
+## Phase 3: one description per insert tool (as built)
 
 **Goal:** a tool like Drawing or Diagram is described once, and the toolbar, slash menu and
 format dispatch are all built from that description.
 
+`crates/doc_ui/src/insert_tools.rs` holds `INSERT_TOOLS`, one `InsertTool` per tool:
+
 ```rust
-pub(crate) struct InsertTool {
-    pub command: &'static str,           // the kernel's id (its palette entry stays in the kernel)
-    pub icon: &'static Icon,
-    pub toolbar: Option<ToolbarGroup>,    // where its button goes, if it has one
-    pub slash: Option<SlashMeta>,         // name, hint, aliases
+pub struct InsertTool {
+    pub command: &'static str,          // the kernel's id (its palette entry stays in the kernel)
     pub run: fn(&mut AppState),
+    pub edits_in_place: bool,           // false: opens its own window, so it runs in Preview too
+    pub toolbar: Option<ToolbarButton>, // icon, label, help
+    pub slash: Option<SlashEntry>,      // name, hint, aliases
 }
-pub(crate) static INSERT_TOOLS: &[InsertTool] = &[ … ];
 ```
 
-- `FORMAT_COMMANDS`, the `if` chain in `run_format_command`, the slash menu's list and the
-  toolbar's insert group all read `INSERT_TOOLS`.
-- The headings, bold and list buttons keep their own rows. Only the insert tools (link, image,
-  table, divider, diagram, drawing, property table, chart) move.
-- A test checks that every kernel command in the Edit and Insert groups has a handler, so a
-  command can't be added without one.
+- The ten tools: link, image, table, divider, callout, footnote, diagram, drawing, property
+  table and chart.
+- `run_format_command` runs a tool from the table. Tools that open a window run in Preview
+  too, as Diagram and Drawing did before. `FORMAT_COMMANDS` keeps only the line and inline
+  styles and the table row's commands.
+- The toolbar's insert group is built from the table: the in-place tools, a gap, then the
+  tools that open a window.
+- The slash menu is its line styles followed by every tool with a slash entry.
+- One visible change: in the full slash menu, Image now comes before Table, in toolbar order.
+  Filtering works as before.
+- Tests: the kernel's "Insert …" commands and the tools are the same set, so one can't be
+  added without the other, and no tool is also in `FORMAT_COMMANDS`.
 - The layers don't change: command ids and palette entries stay in `doc_kernel`, while icons
   and handlers stay in `doc_ui`.
 
-## Phase 4: scenes split by feature
+## Phase 4: scenes split by feature (as built)
 
-`doc_app/src/scenes.rs` has grown to 1,277 lines, and every feature PR edits it, so parallel
-PRs conflict there.
+`doc_app/src/scenes.rs` had grown to 1,352 lines, and every feature PR edited it, so parallel
+PRs conflicted there.
 
-- It becomes `doc_app/src/scenes/`: a `mod.rs` with the shared helpers (loading the demo vault,
-  copying it to a temp folder, the split and dark setups) and one module per feature: editor,
-  windows, graph, files, diagrams, drawing, terminal, agent, tables and charts, callouts, and
-  so on.
-- Each module exports its own `SCENES` list. The top-level list joins them, so a new feature
-  adds a module and one line.
-- Scene names stay the same, so the `--scene` commands and the README screenshots don't change.
-  A test checks that the names are unique, and that every screenshot in `docs/screenshots/`
-  has a scene that makes it.
+- It's now `doc_app/src/scenes/`. `mod.rs` keeps the shared helpers: loading the demo vault
+  read-only, copying a folder, and the vault scenes' setup. There is one module per feature:
+  editor, navigation, graph, files, plugins, vaults, windows, diagrams, drawing, templates,
+  tables, research (clipping and sources), terminal and agent.
+- Each module has its own `SCENES`, and `GROUPS` in `mod.rs` joins them, so a new feature adds
+  a module and one line. `scenes::all()` is the list the app's `--scene` reads.
+- Each scene moved whole and unchanged. Scene names stay the same, so the `--scene` commands
+  and the README screenshots don't change. Only the order of the list changed, which is now
+  grouped by feature.
+- Tests: scene names are unique, no group is empty, and every screenshot in
+  `docs/screenshots/` has a scene that makes it. Two are saved under shorter names
+  (`diagram-chart`, `diagram-quadrant`), and the test maps them.
 
 ## Order and size
 

@@ -190,8 +190,8 @@ impl AppState {
 
     /// Show the Tags panel in the left sidebar.
     pub fn show_tags_panel(&mut self, tx: &mut Tx) {
-        self.sidebar_open = true;
-        self.sidebar_mode = SidebarMode::Tags;
+        self.layout.sidebar_open = true;
+        self.layout.sidebar_mode = SidebarMode::Tags;
         self.refresh_tags_panel();
         self.tags_panel.filter.focused = true;
         tx.focus(TAGS_FILTER_KEY, false);
@@ -200,8 +200,8 @@ impl AppState {
 
     /// Show the Outline tab in the inspector.
     pub fn show_outline(&mut self) {
-        self.backlinks_open = true;
-        self.inspector_tab = InspectorTab::Outline;
+        self.layout.backlinks_open = true;
+        self.layout.inspector_tab = InspectorTab::Outline;
         self.save_current_session();
     }
 
@@ -395,13 +395,13 @@ mod tests {
                 ),
             ]);
             s.open_note(Path::new("Welcome.md"), None);
-            s.sidebar_open = true;
+            s.layout.sidebar_open = true;
             let mut t = 0.0;
             let mut rt = Runtime::new(s, app_view, (1400.0, 800.0), Env::default());
             frames(&mut rt, &mut t);
             rt.click("sidebar-mode-tags");
             frames(&mut rt, &mut t);
-            assert_eq!(rt.state.sidebar_mode, SidebarMode::Tags);
+            assert_eq!(rt.state.layout.sidebar_mode, SidebarMode::Tags);
             let shown: Vec<(String, usize, usize)> = rt
                 .state
                 .tags_panel
@@ -472,8 +472,8 @@ mod tests {
                 let tags: Vec<&str> = s.tags_panel.rows.iter().map(|r| r.tag.as_str()).collect();
                 assert_eq!(tags, ["a", "a-note-0"], "templates folder {folder}");
             }
-            s.sidebar_open = true;
-            s.sidebar_mode = SidebarMode::Tags;
+            s.layout.sidebar_open = true;
+            s.layout.sidebar_mode = SidebarMode::Tags;
             s.tags_panel.open.insert("a".into());
             s.tags_panel.filter = rune::TextEdit::new("a");
             let mut t = 0.0;
@@ -534,11 +534,11 @@ mod tests {
             let mut t = 0.0;
             let mut rt = Runtime::new(s, app_view, (1400.0, 800.0), Env::default());
             frames(&mut rt, &mut t);
-            rt.update(|s, _| s.backlinks_open = true);
+            rt.update(|s, _| s.layout.backlinks_open = true);
             frames(&mut rt, &mut t);
             rt.click("inspector-tab-outline");
             frames(&mut rt, &mut t);
-            assert_eq!(rt.state.inspector_tab, InspectorTab::Outline);
+            assert_eq!(rt.state.layout.inspector_tab, InspectorTab::Outline);
             assert!(
                 texts(&rt).iter().any(|x| x == "HEADINGS (3)"),
                 "{:?}",
@@ -567,10 +567,10 @@ mod tests {
 
             // The command palette's View: Show Outline opens the tab too.
             rt.update(|s, tx| {
-                s.backlinks_open = false;
+                s.layout.backlinks_open = false;
                 s.execute_command(doc_kernel::core_commands::SHOW_OUTLINE, tx);
             });
-            assert!(rt.state.backlinks_open);
+            assert!(rt.state.layout.backlinks_open);
         }
     }
 }

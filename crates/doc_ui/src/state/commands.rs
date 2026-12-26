@@ -9,21 +9,21 @@ use crate::windows::MAIN_WINDOW;
 
 impl AppState {
     pub fn open_palette(&mut self, mode: PaletteMode, tx: &mut Tx) {
-        self.palette = Some(mode);
-        self.palette_query = TextEdit::new("");
-        self.palette_query.focused = true;
-        self.palette_selected = 0;
+        self.palette.mode = Some(mode);
+        self.palette.query = TextEdit::new("");
+        self.palette.query.focused = true;
+        self.palette.selected = 0;
         tx.focus("palette-input", false);
     }
 
     pub fn close_palette(&mut self) {
-        self.palette = None;
-        self.source_picker_cache.replace(None);
-        self.palette_selected = 0;
+        self.palette.mode = None;
+        self.dialogs.sources.replace(None);
+        self.palette.selected = 0;
     }
 
     pub fn quick_switcher_items(&self) -> Vec<QuickSwitchItem> {
-        self.kernel.quick_switch(&self.palette_query.text)
+        self.kernel.quick_switch(&self.palette.query.text)
     }
 
     /// Run a command in the window whose `Tx` this is.
@@ -55,7 +55,7 @@ impl AppState {
     }
 
     fn run_command(&mut self, command_id: &str, tx: &mut Tx) {
-        if self.main_file.is_some() {
+        if self.files.main.is_some() {
             match command_id {
                 // A shown file sits in place of the editor: closing closes it, not the note
                 // behind it.
@@ -108,7 +108,7 @@ impl AppState {
                         .first()
                         .is_some_and(|r| self.is_current_vault(r))
                 {
-                    self.palette_selected = 1;
+                    self.palette.selected = 1;
                 }
             }
             core_commands::CLOSE_VAULT => self.request_close_vault(),
@@ -162,12 +162,12 @@ impl AppState {
                 self.persist_config();
             }
             core_commands::TOGGLE_SIDEBAR => {
-                self.sidebar_open = !self.sidebar_open;
+                self.layout.sidebar_open = !self.layout.sidebar_open;
                 self.save_current_session();
             }
             core_commands::TOGGLE_AGENT_PANEL => {
-                if self.backlinks_open && self.inspector_tab == InspectorTab::Agent {
-                    self.backlinks_open = false;
+                if self.layout.backlinks_open && self.layout.inspector_tab == InspectorTab::Agent {
+                    self.layout.backlinks_open = false;
                     self.save_current_session();
                 } else {
                     self.open_agent_panel();
@@ -191,13 +191,13 @@ impl AppState {
             core_commands::SHOW_OUTLINE => self.show_outline(),
             core_commands::SHOW_TAGS => self.show_tags_panel(tx),
             core_commands::TOGGLE_BACKLINKS => {
-                self.backlinks_open = !self.backlinks_open;
+                self.layout.backlinks_open = !self.layout.backlinks_open;
                 self.save_current_session();
             }
             core_commands::FOCUS_VAULT_SEARCH => {
-                self.sidebar_open = true;
-                self.sidebar_mode = SidebarMode::Search;
-                self.vault_search_query.focused = true;
+                self.layout.sidebar_open = true;
+                self.layout.sidebar_mode = SidebarMode::Search;
+                self.vault_search.query.focused = true;
                 tx.focus("vault-search-input", false);
                 self.save_current_session();
             }
@@ -210,8 +210,8 @@ impl AppState {
                 self.open_palette(PaletteMode::CommandPalette, tx);
             }
             core_commands::OPEN_FIND => {
-                self.find_open = true;
-                self.find_replace_open = false;
+                self.find.open = true;
+                self.find.replace_open = false;
                 if let Some(view) = self.active_tab_view() {
                     let sel = Selection {
                         start: view.edit.anchor,
@@ -219,17 +219,17 @@ impl AppState {
                     }
                     .normalized(&view.edit.text);
                     if !sel.is_empty() && !view.edit.text[sel.start..sel.end].contains('\n') {
-                        self.find_query = TextEdit::new(&view.edit.text[sel.start..sel.end]);
+                        self.find.query = TextEdit::new(&view.edit.text[sel.start..sel.end]);
                     }
                 }
-                self.find_query.focused = true;
+                self.find.query.focused = true;
                 self.recompute_find_matches();
                 tx.focus("find-query-input", false);
             }
             core_commands::OPEN_FIND_REPLACE => {
-                self.find_open = true;
-                self.find_replace_open = true;
-                self.find_query.focused = true;
+                self.find.open = true;
+                self.find.replace_open = true;
+                self.find.query.focused = true;
                 self.recompute_find_matches();
                 tx.focus("find-query-input", false);
             }
@@ -261,6 +261,23 @@ impl AppState {
                     self.apply_plugin_response(owner.as_deref(), resp, tx);
                 }
             }
+        }
+    }
+}
+
+/// The command palette and its other modes (quick switcher, template picker...), while open.
+pub struct PaletteState {
+    pub mode: Option<PaletteMode>,
+    pub query: TextEdit,
+    pub selected: usize,
+}
+
+impl Default for PaletteState {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            query: TextEdit::new(""),
+            selected: 0,
         }
     }
 }

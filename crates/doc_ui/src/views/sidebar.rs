@@ -21,7 +21,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
     let vault_name = s.kernel.vault_name();
     let plugin_tabs = s.kernel.slots.by_location(SlotLocation::SidebarTab);
 
-    let mode_idx = match &s.sidebar_mode {
+    let mode_idx = match &s.layout.sidebar_mode {
         SidebarMode::Files => Some(0),
         SidebarMode::Search => Some(1),
         SidebarMode::Tags => Some(2),
@@ -35,10 +35,10 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
         .segment_key(2, "sidebar-mode-tags")
         .width(None)
         .on_pick(|s: &mut AppState, idx, tx| match idx {
-            0 => s.sidebar_mode = SidebarMode::Files,
+            0 => s.layout.sidebar_mode = SidebarMode::Files,
             1 => {
-                s.sidebar_mode = SidebarMode::Search;
-                s.vault_search_query.focused = true;
+                s.layout.sidebar_mode = SidebarMode::Search;
+                s.vault_search.query.focused = true;
                 tx.focus("vault-search-input", false);
             }
             _ => s.show_tags_panel(tx),
@@ -83,7 +83,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
                 .child(new_folder_btn),
         );
 
-    let body = match &s.sidebar_mode {
+    let body = match &s.layout.sidebar_mode {
         SidebarMode::Files => files_panel(s, theme, layer),
         SidebarMode::Search => search_panel(s, theme),
         SidebarMode::Tags => crate::views::tags_pane::tags_panel(s, theme),
@@ -129,7 +129,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
             let pid = slot.plugin_id.clone();
             let sid = slot.slot_id.clone();
             let active = matches!(
-                &s.sidebar_mode,
+                &s.layout.sidebar_mode,
                 SidebarMode::PluginSlot { plugin_id, slot_id }
                     if plugin_id == &pid && slot_id == &sid
             );
@@ -150,7 +150,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
                         c.icon_muted
                     }))
                     .on_press(move |s: &mut AppState| {
-                        s.sidebar_mode = SidebarMode::PluginSlot {
+                        s.layout.sidebar_mode = SidebarMode::PluginSlot {
                             plugin_id: pid_cb.clone(),
                             slot_id: sid_cb.clone(),
                         };
@@ -171,19 +171,20 @@ fn node_label(n: &FileNode<()>) -> &str {
 
 fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     let k = &theme.kit;
-    let row_query = s.tree_filter.text.trim().to_lowercase();
+    let row_query = s.tree.filter.text.trim().to_lowercase();
 
-    let filter = TextInput::new(&s.tree_filter)
+    let filter = TextInput::new(&s.tree.filter)
         .placeholder("Filter files…")
         .leading_icon(k.glyph.search)
         .clear_button()
-        .on_edit(|s: &mut AppState| &mut s.tree_filter)
+        .on_edit(|s: &mut AppState| &mut s.tree.filter)
         .on_change(|s: &mut AppState, _| {
-            let q = s.tree_filter.text.trim().to_lowercase();
+            let q = s.tree.filter.text.trim().to_lowercase();
             if q.is_empty() {
-                s.file_tree.clear_filter();
+                s.tree.model.clear_filter();
             } else {
-                s.file_tree
+                s.tree
+                    .model
                     .filter(move |n| n.name.to_lowercase().contains(&q));
             }
         })
@@ -191,8 +192,8 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
         .key("tree-filter-input");
 
     let tree = Tree::new(
-        |s: &AppState| &s.file_tree,
-        |s: &mut AppState| &mut s.file_tree,
+        |s: &AppState| &s.tree.model,
+        |s: &mut AppState| &mut s.tree.model,
         node_label,
     )
     .name("Vault Files")
@@ -200,7 +201,7 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     .row(move |n, r| TreeItem::file(n, r).highlight(row_query.clone()))
     .scroll_bar(true)
     .on_open(|s: &mut AppState, id, _| {
-        let is_dir = s.file_tree.get(id).map(|n| n.dir).unwrap_or(false);
+        let is_dir = s.tree.model.get(id).map(|n| n.dir).unwrap_or(false);
         if !is_dir {
             // Notes open in the editor; other files show in its place.
             s.open_file(&PathBuf::from(id));
@@ -210,12 +211,12 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
         s.commit_tree_rename(id, new_name);
     })
     .on_menu(|s: &mut AppState, id, point, _| {
-        s.tree_bg_menu = None;
-        s.tree_menu = Some((id.to_owned(), point));
+        s.tree.background_menu = None;
+        s.tree.menu = Some((id.to_owned(), point));
     })
     .on_background_menu(|s: &mut AppState, point, _| {
-        s.tree_menu = None;
-        s.tree_bg_menu = Some(point);
+        s.tree.menu = None;
+        s.tree.background_menu = Some(point);
     })
     .build(s, k)
     .grow(1.0)
@@ -234,11 +235,12 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
         .child(tree);
 
     let target_id = s
-        .tree_menu
+        .tree
+        .menu
         .as_ref()
         .map(|(id, _)| id.clone())
         .unwrap_or_default();
-    let is_dir = s.file_tree.get(&target_id).map(|n| n.dir).unwrap_or(false);
+    let is_dir = s.tree.model.get(&target_id).map(|n| n.dir).unwrap_or(false);
     let parent_for_new = if is_dir {
         Some(PathBuf::from(&target_id))
     } else {
@@ -259,13 +261,13 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     let mut item_menu = context_menu(
         "vault-tree-item-menu",
         panel,
-        s.tree_menu.as_ref().map(|(_, p)| *p),
+        s.tree.menu.as_ref().map(|(_, p)| *p),
     );
     if !is_dir {
         item_menu = item_menu
             .item(MenuItem::new("Open in New Window").on_select_tx(
                 move |s: &mut AppState, _: &mut Tx| {
-                    s.tree_menu = None;
+                    s.tree.menu = None;
                     s.open_file_window(&PathBuf::from(&window_id));
                 },
             ))
@@ -274,33 +276,33 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     let panel = item_menu
         .item(
             MenuItem::new("New Note Here").on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
-                s.tree_menu = None;
+                s.tree.menu = None;
                 s.open_new_item_dialog(NewItemKind::Note, new_note_parent.clone());
                 tx.focus("new-item-input", false);
             }),
         )
         .item(MenuItem::new("New Note from Template…").on_select_tx(
             move |s: &mut AppState, tx: &mut Tx| {
-                s.tree_menu = None;
+                s.tree.menu = None;
                 s.open_template_picker(template_parent.clone(), tx);
             },
         ))
         .item(MenuItem::new("New Folder Here").on_select_tx(
             move |s: &mut AppState, tx: &mut Tx| {
-                s.tree_menu = None;
+                s.tree.menu = None;
                 s.open_new_item_dialog(NewItemKind::Folder, new_folder_parent.clone());
                 tx.focus("new-item-input", false);
             },
         ))
         .item(
             MenuItem::new("Rename").on_select_tx(move |s: &mut AppState, _| {
-                s.tree_menu = None;
-                if let Some(node) = s.file_tree.get(&rename_id) {
+                s.tree.menu = None;
+                if let Some(node) = s.tree.model.get(&rename_id) {
                     let name = node.name.clone();
                     if node.dir {
-                        s.file_tree.begin_edit(&rename_id, name);
+                        s.tree.model.begin_edit(&rename_id, name);
                     } else {
-                        s.file_tree.begin_edit_stem(&rename_id, name);
+                        s.tree.model.begin_edit_stem(&rename_id, name);
                     }
                 }
             }),
@@ -308,45 +310,45 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
         .item(MenuItem::new("Copy Relative Path").on_select_tx(
             move |s: &mut AppState, tx: &mut Tx| {
                 tx.copy(&copy_id);
-                s.tree_menu = None;
+                s.tree.menu = None;
                 s.set_status(format!("Copied {copy_id}"));
             },
         ))
         .item(
             MenuItem::new("Move to Trash").on_select_tx(move |s: &mut AppState, _| {
-                s.tree_menu = None;
-                s.delete_confirm = Some(PathBuf::from(&trash_id));
+                s.tree.menu = None;
+                s.dialogs.delete = Some(PathBuf::from(&trash_id));
             }),
         )
-        .on_close(|s: &mut AppState| s.tree_menu = None)
+        .on_close(|s: &mut AppState| s.tree.menu = None)
         .build(k, layer)
         .w_full()
         .h_full()
         .grow(1.0)
         .min_h(0.0);
 
-    context_menu("vault-tree-bg-menu", panel, s.tree_bg_menu)
+    context_menu("vault-tree-bg-menu", panel, s.tree.background_menu)
         .item(
             MenuItem::new("New Note").on_select_tx(|s: &mut AppState, tx: &mut Tx| {
-                s.tree_bg_menu = None;
+                s.tree.background_menu = None;
                 s.open_new_item_dialog(NewItemKind::Note, None);
                 tx.focus("new-item-input", false);
             }),
         )
         .item(MenuItem::new("New Note from Template…").on_select_tx(
             |s: &mut AppState, tx: &mut Tx| {
-                s.tree_bg_menu = None;
+                s.tree.background_menu = None;
                 s.open_template_picker(None, tx);
             },
         ))
         .item(
             MenuItem::new("New Folder").on_select_tx(|s: &mut AppState, tx: &mut Tx| {
-                s.tree_bg_menu = None;
+                s.tree.background_menu = None;
                 s.open_new_item_dialog(NewItemKind::Folder, None);
                 tx.focus("new-item-input", false);
             }),
         )
-        .on_close(|s: &mut AppState| s.tree_bg_menu = None)
+        .on_close(|s: &mut AppState| s.tree.background_menu = None)
         .build(k, layer)
         .w_full()
         .grow(1.0)
@@ -357,17 +359,17 @@ fn search_panel(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
 
-    let search_input = TextInput::new(&s.vault_search_query)
+    let search_input = TextInput::new(&s.vault_search.query)
         .placeholder("Search across vault…")
         .leading_icon(k.glyph.search)
         .clear_button()
-        .on_edit(|s: &mut AppState| &mut s.vault_search_query)
+        .on_edit(|s: &mut AppState| &mut s.vault_search.query)
         .on_change(|s: &mut AppState, _| s.trigger_vault_search())
         .build(k)
         .key("vault-search-input");
 
     let case_btn = Button::new("Aa")
-        .variant(if s.vault_search_case {
+        .variant(if s.vault_search.case_sensitive {
             ButtonVariant::Contrast
         } else {
             ButtonVariant::Ghost
@@ -375,27 +377,27 @@ fn search_panel(s: &AppState, theme: &EditorTheme) -> El {
         .control_size(ControlSize::Small)
         .help("Match Case")
         .on_press(|s: &mut AppState| {
-            s.vault_search_case = !s.vault_search_case;
+            s.vault_search.case_sensitive = !s.vault_search.case_sensitive;
             s.trigger_vault_search();
         })
         .build(k)
         .key("vault-search-case");
 
-    let total_hits: usize = s.vault_search_results.iter().map(|f| f.matches.len()).sum();
-    let summary = if s.vault_search_in_flight {
+    let total_hits: usize = s.vault_search.results.iter().map(|f| f.matches.len()).sum();
+    let summary = if s.vault_search.in_flight {
         "Searching…".to_string()
-    } else if s.vault_search_query.text.trim().is_empty() {
+    } else if s.vault_search.query.text.trim().is_empty() {
         "Type to search all .md notes".to_string()
     } else {
         format!(
             "{} matches in {} notes",
             total_hits,
-            s.vault_search_results.len()
+            s.vault_search.results.len()
         )
     };
 
     let mut list = col().w_full().gap(10.0).pb(12.0);
-    for (fi, file_res) in s.vault_search_results.iter().enumerate() {
+    for (fi, file_res) in s.vault_search.results.iter().enumerate() {
         let mut group = col()
             .key(format!("search-file-{fi}"))
             .w_full()

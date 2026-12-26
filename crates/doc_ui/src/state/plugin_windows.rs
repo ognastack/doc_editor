@@ -67,12 +67,14 @@ impl AppState {
         let is_ours = |content: &WindowContent| matches!(content, WindowContent::PluginSlot { plugin_id: p, .. } if p == plugin_id);
         let open = self
             .windows
+            .registry
             .entries()
             .iter()
             .filter(|e| is_ours(&e.content))
             .count();
         let held = self
-            .held_plugin_windows
+            .windows
+            .held_plugin
             .iter()
             .filter(|w| is_ours(&w.content))
             .count();
@@ -95,6 +97,7 @@ impl AppState {
         };
         let already_open = self
             .windows
+            .registry
             .entries()
             .iter()
             .any(|e| e.content.shows_same_as(&content));
@@ -120,15 +123,17 @@ impl AppState {
         match self.plugin_window_state(&plugins, plugin_id, slot_id) {
             PluginWindowState::Shown => {
                 self.windows
+                    .registry
                     .restore_inactive(window.content, window.placement);
             }
             PluginWindowState::Held => {
                 if !self
-                    .held_plugin_windows
+                    .windows
+                    .held_plugin
                     .iter()
                     .any(|held| held.content.shows_same_as(&window.content))
                 {
-                    self.held_plugin_windows.push(window);
+                    self.windows.held_plugin.push(window);
                 }
             }
             PluginWindowState::Gone => {}
@@ -141,10 +146,11 @@ impl AppState {
     pub(crate) fn sync_plugin_windows(&mut self) {
         let has_open = self
             .windows
+            .registry
             .entries()
             .iter()
             .any(|e| matches!(e.content, WindowContent::PluginSlot { .. }));
-        if !has_open && self.held_plugin_windows.is_empty() {
+        if !has_open && self.windows.held_plugin.is_empty() {
             return;
         }
         let plugins = self.plugins.list_plugins();
@@ -152,6 +158,7 @@ impl AppState {
 
         let open: Vec<(String, WindowContent)> = self
             .windows
+            .registry
             .entries()
             .iter()
             .filter(|e| matches!(e.content, WindowContent::PluginSlot { .. }))
@@ -165,7 +172,7 @@ impl AppState {
                 PluginWindowState::Shown => {}
                 PluginWindowState::Held => {
                     if let Some(entry) = self.close_window_quietly(&key) {
-                        self.held_plugin_windows.push(SavedWindow {
+                        self.windows.held_plugin.push(SavedWindow {
                             content: entry.content,
                             placement: entry.placement,
                         });
@@ -179,19 +186,19 @@ impl AppState {
             }
         }
 
-        for window in std::mem::take(&mut self.held_plugin_windows) {
+        for window in std::mem::take(&mut self.windows.held_plugin) {
             let WindowContent::PluginSlot { plugin_id, slot_id } = &window.content else {
                 continue;
             };
             match self.plugin_window_state(&plugins, plugin_id, slot_id) {
                 PluginWindowState::Shown => {
-                    let key = self.windows.open(window.content, window.placement);
-                    if let Some(entry) = self.windows.get_mut(&key) {
+                    let key = self.windows.registry.open(window.content, window.placement);
+                    if let Some(entry) = self.windows.registry.get_mut(&key) {
                         entry.open_inactive = true;
                     }
                     changed = true;
                 }
-                PluginWindowState::Held => self.held_plugin_windows.push(window),
+                PluginWindowState::Held => self.windows.held_plugin.push(window),
                 PluginWindowState::Gone => changed = true,
             }
         }
@@ -368,6 +375,7 @@ mod tests {
 
     fn open_contents(s: &AppState) -> Vec<WindowContent> {
         s.windows
+            .registry
             .entries()
             .iter()
             .map(|e| e.content.clone())
@@ -412,7 +420,7 @@ mod tests {
             s.apply_plugin_response(Some("stats"), open_window_effect("win"), tx);
         });
         assert_eq!(open_contents(&s), vec![plugin_window("stats", "win")]);
-        let key = s.windows.entries()[0].key.clone();
+        let key = s.windows.registry.entries()[0].key.clone();
         assert_eq!(s.window_title(&key), "stats win");
     }
 
@@ -436,7 +444,7 @@ mod tests {
             s.apply_plugin_response(Some("stats"), open_window_effect("missing"), tx);
             s.apply_plugin_response(None, open_window_effect("win"), tx);
         });
-        assert!(s.windows.is_empty());
+        assert!(s.windows.registry.is_empty());
     }
 
     #[test]
@@ -454,10 +462,10 @@ mod tests {
         in_window(&mut s, MAIN_WINDOW, |s, tx| {
             s.dispatch_plugin_ui_action("p", "w0", "click", None, tx);
         });
-        assert_eq!(s.windows.entries().len(), MAX_PLUGIN_WINDOWS);
+        assert_eq!(s.windows.registry.entries().len(), MAX_PLUGIN_WINDOWS);
         // Focusing one that is already open still works at the cap.
         assert!(s.open_plugin_window("p", "w0").is_some());
-        assert_eq!(s.windows.entries().len(), MAX_PLUGIN_WINDOWS);
+        assert_eq!(s.windows.registry.entries().len(), MAX_PLUGIN_WINDOWS);
     }
 
     #[test]
@@ -475,7 +483,7 @@ mod tests {
         s.plugins.reload_plugins(&mut s.kernel);
         s.sync_plugins_after_change();
         assert_eq!(open_contents(&s), vec![plugin_window("b", "win")]);
-        assert!(s.held_plugin_windows.is_empty());
+        assert!(s.windows.held_plugin.is_empty());
     }
 
     #[test]
@@ -486,7 +494,7 @@ mod tests {
         // The plugin traps while rendering: its slots stay registered, its status changes.
         set_status(&w, "p", PluginStatus::Faulted("trap".into()));
         s.sync_plugins_after_change();
-        assert!(s.windows.is_empty());
+        assert!(s.windows.registry.is_empty());
         assert_eq!(
             s.saved_windows_json().len(),
             1,
@@ -496,7 +504,10 @@ mod tests {
         s.plugins.reload_plugins(&mut s.kernel);
         s.sync_plugins_after_change();
         assert_eq!(open_contents(&s), vec![plugin_window("p", "win")]);
-        assert!(s.windows.entries()[0].open_inactive, "does not steal focus");
+        assert!(
+            s.windows.registry.entries()[0].open_inactive,
+            "does not steal focus"
+        );
     }
 
     #[test]
@@ -514,7 +525,7 @@ mod tests {
         s.open_vault_path(b.path().to_path_buf());
         set_status(&w, "p", PluginStatus::PendingTrust);
         s.open_vault_path(a.path().to_path_buf());
-        assert!(s.windows.is_empty());
+        assert!(s.windows.registry.is_empty());
         assert_eq!(saved_count(&s, a.path()), 1, "kept in the session");
 
         // Trusting the vault brings it back.
@@ -540,7 +551,7 @@ mod tests {
             .collect();
         s.restore_vault_windows(&saved);
         assert_eq!(open_contents(&s), vec![plugin_window("p", "win")]);
-        assert!(s.held_plugin_windows.is_empty());
+        assert!(s.windows.held_plugin.is_empty());
         let saved = s.saved_windows_json();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0]["content"]["kind"], "plugin_slot");
@@ -564,12 +575,15 @@ mod tests {
             s.apply_plugin_response(Some("p"), resp, tx)
         });
         assert_eq!(
-            s.pending_main_command.as_ref().map(|(work, _)| work),
+            s.windows
+                .pending_main_command
+                .as_ref()
+                .map(|(work, _)| work),
             Some(&crate::state::PendingMain::ScrollToLine(1))
         );
         in_window(&mut s, MAIN_WINDOW, |s, tx| {
             s.window_focus_changed(true, tx)
         });
-        assert!(s.pending_main_command.is_none());
+        assert!(s.windows.pending_main_command.is_none());
     }
 }

@@ -20,7 +20,7 @@ pub fn slash_menu_view(
 ) -> Option<El> {
     let (slash, items, selected) = s.slash_menu_for(window)?;
     let handle = match window {
-        Some(key) => &s.window_editors.get(key)?.view.layout_handle,
+        Some(key) => &s.windows.editors.get(key)?.view.layout_handle,
         None => &s.active_tab_view()?.layout_handle,
     };
     let [tx_, ty, _, _] = handle.text_rect()?;

@@ -16,7 +16,7 @@ pub const NAME_INPUT_KEY: &str = "new-vault-name";
 pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(dialog) = &s.new_vault_dialog else {
+    let Some(dialog) = &s.dialogs.new_vault else {
         return col();
     };
 
@@ -29,7 +29,7 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
     let name_input = TextInput::new(&dialog.name)
         .placeholder("e.g. Thesis or Client Work")
         .on_edit_opt(|s: &mut AppState| {
-            s.new_vault_dialog.as_mut().map(|d| {
+            s.dialogs.new_vault.as_mut().map(|d| {
                 d.error = None;
                 &mut d.name
             })
@@ -40,7 +40,7 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
                 true
             }
             Key::Escape => {
-                s.new_vault_dialog = None;
+                s.dialogs.new_vault = None;
                 true
             }
             _ => false,
@@ -157,7 +157,7 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
-                        .on_press(|s: &mut AppState| s.new_vault_dialog = None)
+                        .on_press(|s: &mut AppState| s.dialogs.new_vault = None)
                         .build(k)
                         .key("new-vault-cancel"),
                 )
@@ -197,6 +197,6 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
         .padding(pad)
         .fill(c.scrim)
         .modal_trap()
-        .on_press(|s: &mut AppState| s.new_vault_dialog = None)
+        .on_press(|s: &mut AppState| s.dialogs.new_vault = None)
         .child(card)
 }

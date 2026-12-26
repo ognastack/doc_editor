@@ -1,10 +1,11 @@
 //! Viewing vault files that aren't notes: images, PDFs, tables, text and code.
 //!
-//! A file is shown in the main area in place of the editor ([`AppState::main_file`]) or in a
+//! A file is shown in the main area in place of the editor (`s.files.main`) or in a
 //! window of its own ([`WindowContent::FileViewer`]). Each shown file has a [`FileView`],
 //! loaded on a worker thread (parsing a big PDF takes a while) and picked up by
 //! [`AppState::poll_files`]. What to show comes from `doc_kernel::files`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -100,27 +101,30 @@ impl AppState {
             self.open_note(rel_path, None);
             return;
         }
-        self.main_file = Some(rel_path.to_path_buf());
+        self.files.main = Some(rel_path.to_path_buf());
         let id = doc_storage::normalize_slash_path(rel_path);
-        if self.file_tree.contains(&id) {
-            self.file_tree.select(&id);
+        if self.tree.model.contains(&id) {
+            self.tree.model.select(&id);
         }
         self.load_file_view(rel_path);
     }
 
     /// Go back from a shown file to the editor.
     pub fn close_main_file(&mut self) {
-        self.main_file = None;
+        self.files.main = None;
         if let Some(id) = self.active_buffer().map(|b| b.id.clone())
-            && self.file_tree.contains(&id)
+            && self.tree.model.contains(&id)
         {
-            self.file_tree.select(&id);
+            self.tree.model.select(&id);
         }
     }
 
     /// The file shown in the main area, when one is.
     pub fn main_file_view(&self) -> Option<&FileView> {
-        self.main_file.as_ref().and_then(|p| self.file_views.get(p))
+        self.files
+            .main
+            .as_ref()
+            .and_then(|p| self.files.views.get(p))
     }
 
     /// Show a vault file in a window of its own (a note opens in a note viewer).
@@ -129,7 +133,7 @@ impl AppState {
             self.open_note_window(rel_path);
             return;
         }
-        if !self.file_views.contains_key(rel_path) {
+        if !self.files.views.contains_key(rel_path) {
             self.load_file_view(rel_path);
         }
         self.open_window(WindowContent::FileViewer {
@@ -146,9 +150,9 @@ impl AppState {
             .store
             .as_ref()
             .and_then(|s| s.file_info(rel_path));
-        let keep = self.file_views.get(rel_path);
+        let keep = self.files.views.get(rel_path);
         let (raw, actual_size) = keep.map(|v| (v.raw, v.actual_size)).unwrap_or_default();
-        self.file_view_version += 1;
+        self.files.view_version += 1;
         let view = FileView {
             rel_path: rel_path.to_path_buf(),
             kind,
@@ -157,30 +161,30 @@ impl AppState {
             raw,
             actual_size,
             pages: Vec::new(),
-            version: self.file_view_version,
+            version: self.files.view_version,
             rx: None,
             queued: true,
         };
-        self.file_views.insert(rel_path.to_path_buf(), view);
+        self.files.views.insert(rel_path.to_path_buf(), view);
         self.start_file_workers();
     }
 
     /// Start reading queued files while fewer than [`MAX_WORKERS`] are busy.
     fn start_file_workers(&mut self) {
         let Some(store) = self.kernel.store.clone() else {
-            for view in self.file_views.values_mut().filter(|v| v.queued) {
+            for view in self.files.views.values_mut().filter(|v| v.queued) {
                 view.queued = false;
                 view.load = FileLoad::Failed("No vault is open.".into());
             }
             return;
         };
-        let pdf_text = self.pdf_text;
+        let pdf_text = self.files.pdf_text;
         loop {
-            let busy = self.file_views.values().filter(|v| v.rx.is_some()).count();
+            let busy = self.files.views.values().filter(|v| v.rx.is_some()).count();
             if self.waker.is_some() && busy >= MAX_WORKERS {
                 return;
             }
-            let Some(view) = self.file_views.values_mut().find(|v| v.queued) else {
+            let Some(view) = self.files.views.values_mut().find(|v| v.queued) else {
                 return;
             };
             view.queued = false;
@@ -232,12 +236,12 @@ impl AppState {
 
     /// Files changed on disk: shown ones are read again.
     pub(crate) fn reload_changed_files(&mut self, changed: &[PathBuf]) {
-        if changed.iter().any(|p| self.file_views.contains_key(p)) {
+        if changed.iter().any(|p| self.files.views.contains_key(p)) {
             // A picture edited on disk is decoded again.
-            self.retained_images.borrow_mut().clear_files();
+            self.preview.retained_images.borrow_mut().clear_files();
         }
         for rel in changed {
-            if self.file_views.contains_key(rel) {
+            if self.files.views.contains_key(rel) {
                 self.load_file_view(rel);
             }
         }
@@ -247,7 +251,7 @@ impl AppState {
     /// something to draw changed.
     pub fn poll_files(&mut self) -> bool {
         let mut changed = false;
-        for view in self.file_views.values_mut() {
+        for view in self.files.views.values_mut() {
             let Some(rx) = &view.rx else {
                 continue;
             };
@@ -267,10 +271,10 @@ impl AppState {
             }
         }
         // A file deleted (or renamed) outside the app: stop showing it, here and in windows.
-        if self.files_seen_rev != self.kernel.vault_files_rev {
-            self.files_seen_rev = self.kernel.vault_files_rev;
+        if self.files.seen_rev != self.kernel.vault_files_rev {
+            self.files.seen_rev = self.kernel.vault_files_rev;
             let gone = |p: &PathBuf| !self.kernel.attachment_files.contains(p);
-            if self.main_file.as_ref().is_some_and(gone) {
+            if self.files.main.as_ref().is_some_and(gone) {
                 self.close_main_file();
                 changed = true;
             }
@@ -288,7 +292,7 @@ impl AppState {
         let missing: Vec<PathBuf> = self
             .shown_file_windows()
             .into_iter()
-            .filter(|p| !self.file_views.contains_key(p))
+            .filter(|p| !self.files.views.contains_key(p))
             .collect();
         for path in missing {
             self.load_file_view(&path);
@@ -298,17 +302,17 @@ impl AppState {
         let shown: Vec<PathBuf> = self
             .shown_file_windows()
             .into_iter()
-            .chain(self.main_file.clone())
+            .chain(self.files.main.clone())
             .collect();
-        let before = self.file_views.len();
-        self.file_views.retain(|p, _| shown.contains(p));
-        let mut paths: Vec<PathBuf> = self.file_views.keys().cloned().collect();
+        let before = self.files.views.len();
+        self.files.views.retain(|p, _| shown.contains(p));
+        let mut paths: Vec<PathBuf> = self.files.views.keys().cloned().collect();
         paths.sort();
-        if paths != self.watched_files {
+        if paths != self.files.watched {
             self.kernel.watch_file_contents(&paths);
-            self.watched_files = paths;
+            self.files.watched = paths;
         }
-        if self.file_views.len() != before || self.file_views.values().any(|v| v.queued) {
+        if self.files.views.len() != before || self.files.views.values().any(|v| v.queued) {
             // A worker may have been freed (a dropped view's result goes nowhere).
             self.start_file_workers();
         }
@@ -318,6 +322,7 @@ impl AppState {
     /// The files shown in file windows.
     fn shown_file_windows(&self) -> Vec<PathBuf> {
         self.windows
+            .registry
             .entries()
             .iter()
             .filter_map(|e| match &e.content {
@@ -333,38 +338,44 @@ impl AppState {
         match event {
             crate::windows::WindowEvent::Renamed { from, to } => {
                 let moved: Vec<(PathBuf, PathBuf)> = self
-                    .file_views
+                    .files
+                    .views
                     .keys()
                     .filter_map(|p| moved_path(p, from, to).map(|m| (p.clone(), m)))
                     .collect();
                 for (old, new) in moved {
-                    if let Some(mut view) = self.file_views.remove(&old) {
+                    if let Some(mut view) = self.files.views.remove(&old) {
                         view.rel_path = new.clone();
-                        self.file_views.insert(new, view);
+                        self.files.views.insert(new, view);
                     }
                 }
-                if let Some(main) = &self.main_file
+                if let Some(main) = &self.files.main
                     && let Some(m) = moved_path(main, from, to)
                 {
-                    self.main_file = Some(m);
+                    self.files.main = Some(m);
                 }
             }
             crate::windows::WindowEvent::Removed { path } => {
-                if self.main_file.as_ref().is_some_and(|m| m.starts_with(path)) {
-                    self.main_file = None;
+                if self
+                    .files
+                    .main
+                    .as_ref()
+                    .is_some_and(|m| m.starts_with(path))
+                {
+                    self.files.main = None;
                 }
             }
         }
     }
 
     pub fn toggle_file_raw(&mut self, rel_path: &Path) {
-        if let Some(v) = self.file_views.get_mut(rel_path) {
+        if let Some(v) = self.files.views.get_mut(rel_path) {
             v.raw = !v.raw;
         }
     }
 
     pub fn toggle_file_actual_size(&mut self, rel_path: &Path) {
-        if let Some(v) = self.file_views.get_mut(rel_path) {
+        if let Some(v) = self.files.views.get_mut(rel_path) {
             v.actual_size = !v.actual_size;
         }
     }
@@ -456,9 +467,39 @@ pub fn file_link(rel_path: &Path) -> String {
 }
 
 /// Paths shown by file windows, for tests.
+/// Vault files that aren't notes, shown in the main area or in file windows.
+pub struct FilesState {
+    /// The vault file shown in the main area in place of the editor (not a note).
+    pub main: Option<PathBuf>,
+    /// Every shown file's preview: the main area's and each file window's.
+    pub views: HashMap<PathBuf, FileView>,
+    /// `vault_files_rev` when the shown files were last checked against the vault.
+    pub seen_rev: u64,
+    /// Counts file reads, so each read gets a fresh image (see `FileView::version`).
+    pub view_version: u64,
+    /// The shown files the watcher was last told about.
+    pub watched: Vec<PathBuf>,
+    /// How a PDF's text is read: the app sets a helper process (see `PdfTextReader`).
+    pub pdf_text: PdfTextReader,
+}
+
+impl Default for FilesState {
+    fn default() -> Self {
+        Self {
+            main: None,
+            views: HashMap::new(),
+            seen_rev: 0,
+            view_version: 0,
+            watched: Vec::new(),
+            pdf_text: doc_kernel::files::extract_pdf_text,
+        }
+    }
+}
+
 #[cfg(test)]
 fn shown_views(s: &AppState) -> std::collections::HashMap<PathBuf, bool> {
-    s.file_views
+    s.files
+        .views
         .iter()
         .map(|(p, v)| (p.clone(), v.rx.is_some()))
         .collect()
@@ -527,7 +568,7 @@ mod tests {
                 "talk.mp4"
             ]
         );
-        assert!(rt.state.file_tree.get("data/prices.csv").is_some());
+        assert!(rt.state.tree.model.get("data/prices.csv").is_some());
 
         rt.update(|s, _| s.open_file(Path::new("data/prices.csv")));
         rt.frame(0.1);
@@ -557,7 +598,7 @@ mod tests {
         });
         rt.frame(0.2);
         rt.frame(3.0);
-        assert!(rt.state.main_file.is_none());
+        assert!(rt.state.files.main.is_none());
         assert!(!keys(&rt).iter().any(|k| k == "file-view"));
     }
 
@@ -598,7 +639,7 @@ mod tests {
         ));
         // A note path opens the note.
         rt.update(|s, _| s.open_file(Path::new("Note.md")));
-        assert!(rt.state.main_file.is_none());
+        assert!(rt.state.files.main.is_none());
     }
 
     #[test]
@@ -623,7 +664,7 @@ mod tests {
             })
         });
         assert_eq!(
-            rt.state.main_file.as_deref(),
+            rt.state.files.main.as_deref(),
             Some(Path::new("tables/prices.csv"))
         );
         rt.update(|s, _| {
@@ -636,6 +677,7 @@ mod tests {
         assert!(
             !rt.state
                 .windows
+                .registry
                 .entries()
                 .iter()
                 .any(|e| matches!(e.content, WindowContent::FileViewer { .. })),
@@ -659,7 +701,7 @@ mod tests {
             s.poll_files();
             s.sync_window_kinds();
         });
-        let view = rt.state.file_views.get(Path::new("src/main.rs"));
+        let view = rt.state.files.views.get(Path::new("src/main.rs"));
         assert!(
             view.is_some_and(|v| v.rel_path == Path::new("src/main.rs")),
             "the window's file moved with it"
@@ -675,6 +717,7 @@ mod tests {
         assert!(
             !rt.state
                 .windows
+                .registry
                 .entries()
                 .iter()
                 .any(|e| matches!(e.content, WindowContent::FileViewer { .. }))
@@ -686,7 +729,7 @@ mod tests {
         let (_dir, mut rt) = app();
         rt.update(|s, _| s.open_file(Path::new("data/prices.csv")));
         rt.update(|s, tx| s.execute_command(doc_kernel::core_commands::CLOSE_ACTIVE_TAB, tx));
-        assert!(rt.state.main_file.is_none());
+        assert!(rt.state.files.main.is_none());
         assert_eq!(
             rt.state.kernel.buffers.buffers.len(),
             1,
@@ -696,7 +739,7 @@ mod tests {
         // Find goes back to the editor.
         rt.update(|s, _| s.open_file(Path::new("data/prices.csv")));
         rt.update(|s, tx| s.execute_command(doc_kernel::core_commands::OPEN_FIND, tx));
-        assert!(rt.state.main_file.is_none());
+        assert!(rt.state.files.main.is_none());
     }
 
     #[test]
@@ -712,7 +755,7 @@ mod tests {
             s.open_external_link("<data/old.csv>".trim_matches(['<', '>']), tx);
         });
         assert_eq!(
-            rt.state.main_file.as_deref(),
+            rt.state.files.main.as_deref(),
             Some(Path::new("data/old.csv"))
         );
         match &rt.state.main_file_view().unwrap().load {
@@ -727,7 +770,7 @@ mod tests {
             s.open_external_link("code/main%2Ers", tx);
         });
         assert_eq!(
-            rt.state.main_file.as_deref(),
+            rt.state.files.main.as_deref(),
             Some(Path::new("code/main.rs"))
         );
     }
