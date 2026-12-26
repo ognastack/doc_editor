@@ -468,23 +468,32 @@ impl PluginManager {
 
         // 2. Discover Wasm plugins from global, extra, and vault directories
         let roots = self.search_roots_for(snap.vault_root.as_deref());
-        // An untrusted vault plugin's module is never read, let alone compiled. Each verdict
-        // is remembered: checking it hashes the whole plugin folder.
+        // An unapproved vault plugin's module is never read, let alone compiled. An approved
+        // one is checked against the exact bytes read (manifest and module), so a file swapped
+        // after the check cannot run. Each verdict is remembered for the status below.
         let verdicts = std::cell::RefCell::new(HashMap::<PathBuf, bool>::new());
-        let vault_trusted = |label: &str, dir: &Path| {
+        let may_read = |label: &str, dir: &Path| {
+            label != "Vault"
+                || snap
+                    .vault_root
+                    .as_deref()
+                    .is_some_and(|r| snap.config.has_vault_plugin_approval(r, dir))
+        };
+        let accept = |label: &str, dir: &Path, loaded: &[(&str, &[u8])]| {
             if label != "Vault" {
                 return true;
             }
-            *verdicts
-                .borrow_mut()
-                .entry(dir.to_path_buf())
-                .or_insert_with(|| {
-                    snap.vault_root
-                        .as_deref()
-                        .is_some_and(|r| snap.config.is_vault_plugin_trusted(r, dir))
-                })
+            let ok = snap
+                .vault_root
+                .as_deref()
+                .is_some_and(|r| snap.config.is_vault_plugin_trusted_with(r, dir, loaded));
+            verdicts.borrow_mut().insert(dir.to_path_buf(), ok);
+            ok
         };
-        let discovered = discover_plugins_with(&roots, vault_trusted);
+        let discovered = discover_plugins_with(&roots, may_read, accept);
+        let vault_trusted = |label: &str, dir: &Path| {
+            label != "Vault" || verdicts.borrow().get(dir).copied().unwrap_or(false)
+        };
         for (pkg, load_err) in discovered {
             let id = pkg.manifest.id.clone();
             if self.plugin_index(&id).is_some() {

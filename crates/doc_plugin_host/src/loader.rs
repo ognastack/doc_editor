@@ -27,15 +27,19 @@ pub struct DiscoveredPlugin {
 pub fn discover_plugins(
     search_roots: &[(String, PathBuf)],
 ) -> Vec<(DiscoveredPlugin, Option<String>)> {
-    discover_plugins_with(search_roots, |_, _| true)
+    discover_plugins_with(search_roots, |_, _| true, |_, _, _| true)
 }
 
-/// Like [`discover_plugins`], but reads a plugin's module only if `load_module(source_label,
-/// plugin_dir)` allows it; otherwise `wasm_bytes` stays empty. Used so the module of a vault
-/// plugin that is not trusted is never even read.
+/// Like [`discover_plugins`], but gated per plugin:
+/// - `may_read(source_label, plugin_dir)` decides whether the module is read at all, so the
+///   module of a vault plugin with no approval is never even read;
+/// - `accept(source_label, plugin_dir, loaded)` then sees the exact bytes that were read
+///   (`loaded` is `(relative slash path, bytes)` for `plugin.json` and the module) and decides
+///   whether they may load. A refused plugin keeps its manifest but has no `wasm_bytes`.
 pub fn discover_plugins_with(
     search_roots: &[(String, PathBuf)],
-    load_module: impl Fn(&str, &Path) -> bool,
+    may_read: impl Fn(&str, &Path) -> bool,
+    accept: impl Fn(&str, &Path, &[(&str, &[u8])]) -> bool,
 ) -> Vec<(DiscoveredPlugin, Option<String>)> {
     // In search-root order (folder names sorted within a root), so a plugin from an earlier
     // root comes first wherever order decides between plugins (fenced block ownership).
@@ -65,7 +69,7 @@ pub fn discover_plugins_with(
             // A manifest that parses keeps its own ID even if the module can't be read, so
             // the plugin keeps its enabled state and windows while it is broken.
             let (plugin, error) = match read_manifest(&plugin_dir) {
-                Ok(manifest) if !load_module(label, &plugin_dir) => (
+                Ok((manifest, _)) if !may_read(label, &plugin_dir) => (
                     DiscoveredPlugin {
                         manifest,
                         source_label: label.clone(),
@@ -74,16 +78,21 @@ pub fn discover_plugins_with(
                     },
                     None,
                 ),
-                Ok(manifest) => match read_wasm(&plugin_dir, &manifest) {
-                    Ok(wasm_bytes) => (
-                        DiscoveredPlugin {
-                            manifest,
-                            source_label: label.clone(),
-                            plugin_dir,
-                            wasm_bytes,
-                        },
-                        None,
-                    ),
+                Ok((manifest, manifest_raw)) => match read_wasm(&plugin_dir, &manifest) {
+                    Ok((entry_rel, wasm_bytes)) => {
+                        let loaded: [(&str, &[u8]); 2] =
+                            [("plugin.json", &manifest_raw), (&entry_rel, &wasm_bytes)];
+                        let ok = accept(label, &plugin_dir, &loaded);
+                        (
+                            DiscoveredPlugin {
+                                manifest,
+                                source_label: label.clone(),
+                                plugin_dir,
+                                wasm_bytes: if ok { wasm_bytes } else { Vec::new() },
+                            },
+                            None,
+                        )
+                    }
                     Err(err) => (
                         DiscoveredPlugin {
                             manifest,
@@ -139,8 +148,8 @@ pub fn discover_plugins_with(
 }
 
 pub fn load_plugin_dir(plugin_dir: &Path, source_label: &str) -> Result<DiscoveredPlugin> {
-    let manifest = read_manifest(plugin_dir)?;
-    let wasm_bytes = read_wasm(plugin_dir, &manifest)?;
+    let (manifest, _) = read_manifest(plugin_dir)?;
+    let (_, wasm_bytes) = read_wasm(plugin_dir, &manifest)?;
     Ok(DiscoveredPlugin {
         manifest,
         source_label: source_label.to_string(),
@@ -149,13 +158,13 @@ pub fn load_plugin_dir(plugin_dir: &Path, source_label: &str) -> Result<Discover
     })
 }
 
-/// Parse and check `plugin.json`.
-fn read_manifest(plugin_dir: &Path) -> Result<PluginManifest> {
+/// Parse and check `plugin.json`. Also returns the raw bytes that were parsed.
+fn read_manifest(plugin_dir: &Path) -> Result<(PluginManifest, Vec<u8>)> {
     let manifest_path = plugin_dir.join("plugin.json");
     let raw = read_regular_file(&manifest_path, MAX_MANIFEST_BYTES)?;
-    let raw = String::from_utf8(raw)
+    let text = std::str::from_utf8(&raw)
         .map_err(|e| PluginHostError::InvalidManifest(manifest_path.clone(), e.to_string()))?;
-    let manifest: PluginManifest = serde_json::from_str(&raw)
+    let manifest: PluginManifest = serde_json::from_str(text)
         .map_err(|e| PluginHostError::InvalidManifest(manifest_path.clone(), e.to_string()))?;
 
     if manifest.id.trim().is_empty() {
@@ -170,15 +179,18 @@ fn read_manifest(plugin_dir: &Path) -> Result<PluginManifest> {
             expected: API_VERSION,
         });
     }
-    Ok(manifest)
+    Ok((manifest, raw))
 }
 
-/// Read the module the manifest names, which must stay inside the plugin's folder.
-fn read_wasm(plugin_dir: &Path, manifest: &PluginManifest) -> Result<Vec<u8>> {
+/// Read the module the manifest names, which must stay inside the plugin's folder. Returns
+/// the module's path relative to the folder (slash-separated) and its bytes.
+fn read_wasm(plugin_dir: &Path, manifest: &PluginManifest) -> Result<(String, Vec<u8>)> {
     let entry_rel = Path::new(&manifest.entry);
+    let mut rel_slash: Vec<String> = Vec::new();
     for comp in entry_rel.components() {
         match comp {
-            Component::Normal(_) | Component::CurDir => {}
+            Component::Normal(part) => rel_slash.push(part.to_string_lossy().into_owned()),
+            Component::CurDir => {}
             _ => return Err(PluginHostError::InvalidEntryPath(manifest.entry.clone())),
         }
     }
@@ -197,7 +209,8 @@ fn read_wasm(plugin_dir: &Path, manifest: &PluginManifest) -> Result<Vec<u8>> {
             }
         }
     }
-    read_regular_file(&plugin_dir.join(entry_rel), MAX_WASM_BYTES)
+    let bytes = read_regular_file(&plugin_dir.join(entry_rel), MAX_WASM_BYTES)?;
+    Ok((rel_slash.join("/"), bytes))
 }
 
 /// Read a regular file of at most `max` bytes. Anything else (a FIFO, a device such as
@@ -356,10 +369,46 @@ mod tests {
     fn modules_the_caller_does_not_allow_are_never_read() {
         let tmp = tempfile::TempDir::new().unwrap();
         write_plugin(tmp.path(), "a", "a");
-        let found =
-            discover_plugins_with(&[("Vault".into(), tmp.path().to_path_buf())], |_, _| false);
+        let found = discover_plugins_with(
+            &[("Vault".into(), tmp.path().to_path_buf())],
+            |_, _| false,
+            |_, _, _| panic!("a module that may not be read reached the trust check"),
+        );
         assert_eq!(found.len(), 1);
         assert!(found[0].0.wasm_bytes.is_empty());
         assert!(found[0].1.is_none());
+    }
+
+    #[test]
+    fn trust_is_checked_against_the_module_bytes_that_load() {
+        use doc_storage::config::AppConfig;
+        let vault = tempfile::TempDir::new().unwrap();
+        let plugins = AppConfig::vault_plugins_dir(vault.path());
+        write_plugin(&plugins, "p", "p");
+        let dir = plugins.join("p");
+        let mut cfg = AppConfig::default();
+        cfg.set_vault_trusted(vault.path(), true);
+        let roots = [("Vault".to_string(), plugins.clone())];
+        let accept = |_: &str, d: &Path, loaded: &[(&str, &[u8])]| {
+            cfg.is_vault_plugin_trusted_with(vault.path(), d, loaded)
+        };
+
+        // Unchanged: the approved bytes load.
+        let found = discover_plugins_with(&roots, |_, _| true, accept);
+        assert_eq!(found[0].0.wasm_bytes, b"\0asm");
+
+        // The module is swapped after the approval lookup but before it is read: the swapped
+        // bytes are what would run, so they are what is checked, and they are refused.
+        let found = discover_plugins_with(
+            &roots,
+            |_, d| {
+                fs::write(d.join("plugin.wasm"), b"\0asm-evil").unwrap();
+                true
+            },
+            accept,
+        );
+        assert!(found[0].0.wasm_bytes.is_empty());
+        assert!(found[0].1.is_none());
+        assert!(!cfg.is_vault_plugin_trusted(vault.path(), &dir));
     }
 }
