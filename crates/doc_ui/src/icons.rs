@@ -227,3 +227,15 @@ pub static FOOTNOTE: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2.5 4h7M2.5 7h7M2.5 10h4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/><path d="M11.5 3.25 12.75 2.5v4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M2.5 13.5h11" stroke="currentColor" stroke-width="1" stroke-linecap="round" opacity="0.5"/>"#,
 };
+
+pub static HASH: Icon = Icon {
+    name: "doc-hash",
+    view: 16.0,
+    body: r#"<path d="M6.25 2.5 5 13.5M11 2.5 9.75 13.5M2.75 6h11M2.25 10h11" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub static OUTLINE: Icon = Icon {
+    name: "doc-outline",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.5h11M5 6.5h8.5M5 9.5h8.5M7.5 12.5h6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/>"#,
+};

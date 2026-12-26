@@ -1,6 +1,6 @@
 use doc_plugin_api::SlotLocation;
 use rune::{El, ScrollSpec, Tx, col, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 
 use crate::icons;
 use crate::plugin_ui;
@@ -28,67 +28,61 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
             .center_y()
             .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted);
 
-        let is_bl = matches!(s.inspector_tab, InspectorTab::Backlinks);
         let count = s
             .active_buffer()
             .map(|b| s.kernel.index.backlink_count(&b.rel_path))
             .unwrap_or(0);
         let backlinks_label = format!("Backlinks {count}");
-        tab_row = tab_row.child(
-            Button::new(backlinks_label.as_str())
-                .variant(if is_bl {
-                    ButtonVariant::Neutral
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .control_size(ControlSize::Small)
-                .leading(icon(&icons::LINK, 12.0).color(if is_bl {
-                    theme.accent
-                } else {
-                    c.icon_muted
-                }))
-                .on_press(|s: &mut AppState| s.inspector_tab = InspectorTab::Backlinks)
-                .build(k)
-                .key("inspector-tab-backlinks"),
-        );
-
-        let is_graph = matches!(s.inspector_tab, InspectorTab::Graph);
-        tab_row = tab_row.child(
-            Button::new("Graph")
-                .variant(if is_graph {
-                    ButtonVariant::Neutral
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .control_size(ControlSize::Small)
-                .leading(icon(&icons::GRAPH, 12.0).color(if is_graph {
-                    theme.accent
-                } else {
-                    c.icon_muted
-                }))
-                .on_press(|s: &mut AppState| s.open_graph_tab())
-                .build(k)
-                .key("inspector-tab-graph"),
-        );
-
-        let is_agent = matches!(s.inspector_tab, InspectorTab::Agent);
-        tab_row = tab_row.child(
-            Button::new("Agent")
-                .variant(if is_agent {
-                    ButtonVariant::Neutral
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .control_size(ControlSize::Small)
-                .leading(icon(&icons::SPARKLE, 12.0).color(if is_agent {
-                    theme.accent
-                } else {
-                    c.icon_muted
-                }))
-                .on_press(|s: &mut AppState| s.open_agent_panel())
-                .build(k)
-                .key("inspector-tab-agent"),
-        );
+        // The open tab shows its name; the others only their icon, so all four fit.
+        let tabs: [(bool, &'static rune::Icon, &str, &str, fn(&mut AppState)); 4] = [
+            (
+                matches!(s.inspector_tab, InspectorTab::Backlinks),
+                &icons::LINK,
+                backlinks_label.as_str(),
+                "inspector-tab-backlinks",
+                |s| s.inspector_tab = InspectorTab::Backlinks,
+            ),
+            (
+                matches!(s.inspector_tab, InspectorTab::Outline),
+                &icons::OUTLINE,
+                "Outline",
+                "inspector-tab-outline",
+                |s| s.inspector_tab = InspectorTab::Outline,
+            ),
+            (
+                matches!(s.inspector_tab, InspectorTab::Graph),
+                &icons::GRAPH,
+                "Graph",
+                "inspector-tab-graph",
+                |s| s.open_graph_tab(),
+            ),
+            (
+                matches!(s.inspector_tab, InspectorTab::Agent),
+                &icons::SPARKLE,
+                "Agent",
+                "inspector-tab-agent",
+                |s| s.open_agent_panel(),
+            ),
+        ];
+        for (active, glyph, label, key, press) in tabs {
+            let tab = if active {
+                Button::new(label)
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .leading(icon(glyph, 12.0).color(theme.accent))
+                    .on_press(move |s: &mut AppState| press(s))
+                    .build(k)
+            } else {
+                IconButton::new(glyph)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .label(label)
+                    .help(label)
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| press(s))
+                    .build(k)
+            };
+            tab_row = tab_row.child(tab.key(key));
+        }
 
         for slot in &plugin_tabs {
             let pid = slot.plugin_id.clone();
@@ -173,6 +167,7 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
                 backlinks_content(s, theme)
             }
         }
+        InspectorTab::Outline => crate::views::tags_pane::outline_content(s, theme),
         InspectorTab::Backlinks | InspectorTab::Agent | InspectorTab::Graph => {
             backlinks_content(s, theme)
         }

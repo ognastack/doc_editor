@@ -33,6 +33,7 @@ pub const FORMAT_COMMANDS: &[&str] = &[
     core_commands::INSERT_FOOTNOTE,
     core_commands::INSERT_IMAGE,
     core_commands::INSERT_PROPERTY_TABLE,
+    core_commands::INSERT_CHART,
     core_commands::EDIT_DIAGRAM,
     core_commands::TABLE_ROW_ABOVE,
     core_commands::TABLE_ROW_BELOW,
@@ -100,6 +101,7 @@ impl AppState {
                 self.apply_block_edit(|t, s| doc_markdown::callout::insert_footnote(t, s, None))
             }
             core_commands::INSERT_PROPERTY_TABLE => self.insert_property_table(),
+            core_commands::INSERT_CHART => self.insert_chart(),
             core_commands::TABLE_ROW_ABOVE => {
                 self.apply_table_edit(|t, s| table_edit::insert_row(t, s, false))
             }

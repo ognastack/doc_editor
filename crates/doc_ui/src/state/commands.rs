@@ -73,6 +73,7 @@ impl AppState {
                 | core_commands::CITE_SOURCE
                 | core_commands::CITE_SOURCE_FOOTNOTE
                 | core_commands::PASTE_AS_CLIPPING
+                | core_commands::PASTE_PLAIN_TEXT
                 | core_commands::RELOAD_ACTIVE_FROM_DISK
                 | core_commands::OVERWRITE_ACTIVE_TO_DISK => self.close_main_file(),
                 id if super::formatting::is_format_command(id) => self.close_main_file(),
@@ -124,6 +125,7 @@ impl AppState {
             core_commands::OPEN_VAULT_GRAPH => self.open_vault_graph(),
             core_commands::CLIP_WEB_PAGE => self.open_clip_dialog(tx),
             core_commands::PASTE_AS_CLIPPING => self.paste_as_clipping(tx),
+            core_commands::PASTE_PLAIN_TEXT => self.paste_plain_text(tx),
             core_commands::CITE_SOURCE => self.open_source_picker(tx),
             core_commands::CITE_SOURCE_FOOTNOTE => self.open_source_footnote_picker(tx),
             core_commands::NEW_FOLDER => {
@@ -186,6 +188,8 @@ impl AppState {
                 self.agent_reset();
                 self.open_agent_panel();
             }
+            core_commands::SHOW_OUTLINE => self.show_outline(),
+            core_commands::SHOW_TAGS => self.show_tags_panel(tx),
             core_commands::TOGGLE_BACKLINKS => {
                 self.backlinks_open = !self.backlinks_open;
                 self.save_current_session();

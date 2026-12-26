@@ -73,6 +73,13 @@ pub struct WorkspaceKernel {
     /// Drawn property tables (`query.rs`), valid while the index's generations stay put.
     pub(crate) table_cache:
         std::sync::Mutex<std::collections::HashMap<crate::query::TableCacheKey, String>>,
+    /// Drawn charts (`chart.rs`), valid while the index's generations and `data_generation`
+    /// stay put.
+    pub(crate) chart_cache:
+        std::sync::Mutex<std::collections::HashMap<crate::chart::ChartCacheKey, String>>,
+    /// Bumped when a vault file that isn't a note changes, appears or goes (or another vault
+    /// opens): charts that read a CSV file are drawn again.
+    pub data_generation: u64,
 }
 
 impl Default for WorkspaceKernel {
@@ -91,6 +98,8 @@ impl WorkspaceKernel {
             watcher: None,
             buffers: BufferManager::default(),
             table_cache: Default::default(),
+            chart_cache: Default::default(),
+            data_generation: 0,
             commands: CommandRegistry::with_core_commands(),
             events: EventBus::default(),
             slots: SlotRegistry::default(),
@@ -119,6 +128,7 @@ impl WorkspaceKernel {
     ) -> Result<VaultSession> {
         // Never discard edits that are not on disk (failed saves or unresolved conflicts).
         self.flush_all_dirty();
+        self.data_generation += 1;
         let unsaved = self.unsaved_paths();
         if !unsaved.is_empty() {
             return Err(doc_storage::StorageError::UnsavedChanges(unsaved));
@@ -728,6 +738,12 @@ impl WorkspaceKernel {
 
         if outcome.tree_changed {
             let _ = self.refresh_file_list();
+        }
+        if outcome.tree_changed
+            || !outcome.attachments_changed.is_empty()
+            || !outcome.removed_paths.is_empty()
+        {
+            self.data_generation += 1;
         }
         outcome
     }

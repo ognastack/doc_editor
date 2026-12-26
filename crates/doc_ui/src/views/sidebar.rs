@@ -24,24 +24,24 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
     let mode_idx = match &s.sidebar_mode {
         SidebarMode::Files => Some(0),
         SidebarMode::Search => Some(1),
+        SidebarMode::Tags => Some(2),
         SidebarMode::PluginSlot { .. } => None,
     };
 
-    let mode_switch = SegmentedControl::new(&["Files", "Search"], mode_idx)
+    let mode_switch = SegmentedControl::new(&["Files", "Search", "Tags"], mode_idx)
         .key("sidebar-mode-switch")
-        .icon(0, &icons::FOLDER_OPEN)
-        .icon(1, &icons::SEARCH)
+        .segment_key(0, "sidebar-mode-files")
+        .segment_key(1, "sidebar-mode-search")
+        .segment_key(2, "sidebar-mode-tags")
         .width(None)
-        .on_pick(|s: &mut AppState, idx, tx| {
-            s.sidebar_mode = if idx == 0 {
-                SidebarMode::Files
-            } else {
-                SidebarMode::Search
-            };
-            if s.sidebar_mode == SidebarMode::Search {
+        .on_pick(|s: &mut AppState, idx, tx| match idx {
+            0 => s.sidebar_mode = SidebarMode::Files,
+            1 => {
+                s.sidebar_mode = SidebarMode::Search;
                 s.vault_search_query.focused = true;
                 tx.focus("vault-search-input", false);
             }
+            _ => s.show_tags_panel(tx),
         })
         .build(k);
 
@@ -86,6 +86,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
     let body = match &s.sidebar_mode {
         SidebarMode::Files => files_panel(s, theme, layer),
         SidebarMode::Search => search_panel(s, theme),
+        SidebarMode::Tags => crate::views::tags_pane::tags_panel(s, theme),
         SidebarMode::PluginSlot { plugin_id, slot_id } => {
             if let Some(slot) = s.kernel.slots.find(plugin_id, slot_id) {
                 let mut inner = col().w_full().padding(10.0).gap(10.0);
