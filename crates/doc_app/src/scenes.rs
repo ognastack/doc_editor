@@ -299,7 +299,7 @@ pub fn scene_vault_search(s: &mut AppState) {
     s.kernel.config.view_mode = ViewMode::Split;
     s.sidebar_open = true;
     s.sidebar_mode = SidebarMode::Search;
-    s.vault_search_query = TextEdit::new("Rune");
+    s.vault_search.query = TextEdit::new("Rune");
     s.trigger_vault_search();
 }
 

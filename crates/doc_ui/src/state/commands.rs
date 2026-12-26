@@ -197,7 +197,7 @@ impl AppState {
             core_commands::FOCUS_VAULT_SEARCH => {
                 self.sidebar_open = true;
                 self.sidebar_mode = SidebarMode::Search;
-                self.vault_search_query.focused = true;
+                self.vault_search.query.focused = true;
                 tx.focus("vault-search-input", false);
                 self.save_current_session();
             }

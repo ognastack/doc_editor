@@ -36,13 +36,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use doc_kernel::{
-    DocumentBuffer, FileSearchResult, NoopPluginRuntime, PluginRuntime, WorkspaceKernel,
-};
+use doc_kernel::{DocumentBuffer, NoopPluginRuntime, PluginRuntime, WorkspaceKernel};
 use doc_storage::config::{AppConfig, ThemeMode, VaultSession, ViewMode};
 use doc_storage::normalize_slash_path;
 
@@ -226,15 +224,8 @@ pub struct AppState {
     /// Find and replace in the active note.
     pub find: find::FindState,
 
-    // Vault full-text search
-    pub vault_search_query: TextEdit,
-    pub vault_search_case: bool,
-    pub vault_search_results: Vec<FileSearchResult>,
-    pub vault_search_in_flight: bool,
-    pub vault_search_gen: u64,
-    pub vault_search_rx: Option<Receiver<(u64, Vec<FileSearchResult>)>>,
-    /// Cancellation flag of the in-flight background search (set when superseded).
-    pub vault_search_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Full-text search across the vault, run in the background.
+    pub vault_search: vault_ops::VaultSearch,
 
     // Overlays
     pub palette: Option<PaletteMode>,
@@ -372,13 +363,7 @@ impl AppState {
             watched_files: Vec::new(),
             pdf_text: doc_kernel::files::extract_pdf_text,
             find: Default::default(),
-            vault_search_query: TextEdit::new(""),
-            vault_search_case: false,
-            vault_search_results: Vec::new(),
-            vault_search_in_flight: false,
-            vault_search_gen: 0,
-            vault_search_rx: None,
-            vault_search_cancel: None,
+            vault_search: Default::default(),
             palette: None,
             palette_query: TextEdit::new(""),
             palette_selected: 0,
@@ -671,16 +656,16 @@ impl AppState {
         }
 
         // 3. Drain background full-text vault search results
-        if let Some(rx) = &self.vault_search_rx {
+        if let Some(rx) = &self.vault_search.rx {
             let mut latest = None;
             while let Ok(item) = rx.try_recv() {
                 latest = Some(item);
             }
             if let Some((gen_id, results)) = latest
-                && gen_id == self.vault_search_gen
+                && gen_id == self.vault_search.generation
             {
-                self.vault_search_results = results;
-                self.vault_search_in_flight = false;
+                self.vault_search.results = results;
+                self.vault_search.in_flight = false;
                 changed = true;
             }
         }

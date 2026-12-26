@@ -38,7 +38,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
             0 => s.sidebar_mode = SidebarMode::Files,
             1 => {
                 s.sidebar_mode = SidebarMode::Search;
-                s.vault_search_query.focused = true;
+                s.vault_search.query.focused = true;
                 tx.focus("vault-search-input", false);
             }
             _ => s.show_tags_panel(tx),
@@ -357,17 +357,17 @@ fn search_panel(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
 
-    let search_input = TextInput::new(&s.vault_search_query)
+    let search_input = TextInput::new(&s.vault_search.query)
         .placeholder("Search across vault…")
         .leading_icon(k.glyph.search)
         .clear_button()
-        .on_edit(|s: &mut AppState| &mut s.vault_search_query)
+        .on_edit(|s: &mut AppState| &mut s.vault_search.query)
         .on_change(|s: &mut AppState, _| s.trigger_vault_search())
         .build(k)
         .key("vault-search-input");
 
     let case_btn = Button::new("Aa")
-        .variant(if s.vault_search_case {
+        .variant(if s.vault_search.case_sensitive {
             ButtonVariant::Contrast
         } else {
             ButtonVariant::Ghost
@@ -375,27 +375,27 @@ fn search_panel(s: &AppState, theme: &EditorTheme) -> El {
         .control_size(ControlSize::Small)
         .help("Match Case")
         .on_press(|s: &mut AppState| {
-            s.vault_search_case = !s.vault_search_case;
+            s.vault_search.case_sensitive = !s.vault_search.case_sensitive;
             s.trigger_vault_search();
         })
         .build(k)
         .key("vault-search-case");
 
-    let total_hits: usize = s.vault_search_results.iter().map(|f| f.matches.len()).sum();
-    let summary = if s.vault_search_in_flight {
+    let total_hits: usize = s.vault_search.results.iter().map(|f| f.matches.len()).sum();
+    let summary = if s.vault_search.in_flight {
         "Searching…".to_string()
-    } else if s.vault_search_query.text.trim().is_empty() {
+    } else if s.vault_search.query.text.trim().is_empty() {
         "Type to search all .md notes".to_string()
     } else {
         format!(
             "{} matches in {} notes",
             total_hits,
-            s.vault_search_results.len()
+            s.vault_search.results.len()
         )
     };
 
     let mut list = col().w_full().gap(10.0).pb(12.0);
-    for (fi, file_res) in s.vault_search_results.iter().enumerate() {
+    for (fi, file_res) in s.vault_search.results.iter().enumerate() {
         let mut group = col()
             .key(format!("search-file-{fi}"))
             .w_full()

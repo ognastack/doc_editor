@@ -20,6 +20,7 @@ use super::{
     AgentStatus, AppState, InspectorTab, NewItemKind, NewItemPrompt, NoteJump, SidebarMode,
     TabViewState, VaultChange,
 };
+use doc_kernel::FileSearchResult;
 
 impl AppState {
     /// Open `root` from a user action (switcher, menu, folder dialog). Asks first while an agent
@@ -156,12 +157,12 @@ impl AppState {
         self.window_save_due = None;
         self.retained_images.borrow_mut().clear();
         // A search still running in the old vault must not deliver into the new one.
-        if let Some(cancel) = self.vault_search_cancel.take() {
+        if let Some(cancel) = self.vault_search.cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
-        self.vault_search_gen = self.vault_search_gen.wrapping_add(1);
-        self.vault_search_rx = None;
-        self.vault_search_in_flight = false;
+        self.vault_search.generation = self.vault_search.generation.wrapping_add(1);
+        self.vault_search.rx = None;
+        self.vault_search.in_flight = false;
         // A clip downloading for the old vault must not land in the new one.
         self.clip_dialog = None;
         self.main_file = None;
@@ -172,8 +173,8 @@ impl AppState {
         self.source_picker_cache.replace(None);
         // "Clipped to …" and the like name notes of the previous vault.
         self.status_message = None;
-        self.vault_search_results.clear();
-        self.vault_search_query = TextEdit::new("");
+        self.vault_search.results.clear();
+        self.vault_search.query = TextEdit::new("");
         self.tree_filter = TextEdit::new("");
         self.find.open = false;
         self.find.replace_open = false;
@@ -792,19 +793,19 @@ impl AppState {
     // -------------------------------------------------------------------------
 
     pub fn trigger_vault_search(&mut self) {
-        let query = self.vault_search_query.text.trim().to_string();
-        self.vault_search_gen = self.vault_search_gen.wrapping_add(1);
-        let gen_id = self.vault_search_gen;
+        let query = self.vault_search.query.text.trim().to_string();
+        self.vault_search.generation = self.vault_search.generation.wrapping_add(1);
+        let gen_id = self.vault_search.generation;
 
         // Each keystroke supersedes the previous search: stop it instead of letting every
         // keystroke's full-vault scan run to completion in parallel.
-        if let Some(prev) = self.vault_search_cancel.take() {
+        if let Some(prev) = self.vault_search.cancel.take() {
             prev.store(true, Ordering::Relaxed);
         }
 
         if query.is_empty() {
-            self.vault_search_results.clear();
-            self.vault_search_in_flight = false;
+            self.vault_search.results.clear();
+            self.vault_search.in_flight = false;
             return;
         }
 
@@ -812,7 +813,7 @@ impl AppState {
             return;
         };
         let files = self.kernel.index.all_notes();
-        let case_sensitive = self.vault_search_case;
+        let case_sensitive = self.vault_search.case_sensitive;
         let wake = self.waker.clone();
         // Search what the user sees: unsaved buffer text wins over the copy on disk.
         let overrides: HashMap<PathBuf, String> = self
@@ -826,7 +827,7 @@ impl AppState {
         let cancel = Arc::new(AtomicBool::new(false));
 
         if wake.is_none() {
-            self.vault_search_results = search_vault_fulltext_with(
+            self.vault_search.results = search_vault_fulltext_with(
                 store.as_ref(),
                 &files,
                 &query,
@@ -836,14 +837,14 @@ impl AppState {
                 &cancel,
             )
             .unwrap_or_default();
-            self.vault_search_in_flight = false;
+            self.vault_search.in_flight = false;
             return;
         }
 
         let (tx, rx) = mpsc::channel();
-        self.vault_search_rx = Some(rx);
-        self.vault_search_in_flight = true;
-        self.vault_search_cancel = Some(Arc::clone(&cancel));
+        self.vault_search.rx = Some(rx);
+        self.vault_search.in_flight = true;
+        self.vault_search.cancel = Some(Arc::clone(&cancel));
 
         let _ = thread::Builder::new()
             .name("vault-search".into())
@@ -1007,24 +1008,24 @@ mod tests {
         // Stand-in for a search started in A whose results arrive after the switch.
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        s.vault_search_rx = Some(rx);
-        s.vault_search_cancel = Some(Arc::clone(&cancel));
-        s.vault_search_in_flight = true;
-        s.vault_search_query = TextEdit::new("needle");
-        let old_gen = s.vault_search_gen;
+        s.vault_search.rx = Some(rx);
+        s.vault_search.cancel = Some(Arc::clone(&cancel));
+        s.vault_search.in_flight = true;
+        s.vault_search.query = TextEdit::new("needle");
+        let old_gen = s.vault_search.generation;
 
         s.request_open_vault(b.path().to_path_buf());
         assert!(
             cancel.load(Ordering::Relaxed),
             "the old search is cancelled"
         );
-        assert!(s.vault_search_rx.is_none());
-        assert!(!s.vault_search_in_flight);
-        assert!(s.vault_search_query.text.is_empty());
-        assert_ne!(s.vault_search_gen, old_gen);
+        assert!(s.vault_search.rx.is_none());
+        assert!(!s.vault_search.in_flight);
+        assert!(s.vault_search.query.text.is_empty());
+        assert_ne!(s.vault_search.generation, old_gen);
         let _ = tx.send((old_gen, Vec::new()));
         s.poll();
-        assert!(s.vault_search_results.is_empty());
+        assert!(s.vault_search.results.is_empty());
     }
 
     #[test]
@@ -1086,4 +1087,30 @@ fn percent_decode(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Full-text search across the vault, run in the background.
+pub struct VaultSearch {
+    pub query: TextEdit,
+    pub case_sensitive: bool,
+    pub results: Vec<FileSearchResult>,
+    pub in_flight: bool,
+    pub generation: u64,
+    pub rx: Option<mpsc::Receiver<(u64, Vec<FileSearchResult>)>>,
+    /// Cancellation flag of the in-flight background search (set when superseded).
+    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Default for VaultSearch {
+    fn default() -> Self {
+        Self {
+            query: TextEdit::new(""),
+            case_sensitive: false,
+            results: Vec::new(),
+            in_flight: false,
+            generation: 0,
+            rx: None,
+            cancel: None,
+        }
+    }
 }
