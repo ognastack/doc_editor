@@ -6,7 +6,9 @@
 //!   and answers unsupported agent requests itself;
 //! - **driver**: runs `initialize`, `session/new` (+ `authenticate` when asked to) and each
 //!   `session/prompt` turn, blocking on responses so the UI thread never does;
-//! - **stderr**: drains the agent's stderr into [`AgentEvent::Log`] lines.
+//! - **stderr**: drains the agent's stderr into [`AgentEvent::Log`] lines;
+//! - **writer**: writes queued messages to the agent's stdin, so no other thread (above all the
+//!   UI thread) ever blocks on a full pipe when the agent stops reading.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -117,7 +119,9 @@ struct RpcState {
 }
 
 struct Shared {
-    stdin: Mutex<Option<ChildStdin>>,
+    /// Lines for the writer thread; `None` once the connection is closed. The lock is only held
+    /// to queue a line (never across a write), so closing the connection can't block.
+    outgoing: Mutex<Option<Sender<Vec<u8>>>>,
     next_id: AtomicI64,
     rpc: Mutex<RpcState>,
     prompting: AtomicBool,
@@ -158,12 +162,12 @@ impl Shared {
     fn write_message(&self, message: &Value) -> io::Result<()> {
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
-        let mut stdin = lock(&self.stdin);
-        let pipe = stdin
-            .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "agent stdin closed"))?;
-        pipe.write_all(&line)?;
-        pipe.flush()
+        let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "agent stdin closed");
+        lock(&self.outgoing)
+            .as_ref()
+            .ok_or_else(closed)?
+            .send(line)
+            .map_err(|_| closed())
     }
 
     fn request(&self, method: &str, params: Value) -> (i64, Receiver<RpcResult>) {
@@ -217,10 +221,11 @@ impl Shared {
         }
     }
 
-    /// Close the connection for good: stdin is closed, every waiting call fails with `message`,
-    /// and later requests are refused immediately.
+    /// Close the connection for good: stdin is closed (once the writer has sent what is already
+    /// queued), every waiting call fails with `message`, and later requests are refused
+    /// immediately. Never blocks, even when the agent stopped reading its stdin.
     fn mark_dead(&self, message: &str) {
-        *lock(&self.stdin) = None;
+        *lock(&self.outgoing) = None;
         let pending: Vec<_> = {
             let mut rpc = lock(&self.rpc);
             rpc.dead = true;
@@ -239,7 +244,9 @@ fn kill_tree(pid: u32) {
     #[cfg(unix)]
     {
         // The agent leads its own process group (see `process_group(0)` at spawn).
-        if let Ok(pgid) = i32::try_from(pid) {
+        if let Ok(pgid) = i32::try_from(pid)
+            && pgid > 0
+        {
             // SAFETY: plain FFI call; a stale or invalid group id only yields ESRCH.
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
@@ -308,7 +315,10 @@ impl AgentHandle {
         }
         let mut child = cmd.spawn()?;
         let pid = child.id();
-        let stdin = child.stdin.take();
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("agent stdin unavailable"))?;
         let stdout = child
             .stdout
             .take()
@@ -316,8 +326,9 @@ impl AgentHandle {
         let stderr = child.stderr.take();
 
         let (event_tx, event_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel();
         let shared = Arc::new(Shared {
-            stdin: Mutex::new(stdin),
+            outgoing: Mutex::new(Some(out_tx)),
             next_id: AtomicI64::new(1),
             rpc: Mutex::new(RpcState::default()),
             prompting: AtomicBool::new(false),
@@ -332,6 +343,12 @@ impl AgentHandle {
         let (cmd_tx, cmd_rx) = mpsc::channel();
 
         let started = (|| -> io::Result<()> {
+            {
+                let shared = Arc::clone(&shared);
+                thread::Builder::new()
+                    .name("acp-writer".into())
+                    .spawn(move || writer_loop(&shared, stdin, &out_rx))?;
+            }
             let (stderr_done_tx, stderr_done_rx) = mpsc::channel::<()>();
             if let Some(stderr) = stderr {
                 let shared = Arc::clone(&shared);
@@ -479,9 +496,11 @@ impl AgentHandle {
     pub fn kill(&self) {
         self.shared.stopped_by_user.store(true, Ordering::SeqCst);
         self.shared.mark_dead("agent stopped");
-        kill_tree(self.pid);
-        // The reader only holds this lock for non-blocking `try_wait` calls.
+        // The reader only holds this lock for non-blocking `try_wait` calls. Once it has reaped
+        // the agent the slot is empty: its process id (and group id) may then belong to an
+        // unrelated process, so nothing is signalled.
         if let Some(child) = lock(&self.child).as_mut() {
+            kill_tree(self.pid);
             let _ = child.kill();
         }
     }
@@ -584,7 +603,11 @@ fn reap(child: &Mutex<Option<Child>>, pid: u32) -> Option<std::process::ExitStat
             let mut guard = lock(child);
             let c = guard.as_mut()?;
             match c.try_wait() {
-                Ok(Some(status)) => return Some(status),
+                Ok(Some(status)) => {
+                    // Reaped: its id is free for reuse, so `kill` must not signal it any more.
+                    *guard = None;
+                    return Some(status);
+                }
                 Ok(None) => {}
                 Err(_) => return None,
             }
@@ -599,6 +622,18 @@ fn reap(child: &Mutex<Option<Child>>, pid: u32) -> Option<std::process::ExitStat
         }
         thread::sleep(Duration::from_millis(15));
     }
+}
+
+/// Write queued lines to the agent's stdin until the connection closes. A failed write (the
+/// agent closed its stdin, or died) closes the connection.
+fn writer_loop(shared: &Shared, mut stdin: ChildStdin, lines: &Receiver<Vec<u8>>) {
+    for line in lines {
+        if let Err(e) = stdin.write_all(&line).and_then(|()| stdin.flush()) {
+            shared.mark_dead(&format!("could not write to agent: {e}"));
+            break;
+        }
+    }
+    // Dropping `stdin` closes the pipe: the agent sees end of input.
 }
 
 fn handle_incoming(shared: &Shared, message: Value) {
@@ -660,12 +695,44 @@ fn handle_incoming(shared: &Shared, message: Value) {
     }
 }
 
+/// Read one `\n`-terminated line, keeping at most `max` bytes of it and discarding the rest,
+/// so an endless line costs no memory and doesn't end the reading. `Ok(0)` at end of input.
+fn read_capped_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> io::Result<usize> {
+    let mut total = 0;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            return Ok(total);
+        }
+        let (taken, done) = match available.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (available.len(), false),
+        };
+        let room = max.saturating_sub(buf.len());
+        buf.extend_from_slice(&available[..taken.min(room)]);
+        reader.consume(taken);
+        total += taken;
+        if done {
+            return Ok(total);
+        }
+    }
+}
+
 fn stderr_loop(shared: &Shared, stderr: impl Read) {
     let mut reader = BufReader::new(stderr);
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        match read_bounded_line(&mut reader, &mut buf, 1024 * 1024) {
+        // Keep reading past an overlong line: closing stderr could kill the agent (SIGPIPE).
+        match read_capped_line(&mut reader, &mut buf, MAX_LOG_LINE * 4) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
@@ -864,5 +931,74 @@ mod tests {
         let mut buf = Vec::new();
         assert!(read_bounded_line(&mut big, &mut buf, 64).is_err());
         assert!(buf.len() <= 65);
+    }
+
+    #[test]
+    fn overlong_stderr_lines_are_cut_and_reading_goes_on() {
+        let mut input = vec![b'x'; 100];
+        input.extend_from_slice(b"\nnext\n");
+        let mut r = io::Cursor::new(input);
+        let mut buf = Vec::new();
+        assert_eq!(read_capped_line(&mut r, &mut buf, 10).unwrap(), 101);
+        assert_eq!(buf, b"xxxxxxxxxx");
+        buf.clear();
+        assert_eq!(read_capped_line(&mut r, &mut buf, 10).unwrap(), 5);
+        assert_eq!(buf, b"next\n");
+        buf.clear();
+        assert_eq!(read_capped_line(&mut r, &mut buf, 10).unwrap(), 0);
+    }
+
+    /// An agent that never reads its stdin: writes to it must not block the caller (the UI
+    /// thread), and stopping it must not wait for the full pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_full_stdin_pipe_blocks_neither_answers_nor_kill() {
+        let handle = AgentHandle::spawn(SpawnOptions {
+            command: AgentCommand::new("sleep", ["30"]),
+            cwd: std::env::temp_dir(),
+            path_env: None,
+            env: Vec::new(),
+            client_name: "test".into(),
+            client_version: "0".into(),
+            wake: None,
+        })
+        .unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            // Far more than any pipe buffer (64 KiB on Linux, 16 KiB on macOS).
+            let big = "x".repeat(1024 * 1024);
+            for i in 0..4 {
+                handle.respond_read(acp::RequestId::Number(i), Ok(big.clone()));
+            }
+            let _ = done_tx.send("answered");
+            handle.kill();
+            let _ = done_tx.send("killed");
+            // The reader reports the exit once the killed agent's stdout closes.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if handle
+                    .drain_events()
+                    .iter()
+                    .any(|e| matches!(e, AgentEvent::Exited { .. }))
+                {
+                    let _ = done_tx.send("exited");
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let wait = Duration::from_secs(10);
+        assert_eq!(
+            done_rx.recv_timeout(wait),
+            Ok("answered"),
+            "an answer blocked"
+        );
+        assert_eq!(done_rx.recv_timeout(wait), Ok("killed"), "kill blocked");
+        assert_eq!(
+            done_rx.recv_timeout(wait),
+            Ok("exited"),
+            "the agent kept running"
+        );
+        worker.join().unwrap();
     }
 }
