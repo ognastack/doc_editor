@@ -20,6 +20,7 @@ pub mod paste;
 mod plugin_bridge;
 mod plugin_windows;
 pub mod preview;
+mod quit;
 mod scroll;
 pub mod slash;
 mod tables;
@@ -239,6 +240,8 @@ pub struct AppState {
 
     // Status message
     pub status_message: Option<(String, Instant)>,
+    /// When a quit was last held for edits that couldn't be saved (see `state::quit`).
+    pub quit_held_at: Option<Instant>,
 
     // Disable disk config persistence during headless test scenes
     pub persist_enabled: bool,
@@ -300,6 +303,7 @@ impl AppState {
             viewer_docs: HashMap::new(),
             slash: Default::default(),
             status_message: None,
+            quit_held_at: None,
             persist_enabled: true,
         };
         {
@@ -339,26 +343,7 @@ impl AppState {
         let timer_wake = wake.clone();
         let _ = thread::Builder::new()
             .name("autosave-timer".into())
-            .spawn(move || {
-                let mut next_deadline: Option<Instant> = None;
-                loop {
-                    let wait = next_deadline.map(|d| d.saturating_duration_since(Instant::now()));
-                    match wait {
-                        Some(dur) => match rx.recv_timeout(dur) {
-                            Ok(new_dl) => next_deadline = Some(new_dl),
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
-                                next_deadline = None;
-                                timer_wake();
-                            }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        },
-                        None => match rx.recv() {
-                            Ok(new_dl) => next_deadline = Some(new_dl),
-                            Err(_) => break,
-                        },
-                    }
-                }
-            });
+            .spawn(move || run_wake_timer(rx, move || timer_wake()));
         self.autosave_wake_tx = Some(tx);
         self.waker = Some(wake.clone());
 
@@ -467,26 +452,67 @@ impl AppState {
         self.reprepare_viewer_docs();
     }
 
+    /// Save the active tab's edits (switching tabs). A tab in conflict with the disk is left
+    /// alone: it waits for Reload or Keep Mine, like autosave does.
     pub fn flush_active_if_dirty(&mut self) {
         if let Some(idx) = self.kernel.buffers.active_index
+            && !self.kernel.buffers.buffers[idx].conflict_on_disk
             && let Err(e) = self.kernel.save_buffer(idx)
         {
             self.set_status(format!("Save failed: {e}"));
         }
     }
 
+    /// Save everything before the windows close (switching or closing the vault, quitting):
+    /// a diagram window's draft that can't go into its block is added at its note's end.
     pub fn flush_all_dirty(&mut self) {
         // Diagram windows' last edits go into their notes first.
         self.flush_diagram_windows();
+        self.flush_dirty_notes();
+    }
+
+    /// Save everything while the windows stay open (before an agent reads the vault): a
+    /// diagram window in conflict with its note keeps its draft and its choice.
+    pub fn flush_all_dirty_keeping_windows(&mut self) {
+        self.write_diagram_windows();
+        self.flush_dirty_notes();
+    }
+
+    fn flush_dirty_notes(&mut self) {
         if let Some((path, err)) = self.kernel.flush_all_dirty().first() {
             self.set_status(format!("Save failed for {}: {err}", path.display()));
         }
     }
 
+    /// Save the active tab now (`Cmd/Ctrl+S`). A tab whose file changed on disk while it had
+    /// unsaved edits is not saved over the other version: that takes Keep Mine.
+    pub fn save_active_note(&mut self) {
+        let Some(idx) = self.kernel.buffers.active_index else {
+            return;
+        };
+        if self.kernel.buffers.buffers[idx].conflict_on_disk {
+            let name = self.kernel.buffers.buffers[idx].id.clone();
+            self.set_status(format!(
+                "{name} changed on disk: Reload from Disk or Keep Mine to resolve it"
+            ));
+            return;
+        }
+        self.force_save_active();
+    }
+
+    /// Write the active tab to disk, over the disk's version if that changed (Keep Mine).
     pub fn force_save_active(&mut self) {
         let Some(idx) = self.kernel.buffers.active_index else {
             return;
         };
+        self.overwrite_note_to_disk(idx);
+    }
+
+    /// Write buffer `idx` to disk, over the disk's version if that changed (Keep Mine).
+    pub fn overwrite_note_to_disk(&mut self, idx: usize) {
+        if idx >= self.kernel.buffers.buffers.len() {
+            return;
+        }
         self.kernel.buffers.buffers[idx].dirty = true;
         match self.kernel.save_buffer(idx) {
             Ok(_) => {
@@ -698,5 +724,59 @@ impl AppState {
         if self.persist_enabled {
             let _ = self.kernel.config.save_default();
         }
+    }
+}
+
+/// Wake the UI at every deadline sent on `rx` (autosaves of notes and diagram drafts), until
+/// the sender is dropped. Every deadline is kept: an earlier one arriving (a diagram's shorter
+/// delay) must not replace a later one still to come, or that note waits for the next key.
+fn run_wake_timer(rx: mpsc::Receiver<Instant>, wake: impl Fn()) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let mut deadlines: BinaryHeap<Reverse<Instant>> = BinaryHeap::new();
+    loop {
+        let next = deadlines.peek().map(|Reverse(d)| *d);
+        let received = match next {
+            Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        match received {
+            Ok(deadline) => deadlines.push(Reverse(deadline)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let now = Instant::now();
+                while deadlines.peek().is_some_and(|Reverse(d)| *d <= now) {
+                    deadlines.pop();
+                }
+                wake();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn an_earlier_deadline_does_not_cancel_a_later_one() {
+        let (tx, rx) = mpsc::channel::<Instant>();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let timer = thread::spawn(move || {
+            run_wake_timer(rx, move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        let start = Instant::now();
+        // A note's autosave, then a diagram's shorter one sent just after.
+        tx.send(start + Duration::from_millis(250)).unwrap();
+        tx.send(start + Duration::from_millis(60)).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(wakes.load(Ordering::SeqCst), 2, "woken for both deadlines");
+        drop(tx);
+        timer.join().unwrap();
     }
 }

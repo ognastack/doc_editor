@@ -270,8 +270,21 @@ impl AppState {
             tx.focus_window(other.key.clone());
             return;
         }
-        if let Some(entry) = self.windows.registry.get_mut(key) {
-            entry.content = content;
+        let Some(entry) = self.windows.registry.get_mut(key) else {
+            return;
+        };
+        entry.content = content;
+        // Another note, not a rename: the window's editor (its text, cursor and undo
+        // history) was the old note's. Kept, the next sync would take the new note's text in
+        // as an undo step (Undo would then write the old note's text into the new one), and
+        // a keystroke before that sync would send the old text to the new note's buffer.
+        // Only the window's mode and split carry over.
+        if let Some(old) = self.windows.editors.remove(key) {
+            self.sync_window_editors();
+            if let Some(w) = self.windows.editors.get_mut(key) {
+                w.mode = old.mode;
+                w.split_ratio = old.split_ratio;
+            }
         }
         self.sync_viewer_docs();
         self.save_current_session();
@@ -295,6 +308,9 @@ impl AppState {
                 "{} changed on disk: reload or overwrite it before changing checkboxes",
                 note.display()
             ));
+            return;
+        }
+        if self.preview_click_is_stale(&doc_storage::normalize_slash_path(note)) {
             return;
         }
         let Some(raw) = self.shown_note_text(note) else {
@@ -518,6 +534,58 @@ mod tests {
         in_window(&mut s, &a, |s, tx| s.handle_viewer_link(&a, &url, tx));
         assert_eq!(viewer_note(&s, &a), PathBuf::from("B.md"));
         assert_eq!(viewer_note(&s, &c), PathBuf::from("C.md"));
+    }
+
+    #[test]
+    fn following_a_link_gives_the_window_a_fresh_editor_for_the_new_note() {
+        let dir = vault(&[
+            ("Welcome.md", "# Welcome"),
+            ("A.md", "# A\n[[B]]"),
+            ("B.md", "# B"),
+        ]);
+        let mut s = state_in(&dir);
+        // B is open in a tab, so its buffer is there for a keystroke right after the click.
+        s.open_note(Path::new("B.md"), None);
+        let a = s.open_note_window(Path::new("A.md")).unwrap();
+        s.set_window_mode(&a, doc_storage::config::ViewMode::Preview);
+        let url = vault_url_for(&s, "A.md", "B");
+        in_window(&mut s, &a, |s, tx| s.handle_viewer_link(&a, &url, tx));
+        assert_eq!(viewer_note(&s, &a), PathBuf::from("B.md"));
+
+        // Typed at once (before any poll): the keystroke goes into B's text, not A's.
+        {
+            let edit = s.window_edit_mut(&a).unwrap();
+            let typed = format!("{}!", edit.text);
+            edit.replace_text_recorded(typed);
+        }
+        s.on_window_editor_changed(&a);
+        s.poll();
+        let b = s.kernel.buffers.position_by_id("B.md").unwrap();
+        assert_eq!(s.kernel.buffers.buffers[b].content, "# B!");
+        assert_eq!(
+            s.window_mode(&a),
+            doc_storage::config::ViewMode::Preview,
+            "the window's mode is kept"
+        );
+
+        // Undo takes back only the keystroke: A's text never becomes an undo step of B's.
+        s.window_edit_mut(&a).unwrap().undo();
+        s.on_window_editor_changed(&a);
+        let b = s.kernel.buffers.position_by_id("B.md").unwrap();
+        assert_eq!(s.kernel.buffers.buffers[b].content, "# B");
+        s.window_edit_mut(&a).unwrap().undo();
+        s.on_window_editor_changed(&a);
+        let b = s.kernel.buffers.position_by_id("B.md").unwrap();
+        assert_eq!(s.kernel.buffers.buffers[b].content, "# B");
+        s.kernel.flush_all_dirty();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("B.md")).unwrap(),
+            "# B"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("A.md")).unwrap(),
+            "# A\n[[B]]"
+        );
     }
 
     /// The URL the preview gives a wikilink to `target` in `from`.

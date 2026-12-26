@@ -56,6 +56,9 @@ impl AppState {
             if call.is_cancelled() {
                 continue;
             }
+            // What was typed reaches the index (links, tags, search) before a call reads it,
+            // and before a rename retargets links from it.
+            self.poll_note_updates(true);
             // Full-text search reads every note: on a worker, so the editor stays responsive.
             if call.method == "search.text" {
                 match self

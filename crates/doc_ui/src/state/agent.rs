@@ -267,7 +267,7 @@ impl AppState {
             return;
         };
         // The agent's own tools may read files from disk: save pending edits first.
-        self.flush_all_dirty();
+        self.flush_all_dirty_keeping_windows();
 
         let wake = self.waker.clone();
         let spawned = AgentHandle::spawn(SpawnOptions {
@@ -407,7 +407,7 @@ impl AppState {
         }
 
         // Agents that read through their own tools see the current text on disk.
-        self.flush_all_dirty();
+        self.flush_all_dirty_keeping_windows();
         let sent = self.agent.handle.as_ref().is_some_and(|h| h.prompt(blocks));
         if sent {
             self.agent.transcript.push_user(text, context);
@@ -505,6 +505,9 @@ impl AppState {
         {
             view.edit.replace_text_recorded(&content);
         }
+        // Its windows too, now: a key typed there before the next sync would send their old
+        // text back to the buffer, undoing the change.
+        self.sync_note_views(idx, super::note_windows::EditFrom::Tab);
         self.prepare_buffer_at(idx);
         if let Some(tx) = &self.autosave_wake_tx {
             let _ = tx.send(Instant::now() + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
@@ -677,7 +680,12 @@ impl AppState {
         if let Some(path) = path_from_file_uri(url)
             && let Ok(rel) = self.kernel.agent_rel_path(&path)
         {
-            self.open_note_and_scroll(&rel, None, tx);
+            if doc_storage::is_markdown_path(&rel) {
+                self.open_note_and_scroll(&rel, None, tx);
+            } else {
+                // Not a note: its viewer, never a Markdown tab.
+                self.open_file(&rel);
+            }
             return;
         }
         self.handle_preview_link(url, tx);

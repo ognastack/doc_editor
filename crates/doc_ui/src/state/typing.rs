@@ -124,6 +124,19 @@ impl AppState {
         }
     }
 
+    /// A preview checkbox of `id` was clicked. The click names a task of the preview as last
+    /// prepared; while typing waits for its pause the text has moved on, and the same task
+    /// number may be another line. Then the preview is brought up to date and the click is
+    /// refused (the user clicks again, on what they now see). Returns whether it was stale.
+    pub(super) fn preview_click_is_stale(&mut self, id: &str) -> bool {
+        if !self.pending_note_updates.iter().any(|(p, _)| p == id) {
+            return false;
+        }
+        self.flush_note_update(id);
+        self.set_status("The preview was catching up with your typing: click the checkbox again");
+        true
+    }
+
     /// Drop a pending update for `id`: it is about to be done in full.
     pub(super) fn forget_pending_note_update(&mut self, id: &str) {
         self.pending_note_updates.retain(|(p, _)| p != id);
@@ -211,6 +224,76 @@ mod tests {
         assert_eq!(shifted(old, "aaaaa [[X]]"), ["[[X]]"]);
         assert_eq!(shifted(old, "aaa [[X]]"), ["[[X]]"]);
         assert_eq!(shifted(old, ""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_checkbox_clicked_before_the_preview_caught_up_toggles_nothing() {
+        use std::path::Path;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("Note.md"), "- [ ] Old\n").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s.open_note(Path::new("Note.md"), None);
+        let chunk = |s: &AppState| match &s.active_buffer().unwrap().prepared.segments[0] {
+            doc_markdown::PreviewSegment::MarkdownChunk { markdown, task_map } => {
+                (markdown.clone(), task_map.clone())
+            }
+            other => panic!("{other:?}"),
+        };
+        // The preview shows Old as its first task; a task is typed above it.
+        let (md, map) = chunk(&s);
+        let old_box = md.find("[ ]").unwrap();
+        let typed = "- [ ] New\n- [ ] Old\n".to_owned();
+        s.active_edit_mut().unwrap().replace_text(&typed);
+        let idx = s.kernel.buffers.active_index.unwrap();
+        s.note_text_typed(idx, typed.clone(), (10, 10), EditFrom::Tab);
+
+        // Old's checkbox, clicked in the preview still on screen.
+        s.toggle_preview_checkbox(&md, &map, old_box);
+        assert_eq!(
+            s.active_buffer().unwrap().content,
+            typed,
+            "New is not ticked"
+        );
+        assert!(s.pending_note_updates.is_empty(), "the preview caught up");
+
+        // Clicked again on the fresh preview: Old.
+        let (md, map) = chunk(&s);
+        let old_box = md.rfind("[ ]").unwrap();
+        s.toggle_preview_checkbox(&md, &map, old_box);
+        assert_eq!(s.active_buffer().unwrap().content, "- [ ] New\n- [x] Old\n");
+    }
+
+    #[test]
+    fn renaming_right_after_typing_keeps_what_was_typed_in_the_index() {
+        use std::path::Path;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("Note.md"), "Start ").unwrap();
+        std::fs::write(dir.path().join("Other.md"), "# Other\n").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s.open_note(Path::new("Note.md"), None);
+        let idx = s.kernel.buffers.active_index.unwrap();
+        let typed = "Start [[Other]]".to_owned();
+        s.active_edit_mut().unwrap().replace_text(&typed);
+        s.note_text_typed(idx, typed, (15, 15), EditFrom::Tab);
+        s.commit_tree_rename("Note.md", "Renamed.md");
+        assert!(s.pending_note_updates.is_empty());
+        assert_eq!(
+            s.kernel.index.outgoing_for(Path::new("Renamed.md")).len(),
+            1,
+            "the typed link is indexed under the new name"
+        );
     }
 
     #[test]

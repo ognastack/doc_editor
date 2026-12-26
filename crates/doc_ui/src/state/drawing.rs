@@ -1070,6 +1070,34 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_window_of_the_last_vault_cannot_save_into_the_next() {
+        let (_a, mut s) = vault(&[("Plan.md", "# Plan\n")], "Plan.md");
+        let mut d = Drawing::default();
+        d.items.push(doc_markdown::drawing::Item::new(
+            doc_markdown::drawing::Tool::Rect,
+            [10.0, 10.0],
+            "#000000",
+            2.0,
+            false,
+        ));
+        d.items[0].extend([50.0, 50.0]);
+        let file = s.kernel.create_drawing(&d).unwrap();
+        let key = s.open_drawing_window(&file).expect("opens");
+        // The next vault has the same drawing at the same path.
+        let b = tempfile::TempDir::new().unwrap();
+        std::fs::write(b.path().join("Welcome.md"), "# B").unwrap();
+        std::fs::create_dir_all(b.path().join(file.parent().unwrap())).unwrap();
+        let svg = doc_markdown::drawing::to_svg(&d);
+        std::fs::write(b.path().join(&file), &svg).unwrap();
+        s.open_vault_path(b.path().to_path_buf());
+
+        // A click on the closing window's toolbar, before the next poll.
+        s.drawing_clear(&key);
+        assert_eq!(std::fs::read_to_string(b.path().join(&file)).unwrap(), svg);
+        assert!(s.windows.drawing_pads.is_empty());
+    }
+
+    #[test]
     fn the_slash_menu_offers_drawing() {
         let names: Vec<&str> = super::super::slash::slash_matches("draw")
             .iter()

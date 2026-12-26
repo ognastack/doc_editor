@@ -221,8 +221,7 @@ fn quick_capture_view(s: &AppState, key: &str, theme: &EditorTheme) -> El {
     let vault = if s.has_vault() {
         Some(s.kernel.vault_name())
     } else {
-        s.capture_fallback_vault()
-            .as_deref()
+        s.capture_fallback_vault_cached()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
     };
@@ -577,7 +576,10 @@ fn secondary_poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
     let graph = s.window_kind_poll(tx);
     // Typing in one place reaches the others at once; this catches any other change.
     let editors = s.sync_window_editors();
-    s.poll_window_save() | graph | editors
+    // Typing in this window wakes this window after its pause: the note's preview, index and
+    // plugins catch up here, not only when the main window next polls.
+    let typed = s.poll_note_updates(false);
+    s.poll_window_save() | graph | editors | typed
 }
 
 fn secondary_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {
@@ -605,6 +607,35 @@ fn secondary_placement(s: &mut AppState, placement: WindowPlacement, tx: &mut Tx
 /// Main-window focus hook (`App::on_focus`).
 pub fn main_window_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {
     s.window_focus_changed(focused, tx);
+}
+
+/// App quit hook (`App::on_quit_request_with_reason`): saves everything it can, and holds the
+/// first quit while edits can't be saved (see `state::quit`).
+pub fn on_quit_request(
+    s: &mut AppState,
+    reason: rune::QuitReason,
+    tx: &mut Tx,
+) -> rune::QuitResponse {
+    if s.quit_requested(reason.is_session_end()) {
+        rune::QuitResponse::Quit
+    } else {
+        // The status bar saying why is in the main window.
+        tx.focus_window(MAIN_WINDOW);
+        rune::QuitResponse::Defer
+    }
+}
+
+/// App quit hook (`App::on_quit`), run before any window closes for the quit: the last
+/// chance to write edits still waiting for autosave, and diagram windows' drafts.
+pub fn on_quit(s: &mut AppState, _tx: &mut Tx) {
+    s.flush_before_quit();
+}
+
+/// Main-window close hook (`App::on_close`). Autosave runs in the main window's poll, so the
+/// notes' edits are written now. Only the notes: on a quit the extra windows may already be
+/// gone, and the session saved by [`on_quit`] keeps them for next time.
+pub fn main_window_close(s: &mut AppState, _tx: &mut Tx) {
+    s.flush_notes_on_close();
 }
 
 /// Work the main window's `poll` does for windows: open and focus the windows asked for.

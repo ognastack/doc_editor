@@ -95,6 +95,9 @@ impl From<StorageError> for ApiError {
             StorageError::NotFound(p) => ApiError::NotFound(normalize_slash_path(&p)),
             StorageError::AlreadyExists(p) => ApiError::Exists(p),
             StorageError::InvalidName(n) => ApiError::InvalidPath(n),
+            StorageError::UnsavedChanges(mut paths) if paths.len() == 1 => {
+                ApiError::DiskConflict(paths.remove(0))
+            }
             other => ApiError::Io(other.to_string()),
         }
     }
