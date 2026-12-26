@@ -536,6 +536,9 @@ impl AppState {
     }
 
     pub fn handle_preview_link(&mut self, url: &str, tx: &mut Tx) {
+        if crate::views::preview_pane::follow_footnote_link(url, tx) {
+            return;
+        }
         if let Some(action) = parse_vault_url(url) {
             match action {
                 // Cmd/Ctrl+click opens the note in a viewer window.

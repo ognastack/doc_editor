@@ -29,6 +29,8 @@ pub const FORMAT_COMMANDS: &[&str] = &[
     core_commands::FORMAT_CODE_BLOCK,
     core_commands::INSERT_MARKDOWN_TABLE,
     core_commands::INSERT_DIVIDER,
+    core_commands::INSERT_CALLOUT,
+    core_commands::INSERT_FOOTNOTE,
     core_commands::INSERT_IMAGE,
     core_commands::INSERT_PROPERTY_TABLE,
     core_commands::EDIT_DIAGRAM,
@@ -91,6 +93,12 @@ impl AppState {
                 self.apply_block_edit(|t, s| insert_block(t, s, InsertBlock::Divider))
             }
             core_commands::INSERT_IMAGE => self.apply_block_edit(insert_image),
+            core_commands::INSERT_CALLOUT => {
+                self.apply_block_edit(doc_markdown::callout::insert_callout)
+            }
+            core_commands::INSERT_FOOTNOTE => {
+                self.apply_block_edit(|t, s| doc_markdown::callout::insert_footnote(t, s, None))
+            }
             core_commands::INSERT_PROPERTY_TABLE => self.insert_property_table(),
             core_commands::TABLE_ROW_ABOVE => {
                 self.apply_table_edit(|t, s| table_edit::insert_row(t, s, false))
@@ -193,7 +201,15 @@ impl AppState {
     }
 
     /// Apply a text transform to the note being edited, as one undoable change.
-    fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {
+    /// Open a folded callout in the preview, or fold an open one (`{note id}/{path}`).
+    pub fn toggle_callout_fold(&mut self, key: &str) {
+        if !self.callout_folds.remove(key) {
+            self.callout_folds.insert(key.to_owned());
+        }
+        self.callout_folds_generation += 1;
+    }
+
+    pub(crate) fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {
         let removal = self.pending_slash_removal.take();
         let Some(edit) = self.active_edit_mut() else {
             return;

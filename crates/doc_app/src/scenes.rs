@@ -69,6 +69,42 @@ pub fn scene_table_editor(s: &mut AppState) {
     }
 }
 
+/// Callouts and footnotes: the Welcome note with a tip, a warning and a folded question,
+/// and a footnote listed under it, in the split view.
+pub fn scene_callouts_footnotes(s: &mut AppState) {
+    scene_split_dark(s);
+    if let Some(edit) = s.active_edit_mut() {
+        let mut text = edit.text.clone();
+        if let Some(p) = text.find("powered by **Rune**.") {
+            text.insert_str(p + "powered by **Rune**".len(), "[^rune]");
+        }
+        if let Some(p) = text.find("\n\n## Quick Links") {
+            text.insert_str(
+                p,
+                "\n\n> [!tip] Plain files, always\n> Every note is a `.md` file: open it in any editor, \
+                 diff it, sync it.\n\n> [!warning] Back up the vault\n> Keep it in git or a synced \
+                 folder; the editor writes straight to disk.\n\n> [!faq]- How do callouts work?\n> \
+                 Start a quote with `[!note]`, `[!tip]`, `[!warning]`…",
+            );
+        }
+        // Keep the note short enough that its footnotes show too.
+        if let Some(p) = text.find("\n\n## Quick Links") {
+            text.truncate(p);
+        }
+        text.push_str(
+            "\n\nThe preview numbers footnotes in reading order[^order] and lists them below.\n\n\
+             [^rune]: A GPU-rendered UI toolkit; the preview draws Markdown natively, with no webview.\n\
+             [^order]: Hover a number to read its footnote, or click it to jump here.\n",
+        );
+        edit.replace_text_recorded(&text);
+    }
+    s.on_active_buffer_changed();
+    // A picture only: the demo vault on disk keeps its note as it is.
+    if let Some(idx) = s.kernel.buffers.active_index {
+        s.kernel.buffers.buffers[idx].dirty = false;
+    }
+}
+
 /// The slash menu, opened on a new line in the Welcome note and filtered by "li".
 pub fn scene_slash_menu(s: &mut AppState) {
     scene_split_dark(s);
@@ -864,6 +900,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("split-light", scene_split_light),
     ("table-editor", scene_table_editor),
     ("slash-menu", scene_slash_menu),
+    ("callouts-footnotes", scene_callouts_footnotes),
     ("preview-rich", scene_preview_rich),
     ("find-replace", scene_find_replace),
     ("quick-switcher", scene_quick_switcher),

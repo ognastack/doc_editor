@@ -211,6 +211,9 @@ impl AppState {
     /// A link was clicked in viewer window `key`. Notes open in the viewer itself (in another
     /// viewer with Cmd/Ctrl, or the one already showing it); web links open in the browser.
     pub fn handle_viewer_link(&mut self, key: &str, url: &str, tx: &mut Tx) {
+        if crate::views::preview_pane::follow_footnote_link(url, tx) {
+            return;
+        }
         let Some(action) = parse_vault_url(url) else {
             self.open_external_link(url, tx);
             return;

@@ -71,6 +71,7 @@ impl AppState {
                 | core_commands::VIEW_SPLIT
                 | core_commands::VIEW_PREVIEW
                 | core_commands::CITE_SOURCE
+                | core_commands::CITE_SOURCE_FOOTNOTE
                 | core_commands::PASTE_AS_CLIPPING
                 | core_commands::RELOAD_ACTIVE_FROM_DISK
                 | core_commands::OVERWRITE_ACTIVE_TO_DISK => self.close_main_file(),
@@ -124,6 +125,7 @@ impl AppState {
             core_commands::CLIP_WEB_PAGE => self.open_clip_dialog(tx),
             core_commands::PASTE_AS_CLIPPING => self.paste_as_clipping(tx),
             core_commands::CITE_SOURCE => self.open_source_picker(tx),
+            core_commands::CITE_SOURCE_FOOTNOTE => self.open_source_footnote_picker(tx),
             core_commands::NEW_FOLDER => {
                 if self.has_vault() {
                     self.open_new_item_dialog(NewItemKind::Folder, None);

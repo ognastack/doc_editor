@@ -1,4 +1,5 @@
 mod agent;
+mod callouts;
 mod capture;
 pub mod clip;
 mod commands;
@@ -28,7 +29,7 @@ mod windows;
 pub use windows::{PendingMain, tx_window};
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -193,6 +194,13 @@ pub struct AppState {
     pub math: math::Client,
     pub images: Option<Arc<ImageCache>>,
     pub retained_images: Rc<RefCell<images::RetainedImages>>,
+    /// Folding callouts (`[!kind]-` / `+`) the reader opened or closed, as `{note id}/{path}`:
+    /// each is the other way from how its note writes it.
+    pub callout_folds: HashSet<String>,
+    /// Bumped when [`Self::callout_folds`] changes, so the preview redraws.
+    pub callout_folds_generation: u64,
+    /// The source picker open now puts its pick in a footnote (Cite Source as Footnote…).
+    pub cite_as_footnote: bool,
     /// The vault file shown in the main area in place of the editor (not a note).
     pub main_file: Option<PathBuf>,
     /// Every shown file's preview: the main area's and each file window's.
@@ -347,6 +355,9 @@ impl AppState {
             math: math::Client::default(),
             images: None,
             retained_images: Rc::new(RefCell::new(images::RetainedImages::default())),
+            callout_folds: HashSet::new(),
+            callout_folds_generation: 0,
+            cite_as_footnote: false,
             main_file: None,
             file_views: HashMap::new(),
             files_seen_rev: 0,

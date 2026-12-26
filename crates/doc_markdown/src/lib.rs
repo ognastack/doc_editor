@@ -1,5 +1,6 @@
 pub mod block_format;
 pub mod bridge;
+pub mod callout;
 pub mod clip;
 pub mod diagram;
 pub mod editor_ops;
@@ -27,8 +28,9 @@ pub use clip::{
 pub use links::{ExternalLink, parse_external_links, url_site};
 pub use metadata::{NoteMetadata, frontmatter_end_offset, parse_note_metadata, parse_tags};
 pub use pipeline::{
-    BlockReplacement, FencedCodeBlock, PreparedDocument, PreviewSegment, parse_fenced_blocks,
-    prepare_document, prepare_document_transformed, toggle_checkbox_in_segment,
+    BlockReplacement, FencedCodeBlock, PreparedDocument, PreparedFootnote, PreviewSegment,
+    parse_fenced_blocks, prepare_document, prepare_document_transformed,
+    toggle_checkbox_in_segment,
 };
 pub use query::{
     BUILTIN_COLUMNS, Condition, DEFAULT_ROW_LIMIT, Op, QueryError, SortKey, Source,

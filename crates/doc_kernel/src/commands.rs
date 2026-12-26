@@ -48,6 +48,9 @@ pub mod core_commands {
     pub const FORMAT_CODE_BLOCK: &str = "core.edit.format_code_block";
     pub const INSERT_MARKDOWN_TABLE: &str = "core.edit.insert_markdown_table";
     pub const INSERT_DIVIDER: &str = "core.edit.insert_divider";
+    pub const INSERT_CALLOUT: &str = "core.edit.insert_callout";
+    pub const INSERT_FOOTNOTE: &str = "core.edit.insert_footnote";
+    pub const CITE_SOURCE_FOOTNOTE: &str = "core.edit.cite_source_footnote";
     pub const INSERT_IMAGE: &str = "core.edit.insert_image";
     pub const EDIT_DIAGRAM: &str = "core.edit.diagram";
     pub const TABLE_ROW_ABOVE: &str = "core.table.row_above";
@@ -400,6 +403,19 @@ impl CommandRegistry {
                 "",
             ),
             (core_commands::INSERT_DIVIDER, "Insert Divider", "Edit", ""),
+            (core_commands::INSERT_CALLOUT, "Insert Callout", "Edit", ""),
+            (
+                core_commands::INSERT_FOOTNOTE,
+                "Insert Footnote",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::CITE_SOURCE_FOOTNOTE,
+                "Cite Source as Footnote…",
+                "Edit",
+                "",
+            ),
             (core_commands::INSERT_IMAGE, "Insert Image", "Edit", ""),
             (
                 core_commands::EDIT_DIAGRAM,
