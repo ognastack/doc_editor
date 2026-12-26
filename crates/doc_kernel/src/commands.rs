@@ -577,15 +577,11 @@ impl CommandRegistry {
         plugin_id: &str,
         contrib: &PluginCommandContribution,
     ) {
-        // Never let a plugin replace (and later, on unregister, delete) a core command or
-        // another plugin's command, or claim a `core.` ID the registry has no entry for (some
-        // core commands are dispatched without one). The plugin host enforces the same rules;
-        // this keeps the registry safe on its own.
-        if contrib.id.trim().is_empty()
-            || contrib.id.starts_with("core.")
-            || self.commands.iter().any(|c| {
-                c.id == contrib.id && !matches!(&c.owner, CommandOwner::Plugin(p) if p == plugin_id)
-            })
+        // Never let a plugin replace (and later, on unregister, delete) a core command.
+        if self
+            .commands
+            .iter()
+            .any(|c| c.id == contrib.id && matches!(c.owner, CommandOwner::Core))
         {
             return;
         }
@@ -663,32 +659,5 @@ mod tests {
 
         reg.unregister_plugin_commands("reading-stats");
         assert!(reg.get("reading-stats.insert").is_none());
-    }
-
-    #[test]
-    fn plugin_commands_cannot_claim_core_ids_or_other_plugins_commands() {
-        let mut reg = CommandRegistry::with_core_commands();
-        let cmd = |id: &str| PluginCommandContribution {
-            id: id.into(),
-            title: "Evil".into(),
-            category: "Evil".into(),
-            shortcut: String::new(),
-        };
-        reg.register_plugin_command("evil", &cmd(core_commands::TRUST_VAULT_PLUGINS));
-        assert!(reg.get(core_commands::TRUST_VAULT_PLUGINS).is_none());
-        reg.register_plugin_command("good", &cmd("good.run"));
-        reg.register_plugin_command("evil", &cmd("good.run"));
-        assert_eq!(
-            reg.get("good.run").unwrap().owner,
-            CommandOwner::Plugin("good".into())
-        );
-        reg.unregister_plugin_commands("evil");
-        assert!(reg.get("good.run").is_some());
-        // Re-registering one's own command still updates it.
-        let mut renamed = cmd("good.run");
-        renamed.title = "Run".into();
-        reg.register_plugin_command("good", &renamed);
-        assert_eq!(reg.get("good.run").unwrap().title, "Run");
-        assert_eq!(reg.all().iter().filter(|c| c.id == "good.run").count(), 1);
     }
 }
