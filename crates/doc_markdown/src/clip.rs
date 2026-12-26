@@ -67,6 +67,29 @@ pub fn clip_selection(html: &str, url: Option<&str>) -> Result<Clipping, ClipErr
     clip(&page, url, true)
 }
 
+/// Copied HTML (from a browser, a word processor) as Markdown, all of it: nothing is taken
+/// for a title or dropped as page chrome. `None` when nothing readable is in it.
+pub(crate) fn fragment_markdown(html: &str, url: Option<&str>) -> Option<String> {
+    let html = cut_at_char(html, MAX_CLIP_HTML);
+    if nested_deeper_than(html, MAX_CLIP_DEPTH) {
+        return None;
+    }
+    let url = url.filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+    let page = format!("<!doctype html><html><body><article>{html}</article></body></html>");
+    let cfg = Config {
+        text_mode: TextMode::Markdown,
+        char_threshold: 0,
+        ..Default::default()
+    };
+    let article = Readability::new(page.as_str(), url, Some(cfg))
+        .ok()?
+        .parse_with_policy(ParsePolicy::Raw)
+        .ok()?;
+    // An empty title keeps every heading.
+    let md = escape_hashtags(&tidy_markdown(&article.text_content, ""));
+    (!md.trim().is_empty()).then_some(md)
+}
+
 /// Deepest element nesting read. Real pages stay far below; a page nested thousands deep
 /// would take Readability minutes.
 pub const MAX_CLIP_DEPTH: usize = 800;

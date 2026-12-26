@@ -69,6 +69,47 @@ pub fn scene_table_editor(s: &mut AppState) {
     }
 }
 
+/// Smart paste: a web page's selection pasted into the Welcome note comes in as Markdown (a
+/// heading, bold, a link, a table), and a URL pasted over "Rune" links it. Through the same
+/// paste handler the editor calls.
+pub fn scene_smart_paste(s: &mut AppState) {
+    scene_split_dark(s);
+    let at = |s: &mut AppState, find: &str, len: usize| {
+        if let Some(edit) = s.active_edit_mut()
+            && let Some(p) = edit.text.find(find)
+        {
+            edit.anchor = p;
+            edit.focus = p + len;
+        }
+    };
+    at(s, "**Rune**", 0);
+    if let Some(edit) = s.active_edit_mut() {
+        edit.anchor += 2;
+        edit.focus = edit.anchor + 4;
+    }
+    s.smart_paste(&rune::ClipboardContent::new(
+        "https://github.com/ognastack/rune",
+    ));
+    at(s, "\n\n## Quick Links", 0);
+    let html = "<h3>Pricing at a glance</h3>\
+        <p>Copied from <a href=\"/pricing\">acme.example</a>: the <b>Team</b> plan is the one most \
+        companies pick, and <i>annual billing</i> saves 20%.</p>\
+        <table><tr><th>Plan</th><th>Seats</th><th>Price</th></tr>\
+        <tr><td>Starter</td><td>3</td><td>$0</td></tr>\
+        <tr><td>Team</td><td>25</td><td>$49</td></tr>\
+        <tr><td>Business</td><td>Unlimited</td><td>$199</td></tr></table>";
+    let plain = "Pricing at a glance Copied from acme.example: the Team plan…";
+    s.smart_paste(
+        &rune::ClipboardContent::new(plain)
+            .with_html(html)
+            .with_url("https://acme.example/plans"),
+    );
+    // A picture only: the demo vault on disk keeps its note as it is.
+    if let Some(idx) = s.kernel.buffers.active_index {
+        s.kernel.buffers.buffers[idx].dirty = false;
+    }
+}
+
 /// The slash menu, opened on a new line in the Welcome note and filtered by "li".
 pub fn scene_slash_menu(s: &mut AppState) {
     scene_split_dark(s);
@@ -864,6 +905,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("split-light", scene_split_light),
     ("table-editor", scene_table_editor),
     ("slash-menu", scene_slash_menu),
+    ("smart-paste", scene_smart_paste),
     ("preview-rich", scene_preview_rich),
     ("find-replace", scene_find_replace),
     ("quick-switcher", scene_quick_switcher),

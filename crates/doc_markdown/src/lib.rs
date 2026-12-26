@@ -7,6 +7,7 @@ pub mod fence;
 pub mod links;
 pub mod metadata;
 pub mod note_edit;
+pub mod paste;
 pub mod pipeline;
 pub mod query;
 pub mod table_edit;

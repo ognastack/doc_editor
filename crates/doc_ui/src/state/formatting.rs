@@ -193,7 +193,7 @@ impl AppState {
     }
 
     /// Apply a text transform to the note being edited, as one undoable change.
-    fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {
+    pub(super) fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {
         let removal = self.pending_slash_removal.take();
         let Some(edit) = self.active_edit_mut() else {
             return;

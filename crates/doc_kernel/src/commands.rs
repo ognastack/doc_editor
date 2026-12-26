@@ -15,6 +15,7 @@ pub mod core_commands {
     pub const OPEN_VAULT_GRAPH: &str = "core.view.vault_graph";
     pub const CLIP_WEB_PAGE: &str = "core.capture.clip_web_page";
     pub const PASTE_AS_CLIPPING: &str = "core.capture.paste_clipping";
+    pub const PASTE_PLAIN_TEXT: &str = "core.edit.paste_plain";
     pub const CITE_SOURCE: &str = "core.edit.cite_source";
     pub const CLOSE_ACTIVE_TAB: &str = "core.file.close_tab";
     pub const SAVE_ACTIVE_NOTE: &str = "core.file.save";
@@ -197,6 +198,12 @@ impl CommandRegistry {
                 "",
             ),
             (core_commands::CITE_SOURCE, "Cite Source…", "Edit", ""),
+            (
+                core_commands::PASTE_PLAIN_TEXT,
+                "Paste as Plain Text",
+                "Edit",
+                shift_primary!("V"),
+            ),
             (
                 core_commands::SWITCH_VAULT,
                 "Switch Vault…",

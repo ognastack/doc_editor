@@ -61,6 +61,16 @@ pub trait VaultStore: Send + Sync {
         Err(StorageError::NotFound(rel_path.to_path_buf()))
     }
 
+    /// Create a vault file that isn't a note (a pasted picture, say) with these bytes, in a
+    /// folder made if needed. Never overwrites: a file already there is
+    /// [`StorageError::AlreadyExists`]. Stores that only hold notes refuse.
+    fn create_file_bytes(&self, rel_path: &Path, _bytes: &[u8]) -> Result<PathBuf> {
+        Err(StorageError::PermissionDenied(format!(
+            "this vault holds only notes, not {}",
+            rel_path.display()
+        )))
+    }
+
     /// A vault file's size and when it last changed.
     fn file_info(&self, rel_path: &Path) -> Option<FileInfo> {
         let _ = rel_path;
