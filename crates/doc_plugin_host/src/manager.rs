@@ -150,6 +150,9 @@ pub struct PluginManager {
     /// config snapshot each call receives. Without it, a call made before the UI applied an
     /// earlier call's `KvSet` would read a stale value and overwrite it (lost update).
     kv_overlay: HashMap<String, HashMap<String, serde_json::Value>>,
+    /// Bumped on every reload, so work prepared for the previous plugin set can tell it is
+    /// stale.
+    load_epoch: u64,
 }
 
 impl Default for PluginManager {
@@ -167,6 +170,7 @@ impl PluginManager {
             command_owners: HashMap::new(),
             block_owners: HashMap::new(),
             kv_overlay: HashMap::new(),
+            load_epoch: 0,
         }
     }
 
@@ -212,6 +216,11 @@ impl PluginManager {
             backend,
         });
         self.sync_registrations(kernel);
+    }
+
+    /// Changes every time the plugin set is reloaded.
+    pub(crate) fn load_epoch(&self) -> u64 {
+        self.load_epoch
     }
 
     fn search_roots_for(&self, vault_root: Option<&Path>) -> Vec<(String, PathBuf)> {
@@ -384,6 +393,7 @@ impl PluginManager {
         Vec<(String, String, Option<UiNode>)>,
         DetachedMutations,
     ) {
+        self.load_epoch += 1;
         self.plugins.clear();
         let mut mutations = DetachedMutations::default();
 
