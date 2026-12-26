@@ -160,11 +160,11 @@ y: signups, churned
 | `from:`, `where:` | Which notes, as in a [property table](#property-tables). Leave both out for the whole vault. |
 | `data:` | A `.csv` or `.tsv` file in the vault to chart instead of notes. Its first row names the columns, and `where:` reads them. |
 | `x:` | What labels each point: a property, a built-in column (`name`, `folder`, `tags`, `modified`) or a CSV column. Default: the note's name, or the file's first column. Rows with the same label (ignoring case) make one point, and a note with a list (such as `tags`) counts once for each item. |
-| `y:` | The numbers, comma-separated: properties or columns, added up for each point, or `count` for how many rows have the label. Several make several series, with a legend. Default: `count` for notes, and every number column for a CSV file. A pie chart takes one. |
-| `sort:` | Order the points by `x` or one of the `y` names, then `asc` (default) or `desc`. Otherwise notes come in order of `x`, and a CSV file's rows in file order. |
-| `limit:` | Most points drawn (default 50, at most 200); the chart says how many more there are. |
+| `y:` | The numbers, comma-separated: properties or columns, added up for each point, or `count` for how many rows have the label. Several make several series, with a legend. Default: `count` for notes, and every number column for a CSV file (up to 8). A pie chart takes one. |
+| `sort:` | Order the points by their label (`x`, or the name `x` stands for) or one of the `y` names, then `asc` (default) or `desc`. Otherwise notes come in order of `x`, and a CSV file's rows in file order. |
+| `limit:` | Most points drawn (default 50, at most 200, and fewer with several series: a chart holds at most 400 labels and values); the chart says how many more there are. |
 
-Numbers may be written as people write them: `1,200`, `1 200`, `$49`, `40%`. A value that isn't a number (`TBD`, `n/a`) adds nothing, and the line under the chart says how many rows had none. A chart is redrawn when the notes it reads change, and when its CSV file changes on disk. A mistake in a chart shows in the preview with its line.
+Numbers may be written as people write them: `1,200`, `1 200`, `$49`, `40%`. In a CSV file split by `;`, as European spreadsheets save them, `,` is the decimal mark (`1.234,5`). A byte-order mark at the start of a file is ignored. A value that isn't a number (`TBD`, `n/a`) adds nothing, and the line under the chart says how many rows had none. A chart is redrawn when the notes it reads change, and when its CSV file changes on disk. A mistake in a chart shows in the preview with its line.
 
 ### Web Clipping
 

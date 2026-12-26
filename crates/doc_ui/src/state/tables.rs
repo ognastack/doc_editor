@@ -256,4 +256,55 @@ mod tests {
         let md = preview(&s, "Board.md");
         assert!(md.contains("x-axis [\"Board\"]"), "{md}");
     }
+
+    /// What a chart block puts in the preview is a chart the Mermaid renderer draws, at the
+    /// limits too: the most points with several series, and odd labels.
+    #[test]
+    fn chart_sources_are_drawable_by_the_renderer() {
+        use doc_markdown::chart::{
+            ChartKind, ChartRow, ChartSpec, Measure, chart_data, chart_mermaid,
+        };
+        let odd = [
+            "Acme \"EU\"",
+            "R&D #1; x",
+            "C:\\new",
+            "a <br> b",
+            "50% %% c",
+            "x --> y",
+            "日本",
+            "``` fence",
+            "k: v",
+            "[brackets]",
+        ];
+        for kind in [ChartKind::Bar, ChartKind::Line, ChartKind::Pie] {
+            for series in [1usize, 2, 8] {
+                if kind == ChartKind::Pie && series > 1 {
+                    continue;
+                }
+                let measures: Vec<Measure> = (0..series)
+                    .map(|i| Measure::Field(format!("s{i}")))
+                    .collect();
+                let rows: Vec<ChartRow> = (0..300)
+                    .map(|i| ChartRow {
+                        label: format!("{} {i}", odd[i % odd.len()]),
+                        values: (0..series)
+                            .map(|j| Some(format!("{}", (i * (j + 1)) as f64 / 7.0)))
+                            .collect(),
+                    })
+                    .collect();
+                let spec = ChartSpec {
+                    kind,
+                    title: Some("A \"title\": with %% things".into()),
+                    limit: Some(200),
+                    ..ChartSpec::default()
+                };
+                let data = chart_data(&spec, "name", &measures, &rows);
+                let src = chart_mermaid(&spec, &data);
+                assert!(
+                    rune_kit::mermaid::supported(&src),
+                    "{kind:?} with {series} series doesn't draw:\n{src}"
+                );
+            }
+        }
+    }
 }

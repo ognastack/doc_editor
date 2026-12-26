@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use doc_markdown::chart::{
-    ChartRow, ChartSpec, Measure, chart_data, chart_error_markdown, chart_markdown,
+    ChartRow, ChartSpec, Measure, chart_data, chart_error_markdown, chart_markdown, check_sort,
     parse_chart_spec, parse_number,
 };
 use doc_markdown::{QueryError, value_text};
@@ -31,6 +31,20 @@ struct CsvRows {
     cut: bool,
 }
 
+/// `1.234,5` as `1234.5`, `12,5 %` as `12.5 %`; other text as it is.
+fn decimal_comma(cell: &str) -> String {
+    let t = cell.trim();
+    if t.matches(',').count() != 1 {
+        return cell.to_owned();
+    }
+    let swapped = t.replace('.', "").replace(',', ".");
+    if parse_number(&swapped).is_some() {
+        swapped
+    } else {
+        cell.to_owned()
+    }
+}
+
 fn error(message: impl Into<String>) -> QueryError {
     QueryError {
         line: 0,
@@ -54,7 +68,7 @@ impl WorkspaceKernel {
         {
             return md.clone();
         }
-        let md = match parse_chart_spec(body).and_then(|spec| self.draw_chart(&spec)) {
+        let md = match parse_chart_spec(body).and_then(|spec| self.draw_chart(&spec, body)) {
             Ok(md) => md,
             Err(e) if e.line == 0 => format!("> **Chart:** {}\n", e.message.replace('\n', " ")),
             Err(e) => chart_error_markdown(&e),
@@ -71,16 +85,16 @@ impl WorkspaceKernel {
         md
     }
 
-    fn draw_chart(&self, spec: &ChartSpec) -> Result<String, QueryError> {
+    fn draw_chart(&self, spec: &ChartSpec, body: &str) -> Result<String, QueryError> {
         match &spec.data {
-            Some(path) => self.draw_csv_chart(spec, path),
-            None => Ok(self.draw_notes_chart(spec)),
+            Some(path) => self.draw_csv_chart(spec, body, path),
+            None => self.draw_notes_chart(spec, body),
         }
     }
 
     /// A chart of the notes `from:` and `where:` pick: `x` (a note's name unless given)
     /// labels each, `y` (how many unless given) is what it shows.
-    fn draw_notes_chart(&self, spec: &ChartSpec) -> String {
+    fn draw_notes_chart(&self, spec: &ChartSpec, body: &str) -> Result<String, QueryError> {
         let mut notes = self.select_notes(&spec.query);
         let x = spec.x.as_deref().unwrap_or("name");
         // Notes in order of `x` (as a property table sorts), so a line over dates reads left
@@ -91,6 +105,9 @@ impl WorkspaceKernel {
         } else {
             spec.y.clone()
         };
+        check_sort(spec, body, x, &measures)?;
+        // What a note lacks counts once, however many labels (list items) it has.
+        let mut missing = vec![0usize; measures.len()];
         let rows: Vec<ChartRow> = notes
             .iter()
             .flat_map(|(_, n)| {
@@ -101,6 +118,13 @@ impl WorkspaceKernel {
                         Measure::Field(f) => self.field_value(n, f).map(|v| value_text(&v)),
                     })
                     .collect();
+                for (m, v) in values.iter().enumerate() {
+                    if matches!(measures[m], Measure::Field(_))
+                        && v.as_deref().and_then(parse_number).is_none()
+                    {
+                        missing[m] += 1;
+                    }
+                }
                 // A list (tags, say) counts the note once for each of its items.
                 let labels: Vec<String> = match self.field_value(n, x) {
                     Some(serde_json::Value::Array(items)) if !items.is_empty() => {
@@ -115,10 +139,23 @@ impl WorkspaceKernel {
                 })
             })
             .collect();
-        chart_markdown(spec, &chart_data(spec, &measures, &rows), "notes")
+        let mut data = chart_data(spec, x, &measures, &rows);
+        data.rows = notes.len();
+        data.missing = measures
+            .iter()
+            .zip(missing)
+            .filter(|(_, n)| *n > 0)
+            .map(|(m, n)| (m.name().to_owned(), n))
+            .collect();
+        Ok(chart_markdown(spec, &data, "notes"))
     }
 
-    fn draw_csv_chart(&self, spec: &ChartSpec, path: &str) -> Result<String, QueryError> {
+    fn draw_csv_chart(
+        &self,
+        spec: &ChartSpec,
+        body: &str,
+        path: &str,
+    ) -> Result<String, QueryError> {
         let csv = self.read_csv(Path::new(path))?;
         let column = |name: &str| -> Result<usize, QueryError> {
             csv.header
@@ -170,6 +207,7 @@ impl WorkspaceKernel {
                 Measure::Field(f) => column(f).map(Some),
             })
             .collect::<Result<_, _>>()?;
+        check_sort(spec, body, &csv.header[x], &measures)?;
         // `where:` on a CSV file's columns, as on notes' properties.
         let header = &csv.header;
         let keep = |row: &Vec<String>| {
@@ -206,7 +244,8 @@ impl WorkspaceKernel {
                     .collect(),
             })
             .collect();
-        let mut md = chart_markdown(spec, &chart_data(spec, &measures, &rows), "rows");
+        let data = chart_data(spec, &csv.header[x], &measures, &rows);
+        let mut md = chart_markdown(spec, &data, "rows");
         if csv.cut {
             md.push_str(&format!(
                 "*Only the first {} rows of `{path}` are charted.*\n",
@@ -239,12 +278,20 @@ impl WorkspaceKernel {
         } else {
             text.as_str()
         };
+        // Spreadsheets save "CSV UTF-8" with a byte-order mark, which isn't part of the header.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let delimiter = if tab {
             '\t'
         } else {
             files::sniff_delimiter(text)
         };
-        let table = files::parse_table(text, delimiter);
+        let mut table = files::parse_table(text, delimiter);
+        if delimiter == ';' {
+            // Files split by `;` come from where `,` is the decimal mark: `1.234,5` is 1234.5.
+            for cell in table.rows.iter_mut().skip(1).flatten() {
+                *cell = decimal_comma(cell);
+            }
+        }
         let mut rows = table.rows.into_iter();
         let header = rows
             .next()
@@ -345,7 +392,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("Data")).unwrap();
         std::fs::write(
             dir.path().join("Data/sales.csv"),
-            "month;region;revenue;units\nJan;EU;\"1,000\";5\nFeb;EU;1500;7\nJan;US;500;n/a\n\nMar;US;;2\n",
+            "month;region;revenue;units\nJan;EU;\"1.000,0\";5\nFeb;EU;1500;7\nJan;US;500;n/a\n\nMar;US;;2\n",
         )
         .unwrap();
         let mut k = WorkspaceKernel::default();
@@ -410,5 +457,50 @@ mod tests {
             "the file's change shows"
         );
         assert_eq!(k.chart_cache.lock().unwrap().len(), 1, "old entries go");
+    }
+
+    #[test]
+    fn review_fixes_for_csv_files_and_captions() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // Excel's "CSV UTF-8" starts with a byte-order mark; European files use `;` and `,`.
+        std::fs::write(
+            dir.path().join("bom.csv"),
+            "\u{feff}month,revenue\nJan,10\nFeb,20\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("eu.csv"),
+            "month;rate\nJan;1,5\nFeb;2,25\nMar;1.200,5\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("A.md"),
+            "---\ntags: [x, y]\nprice: TBD\n---\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("B.md"), "---\ntags: [x]\nprice: 3\n---\n").unwrap();
+        let mut k = WorkspaceKernel::default();
+        k.open_local_vault(dir.path(), None).unwrap();
+
+        let md = k.chart_block_markdown("data: bom.csv\nx: month\nwhere: month = Feb");
+        assert!(md.contains("x-axis [\"Feb\"]"), "{md}");
+        // Sorting by the default x (the first column) works.
+        let md = k.chart_block_markdown("data: bom.csv\nsort: month desc");
+        assert!(md.contains("x-axis [\"Jan\", \"Feb\"]"), "{md}");
+        let md = k.chart_block_markdown("data: eu.csv");
+        assert!(md.contains("bar [1.5, 2.25, 1200.5]"), "{md}");
+
+        // Sorting by the notes' default x, `name`; an unknown sort is an error.
+        let md = k.chart_block_markdown("y: count\nsort: name desc");
+        assert!(md.contains("x-axis [\"B\", \"A\"]"), "{md}");
+        let md = k.chart_block_markdown("sort: price");
+        assert!(md.starts_with("> **Chart, line 1:**"), "{md}");
+
+        // A note with a list counts once in the caption, however many labels it has.
+        let md = k.chart_block_markdown("x: tags\ny: price");
+        assert!(
+            md.contains("*2 notes · 1 without a number for `price`*"),
+            "{md}"
+        );
     }
 }

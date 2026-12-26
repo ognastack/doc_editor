@@ -30,6 +30,9 @@ pub const DEFAULT_POINT_LIMIT: usize = 50;
 /// The most points a chart draws, whatever its `limit:`: more can't be read.
 pub const MAX_POINTS: usize = 200;
 
+/// The most labels and values one chart may hold: the Mermaid renderer draws no more.
+pub const MAX_CHART_ITEMS: usize = 400;
+
 /// What Insert Chart puts in a note.
 pub const CHART_BLOCK_SNIPPET: &str = "```chart\ntype: bar\nfrom: \nx: name\ny: count\n```\n";
 
@@ -262,7 +265,8 @@ pub fn parse_number(text: &str) -> Option<f64> {
     }
     let n: f64 = cleaned.parse().ok()?;
     let n = if neg { -n } else { n };
-    n.is_finite().then_some(n)
+    // Mermaid reads values as 32-bit floats.
+    (n.is_finite() && n.abs() < 1e30).then_some(n)
 }
 
 /// One row going into a chart: its label and, per measure, its text (`None`: no value).
@@ -289,7 +293,9 @@ pub struct ChartData {
 /// Combine rows into points: rows with the same label (ignoring case) make one point, in the
 /// order labels first appear; each measure adds up its numbers, `count` counts the rows. Then
 /// the spec's `sort:` (by `x` or a measure) and `limit:`.
-pub fn chart_data(spec: &ChartSpec, measures: &[Measure], rows: &[ChartRow]) -> ChartData {
+///
+/// `x` names what labels the points (the spec's `x:` or its default), so `sort:` can name it.
+pub fn chart_data(spec: &ChartSpec, x: &str, measures: &[Measure], rows: &[ChartRow]) -> ChartData {
     let mut labels: Vec<String> = Vec::new();
     let mut keys: Vec<String> = Vec::new();
     let mut sums: Vec<Vec<f64>> = vec![Vec::new(); measures.len()];
@@ -337,11 +343,7 @@ pub fn chart_data(spec: &ChartSpec, measures: &[Measure], rows: &[ChartRow]) -> 
         let by = measures
             .iter()
             .position(|m| m.name().eq_ignore_ascii_case(field));
-        let is_x = spec
-            .x
-            .as_deref()
-            .is_some_and(|x| x.eq_ignore_ascii_case(field))
-            || field.eq_ignore_ascii_case("x");
+        let is_x = x.eq_ignore_ascii_case(field) || field.eq_ignore_ascii_case("x");
         if by.is_some() || is_x {
             order.sort_by(|&a, &b| {
                 let ord = match by {
@@ -353,7 +355,13 @@ pub fn chart_data(spec: &ChartSpec, measures: &[Measure], rows: &[ChartRow]) -> 
             });
         }
     }
-    let limit = spec.limit.unwrap_or(DEFAULT_POINT_LIMIT).min(MAX_POINTS);
+    // Every point costs a label and a value per series.
+    let fit = MAX_CHART_ITEMS / (measures.len() + 1).max(2);
+    let limit = spec
+        .limit
+        .unwrap_or(DEFAULT_POINT_LIMIT)
+        .min(MAX_POINTS)
+        .min(fit);
     let hidden = order.len().saturating_sub(limit);
     order.truncate(limit);
     ChartData {
@@ -379,6 +387,37 @@ pub fn chart_data(spec: &ChartSpec, measures: &[Measure], rows: &[ChartRow]) -> 
     }
 }
 
+/// Whether `sort:` names something the chart has: `x` (or what `x` names) or one of the
+/// numbers. A name it doesn't have is a mistake, said with the line it is on.
+pub fn check_sort(
+    spec: &ChartSpec,
+    body: &str,
+    x: &str,
+    measures: &[Measure],
+) -> Result<(), QueryError> {
+    let Some((field, _)) = &spec.sort else {
+        return Ok(());
+    };
+    let known = field.eq_ignore_ascii_case("x")
+        || field.eq_ignore_ascii_case(x)
+        || measures
+            .iter()
+            .any(|m| m.name().eq_ignore_ascii_case(field));
+    if known {
+        return Ok(());
+    }
+    let names: Vec<&str> = std::iter::once(x)
+        .chain(measures.iter().map(Measure::name))
+        .collect();
+    Err(QueryError {
+        line: seen_line(body, "sort").unwrap_or(1),
+        message: format!(
+            "a chart sorts by its labels or its numbers, not `{field}` (sort by: {})",
+            names.join(", ")
+        ),
+    })
+}
+
 /// Text Mermaid reads as one quoted label: no quotes, brackets or line breaks inside.
 fn mermaid_label(text: &str) -> String {
     let clean: String = text
@@ -388,7 +427,11 @@ fn mermaid_label(text: &str) -> String {
             '\n' | '\r' | '\t' => ' ',
             '[' => '(',
             ']' => ')',
-            '#' | ';' | '`' => ' ',
+            '`' => '\'',
+            // Mermaid reads `\n` and `<br>` in a label as line breaks.
+            '\\' => '/',
+            '<' => '‹',
+            '>' => '›',
             c => c,
         })
         .collect();
@@ -400,10 +443,33 @@ fn mermaid_label(text: &str) -> String {
     format!("\"{out}\"")
 }
 
-/// A number as Mermaid reads it: no exponent, at most 4 decimals.
+/// Each label quoted for Mermaid, and told apart when cutting them made two the same.
+fn mermaid_labels(labels: &[String]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    labels
+        .iter()
+        .map(|l| {
+            let mut out = mermaid_label(l);
+            let base = out.trim_matches('"').to_owned();
+            let mut n = 2;
+            while seen.contains(&out.to_lowercase()) {
+                out = format!("\"{base} ({n})\"");
+                n += 1;
+            }
+            seen.push(out.to_lowercase());
+            out
+        })
+        .collect()
+}
+
+/// A number as Mermaid reads it: no exponent, about 6 significant digits.
 fn mermaid_number(n: f64) -> String {
-    let n = if n.abs() < 1e-9 { 0.0 } else { n };
-    let s = format!("{n:.4}");
+    if n == 0.0 || !n.is_finite() {
+        return "0".into();
+    }
+    let magnitude = n.abs().log10().floor() as i32;
+    let decimals = (5 - magnitude).clamp(0, 12) as usize;
+    let s = format!("{n:.decimals$}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s.is_empty() || s == "-" {
         "0".into()
@@ -424,14 +490,10 @@ pub fn chart_mermaid(spec: &ChartSpec, data: &ChartData) -> String {
             }
             out.push('\n');
             let values = data.series.first().map(|s| s.1.as_slice()).unwrap_or(&[]);
-            for (label, v) in data.labels.iter().zip(values) {
+            for (label, v) in mermaid_labels(&data.labels).iter().zip(values) {
                 // A slice can't be negative or empty.
                 if *v > 0.0 {
-                    out.push_str(&format!(
-                        "    {} : {}\n",
-                        mermaid_label(label),
-                        mermaid_number(*v)
-                    ));
+                    out.push_str(&format!("    {label} : {}\n", mermaid_number(*v)));
                 }
             }
         }
@@ -440,7 +502,7 @@ pub fn chart_mermaid(spec: &ChartSpec, data: &ChartData) -> String {
             if let Some(t) = &spec.title {
                 out.push_str(&format!("    title {}\n", mermaid_label(t)));
             }
-            let labels: Vec<String> = data.labels.iter().map(|l| mermaid_label(l)).collect();
+            let labels = mermaid_labels(&data.labels);
             out.push_str(&format!("    x-axis [{}]\n", labels.join(", ")));
             if data.series.len() == 1 {
                 out.push_str(&format!(
@@ -474,10 +536,19 @@ pub fn chart_markdown(spec: &ChartSpec, data: &ChartData, source: &str) -> Strin
     if data.labels.is_empty() {
         return format!("*No {source} to chart.*\n");
     }
-    let all_zero = data.series.iter().all(|(_, v)| v.iter().all(|n| *n == 0.0));
+    // A pie has slices only for values above 0.
+    let all_zero = if spec.kind == ChartKind::Pie {
+        data.series.iter().all(|(_, v)| v.iter().all(|n| *n <= 0.0))
+    } else {
+        data.series.iter().all(|(_, v)| v.iter().all(|n| *n == 0.0))
+    };
     let mut out = String::new();
     if all_zero {
-        out.push_str("*Every value is 0: nothing to draw.*\n");
+        out.push_str(if spec.kind == ChartKind::Pie {
+            "*No value is above 0: a pie has nothing to draw.*\n"
+        } else {
+            "*Every value is 0: nothing to draw.*\n"
+        });
     } else {
         out.push_str("```mermaid\n");
         out.push_str(&chart_mermaid(spec, data));
@@ -650,7 +721,7 @@ mod tests {
             row("smb", &[Some("5"), None]),
             row("", &[Some("TBD"), None]),
         ];
-        let d = chart_data(&spec, &m, &rows);
+        let d = chart_data(&spec, "name", &m, &rows);
         assert_eq!(d.labels, ["SMB", "Enterprise", "(none)"]);
         assert_eq!(d.series[0], ("arr".into(), vec![15.0, 100.0, 0.0]));
         assert_eq!(d.series[1], ("count".into(), vec![2.0, 1.0, 1.0]));
@@ -669,7 +740,7 @@ mod tests {
             limit: Some(2),
             ..ChartSpec::default()
         };
-        let d = chart_data(&spec, &m, &rows);
+        let d = chart_data(&spec, "name", &m, &rows);
         assert_eq!(d.labels, ["n5", "n4"]);
         assert_eq!(d.hidden, 3);
         let spec = ChartSpec {
@@ -677,7 +748,7 @@ mod tests {
             sort: Some(("name".into(), true)),
             ..ChartSpec::default()
         };
-        assert_eq!(chart_data(&spec, &m, &rows).labels[0], "n5");
+        assert_eq!(chart_data(&spec, "name", &m, &rows).labels[0], "n5");
         let spec = ChartSpec {
             limit: Some(10_000),
             ..ChartSpec::default()
@@ -685,7 +756,10 @@ mod tests {
         let many: Vec<ChartRow> = (0..500)
             .map(|i| row(&i.to_string(), &[Some("1")]))
             .collect();
-        assert_eq!(chart_data(&spec, &m, &many).labels.len(), MAX_POINTS);
+        assert_eq!(
+            chart_data(&spec, "name", &m, &many).labels.len(),
+            MAX_POINTS
+        );
     }
 
     #[test]
@@ -702,7 +776,7 @@ mod tests {
         };
         assert_eq!(
             chart_mermaid(&spec, &data),
-            "xychart-beta\n    title \"Price 'list'\"\n    x-axis [\"Acme (EU)\", \"Line break\"]\n    y-axis \"pricing\"\n    bar [49, 0.3333]\n"
+            "xychart-beta\n    title \"Price 'list'\"\n    x-axis [\"Acme (EU)\", \"Line break\"]\n    y-axis \"pricing\"\n    bar [49, 0.333333]\n"
         );
         let two = ChartData {
             series: vec![("a".into(), vec![1.0, 2.0]), ("b".into(), vec![3.0, 4.0])],
@@ -764,5 +838,60 @@ mod tests {
             "intro\n\n```chart\ntype: bar\nfrom: \nx: name\ny: count\n```\n"
         );
         assert_eq!(&t[c - 6..c], "from: ");
+    }
+
+    #[test]
+    fn review_fixes_keep_charts_drawable() {
+        // Points stop where the renderer's item limit would: labels plus every series.
+        let rows: Vec<ChartRow> = (0..500)
+            .map(|i| row(&i.to_string(), &[Some("1"), Some("2")]))
+            .collect();
+        let two = [Measure::Field("a".into()), Measure::Field("b".into())];
+        let spec = ChartSpec {
+            limit: Some(200),
+            ..ChartSpec::default()
+        };
+        let d = chart_data(&spec, "name", &two, &rows);
+        assert!(d.labels.len() * 3 <= MAX_CHART_ITEMS, "{}", d.labels.len());
+        assert_eq!(d.hidden, 500 - d.labels.len());
+
+        // Tiny values keep their digits; huge ones aren't numbers (Mermaid reads 32-bit floats).
+        assert_eq!(mermaid_number(0.00001), "0.00001");
+        assert_eq!(mermaid_number(1234567.0), "1234567");
+        assert_eq!(mermaid_number(-2.5), "-2.5");
+        assert_eq!(parse_number(&format!("1{}", "0".repeat(40))), None);
+
+        // A pie with nothing above 0 says so instead of drawing nothing.
+        let pie = ChartSpec {
+            kind: ChartKind::Pie,
+            ..ChartSpec::default()
+        };
+        let d = ChartData {
+            labels: vec!["A".into()],
+            series: vec![("v".into(), vec![-3.0])],
+            rows: 1,
+            ..ChartData::default()
+        };
+        assert!(chart_markdown(&pie, &d, "rows").starts_with("*No value is above 0"));
+
+        // Labels cut to the same text stay apart; `\\n` and `<br>` don't become line breaks.
+        let long = "x".repeat(50);
+        let labels = mermaid_labels(&[
+            format!("{long}a"),
+            format!("{long}b"),
+            "C:\\new <br> R&D #1; `q`".into(),
+        ]);
+        assert_ne!(labels[0], labels[1]);
+        assert_eq!(labels[2], "\"C:/new ‹br› R&D #1; 'q'\"");
+
+        // `sort:` names the labels or a number.
+        let m = [Measure::Count];
+        let ok = |body: &str| check_sort(&parse_chart_spec(body).unwrap(), body, "name", &m);
+        assert!(
+            ok("sort: name desc").is_ok() && ok("sort: x").is_ok() && ok("sort: COUNT").is_ok()
+        );
+        let e = ok("type: bar\nsort: price").unwrap_err();
+        assert_eq!(e.line, 2);
+        assert!(e.message.contains("sort by: name, count"), "{}", e.message);
     }
 }
