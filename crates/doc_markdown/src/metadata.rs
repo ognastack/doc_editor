@@ -134,7 +134,7 @@ fn parse_yaml_mapping(yaml: &str) -> BTreeMap<String, serde_json::Value> {
         if active_list_key.is_some()
             && let Some(item_raw) = trimmed.strip_prefix("- ")
         {
-            active_list_items.push(parse_yaml_scalar(item_raw.trim()));
+            active_list_items.push(parse_yaml_scalar(strip_inline_comment(item_raw).trim()));
             continue;
         }
         if active_list_key.is_some() && trimmed == "-" {
@@ -180,7 +180,9 @@ fn strip_inline_comment(s: &str) -> &str {
         match bytes[i] {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => {
-                if i == 0 || bytes[i - 1] != b'\\' {
+                // Escaped only by an odd number of backslashes (`"C:\\"` closes).
+                let slashes = bytes[..i].iter().rev().take_while(|&&c| c == b'\\').count();
+                if slashes % 2 == 0 {
                     in_double = !in_double;
                 }
             }
@@ -241,6 +243,27 @@ fn unquote_yaml(s: &str) -> &str {
     }
 }
 
+/// A double-quoted YAML string's `\\` and `\"` read as `\` and `"`; other backslashes are
+/// kept as written.
+fn unescape_double_quoted(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.clone().next() {
+                Some(n @ ('\\' | '"')) => {
+                    out.push(n);
+                    chars.next();
+                }
+                _ => out.push(c),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn parse_yaml_scalar(raw: &str) -> serde_json::Value {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "null" || trimmed == "~" {
@@ -254,7 +277,7 @@ fn parse_yaml_scalar(raw: &str) -> serde_json::Value {
         let text = if trimmed.starts_with('\'') {
             inner.replace("''", "'")
         } else {
-            inner.to_string()
+            unescape_double_quoted(inner)
         };
         return serde_json::Value::String(text);
     }
@@ -403,6 +426,18 @@ fn extract_inline_tags(body: &str, out: &mut BTreeSet<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yaml_comments_after_list_items_and_escaped_backslashes() {
+        let meta = parse_note_metadata(
+            "---\ntags:\n  - rust # the language\n  - 'a # b'\npath: \"C:\\\\\" # where\n---\n",
+        );
+        assert!(meta.tags.contains(&"rust".to_owned()), "{:?}", meta.tags);
+        assert_eq!(meta.frontmatter["tags"][1].as_str(), Some("a # b"));
+        assert_eq!(meta.frontmatter["path"].as_str(), Some("C:\\"));
+        let meta = parse_note_metadata("---\nq: \"say \\\"hi\\\" \\\\ \\d\"\n---\n");
+        assert_eq!(meta.frontmatter["q"].as_str(), Some("say \"hi\" \\ \\d"));
+    }
 
     #[test]
     fn unmatched_backticks_do_not_hide_tags() {
