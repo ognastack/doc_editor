@@ -44,7 +44,7 @@ pub fn tags_panel(s: &AppState, theme: &EditorTheme) -> El {
         let indent = 8.0 + 14.0 * r.depth as f32;
         let tag_row = k.interactive(
             row()
-                .key(format!("tag-{}", r.tag))
+                .key(format!("tag:{}", r.tag))
                 .w_full()
                 .pl(indent)
                 .pr(8.0)
@@ -92,7 +92,7 @@ pub fn tags_panel(s: &AppState, theme: &EditorTheme) -> El {
                     .unwrap_or_default();
                 let active = s.active_buffer().is_some_and(|b| b.rel_path == rel);
                 let mut item = row()
-                    .key(format!("tag-{}-note-{i}", r.tag))
+                    .key(format!("tag-note:{i}:{}", r.tag))
                     .w_full()
                     .pl(indent + 18.0)
                     .pr(8.0)
@@ -183,7 +183,7 @@ pub fn outline_content(s: &AppState, theme: &EditorTheme) -> El {
         );
     }
     let cursor = s.active_edit().map(|e| e.focus).unwrap_or(buf.cursor_byte);
-    let here = current_heading(headings, cursor);
+    let here = current_heading(&headings, cursor);
     let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
     content = content.child(col().h(4.0));
     for (i, h) in headings.iter().enumerate() {

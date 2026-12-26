@@ -1,7 +1,7 @@
 //! The Tags panel (left sidebar) and the Outline tab (inspector): every `#tag` in the vault with
 //! how many notes have it, and the open note's headings.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use doc_markdown::HeadingAnchor;
@@ -38,44 +38,64 @@ pub struct TagsPanel {
     pub filter: TextEdit,
 }
 
-/// Tags with their counts, parents (named or not) before children. `notes_under` gives a
-/// tag's notes, its nested tags' included; tags whose notes are all left out by `keep` go.
-pub fn tag_rows(
-    tags: impl IntoIterator<Item = String>,
-    notes_under: impl Fn(&str) -> Vec<PathBuf>,
+/// A tag as the panel shows it: its parts, without empty ones (`a//b/` is `a/b`).
+pub fn tidy_tag(tag: &str) -> String {
+    tag.split('/')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Whether `tag` (tidied) is `parent` or nested in it.
+fn under(tag: &str, parent: &str) -> bool {
+    tag == parent
+        || tag
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Tags with their counts, parents (named or not) before children, in one pass over `tags`
+/// (each tag with the notes that have it). A tag counts its own notes and its nested tags',
+/// each note once; notes `keep` leaves out aren't counted, and tags left with none go.
+pub fn tag_rows<'a>(
+    tags: impl IntoIterator<Item = (&'a str, impl IntoIterator<Item = &'a PathBuf>)>,
     keep: impl Fn(&Path) -> bool,
 ) -> Vec<TagRow> {
-    let mut all: Vec<String> = Vec::new();
-    for tag in tags {
-        let tag = tag.trim_matches('/').to_owned();
+    let mut notes: HashMap<String, HashSet<&'a PathBuf>> = HashMap::new();
+    for (tag, paths) in tags {
+        let tag = tidy_tag(tag);
         if tag.is_empty() {
             continue;
         }
-        // `a/b/c` also shows `a` and `a/b`, so it sits under them.
-        for (i, ch) in tag.char_indices() {
-            if ch == '/' {
-                all.push(tag[..i].to_owned());
-            }
+        let kept: Vec<&PathBuf> = paths.into_iter().filter(|p| keep(p)).collect();
+        // The tag itself and each parent (`a/b/c` also counts in `a/b` and `a`).
+        let mut ends: Vec<usize> = tag.match_indices('/').map(|(i, _)| i).collect();
+        ends.push(tag.len());
+        for end in ends {
+            notes
+                .entry(tag[..end].to_owned())
+                .or_default()
+                .extend(kept.iter().copied());
         }
-        all.push(tag);
     }
-    // Parents come right before their children: `/` sorts before every other character.
-    all.sort_by_cached_key(|t| t.replace('/', "\u{0}"));
-    all.dedup();
-    let mut rows: Vec<TagRow> = all
-        .iter()
-        .map(|tag| TagRow {
-            tag: tag.clone(),
-            name: tag.rsplit('/').next().unwrap_or(tag).to_owned(),
+    let mut rows: Vec<TagRow> = notes
+        .into_iter()
+        .filter(|(_, set)| !set.is_empty())
+        .map(|(tag, set)| TagRow {
+            name: tag.rsplit('/').next().unwrap_or(&tag).to_owned(),
             depth: tag.matches('/').count(),
-            count: notes_under(tag).iter().filter(|p| keep(p)).count(),
+            count: set.len(),
             has_children: false,
+            tag,
         })
-        .filter(|r| r.count > 0)
         .collect();
+    // Parents come right before their children: `/` sorts before every other character.
+    rows.sort_by_cached_key(|r| r.tag.replace('/', "\u{0}"));
     for i in 0..rows.len() {
-        let prefix = format!("{}/", rows[i].tag);
-        rows[i].has_children = rows.get(i + 1).is_some_and(|n| n.tag.starts_with(&prefix));
+        let next_is_child = rows
+            .get(i + 1)
+            .is_some_and(|n| n.tag.len() > rows[i].tag.len() && under(&n.tag, &rows[i].tag));
+        rows[i].has_children = next_is_child;
     }
     rows
 }
@@ -87,13 +107,16 @@ pub fn filter_tag_rows<'a>(rows: &'a [TagRow], filter: &str) -> Vec<&'a TagRow> 
     if q.is_empty() {
         return rows.iter().collect();
     }
-    let hits: Vec<&TagRow> = rows.iter().filter(|r| r.tag.contains(&q)).collect();
+    // Each match and its parents, found once each.
+    let mut shown: HashSet<&str> = HashSet::new();
+    for r in rows.iter().filter(|r| r.tag.contains(&q)) {
+        shown.insert(&r.tag);
+        for (i, _) in r.tag.match_indices('/') {
+            shown.insert(&r.tag[..i]);
+        }
+    }
     rows.iter()
-        .filter(|r| {
-            let prefix = format!("{}/", r.tag);
-            hits.iter()
-                .any(|h| h.tag == r.tag || h.tag.starts_with(&prefix))
-        })
+        .filter(|r| shown.contains(r.tag.as_str()))
         .collect()
 }
 
@@ -103,9 +126,17 @@ pub fn current_heading(headings: &[HeadingAnchor], cursor_byte: usize) -> Option
 }
 
 impl AppState {
+    /// Whether a note is in the templates folder, however the folder is written (`Templates`,
+    /// `./templates/`), as property tables and the template picker read it.
     fn in_templates(&self, rel: &Path) -> bool {
-        let templates = &self.kernel.config.notes.templates_folder;
-        !templates.as_os_str().is_empty() && rel.starts_with(templates)
+        let folder = doc_storage::normalize_slash_path(&self.kernel.config.notes.templates_folder)
+            .to_lowercase();
+        let folder = folder.trim_start_matches("./").trim_matches('/');
+        if folder.is_empty() || folder == "." {
+            return false;
+        }
+        let rel = doc_storage::normalize_slash_path(rel).to_lowercase();
+        under(&rel, folder)
     }
 
     /// Bring the Tags panel's rows up to date with the index (cheap when nothing changed).
@@ -118,12 +149,7 @@ impl AppState {
         if self.tags_panel.built.as_ref() == Some(&built) {
             return false;
         }
-        let index = &self.kernel.index;
-        let rows = tag_rows(
-            index.all_tags().into_iter().map(|(t, _)| t),
-            |t| index.notes_under_tag(t),
-            |p| !self.in_templates(p),
-        );
+        let rows = tag_rows(self.kernel.index.tag_sets(), |p| !self.in_templates(p));
         self.tags_panel.rows = rows;
         self.tags_panel.built = Some(built);
         let still: HashSet<&String> = self.tags_panel.rows.iter().map(|r| &r.tag).collect();
@@ -140,12 +166,19 @@ impl AppState {
 
     /// A tag's notes for the panel, templates left out, in path order.
     pub fn tag_notes(&self, tag: &str) -> Vec<PathBuf> {
-        self.kernel
+        let mut out: Vec<PathBuf> = self
+            .kernel
             .index
-            .notes_under_tag(tag)
-            .into_iter()
+            .tag_sets()
+            .filter(|(t, _)| under(&tidy_tag(t), tag))
+            .flat_map(|(_, set)| set.iter())
             .filter(|p| !self.in_templates(p))
-            .collect()
+            .collect::<HashSet<&PathBuf>>()
+            .into_iter()
+            .cloned()
+            .collect();
+        out.sort_by_cached_key(|p| doc_storage::normalize_slash_path(p).to_lowercase());
+        out
     }
 
     /// Open or close the list of notes under a tag.
@@ -172,11 +205,16 @@ impl AppState {
         self.save_current_session();
     }
 
-    /// The open note's headings, as last prepared (a moment after typing stops).
-    pub fn outline(&self) -> &[HeadingAnchor] {
-        self.active_buffer()
-            .map(|b| b.prepared.headings.as_slice())
-            .unwrap_or(&[])
+    /// The open note's headings, from the editor's text as it is now (the prepared preview
+    /// trails typing by a moment), so the marked heading and a jump match what is on screen.
+    pub fn outline(&self) -> Vec<HeadingAnchor> {
+        match self.active_edit() {
+            Some(edit) => doc_markdown::parse_headings(&edit.text),
+            None => self
+                .active_buffer()
+                .map(|b| b.prepared.headings.clone())
+                .unwrap_or_default(),
+        }
     }
 
     /// Jump the open note to one of its headings: the editor's cursor goes to its line, and
@@ -197,24 +235,13 @@ mod tests {
     use super::*;
 
     fn rows(tags: &[(&str, &[&str])]) -> Vec<TagRow> {
-        let map: Vec<(String, Vec<PathBuf>)> = tags
+        let map: Vec<(&str, Vec<PathBuf>)> = tags
             .iter()
-            .map(|(t, notes)| (t.to_string(), notes.iter().map(PathBuf::from).collect()))
+            .map(|(t, notes)| (*t, notes.iter().map(PathBuf::from).collect()))
             .collect();
-        tag_rows(
-            map.iter().map(|(t, _)| t.clone()),
-            |want| {
-                let mut out: Vec<PathBuf> = map
-                    .iter()
-                    .filter(|(t, _)| t == want || t.starts_with(&format!("{want}/")))
-                    .flat_map(|(_, n)| n.clone())
-                    .collect();
-                out.sort();
-                out.dedup();
-                out
-            },
-            |p| !p.starts_with("Templates"),
-        )
+        tag_rows(map.iter().map(|(t, n)| (*t, n.iter())), |p| {
+            !p.starts_with("Templates")
+        })
     }
 
     #[test]
@@ -245,6 +272,42 @@ mod tests {
             ]
         );
         assert_eq!(r[4].name, "alpha");
+    }
+
+    #[test]
+    fn odd_tags_and_many_tags() {
+        // Empty parts are dropped: `a//b` sits under `a`, and `x/` is `x`.
+        let r = rows(&[("a//b", &["A.md"]), ("x/", &["X.md"]), ("x", &["Y.md"])]);
+        let shown: Vec<(&str, &str, usize, usize)> = r
+            .iter()
+            .map(|r| (r.tag.as_str(), r.name.as_str(), r.depth, r.count))
+            .collect();
+        assert_eq!(
+            shown,
+            [("a", "a", 0, 1), ("a/b", "b", 1, 1), ("x", "x", 0, 2)]
+        );
+
+        // 2,000 tags over 2,000 notes build in one pass, and a filter is quick.
+        let names: Vec<String> = (0..2000).map(|i| format!("t{}/n{i}", i % 50)).collect();
+        let notes: Vec<Vec<PathBuf>> = (0..2000)
+            .map(|i| vec![PathBuf::from(format!("{i}.md"))])
+            .collect();
+        let start = std::time::Instant::now();
+        let r = tag_rows(
+            names
+                .iter()
+                .map(|n| n.as_str())
+                .zip(notes.iter().map(|n| n.iter())),
+            |_| true,
+        );
+        let shown = filter_tag_rows(&r, "t");
+        assert_eq!(r.len(), 2050);
+        assert_eq!(shown.len(), 2050);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(150),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
@@ -356,18 +419,18 @@ mod tests {
                 ]
             );
             assert!(texts(&rt).iter().any(|x| x == "smb"), "{:?}", texts(&rt));
-            assert!(!has(&rt, "tag-competitor-note-0"));
+            assert!(!has(&rt, "tag-note:0:competitor"));
 
-            rt.click("tag-competitor");
+            rt.click("tag:competitor");
             frames(&mut rt, &mut t);
-            assert!(has(&rt, "tag-competitor-note-1"));
+            assert!(has(&rt, "tag-note:1:competitor"));
             assert!(
                 texts(&rt).iter().any(|x| x == "Initech"),
                 "{:?}",
                 texts(&rt)
             );
             // Initech is second, by path (Acme.md, Notes/Initech.md).
-            rt.click("tag-competitor-note-1");
+            rt.click("tag-note:1:competitor");
             frames(&mut rt, &mut t);
             assert_eq!(
                 rt.state.active_buffer().unwrap().rel_path,
@@ -377,8 +440,8 @@ mod tests {
             // The filter keeps matches and their parents.
             rt.update(|s, _| s.tags_panel.filter = rune::TextEdit::new("sm"));
             frames(&mut rt, &mut t);
-            assert!(has(&rt, "tag-competitor") && has(&rt, "tag-competitor/smb"));
-            assert!(!has(&rt, "tag-idea"));
+            assert!(has(&rt, "tag:competitor") && has(&rt, "tag:competitor/smb"));
+            assert!(!has(&rt, "tag:idea"));
             rt.update(|s, _| s.tags_panel.filter = rune::TextEdit::new(""));
 
             // Typing a new tag into a note adds it once the note is indexed.
@@ -390,8 +453,75 @@ mod tests {
                 s.poll();
             });
             frames(&mut rt, &mut t);
-            assert!(has(&rt, "tag-research"), "{:?}", texts(&rt));
-            assert!(!has(&rt, "tag-idea"), "a tag no note has any more goes");
+            assert!(has(&rt, "tag:research"), "{:?}", texts(&rt));
+            assert!(!has(&rt, "tag:idea"), "a tag no note has any more goes");
+        }
+
+        /// The templates folder is left out however it is written, a tag that looks like a
+        /// row key can't take another row's place, and another vault starts with no filter.
+        #[test]
+        fn templates_keys_and_vault_switches() {
+            let (_dir, mut s) = vault(&[
+                ("A.md", "#a"),
+                ("B.md", "#a-note-0"),
+                ("Templates/T.md", "#tmpl"),
+            ]);
+            for folder in ["./Templates", "templates/", "Templates"] {
+                s.kernel.config.notes.templates_folder = folder.into();
+                s.refresh_tags_panel();
+                let tags: Vec<&str> = s.tags_panel.rows.iter().map(|r| r.tag.as_str()).collect();
+                assert_eq!(tags, ["a", "a-note-0"], "templates folder {folder}");
+            }
+            s.sidebar_open = true;
+            s.sidebar_mode = SidebarMode::Tags;
+            s.tags_panel.open.insert("a".into());
+            s.tags_panel.filter = rune::TextEdit::new("a");
+            let mut t = 0.0;
+            let mut rt = Runtime::new(s, app_view, (1400.0, 800.0), Env::default());
+            frames(&mut rt, &mut t);
+            let keys: Vec<String> = rt
+                .elements()
+                .into_iter()
+                .filter_map(|e| e.key)
+                .filter(|k| k.starts_with("tag"))
+                .collect();
+            let rows: Vec<&str> = keys
+                .iter()
+                .map(String::as_str)
+                .filter(|k| k.starts_with("tag:") || k.starts_with("tag-note:"))
+                .collect();
+            // The tag `a-note-0` and `a`'s first note each have their own key.
+            assert_eq!(rows, ["tag:a", "tag-note:0:a", "tag:a-note-0"]);
+            assert!(keys.iter().all(|k| !k.contains("#dup")), "{keys:?}");
+
+            let other = tempfile::TempDir::new().unwrap();
+            std::fs::write(other.path().join("N.md"), "#zeta").unwrap();
+            rt.update(|s, _| s.open_vault_path(other.path().to_path_buf()));
+            assert!(rt.state.tags_panel.filter.text.is_empty());
+            assert!(rt.state.tags_panel.open.is_empty());
+        }
+
+        /// The outline follows the editor's text at once, before the note is prepared again.
+        #[test]
+        fn the_outline_follows_typing_before_the_preview_does() {
+            let note = "# A\ntext\n## B\n";
+            let (_dir, mut s) = vault(&[("Plan.md", note)]);
+            s.open_note(Path::new("Plan.md"), None);
+            let mut t = 0.0;
+            let mut rt = Runtime::new(s, app_view, (1400.0, 800.0), Env::default());
+            frames(&mut rt, &mut t);
+            // Ten lines pasted above B, typed (so the preview waits for a pause).
+            rt.update(|s, tx| {
+                let edit = s.active_edit_mut().unwrap();
+                let text = note.replace("text\n", &"line\n".repeat(10));
+                edit.replace_text_recorded(&text);
+                s.on_active_buffer_typed(tx);
+            });
+            let b = rt.state.outline()[1].clone();
+            assert_eq!(b.line, 12);
+            rt.update(|s, tx| s.jump_to_heading(b.line, tx));
+            let edit = rt.state.active_edit().unwrap();
+            assert_eq!(&edit.text[edit.focus..], "## B\n");
         }
 
         /// Through the main window: the inspector's Outline tab lists the note's headings,
@@ -421,7 +551,7 @@ mod tests {
             let edit = rt.state.active_edit().unwrap();
             assert_eq!(edit.focus, note.find("## Goals").unwrap());
             assert_eq!(
-                super::current_heading(rt.state.outline(), edit.focus),
+                super::current_heading(&rt.state.outline(), edit.focus),
                 Some(1)
             );
 

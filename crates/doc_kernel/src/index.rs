@@ -397,6 +397,14 @@ impl VaultIndex {
         out
     }
 
+    /// Every tag and the notes that have it (not those of tags nested in it), in no order.
+    pub fn tag_sets(&self) -> impl Iterator<Item = (&str, &HashSet<PathBuf>)> {
+        self.by_tag
+            .iter()
+            .filter(|(_, set)| !set.is_empty())
+            .map(|(t, set)| (t.as_str(), set))
+    }
+
     /// Notes with `tag` or a tag nested in it (`project` holds `project/alpha`), in path
     /// order, each once.
     pub fn notes_under_tag(&self, tag: &str) -> Vec<PathBuf> {
