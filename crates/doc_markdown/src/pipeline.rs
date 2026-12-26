@@ -10,7 +10,7 @@ use crate::fence::{FenceLine, FenceTracker};
 use crate::metadata::{NoteMetadata, parse_note_metadata};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// A parsed fenced code block (` ```lang ... ``` ` or ` ~~~lang ... ~~~ `).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,15 +227,15 @@ pub fn parse_fenced_blocks(source: &str) -> Vec<FencedCodeBlock> {
 /// 3. Intercepts fenced code blocks via `block_renderer` (supporting both Markdown splicing
 ///    and interactive custom UI/SVG segments).
 /// 4. Rewrites wikilinks and relative local image paths per Markdown chunk.
-pub fn prepare_document<F, B>(
+pub fn prepare_document<F, A, B>(
     raw_source: &str,
-    note_dir: &Path,
-    vault_root: &Path,
     resolve_link: F,
+    resolve_asset: A,
     mut block_renderer: B,
 ) -> PreparedDocument
 where
     F: Fn(&str) -> Option<PathBuf>,
+    A: Fn(&str) -> Option<PathBuf>,
     B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
 {
     let metadata = parse_note_metadata(raw_source);
@@ -297,13 +297,8 @@ where
         }
         let chunk_str = render_footnote_refs(&raw_chunk, &notes);
         let chunk_links = parse_wikilinks(&chunk_str);
-        let rewritten = rewrite_chunk_for_preview(
-            &chunk_str,
-            &chunk_links,
-            note_dir,
-            vault_root,
-            &resolve_link,
-        );
+        let rewritten =
+            rewrite_chunk_for_preview(&chunk_str, &chunk_links, &resolve_link, &resolve_asset);
         // Defensive: if the assembled chunk does not expose exactly the tasks we accounted
         // for, no task in it can be mapped back to the source reliably.
         let rendered_tasks = parse_checkboxes(&rewritten).len();
@@ -409,13 +404,7 @@ where
             PreparedFootnote {
                 number: n.number,
                 label: n.label,
-                markdown: rewrite_chunk_for_preview(
-                    &n.text,
-                    &links,
-                    note_dir,
-                    vault_root,
-                    &resolve_link,
-                ),
+                markdown: rewrite_chunk_for_preview(&n.text, &links, &resolve_link, &resolve_asset),
             }
         })
         .collect();
@@ -438,25 +427,19 @@ where
 /// headings, wikilinks, frontmatter) is taken from `raw_source`, because that is the text the
 /// editor shows and that edits apply to. Task toggles stay enabled only if the transform left
 /// the sequence of task lines untouched; otherwise toggling could flip the wrong task.
-pub fn prepare_document_transformed<F, B>(
+pub fn prepare_document_transformed<F, A, B>(
     raw_source: &str,
     transformed: &str,
-    note_dir: &Path,
-    vault_root: &Path,
     resolve_link: F,
+    resolve_asset: A,
     block_renderer: B,
 ) -> PreparedDocument
 where
     F: Fn(&str) -> Option<PathBuf>,
+    A: Fn(&str) -> Option<PathBuf>,
     B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
 {
-    let mut doc = prepare_document(
-        transformed,
-        note_dir,
-        vault_root,
-        resolve_link,
-        block_renderer,
-    );
+    let mut doc = prepare_document(transformed, resolve_link, resolve_asset, block_renderer);
     if transformed == raw_source {
         return doc;
     }
@@ -511,13 +494,7 @@ mod tests {
     use super::*;
 
     fn prepare(src: &str) -> PreparedDocument {
-        prepare_document(
-            src,
-            Path::new("/vault"),
-            Path::new("/vault"),
-            |_| None,
-            |_| None,
-        )
+        prepare_document(src, |_| None, |_| None, |_| None)
     }
 
     #[test]
@@ -563,7 +540,7 @@ mod tests {
     #[test]
     fn a_footnote_with_a_task_keeps_the_notes_checkboxes() {
         let src = "- [ ] a\n\nX[^1]\n\n[^1]: note\n    - [ ] sub\n\n- [ ] b\n";
-        let doc = prepare_document(src, Path::new("/v"), Path::new("/v"), |_| None, |_| None);
+        let doc = prepare_document(src, |_| None, |_| None, |_| None);
         let maps: Vec<_> = doc
             .segments
             .iter()
@@ -580,7 +557,7 @@ mod tests {
     #[test]
     fn callout_titles_are_words() {
         let src = "> [!note] See [[Link]] **bold**[^1]\n> x\n\n[^1]: n\n";
-        let doc = prepare_document(src, Path::new("/v"), Path::new("/v"), |_| None, |_| None);
+        let doc = prepare_document(src, |_| None, |_| None, |_| None);
         let title = doc
             .segments
             .iter()
@@ -626,8 +603,7 @@ body: Custom block here
 ";
         let doc = prepare_document(
             src,
-            Path::new("/vault"),
-            Path::new("/vault"),
+            |_| None,
             |_| None,
             |block| {
                 if block.lang == "callout" {
@@ -671,8 +647,7 @@ body: Custom block here
         let src = "Before\n```note\nHello plugin\n```\nAfter\n";
         let doc = prepare_document(
             src,
-            Path::new("/vault"),
-            Path::new("/vault"),
+            |_| None,
             |_| None,
             |block| {
                 (block.lang == "note")
@@ -696,8 +671,7 @@ body: Custom block here
         let src = "- [ ] Raw one\n```todo\nx\n```\n- [ ] Raw two\n";
         let doc = prepare_document(
             src,
-            Path::new("/vault"),
-            Path::new("/vault"),
+            |_| None,
             |_| None,
             |b| {
                 (b.lang == "todo")
@@ -719,14 +693,7 @@ body: Custom block here
     fn transformed_preview_keeps_raw_metadata_and_disables_misaligned_toggles() {
         let raw = "# Title\n- [ ] a\n- [ ] b\n";
         let prep = |transformed: &str| {
-            prepare_document_transformed(
-                raw,
-                transformed,
-                Path::new("/vault"),
-                Path::new("/vault"),
-                |_| None,
-                |_| None,
-            )
+            prepare_document_transformed(raw, transformed, |_| None, |_| None, |_| None)
         };
 
         // Transform that only adds a banner line keeps tasks aligned

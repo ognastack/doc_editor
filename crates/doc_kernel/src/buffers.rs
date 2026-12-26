@@ -217,7 +217,7 @@ mod tests {
         DocumentBuffer::new(
             PathBuf::from(format!("{name}.md")),
             String::new(),
-            doc_markdown::prepare_document("", Path::new(""), Path::new(""), |_| None, |_| None),
+            doc_markdown::prepare_document("", |_| None, |_| None, |_| None),
         )
     }
 

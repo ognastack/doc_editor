@@ -846,9 +846,8 @@ mod tests {
         let md = table_markdown(&["co".into(), "note".into()], &[row], 0);
         let doc = prepare_document(
             source,
-            std::path::Path::new("/v"),
-            std::path::Path::new("/v"),
             |t| (t == "Acme").then(|| "Acme.md".into()),
+            |_| None,
             |_| Some(BlockReplacement::Markdown(md.clone())),
         );
         let PreviewSegment::MarkdownChunk { markdown, .. } = &doc.segments[0] else {

@@ -70,14 +70,12 @@ fn stress_test_1000_interconnected_notes_and_edge_cases() {
     );
 
     let (empty_src, _) = vault.read_note(Path::new("Empty.md")).unwrap();
-    let prepared_empty = prepare_for_preview(&empty_src, root, root, |t| index.resolve_wikilink(t));
+    let prepared_empty = prepare_for_preview(&empty_src, |t| index.resolve_wikilink(t), |_| None);
     assert_eq!(prepared_empty.rendered_markdown, "");
     assert!(prepared_empty.checkboxes.is_empty());
 
     let (n742_src, _) = vault.read_note(Path::new("group_14/Note_0742.md")).unwrap();
-    let prep = prepare_for_preview(&n742_src, &root.join("group_14"), root, |t| {
-        index.resolve_wikilink(t)
-    });
+    let prep = prepare_for_preview(&n742_src, |t| index.resolve_wikilink(t), |_| None);
     let open = prep
         .rendered_markdown
         .find("[ ] Task for item 742")

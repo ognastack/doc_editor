@@ -304,23 +304,34 @@ impl WorkspaceKernel {
     where
         B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
     {
-        let root_buf = self
-            .vault_root()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let note_dir = rel_path
-            .parent()
-            .map(|p| root_buf.join(p))
-            .unwrap_or_else(|| root_buf.clone());
-
         prepare_document_transformed(
             raw,
             transformed,
-            &note_dir,
-            &root_buf,
             |target| self.index.resolve_wikilink(target),
+            |raw| self.resolve_note_asset(rel_path, raw),
             |block| self.builtin_block(block).or_else(|| block_renderer(block)),
         )
+    }
+
+    /// The file a picture in note `note_rel` names (`![](raw)`, `![[raw]]`), as an absolute
+    /// path: `raw` beside the note, else from the vault's top (as pasted pictures are linked).
+    /// Only a file the vault shows (inside it, symlinks included, not in a hidden folder) is
+    /// found, so a note can't make the preview read `/Users/…`, `../../secret.png` or a
+    /// `//server/share` path (which on Windows would send the user's credentials there).
+    pub fn resolve_note_asset(&self, note_rel: &Path, raw: &str) -> Option<PathBuf> {
+        let note_dir = note_rel.parent().unwrap_or(Path::new(""));
+        [note_dir, Path::new("")]
+            .into_iter()
+            .filter_map(|base| lexical_join(base, raw))
+            .find_map(|rel| self.visible_file(&rel))
+    }
+
+    /// The absolute path of vault file `rel` when it is a file the vault shows (see
+    /// [`Self::resolve_note_asset`]), `None` otherwise.
+    pub fn visible_file(&self, rel: &Path) -> Option<PathBuf> {
+        let store = self.store.as_ref()?;
+        store.file_info(rel)?;
+        store.resolve_safe(rel).ok()
     }
 
     pub fn prepare_markdown(&self, rel_path: &Path, content: &str) -> PreparedDocument {
@@ -824,6 +835,65 @@ mod tests {
     }
 
     #[test]
+    fn note_pictures_resolve_only_to_files_the_vault_shows() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("vault");
+        for (rel, bytes) in [
+            ("vault/Design/Note.md", "# Note"),
+            ("vault/Design/a.png", "png"),
+            ("vault/img/b.png", "png"),
+            ("vault/.git/c.png", "png"),
+            ("secret.png", "png"),
+        ] {
+            let p = outer.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_local_vault(&root, None).unwrap();
+        let root = kernel.vault_root().unwrap().to_path_buf();
+        let note = Path::new("Design/Note.md");
+        let found = |raw: &str| kernel.resolve_note_asset(note, raw);
+        // Beside the note, from the vault's top, and through `..` that stays inside.
+        assert_eq!(found("a.png"), Some(root.join("Design/a.png")));
+        assert_eq!(found("./a.png"), Some(root.join("Design/a.png")));
+        assert_eq!(found("img/b.png"), Some(root.join("img/b.png")));
+        assert_eq!(found("../img/b.png"), Some(root.join("img/b.png")));
+        // Outside the vault, absolute, UNC, hidden or missing: nothing.
+        let secret = outer.path().join("secret.png");
+        for raw in [
+            "../../secret.png",
+            "../../../secret.png",
+            secret.to_str().unwrap(),
+            "//server/share/x.png",
+            "\\\\server\\share\\x.png",
+            ".git/c.png",
+            "../.git/c.png",
+            "missing.png",
+            "",
+        ] {
+            assert_eq!(found(raw), None, "{raw:?}");
+        }
+        // The preview's check of what it loads.
+        let store = kernel.store.as_deref().unwrap();
+        assert!(is_visible_vault_file(store, &root.join("img/b.png")));
+        assert!(!is_visible_vault_file(
+            store,
+            &root.join("Design/../../secret.png")
+        ));
+        assert!(!is_visible_vault_file(store, &secret));
+        assert!(!is_visible_vault_file(store, &root.join(".git/c.png")));
+        assert!(!is_visible_vault_file(store, Path::new("img/b.png")));
+        // A symlink out of the vault is not followed.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, root.join("img/link.png")).unwrap();
+            assert_eq!(found("img/link.png"), None);
+            assert!(!is_visible_vault_file(store, &root.join("img/link.png")));
+        }
+    }
+
+    #[test]
     fn disk_changes_report_notes_outside_the_buffers() {
         let store = Arc::new(
             MemoryStore::with_notes("V", [("Open.md", "# Open"), ("Closed.md", "# Closed")])
@@ -1043,4 +1113,44 @@ mod tests {
         // Closing with no vault is a no-op
         kernel.close_store().unwrap();
     }
+}
+
+/// Whether absolute path `abs` is a file `store` shows (inside the vault, symlinks included,
+/// not in a hidden folder): the only local files the preview loads.
+///
+/// Decided from the path's spelling before anything is looked up, so a path elsewhere
+/// (`\\server\share\x.png` on Windows) is never touched.
+pub fn is_visible_vault_file(store: &dyn VaultStore, abs: &Path) -> bool {
+    let Some(rel) = store
+        .root_path()
+        .and_then(|root| abs.strip_prefix(root).ok())
+    else {
+        return false;
+    };
+    store.file_info(rel).is_some()
+}
+
+/// `raw` (a relative path from a note) joined to vault folder `base`, `..` taken away as it
+/// goes; `None` when it is absolute (`/x`, `C:\x`, `\\server\share`) or climbs out of the
+/// vault. Pure path arithmetic: nothing is looked up.
+fn lexical_join(base: &Path, raw: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    // A `\` path is absolute on Windows; refuse it everywhere, as notes travel.
+    if raw.is_empty() || raw.starts_with(['/', '\\']) {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for comp in base.components().chain(Path::new(raw).components()) {
+        match comp {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
 }
