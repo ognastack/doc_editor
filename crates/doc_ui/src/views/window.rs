@@ -629,6 +629,8 @@ pub fn on_quit_request(
 /// chance to write edits still waiting for autosave, and diagram windows' drafts.
 pub fn on_quit(s: &mut AppState, _tx: &mut Tx) {
     s.flush_before_quit();
+    // Edits that still can't be saved are kept as copies (once: the quit request may have).
+    s.save_unsaved_as_copies();
 }
 
 /// Main-window close hook (`App::on_close`). Autosave runs in the main window's poll, so the

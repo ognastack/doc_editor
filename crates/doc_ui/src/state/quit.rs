@@ -3,7 +3,8 @@
 //! Edits reach the disk on a 500 ms debounce, and diagram windows keep their drafts until
 //! they write them, so a quit has to write them itself. Edits it can't write (a note that
 //! changed on disk too, or a save that failed) hold the first quit, with a status naming the
-//! note; asking to quit again soon after quits anyway.
+//! note; asking to quit again soon after quits anyway, writing those edits to new notes
+//! beside theirs so they are not lost.
 
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,29 @@ impl AppState {
     pub fn flush_before_quit(&mut self) {
         self.flush_all_dirty();
         self.save_current_session();
+    }
+
+    /// Quitting anyway: edits that couldn't be saved (a disk conflict, a failed save) go to
+    /// new notes beside theirs, `Name (unsaved <date time>).md`, instead of being lost.
+    pub fn save_unsaved_as_copies(&mut self) {
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
+        let (copies, failed) = self.kernel.save_unsaved_as_copies(&stamp);
+        for (note, e) in &failed {
+            eprintln!(
+                "doc-editor: could not save the unsaved edits of {} as a copy: {e}",
+                note.display()
+            );
+        }
+        if !copies.is_empty() {
+            self.set_status(format!(
+                "Unsaved edits saved as {}",
+                copies
+                    .iter()
+                    .map(|(_, c)| doc_storage::normalize_slash_path(c))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
     }
 
     /// Write every dirty note not in conflict with the disk, and nothing else (no windows, no
@@ -40,6 +64,7 @@ impl AppState {
                 .filter(|d| d.has_unwritten())
                 .map(|d| d.note.clone()),
         );
+        unsaved.sort();
         unsaved.dedup();
         let now = Instant::now();
         let go = unsaved.is_empty()
@@ -51,6 +76,7 @@ impl AppState {
             // The windows close next: a draft that couldn't go into its block is added at its
             // note's end.
             self.flush_before_quit();
+            self.save_unsaved_as_copies();
             return true;
         }
         self.quit_held_at = Some(now);
@@ -62,8 +88,8 @@ impl AppState {
         };
         self.set_status(format!(
             "Not quit: {first}{more} has edits that can't be saved without your choice (it \
-             changed elsewhere too, or couldn't be saved). Resolve it, or quit again to quit \
-             anyway."
+             changed elsewhere too, or couldn't be saved). Resolve it, or quit again to quit and \
+             save your edits as copies beside the notes."
         ));
         false
     }
@@ -143,6 +169,21 @@ mod tests {
             "the other version isn't written over"
         );
         assert!(s.quit_requested(false), "asked again: quits");
+        // ...keeping the edits as a copy beside the note, the other version untouched.
+        let copies: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("Welcome (unsaved "))
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&copies[0])).unwrap(),
+            "# Welcome mine"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Welcome.md")).unwrap(),
+            "theirs"
+        );
 
         // A logout or shutdown is never held.
         s.quit_held_at = None;
