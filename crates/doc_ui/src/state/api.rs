@@ -746,6 +746,38 @@ mod tests {
     }
 
     #[test]
+    fn switching_vaults_revokes_the_api_token() {
+        let (_a, mut s) = state_with_vault(&[("A.md", "a\n")]);
+        let (endpoint, token) = s.api_endpoint().unwrap();
+        // A client of the first vault, already past `hello`.
+        let mut client = Client::connect(&endpoint, &token).unwrap();
+
+        let b = tempfile::tempdir().unwrap();
+        std::fs::write(b.path().join("Private.md"), "secret\n").unwrap();
+        s.open_vault_path(b.path().to_path_buf());
+
+        let call = std::thread::spawn(move || client.call("vault.info", json!({})));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !call.is_finished() {
+            s.poll_api();
+            assert!(Instant::now() < deadline, "the call wasn't answered");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let err = call.join().unwrap().unwrap_err();
+        assert_eq!(err.code, codes::UNAVAILABLE);
+        assert!(Client::connect(&endpoint, &token).is_err());
+        // The next vault's terminals get a new endpoint and token.
+        let (_, new_token) = s.api_endpoint().unwrap();
+        assert_ne!(new_token, token);
+    }
+
+    #[test]
+    fn agents_are_never_given_the_api_variables() {
+        assert!(doc_agent::STRIPPED_ENV.contains(&doc_api::ENV_ENDPOINT));
+        assert!(doc_agent::STRIPPED_ENV.contains(&doc_api::ENV_TOKEN));
+    }
+
+    #[test]
     fn reverting_api_edits_keeps_what_the_user_typed_between_them() {
         let (_dir, mut s) = state_with_vault(&[("Log.md", "# Log\n")]);
         assert!(s.open_note(Path::new("Log.md"), None));
