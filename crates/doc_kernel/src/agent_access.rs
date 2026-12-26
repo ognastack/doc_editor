@@ -1,8 +1,17 @@
-//! What agents may change in the open vault: the editor API's access level, and the folders
-//! agents (API callers and the agent panel's agent alike) may write in.
+//! What agents may do in the open vault, decided in one place for every way an agent reaches
+//! it: the agent panel's agent (its file requests) and terminal tools (the `doc` command and
+//! its MCP server, through the editor API).
 //!
-//! Both are the user's settings, kept in the app config outside the vault, so an agent that can
-//! write notes can't widen its own access. Reads are not limited by folder.
+//! - The access level ([`ApiAccess`]): off, read only, or read and write. [`check_agent_access`]
+//!   is the policy, for both paths.
+//! - Where writes may go ([`WriteScope`]): anywhere in the vault, or only inside the allowed
+//!   folders (with none listed, nowhere). Reads are not limited by folder.
+//!
+//! These settings cover only changes made through the editor. An agent that runs its own
+//! commands or file tools (a shell, its own edit tool) isn't limited by them: the agent's own
+//! permission settings govern that. Plugins the user installed aren't limited by them either.
+//! The settings are kept in the app config, outside the vault, so writing notes can't change
+//! them, though a program with full access to the user's computer could edit that file.
 //!
 //! Folder matching is by whole path components on the path a write really reaches: the kernel
 //! resolves `..`, `./`, symlinks and (on disks that ignore case) the on-disk spelling first, and
@@ -12,11 +21,59 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use doc_storage::config::ApiAccess;
+use doc_storage::config::{ApiAccess, WriteScope};
 use doc_storage::{normalize_slash_path, should_ignore_entry};
 
 use crate::agent_fs::AgentFsError;
 use crate::workspace::WorkspaceKernel;
+
+/// What an agent asks to do, as far as the access level is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentOp {
+    /// Read notes or what the user is looking at.
+    Read,
+    /// Create, change, rename or add to notes.
+    Write,
+    /// Change only what the user sees (show a note, move the cursor), never a file.
+    Ui,
+}
+
+/// Why the access level refuses a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessRefusal {
+    /// Access is off: every request is refused.
+    Off,
+    /// Read only: changes are refused.
+    ReadOnly,
+}
+
+impl fmt::Display for AccessRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            AccessRefusal::Off => {
+                "Agents can't use this vault: access is off. You can change this in the Agent \
+                 panel's Access settings."
+            }
+            AccessRefusal::ReadOnly => {
+                "Agents can only read this vault. You can allow writing in the Agent panel's \
+                 Access settings."
+            }
+        })
+    }
+}
+
+impl std::error::Error for AccessRefusal {}
+
+/// Whether `access` lets an agent do `op`. Off refuses everything (what the vault holds and
+/// what the user has open are the user's too). Read only allows reads and `Ui` requests:
+/// showing a note changes no file.
+pub fn check_agent_access(access: ApiAccess, op: AgentOp) -> Result<(), AccessRefusal> {
+    match (access, op) {
+        (ApiAccess::Off, _) => Err(AccessRefusal::Off),
+        (ApiAccess::ReadOnly, AgentOp::Write) => Err(AccessRefusal::ReadOnly),
+        _ => Ok(()),
+    }
+}
 
 /// Why a folder can't be in the allowed list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,7 +99,7 @@ impl std::error::Error for FolderError {}
 
 /// A folder as the user typed it, as a vault-relative path: `/` or `\` separated, leading and
 /// trailing slashes and `./` dropped. Refuses `..`, absolute paths, hidden folders and the
-/// vault's top (an empty list already means "anywhere").
+/// vault's top (choose "Anywhere in this vault" for that).
 pub fn normalize_folder(input: &str) -> Result<PathBuf, FolderError> {
     let unified = input.trim().replace('\\', "/");
     if unified.starts_with('/') || Path::new(input.trim()).is_absolute() {
@@ -63,14 +120,10 @@ pub fn normalize_folder(input: &str) -> Result<PathBuf, FolderError> {
     Ok(clean)
 }
 
-/// Whether a write to vault path `rel` is allowed when agents may write only in `folders`
-/// (none: anywhere). `rel` must be inside one of them: below it by whole components, so
-/// `Research2/a.md` is not in `Research`. A `rel` that names no plain vault path (`..`, an
-/// absolute path) is never allowed when there are folders.
+/// Whether vault path `rel` is inside one of `folders`: below it by whole components, so
+/// `Research2/a.md` is not in `Research`. No folders: nowhere. A `rel` that names no plain
+/// vault path (`..`, an absolute path) is in none.
 pub fn write_allowed(rel: &Path, folders: &[PathBuf]) -> bool {
-    if folders.is_empty() {
-        return true;
-    }
     let Some(rel) = plain_components(rel) else {
         return false;
     };
@@ -79,6 +132,55 @@ pub fn write_allowed(rel: &Path, folders: &[PathBuf]) -> bool {
             !f.is_empty() && rel.len() > f.len() && rel.iter().zip(&f).all(|(a, b)| a == b)
         })
     })
+}
+
+/// Whether listed folder `child` (`/`-separated, as stored) is `parent` or inside it, by whole
+/// components.
+pub fn folder_within(child: &str, parent: &str) -> bool {
+    let parts = |s: &str| {
+        s.split('/')
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let (c, p) = (parts(child), parts(parent));
+    !p.is_empty() && c.len() >= p.len() && c.iter().zip(&p).all(|(a, b)| a == b)
+}
+
+/// The allowed folders after folder `from` was renamed or moved to `to` in the editor: an
+/// entry that is `from` or inside it moves with it. Sorted, without duplicates.
+pub fn folders_after_rename(folders: &[String], from: &str, to: &str) -> Vec<String> {
+    let from = from.trim_matches('/');
+    let to = to.trim_matches('/');
+    let mut out: Vec<String> = folders
+        .iter()
+        .map(|f| {
+            if folder_within(f, from) {
+                let rest = f.trim_matches('/')[from.len()..].trim_start_matches('/');
+                if rest.is_empty() {
+                    to.to_owned()
+                } else {
+                    format!("{to}/{rest}")
+                }
+            } else {
+                f.clone()
+            }
+        })
+        .collect();
+    out.sort_by_key(|f| f.to_lowercase());
+    out.dedup();
+    out
+}
+
+/// The allowed folders after folder `removed` went to the Trash: it and every entry inside it
+/// are dropped.
+pub fn folders_after_removal(folders: &[String], removed: &str) -> Vec<String> {
+    let removed = removed.trim_matches('/');
+    folders
+        .iter()
+        .filter(|f| !folder_within(f, removed))
+        .cloned()
+        .collect()
 }
 
 /// The path's names, `./` dropped; `None` if it has `..`, a root or a drive.
@@ -95,12 +197,30 @@ fn plain_components(p: &Path) -> Option<Vec<&std::ffi::OsStr>> {
 }
 
 impl WorkspaceKernel {
-    /// What the editor API may do in the open vault (read only when no vault is open, though
-    /// nothing can be read then either).
+    /// What agents may do in the open vault (read only when no vault is open, though nothing
+    /// can be read then either).
     pub fn api_access(&self) -> ApiAccess {
         self.vault_root()
             .map(|root| self.config.api_access_for(root))
             .unwrap_or_default()
+    }
+
+    /// Whether the open vault's access level lets an agent do `op` (see
+    /// [`check_agent_access`]): the one check for the agent panel's agent and the editor API.
+    pub fn check_agent_op(&self, op: AgentOp) -> Result<(), AccessRefusal> {
+        check_agent_access(self.api_access(), op)
+    }
+
+    /// Whether agents may write anywhere in the open vault or only in its allowed folders.
+    pub fn agent_write_scope(&self) -> WriteScope {
+        self.vault_root()
+            .map(|root| self.config.agent_write_scope_for(root))
+            .unwrap_or_default()
+    }
+
+    /// Whether writes are limited to the allowed folders (perhaps to none of them).
+    pub fn agent_writes_limited(&self) -> bool {
+        self.agent_write_scope() == WriteScope::OnlyFolders
     }
 
     /// The open vault's allowed folders as the user entered them.
@@ -110,11 +230,21 @@ impl WorkspaceKernel {
             .unwrap_or_default()
     }
 
+    /// Whether listed folder `name` is a folder of the open vault now (it may have been
+    /// renamed or deleted outside the editor).
+    pub fn agent_write_folder_exists(&self, name: &str) -> bool {
+        let (Some(root), Ok(folder)) = (self.agent_vault_root(), normalize_folder(name)) else {
+            return false;
+        };
+        let path = root.join(&folder);
+        path.is_dir() && self.agent_rel_path(&path).is_ok()
+    }
+
     /// The open vault's allowed folders where they really are: each resolved like a path an
     /// agent sends (symlinks followed, on-disk case), so it compares with the paths writes
     /// resolve to. One that can't be resolved inside the vault (it climbs out, is hidden, or
-    /// is a link that leaves the vault) is left out: it allows nothing, while the list as a
-    /// whole still limits writes.
+    /// is a link that leaves the vault) is left out: it allows nothing. A folder that is a
+    /// link to the vault's top resolves to no folder and allows nothing either.
     pub fn agent_write_folders(&self) -> Vec<PathBuf> {
         let Some(root) = self.agent_vault_root() else {
             return Vec::new();
@@ -123,42 +253,85 @@ impl WorkspaceKernel {
             .iter()
             .filter_map(|name| normalize_folder(name).ok())
             .filter_map(|folder| self.agent_rel_path(&root.join(folder)).ok())
+            .filter(|rel| !rel.as_os_str().is_empty())
             .collect()
     }
 
-    /// Whether agents may write vault path `rel`: anywhere when the vault has no allowed
-    /// folders, else only inside one. `rel` should be the path the write really reaches (from
-    /// [`Self::agent_rel_path`]); its spelling is matched to the indexed note's.
+    /// Whether agents may write vault path `rel`: anywhere unless writes are limited to the
+    /// allowed folders, else only inside one (none listed: nowhere). `rel` should be the path
+    /// the write really reaches (from [`Self::agent_rel_path`]). Both it and the indexed
+    /// note's spelling of it must be inside: on a disk that keeps case, `drafts/plan.md` is
+    /// another file than `Drafts/Plan.md`, and the write goes to `rel`.
     pub fn check_agent_write(&self, rel: &Path) -> Result<(), AgentFsError> {
-        let names = self.agent_write_folder_names();
-        if names.is_empty() {
+        if !self.agent_writes_limited() {
             return Ok(());
         }
         let folders = self.agent_write_folders();
-        let rel = self.canonical_note_path(rel);
-        // (Folders listed but none of them in the vault: nowhere, never "anywhere".)
-        if !folders.is_empty() && write_allowed(&rel, &folders) {
+        let canonical = self.canonical_note_path(rel);
+        let refused = if !write_allowed(rel, &folders) {
+            rel.to_path_buf()
+        } else if !write_allowed(&canonical, &folders) {
+            canonical
+        } else {
             return Ok(());
-        }
+        };
         Err(AgentFsError::NotAllowed {
-            path: rel,
-            folders: names,
+            path: refused,
+            folders: self.agent_write_folder_names(),
         })
     }
 }
 
 /// The refusal's text, for agents: what happened, and that only the user can change it.
 pub(crate) fn not_allowed_message(path: &Path, folders: &[String]) -> String {
-    let list = folders
+    if folders.is_empty() {
+        return format!(
+            "Agents can't change notes anywhere in this vault: writes are limited to allowed \
+             folders, and none is listed. {} wasn't changed. You can change this in the Agent \
+             panel's Access settings.",
+            normalize_slash_path(path)
+        );
+    }
+    format!(
+        "Agents can only change notes in these folders of this vault: {}. {} is outside \
+         them. You can change this in the Agent panel's Access settings.",
+        folder_list(folders),
+        normalize_slash_path(path)
+    )
+}
+
+/// The most outside notes a refused rename names.
+pub(crate) const MAX_LISTED_NOTES: usize = 5;
+
+/// The refusal of a rename whose link updates would change notes outside the allowed folders.
+pub(crate) fn links_outside_message(notes: &[PathBuf], folders: &[String]) -> String {
+    let mut list = notes
+        .iter()
+        .take(MAX_LISTED_NOTES)
+        .map(|p| normalize_slash_path(p))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if notes.len() > MAX_LISTED_NOTES {
+        list.push_str(&format!(" and {} more", notes.len() - MAX_LISTED_NOTES));
+    }
+    let allowed = if folders.is_empty() {
+        "none is listed".to_owned()
+    } else {
+        format!("they are {}", folder_list(folders))
+    };
+    format!(
+        "Renaming this note would rewrite links in notes outside the folders agents may change \
+         ({allowed}): {list}. Nothing was changed. You can rename it in the editor, or allow \
+         those folders in the Agent panel's Access settings."
+    )
+}
+
+fn folder_list(folders: &[String]) -> String {
+    folders
         .iter()
         .map(|f| f.trim_matches('/'))
         .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "Agents can only change notes in these folders of this vault: {list}. {} is outside \
-         them. The user can change this in the Agent panel's settings.",
-        normalize_slash_path(path)
-    )
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -216,8 +389,9 @@ mod tests {
         assert!(!write_allowed(&p("/Research/a.md"), &folders));
         // Case is the disk's business: the kernel resolves the spelling before asking.
         assert!(!write_allowed(&p("research/a.md"), &folders));
-        // No folders: anywhere. A folder that is no plain path allows nothing.
-        assert!(write_allowed(&p("Anything/x.md"), &[]));
+        // No folders: nowhere (whether writes are limited at all is the scope's business).
+        // A folder that is no plain path allows nothing.
+        assert!(!write_allowed(&p("Anything/x.md"), &[]));
         assert!(!write_allowed(&p("x/a.md"), &[p("../x")]));
         assert!(!write_allowed(&p("a.md"), &[p("")]));
     }
@@ -231,6 +405,8 @@ mod tests {
         }
         let mut k = WorkspaceKernel::default();
         k.open_local_vault(dir.path(), None).unwrap();
+        let root = k.vault_root().unwrap().to_path_buf();
+        k.config.set_api_access_for(&root, ApiAccess::ReadWrite);
         (dir, k)
     }
 
@@ -294,5 +470,159 @@ mod tests {
         allow(&mut k, &["Shared"]);
         assert!(k.check_agent_write(Path::new("Private/secret.md")).is_ok());
         assert!(k.check_agent_write(Path::new("Research/a.md")).is_err());
+    }
+
+    #[test]
+    fn the_access_policy_is_one_table() {
+        use AgentOp::*;
+        for op in [Read, Write, Ui] {
+            assert_eq!(
+                check_agent_access(ApiAccess::Off, op),
+                Err(AccessRefusal::Off)
+            );
+            assert_eq!(check_agent_access(ApiAccess::ReadWrite, op), Ok(()));
+        }
+        assert_eq!(check_agent_access(ApiAccess::ReadOnly, Read), Ok(()));
+        assert_eq!(check_agent_access(ApiAccess::ReadOnly, Ui), Ok(()));
+        assert_eq!(
+            check_agent_access(ApiAccess::ReadOnly, Write),
+            Err(AccessRefusal::ReadOnly)
+        );
+        assert_eq!(
+            AccessRefusal::ReadOnly.to_string(),
+            "Agents can only read this vault. You can allow writing in the Agent panel's \
+             Access settings."
+        );
+    }
+
+    #[test]
+    fn the_panel_agents_file_requests_follow_the_access_level() {
+        let (dir, mut k) = kernel_with(&["Notes/a.md"]);
+        let root = k.agent_vault_root().unwrap();
+        let vault = k.vault_root().unwrap().to_path_buf();
+        k.config.set_api_access_for(&vault, ApiAccess::ReadOnly);
+        assert_eq!(
+            k.agent_read(&root.join("Notes/a.md"), None, None).unwrap(),
+            "x\n"
+        );
+        let err = k
+            .agent_write(&root.join("Notes/a.md"), "agent")
+            .unwrap_err();
+        assert_eq!(err, AgentFsError::Refused(AccessRefusal::ReadOnly));
+        assert!(k.agent_write(&root.join("New.md"), "agent").is_err());
+        k.config.set_api_access_for(&vault, ApiAccess::Off);
+        assert_eq!(
+            k.agent_read(&root.join("Notes/a.md"), None, None),
+            Err(AgentFsError::Refused(AccessRefusal::Off))
+        );
+        assert!(k.agent_write(&root.join("Notes/a.md"), "agent").is_err());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Notes/a.md")).unwrap(),
+            "x\n"
+        );
+        assert!(!dir.path().join("New.md").exists());
+        k.config.set_api_access_for(&vault, ApiAccess::ReadWrite);
+        assert!(k.agent_write(&root.join("Notes/a.md"), "agent").is_ok());
+    }
+
+    #[test]
+    fn only_in_folders_with_none_listed_is_nowhere() {
+        let (_d, mut k) = kernel_with(&["Drafts/a.md", "Top.md"]);
+        allow(&mut k, &["Drafts"]);
+        assert!(k.check_agent_write(Path::new("Drafts/a.md")).is_ok());
+        allow(&mut k, &[]);
+        assert!(
+            k.agent_writes_limited(),
+            "removing the last folder never widens"
+        );
+        let err = k.check_agent_write(Path::new("Drafts/a.md")).unwrap_err();
+        assert!(err.to_string().contains("none is listed"), "{err}");
+        assert!(k.check_agent_write(Path::new("Top.md")).is_err());
+        let root = k.vault_root().unwrap().to_path_buf();
+        k.config
+            .set_agent_write_scope_for(&root, WriteScope::Anywhere);
+        assert!(k.check_agent_write(Path::new("Top.md")).is_ok());
+    }
+
+    /// Reviewer's repro: on a disk that keeps case, `drafts/plan.md` is not `Drafts/Plan.md`,
+    /// though the index finds one for the other.
+    #[test]
+    fn a_case_variant_path_is_checked_as_written() {
+        let (dir, mut k) = kernel_with(&["Drafts/Plan.md"]);
+        allow(&mut k, &["Drafts"]);
+        let root = k.agent_vault_root().unwrap();
+        let result = k.agent_write(&root.join("drafts/plan.md"), "agent\n");
+        let case_sensitive = !dir.path().join("drafts/plan.md").exists();
+        if case_sensitive {
+            assert!(
+                matches!(result, Err(AgentFsError::NotAllowed { .. })),
+                "{result:?}"
+            );
+            assert!(!dir.path().join("drafts").exists());
+        } else {
+            // One file on this disk: the write lands in Drafts/Plan.md, inside.
+            result.unwrap();
+            assert_eq!(
+                fs::read_to_string(dir.path().join("Drafts/Plan.md")).unwrap(),
+                "agent\n"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_links_to_the_vault_top_allows_nothing() {
+        let (dir, mut k) = kernel_with(&["Notes/a.md", "Top.md"]);
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("All")).unwrap();
+        allow(&mut k, &["All"]);
+        assert!(k.check_agent_write(Path::new("Top.md")).is_err());
+        assert!(k.check_agent_write(Path::new("Notes/a.md")).is_err());
+        let root = k.agent_vault_root().unwrap();
+        assert!(k.agent_write(&root.join("All/Top.md"), "x").is_err());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Top.md")).unwrap(),
+            "x\n"
+        );
+    }
+
+    #[test]
+    fn listed_folders_follow_renames_and_removals() {
+        let f = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            folders_after_rename(
+                &f(&["Research", "Research/AI", "Drafts"]),
+                "Research",
+                "Work"
+            ),
+            f(&["Drafts", "Work", "Work/AI"])
+        );
+        assert_eq!(
+            folders_after_rename(&f(&["Research2", "Notes"]), "Research", "Work"),
+            f(&["Notes", "Research2"])
+        );
+        assert_eq!(
+            folders_after_rename(&f(&["A/B"]), "A/B", "C/B"),
+            f(&["C/B"])
+        );
+        assert_eq!(
+            folders_after_removal(&f(&["Research", "Research/AI", "Research2"]), "Research"),
+            f(&["Research2"])
+        );
+        assert!(folder_within("Research/AI", "Research"));
+        assert!(folder_within("Research", "Research"));
+        assert!(!folder_within("Research2", "Research"));
+        assert!(!folder_within("Research", "Research/AI"));
+    }
+
+    #[test]
+    fn a_listed_folder_can_be_missing() {
+        let (dir, mut k) = kernel_with(&["Drafts/a.md"]);
+        allow(&mut k, &["Drafts", "Gone"]);
+        assert!(k.agent_write_folder_exists("Drafts"));
+        assert!(!k.agent_write_folder_exists("Gone"));
+        fs::write(dir.path().join("File"), "").unwrap();
+        assert!(!k.agent_write_folder_exists("File"));
+        // The user allowed that name: a note there may bring it back.
+        assert!(k.check_agent_write(Path::new("Gone/x.md")).is_ok());
     }
 }

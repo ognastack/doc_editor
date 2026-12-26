@@ -196,37 +196,57 @@ impl Default for NotePreferences {
     }
 }
 
-/// What programs given the editor API (shells in the terminal panel, the `doc` command, its MCP
-/// server) may do in a vault.
+/// What agents may do in a vault: the agent panel's agent (its file requests) and programs
+/// given the editor API (shells in the terminal panel, the `doc` command, its MCP server).
+/// Agents that run their own commands or file tools aren't limited by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiAccess {
-    /// Every call is refused.
+    /// Every request is refused.
     Off,
     /// Notes can be read (and shown to the user), not changed.
     #[default]
     ReadOnly,
-    /// Notes can be read and changed (within the vault's allowed folders, if it has any).
+    /// Notes can be read and changed (within the vault's allowed folders, if writes are
+    /// limited to some).
     ReadWrite,
 }
 
-impl ApiAccess {
-    /// All levels, from least to most allowed.
-    pub const ALL: [ApiAccess; 3] = [ApiAccess::Off, ApiAccess::ReadOnly, ApiAccess::ReadWrite];
+/// A vault's stored access level: one this version knows, or one it doesn't (written by a
+/// newer version), kept as it was so saving the config doesn't lose it. An unknown level
+/// counts as [`ApiAccess::Off`]: a setting that can't be understood never allows more.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StoredAccess {
+    Known(ApiAccess),
+    Unknown(serde_json::Value),
+}
 
-    /// A short name for menus and the status bar.
-    pub fn label(self) -> &'static str {
+impl StoredAccess {
+    /// The level it means here.
+    pub fn level(&self) -> ApiAccess {
         match self {
-            ApiAccess::Off => "Off",
-            ApiAccess::ReadOnly => "Read notes",
-            ApiAccess::ReadWrite => "Read and write notes",
+            StoredAccess::Known(level) => *level,
+            StoredAccess::Unknown(_) => ApiAccess::Off,
         }
     }
 }
 
+/// Where agents may change notes in a vault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteScope {
+    /// Anywhere in the vault.
+    #[default]
+    Anywhere,
+    /// Only inside the vault's allowed folders; with none listed, nowhere.
+    OnlyFolders,
+}
+
 /// Coding-agent (ACP) settings. The command lives only in this global config, never in vault
 /// files, so opening a vault can never choose what program runs. For the same reason the
-/// access settings below live here: an agent that can write the vault can't change them.
+/// access settings below live here, out of the vault: writing notes can't change them (a
+/// program with full access to the user's computer could still edit this file).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AgentPreferences {
     /// Built-in preset id (`antigravity`, `gemini`, `claude`) or `custom`.
@@ -240,23 +260,61 @@ pub struct AgentPreferences {
     /// Canonical vault roots where the user allowed the agent to run.
     #[serde(default)]
     pub enabled_vaults: HashSet<String>,
-    /// API access per canonical vault root; a vault with no entry is
-    /// [`ApiAccess::ReadOnly`]. A level this version doesn't know reads as read only.
+    /// Agent access per canonical vault root; a vault with no entry is
+    /// [`ApiAccess::ReadOnly`]. A level this version doesn't know counts as off, and is kept.
+    ///
+    /// Keyed by the vault's path: a vault that is moved or renamed on disk starts again from
+    /// the defaults (read only, anywhere), as for a vault never opened.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub api_access: HashMap<String, StoredAccess>,
+    /// Per canonical vault root: the vault-relative folders (`/`-separated) agents may write
+    /// in when writes are limited to folders (see [`Self::write_scope`]). Read leniently: a
+    /// vault whose entry isn't a list of names keeps what can be read of it as names (which
+    /// match no folder), so a damaged entry limits writes instead of failing the config.
     #[serde(
         default,
         skip_serializing_if = "HashMap::is_empty",
-        deserialize_with = "deserialize_access_map"
+        deserialize_with = "deserialize_folder_map"
     )]
-    pub api_access: HashMap<String, ApiAccess>,
-    /// Per canonical vault root: the vault-relative folders (`/`-separated) agents may write
-    /// in, through the API and the agent panel. None listed (or no entry): anywhere.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub write_folders: HashMap<String, Vec<String>>,
+    /// Per canonical vault root: whether writes are limited to the allowed folders. With no
+    /// entry, they are when folders are listed (configs from before this setting).
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "deserialize_scope_map"
+    )]
+    pub write_scope: HashMap<String, WriteScope>,
 }
 
-/// Read [`AgentPreferences::api_access`], taking a level it doesn't know (from a newer
-/// version) as read only rather than failing the whole config.
-fn deserialize_access_map<'de, D>(d: D) -> std::result::Result<HashMap<String, ApiAccess>, D::Error>
+/// Read [`AgentPreferences::write_folders`] without failing the config over one bad entry.
+fn deserialize_folder_map<'de, D>(
+    d: D,
+) -> std::result::Result<HashMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let as_name = |v: serde_json::Value| match v {
+        serde_json::Value::String(s) => s,
+        other => other.to_string(),
+    };
+    let raw: HashMap<String, serde_json::Value> = HashMap::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .map(|(k, v)| {
+            let names = match v {
+                serde_json::Value::Array(items) => items.into_iter().map(as_name).collect(),
+                serde_json::Value::Null => vec!["null".to_owned()],
+                other => vec![as_name(other)],
+            };
+            (k, names)
+        })
+        .collect())
+}
+
+/// Read [`AgentPreferences::write_scope`]; a value this version doesn't know limits writes
+/// to the folders (the narrower choice).
+fn deserialize_scope_map<'de, D>(d: D) -> std::result::Result<HashMap<String, WriteScope>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -264,8 +322,8 @@ where
     Ok(raw
         .into_iter()
         .map(|(k, v)| {
-            let level = serde_json::from_value(v).unwrap_or(ApiAccess::ReadOnly);
-            (k, level)
+            let scope = serde_json::from_value(v).unwrap_or(WriteScope::OnlyFolders);
+            (k, scope)
         })
         .collect())
 }
@@ -410,7 +468,7 @@ impl AppConfig {
             ));
         }
         if let Some(path) = Self::default_config_path() {
-            self.save_to(&path)?;
+            self.save_keeping_agent_access_to(&path)?;
         }
         Ok(())
     }
@@ -571,7 +629,11 @@ impl AppConfig {
     /// chose otherwise).
     pub fn api_access_for(&self, vault_root: &Path) -> ApiAccess {
         let key = vault_root.to_string_lossy().to_string();
-        self.agent.api_access.get(&key).copied().unwrap_or_default()
+        self.agent
+            .api_access
+            .get(&key)
+            .map(StoredAccess::level)
+            .unwrap_or_default()
     }
 
     pub fn set_api_access_for(&mut self, vault_root: &Path, access: ApiAccess) {
@@ -579,8 +641,28 @@ impl AppConfig {
         if access == ApiAccess::default() {
             self.agent.api_access.remove(&key);
         } else {
-            self.agent.api_access.insert(key, access);
+            self.agent
+                .api_access
+                .insert(key, StoredAccess::Known(access));
         }
+    }
+
+    /// Whether agents may write anywhere in the vault at `vault_root` or only in its allowed
+    /// folders. With no choice stored: only in them if any are listed.
+    pub fn agent_write_scope_for(&self, vault_root: &Path) -> WriteScope {
+        let key = vault_root.to_string_lossy().to_string();
+        if let Some(scope) = self.agent.write_scope.get(&key) {
+            return *scope;
+        }
+        match self.agent.write_folders.get(&key) {
+            Some(folders) if !folders.is_empty() => WriteScope::OnlyFolders,
+            _ => WriteScope::Anywhere,
+        }
+    }
+
+    pub fn set_agent_write_scope_for(&mut self, vault_root: &Path, scope: WriteScope) {
+        let key = vault_root.to_string_lossy().to_string();
+        self.agent.write_scope.insert(key, scope);
     }
 
     /// The folders agents may write in, in the vault at `vault_root`, as the user entered them
@@ -594,13 +676,110 @@ impl AppConfig {
             .unwrap_or(&[])
     }
 
+    /// Set the vault's allowed folders. A scope the user chose is kept; with none chosen,
+    /// listing folders limits writes to them (as in configs from before the choice), and
+    /// emptying the list of a vault limited to folders leaves it limited (nowhere): removing
+    /// the last folder never widens access.
     pub fn set_agent_write_folders_for(&mut self, vault_root: &Path, folders: Vec<String>) {
+        let was_limited = self.agent_write_scope_for(vault_root) == WriteScope::OnlyFolders;
         let key = vault_root.to_string_lossy().to_string();
         if folders.is_empty() {
             self.agent.write_folders.remove(&key);
+            if was_limited {
+                self.agent.write_scope.insert(key, WriteScope::OnlyFolders);
+            }
         } else {
             self.agent.write_folders.insert(key, folders);
         }
+    }
+
+    /// Take this vault's agent access settings (level, folders, scope) from `self` into
+    /// `other`, leaving every other vault's as `other` has them.
+    fn copy_agent_access_for(&self, vault_root: &Path, other: &mut AppConfig) {
+        let key = vault_root.to_string_lossy().to_string();
+        fn copy<V: Clone>(key: &str, from: &HashMap<String, V>, to: &mut HashMap<String, V>) {
+            match from.get(key) {
+                Some(v) => {
+                    to.insert(key.to_owned(), v.clone());
+                }
+                None => {
+                    to.remove(key);
+                }
+            }
+        }
+        copy(&key, &self.agent.api_access, &mut other.agent.api_access);
+        copy(
+            &key,
+            &self.agent.write_folders,
+            &mut other.agent.write_folders,
+        );
+        copy(&key, &self.agent.write_scope, &mut other.agent.write_scope);
+    }
+
+    /// Save a change to one vault's agent access settings: the config file is read again and
+    /// only that vault's access entries are replaced, so two app processes don't undo each
+    /// other's access changes. If the file can't be read as a config, the whole config is
+    /// saved instead (as [`Self::save_to`]).
+    pub fn save_agent_access_to(&self, path: &Path, vault_root: &Path) -> Result<()> {
+        if self.save_blocked {
+            return Err(crate::StorageError::PermissionDenied(
+                "the config file could not be read at startup; not overwriting it".into(),
+            ));
+        }
+        let Ok(mut on_disk) = Self::load_from(path) else {
+            return self.save_to(path);
+        };
+        self.copy_agent_access_for(vault_root, &mut on_disk);
+        let mut merged = self.clone();
+        merged.agent.api_access = on_disk.agent.api_access;
+        merged.agent.write_folders = on_disk.agent.write_folders;
+        merged.agent.write_scope = on_disk.agent.write_scope;
+        merged.save_to(path)
+    }
+
+    /// [`Self::save_agent_access_to`] the default config file.
+    pub fn save_agent_access(&self, vault_root: &Path) -> Result<()> {
+        match Self::default_config_path() {
+            Some(path) => self.save_agent_access_to(&path, vault_root),
+            None => Ok(()),
+        }
+    }
+
+    /// Save everything but the agent access settings, which are taken from the file as it is
+    /// (they are saved on their own, when they change, by [`Self::save_agent_access_to`]), so
+    /// an ordinary save never undoes another process's access change.
+    pub fn save_keeping_agent_access_to(&self, path: &Path) -> Result<()> {
+        if self.save_blocked {
+            return Err(crate::StorageError::PermissionDenied(
+                "the config file could not be read at startup; not overwriting it".into(),
+            ));
+        }
+        match Self::load_from(path) {
+            Ok(on_disk) if path.exists() => {
+                let mut merged = self.clone();
+                merged.agent.api_access = on_disk.agent.api_access;
+                merged.agent.write_folders = on_disk.agent.write_folders;
+                merged.agent.write_scope = on_disk.agent.write_scope;
+                merged.save_to(path)
+            }
+            _ => self.save_to(path),
+        }
+    }
+
+    /// Replace the agent access settings with the ones in the config file at `path` (another
+    /// process may have changed them), keeping this process's own entries for `keep` (vaults
+    /// whose change couldn't be saved; it applies until the app quits). Nothing changes if
+    /// the file can't be read.
+    pub fn reload_agent_access_from(&mut self, path: &Path, keep: &[PathBuf]) {
+        let Ok(mut on_disk) = Self::load_from(path) else {
+            return;
+        };
+        for root in keep {
+            self.copy_agent_access_for(root, &mut on_disk);
+        }
+        self.agent.api_access = on_disk.agent.api_access;
+        self.agent.write_folders = on_disk.agent.write_folders;
+        self.agent.write_scope = on_disk.agent.write_scope;
     }
 
     pub fn is_plugin_enabled(&self, plugin_id: &str) -> bool {
@@ -747,13 +926,109 @@ mod tests {
         assert!(!cfg.agent.api_access.contains_key("/vaults/Work"));
         assert!(cfg.agent.write_folders.is_empty());
 
-        // A level from a newer version is read only, and the rest of the config still loads.
+        // A level from a newer version is off, the rest of the config still loads, and
+        // saving keeps the level as it was.
         let newer: AppConfig = serde_json::from_str(
             r#"{"theme":"Light","agent":{"api_access":{"/vaults/Work":"ask_first"}}}"#,
         )
         .unwrap();
         assert_eq!(newer.theme, ThemeMode::Light);
-        assert_eq!(newer.api_access_for(root), ApiAccess::ReadOnly);
+        assert_eq!(newer.api_access_for(root), ApiAccess::Off);
+        let saved = serde_json::to_value(&newer).unwrap();
+        assert_eq!(saved["agent"]["api_access"]["/vaults/Work"], "ask_first");
+        let again: AppConfig = serde_json::from_value(saved).unwrap();
+        assert_eq!(again.api_access_for(root), ApiAccess::Off);
+        let odd: AppConfig =
+            serde_json::from_str(r#"{"agent":{"api_access":{"/vaults/Work":{"level":3}}}}"#)
+                .unwrap();
+        assert_eq!(odd.api_access_for(root), ApiAccess::Off);
+    }
+
+    #[test]
+    fn the_write_scope_follows_old_configs_and_never_widens_by_itself() {
+        let root = Path::new("/vaults/Work");
+        // Before the scope existed: folders listed mean only there; none, anywhere.
+        let old: AppConfig =
+            serde_json::from_str(r#"{"agent":{"write_folders":{"/vaults/Work":["Drafts"]}}}"#)
+                .unwrap();
+        assert_eq!(old.agent_write_scope_for(root), WriteScope::OnlyFolders);
+        let empty: AppConfig =
+            serde_json::from_str(r#"{"agent":{"write_folders":{"/vaults/Work":[]}}}"#).unwrap();
+        assert_eq!(empty.agent_write_scope_for(root), WriteScope::Anywhere);
+        assert_eq!(
+            AppConfig::default().agent_write_scope_for(root),
+            WriteScope::Anywhere
+        );
+
+        // Removing the last folder keeps writes limited: nowhere.
+        let mut cfg = old.clone();
+        cfg.set_agent_write_folders_for(root, Vec::new());
+        assert_eq!(cfg.agent_write_scope_for(root), WriteScope::OnlyFolders);
+        assert!(cfg.agent_write_folders_for(root).is_empty());
+        let back: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.agent_write_scope_for(root), WriteScope::OnlyFolders);
+        // Anywhere is its own choice, and keeps the list for later.
+        cfg.set_agent_write_folders_for(root, vec!["Drafts".into()]);
+        cfg.set_agent_write_scope_for(root, WriteScope::Anywhere);
+        assert_eq!(cfg.agent_write_scope_for(root), WriteScope::Anywhere);
+        assert_eq!(cfg.agent_write_folders_for(root), ["Drafts".to_owned()]);
+        // A scope this version doesn't know limits writes.
+        let newer: AppConfig =
+            serde_json::from_str(r#"{"agent":{"write_scope":{"/vaults/Work":"ask"}}}"#).unwrap();
+        assert_eq!(newer.agent_write_scope_for(root), WriteScope::OnlyFolders);
+    }
+
+    #[test]
+    fn damaged_folder_lists_load_and_still_limit_writes() {
+        let root = Path::new("/vaults/Work");
+        let cfg: AppConfig = serde_json::from_str(
+            r#"{"theme":"Light","agent":{"write_folders":{
+                "/vaults/Work":"Drafts","/vaults/A":[1,"Notes"],"/vaults/B":{"x":1}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.theme, ThemeMode::Light);
+        assert_eq!(cfg.agent_write_folders_for(root), ["Drafts".to_owned()]);
+        assert_eq!(
+            cfg.agent_write_folders_for(Path::new("/vaults/A")),
+            ["1".to_owned(), "Notes".to_owned()]
+        );
+        let b = Path::new("/vaults/B");
+        assert_eq!(cfg.agent_write_folders_for(b).len(), 1);
+        assert_eq!(cfg.agent_write_scope_for(b), WriteScope::OnlyFolders);
+    }
+
+    #[test]
+    fn access_saves_merge_with_the_file_so_two_processes_keep_each_others_changes() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let (work, home) = (Path::new("/vaults/Work"), Path::new("/vaults/Home"));
+        // Two processes start from the same file.
+        AppConfig::default().save_to(&path).unwrap();
+        let mut a = AppConfig::load_from(&path).unwrap();
+        let mut b = AppConfig::load_from(&path).unwrap();
+
+        a.set_api_access_for(work, ApiAccess::ReadWrite);
+        a.save_agent_access_to(&path, work).unwrap();
+        b.set_api_access_for(home, ApiAccess::Off);
+        b.set_agent_write_folders_for(home, vec!["Drafts".into()]);
+        b.save_agent_access_to(&path, home).unwrap();
+        // An ordinary save from `a` (a session, the theme) keeps what's in the file.
+        a.theme = ThemeMode::Light;
+        a.save_keeping_agent_access_to(&path).unwrap();
+
+        let disk = AppConfig::load_from(&path).unwrap();
+        assert_eq!(disk.theme, ThemeMode::Light);
+        assert_eq!(disk.api_access_for(work), ApiAccess::ReadWrite);
+        assert_eq!(disk.api_access_for(home), ApiAccess::Off);
+        assert_eq!(disk.agent_write_folders_for(home), ["Drafts".to_owned()]);
+
+        // `a` learns of `b`'s change when it reloads, except for vaults it keeps.
+        a.set_api_access_for(work, ApiAccess::Off);
+        a.reload_agent_access_from(&path, &[work.to_path_buf()]);
+        assert_eq!(a.api_access_for(home), ApiAccess::Off);
+        assert_eq!(a.api_access_for(work), ApiAccess::Off, "kept");
+        a.reload_agent_access_from(&path, &[]);
+        assert_eq!(a.api_access_for(work), ApiAccess::ReadWrite);
     }
 
     #[test]

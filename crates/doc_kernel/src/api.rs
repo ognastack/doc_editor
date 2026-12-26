@@ -55,6 +55,13 @@ pub enum ApiError {
         path: PathBuf,
         folders: Vec<String>,
     },
+    /// A rename inside the allowed folders would rewrite links in these notes outside them.
+    LinksOutside {
+        notes: Vec<PathBuf>,
+        folders: Vec<String>,
+    },
+    /// The vault's access level doesn't allow it.
+    Refused(crate::agent_access::AccessRefusal),
     Io(String),
 }
 
@@ -90,6 +97,10 @@ impl fmt::Display for ApiError {
             ApiError::NotAllowed { path, folders } => {
                 f.write_str(&crate::agent_access::not_allowed_message(path, folders))
             }
+            ApiError::LinksOutside { notes, folders } => {
+                f.write_str(&crate::agent_access::links_outside_message(notes, folders))
+            }
+            ApiError::Refused(why) => why.fmt(f),
             ApiError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -118,6 +129,7 @@ impl From<AgentFsError> for ApiError {
             AgentFsError::NotFound(p) => ApiError::NotFound(normalize_slash_path(&p)),
             AgentFsError::Conflict(p) => ApiError::DiskConflict(p),
             AgentFsError::NotAllowed { path, folders } => ApiError::NotAllowed { path, folders },
+            AgentFsError::Refused(why) => ApiError::Refused(why),
             AgentFsError::NotAbsolute(p)
             | AgentFsError::OutsideVault(p)
             | AgentFsError::Hidden(p)
@@ -442,9 +454,9 @@ impl WorkspaceKernel {
     }
 
     /// Put `content` in the note at `rel` (which must exist), as an edit to its open buffer or
-    /// a write to disk. Not checked against the allowed folders: the public operations check
-    /// the notes they are asked to change, and a rename's link updates elsewhere may land
-    /// outside them (they only keep links pointing at the moved note).
+    /// a write to disk. Not checked against the allowed folders here: the public operations
+    /// check the notes they change (`rel`, as [`Self::api_note_path`] resolved it, which
+    /// resolving again leaves as it is), and a rename refuses link updates outside them.
     fn api_put(&mut self, rel: &Path, content: String) -> Result<NoteWrite, ApiError> {
         let root = self.api_root()?;
         let rel = self.agent_rel_path(&root.join(rel))?;
@@ -574,7 +586,7 @@ impl WorkspaceKernel {
         text: &str,
         now: NaiveDateTime,
     ) -> Result<crate::notes::CaptureOutcome, ApiError> {
-        if !self.agent_write_folder_names().is_empty() {
+        if self.agent_writes_limited() {
             let path = self.capture_note_path(now)?;
             let rel = self.api_note_path(&path)?;
             self.api_check_write(&rel)?;
@@ -603,7 +615,8 @@ impl WorkspaceKernel {
         let requested = Self::note_path(&to)?;
         let confined = self.api_note_path(&requested)?;
         // Both ends inside the allowed folders: moving a note out of them is changing a note
-        // outside them, and moving one in would let an agent take any note.
+        // outside them, and moving one in would let an agent take any note. (The end checked
+        // again below is the one the move really uses.)
         self.api_check_write(&from)?;
         self.api_check_write(&confined)?;
         let lower = |p: &Path| normalize_slash_path(p).to_lowercase();
@@ -619,6 +632,7 @@ impl WorkspaceKernel {
             _ => requested,
         };
         let to = if case_only { requested } else { confined };
+        self.api_check_write(&to)?;
         if to == from {
             return Ok(NoteRename {
                 link: self.note_link(&from, None, None)?,
@@ -686,6 +700,7 @@ impl WorkspaceKernel {
             }
             retarget.push((source.clone(), links));
         }
+        self.refuse_link_updates_outside(&from, &to, &retarget)?;
 
         let to = if case_only {
             let temp = (1..)
@@ -709,8 +724,6 @@ impl WorkspaceKernel {
             return Err(ApiError::InvalidPath(normalize_slash_path(&to)));
         };
 
-        let mut targets: HashMap<PathBuf, Option<String>> = HashMap::new();
-        targets.insert(to.clone(), Some(target.clone()));
         let mut updated = Vec::new();
         let mut failed = Vec::new();
         for (source, links) in retarget {
@@ -718,24 +731,9 @@ impl WorkspaceKernel {
             let Ok(text) = self.current_text(&source) else {
                 continue;
             };
-            for (_, meant) in &links {
-                let meant = if *meant == from { &to } else { meant };
-                if !targets.contains_key(meant) {
-                    targets.insert(meant.clone(), self.index.link_target_for(meant));
-                }
-            }
-            let (next, n) = retarget_wikilinks(&text, |l| {
-                let (_, meant) = links.iter().find(|(r, _)| *r == l.byte_range)?;
-                let meant = if *meant == from { &to } else { meant };
-                // Still pointing where it meant to (a case-only rename, an untouched note).
-                if self.index.resolve_wikilink(&l.target).as_ref() == Some(meant) {
-                    return None;
-                }
-                targets.get(meant).cloned().flatten()
-            });
-            if n == 0 || next == text {
+            let Some(next) = retargeted_text(&self.index, &text, &links, &from, &to) else {
                 continue;
-            }
+            };
             match self.api_put(&source, next) {
                 Ok(w) => updated.push(w),
                 Err(e) => failed.push((source, e.to_string())),
@@ -747,6 +745,47 @@ impl WorkspaceKernel {
             to,
             updated,
             failed,
+        })
+    }
+
+    /// When writes are limited to the allowed folders: refuse a rename of `from` to `to`
+    /// whose link updates (`retarget`, gathered before the move) would change a note outside
+    /// them. Links pointing at the moved note count, and so do links the new name would take
+    /// over (`[[Stem]]` elsewhere, kept pointing where it did). Which notes really change is
+    /// worked out on a copy of the index with the move made, so a rename that leaves every
+    /// outside note as it is goes ahead.
+    fn refuse_link_updates_outside(
+        &self,
+        from: &Path,
+        to: &Path,
+        retarget: &[(PathBuf, Vec<(Range<usize>, PathBuf)>)],
+    ) -> Result<(), ApiError> {
+        if !self.agent_writes_limited() {
+            return Ok(());
+        }
+        let outside: Vec<&(PathBuf, Vec<(Range<usize>, PathBuf)>)> = retarget
+            .iter()
+            .filter(|(source, _)| source != from && self.check_agent_write(source).is_err())
+            .collect();
+        if outside.is_empty() {
+            return Ok(());
+        }
+        let mut moved = self.index.clone();
+        moved.rename_prefix(from, to);
+        let notes: Vec<PathBuf> = outside
+            .into_iter()
+            .filter(|(source, links)| {
+                self.current_text(source)
+                    .is_ok_and(|text| retargeted_text(&moved, &text, links, from, to).is_some())
+            })
+            .map(|(source, _)| source.clone())
+            .collect();
+        if notes.is_empty() {
+            return Ok(());
+        }
+        Err(ApiError::LinksOutside {
+            notes,
+            folders: self.agent_write_folder_names(),
         })
     }
 
@@ -847,6 +886,35 @@ fn edit_distance(a: &str, b: &str) -> usize {
         std::mem::swap(&mut prev, &mut row);
     }
     prev[b.len()]
+}
+
+/// `text` with its `links` (byte range, the note each meant before `from` moved to `to`)
+/// rewritten to keep meaning that note, resolved against `index` (with the move made); `None`
+/// if nothing in it changes.
+fn retargeted_text(
+    index: &crate::index::VaultIndex,
+    text: &str,
+    links: &[(Range<usize>, PathBuf)],
+    from: &Path,
+    to: &Path,
+) -> Option<String> {
+    let mut targets: HashMap<PathBuf, Option<String>> = HashMap::new();
+    for (_, meant) in links {
+        let meant = if meant == from { to } else { meant };
+        if !targets.contains_key(meant) {
+            targets.insert(meant.to_path_buf(), index.link_target_for(meant));
+        }
+    }
+    let (next, n) = retarget_wikilinks(text, |l| {
+        let (_, meant) = links.iter().find(|(r, _)| *r == l.byte_range)?;
+        let meant = if meant == from { to } else { meant };
+        // Still pointing where it meant to (a case-only rename, an untouched note).
+        if index.resolve_wikilink(&l.target).as_deref() == Some(meant) {
+            return None;
+        }
+        targets.get(meant).cloned().flatten()
+    });
+    (n > 0 && next != text).then_some(next)
 }
 
 #[cfg(test)]
@@ -1299,14 +1367,18 @@ mod tests {
             k.api_rename("A", "Notes/A"),
             Err(ApiError::NotAllowed { .. })
         ));
-        // Inside: allowed, and the link to it from outside still follows it.
-        let r = k.api_rename("A", "Drafts/Renamed").unwrap();
-        assert_eq!(r.to, p("Drafts/Renamed.md"));
-        assert_eq!(r.updated.len(), 1);
-        assert!(r.failed.is_empty());
+        // Inside, but a note outside links to it: its link would be rewritten, so refused.
+        match k.api_rename("A", "Drafts/Renamed") {
+            Err(ApiError::LinksOutside { notes, folders }) => {
+                assert_eq!(notes, [p("Notes/B.md")]);
+                assert_eq!(folders, ["Drafts".to_owned()]);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(dir.path().join("Drafts/A.md").exists());
         assert_eq!(
             fs::read_to_string(dir.path().join("Notes/B.md")).unwrap(),
-            "# B\nsee [[Renamed]]\n"
+            "# B\nsee [[A]]\n"
         );
         assert!(!dir.path().join("Notes/New.md").exists());
         assert!(!dir.path().join("Top.md").exists());
@@ -1317,5 +1389,100 @@ mod tests {
         ));
         k.config.notes.inbox_note = p("Drafts/Inbox.md");
         assert!(k.api_capture("idea", now()).is_ok());
+    }
+
+    #[test]
+    fn a_rename_that_touches_no_outside_note_goes_ahead() {
+        let (dir, mut k) = kernel_with(&[
+            ("Drafts/A.md", "# A\n"),
+            ("Drafts/Index.md", "see [[A]]\n"),
+            ("Notes/B.md", "# B\nsee [[Other]]\n"),
+            ("Notes/Other.md", "# Other\n"),
+        ]);
+        let root = k.vault_root().unwrap().to_path_buf();
+        k.config
+            .set_agent_write_folders_for(&root, vec!["Drafts".into()]);
+        let r = k.api_rename("A", "Drafts/Final").unwrap();
+        assert_eq!(r.to, p("Drafts/Final.md"));
+        assert_eq!(r.updated.len(), 1);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Drafts/Index.md")).unwrap(),
+            "see [[Final]]\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Notes/B.md")).unwrap(),
+            "# B\nsee [[Other]]\n"
+        );
+    }
+
+    /// Reviewers' repro: renaming `Drafts/X` to `Drafts/Secret` would rewrite `[[Secret]]` in
+    /// `Private/Diary` (to keep it pointing at `Private/Secret`), a note that never linked to X.
+    #[test]
+    fn a_rename_that_takes_over_a_name_used_outside_is_refused() {
+        let (dir, mut k) = kernel_with(&[
+            ("Drafts/X.md", "# X\n"),
+            ("Private/Secret.md", "# Secret\n"),
+            ("Private/Diary.md", "see [[Secret]]\n"),
+        ]);
+        let root = k.vault_root().unwrap().to_path_buf();
+        k.config
+            .set_agent_write_folders_for(&root, vec!["Drafts".into()]);
+        let err = k.api_rename("X", "Drafts/Secret").unwrap_err();
+        match &err {
+            ApiError::LinksOutside { notes, .. } => assert_eq!(notes, &[p("Private/Diary.md")]),
+            other => panic!("{other:?}"),
+        }
+        assert!(err.to_string().contains("Private/Diary.md"), "{err}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Private/Diary.md")).unwrap(),
+            "see [[Secret]]\n"
+        );
+        assert!(dir.path().join("Drafts/X.md").exists());
+        // Anywhere: the same rename goes ahead and keeps the diary's link where it was.
+        k.config
+            .set_agent_write_scope_for(&root, doc_storage::config::WriteScope::Anywhere);
+        k.api_rename("X", "Drafts/Secret").unwrap();
+        assert_ne!(
+            fs::read_to_string(dir.path().join("Private/Diary.md")).unwrap(),
+            "see [[Secret]]\n"
+        );
+    }
+
+    /// Reviewer's repro: a case-only rename on a disk that keeps case moves the note to
+    /// `drafts/`, another folder: the end checked is the one used.
+    #[test]
+    fn a_case_only_rename_out_of_the_folders_is_refused() {
+        let (dir, mut k) = kernel_with(&[("Drafts/Plan.md", "# Plan\n")]);
+        let root = k.vault_root().unwrap().to_path_buf();
+        k.config
+            .set_agent_write_folders_for(&root, vec!["Drafts".into()]);
+        let result = k.api_rename("Drafts/Plan", "drafts/plan");
+        let case_sensitive = !dir.path().join("drafts/Plan.md").exists();
+        if case_sensitive {
+            assert!(
+                matches!(result, Err(ApiError::NotAllowed { .. })),
+                "{result:?}"
+            );
+            assert!(dir.path().join("Drafts/Plan.md").exists());
+            assert!(!dir.path().join("drafts").exists());
+        } else {
+            // One folder on this disk: only the note's name changes case, inside Drafts.
+            assert_eq!(result.unwrap().to, p("Drafts/plan.md"));
+        }
+    }
+
+    #[test]
+    fn capture_to_a_daily_note_outside_the_folders_is_refused() {
+        let (dir, mut k) = kernel_with(&[("Drafts/A.md", "# A\n")]);
+        let root = k.vault_root().unwrap().to_path_buf();
+        k.config
+            .set_agent_write_folders_for(&root, vec!["Drafts".into()]);
+        k.config.notes.capture_target = doc_storage::config::CaptureTarget::DailyNote;
+        assert!(matches!(
+            k.api_capture("idea", now()),
+            Err(ApiError::NotAllowed { .. })
+        ));
+        let daily = k.capture_note_path(now()).unwrap();
+        assert!(!dir.path().join(&daily).exists());
     }
 }

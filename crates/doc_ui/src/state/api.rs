@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 
 use doc_api::{MethodKind, RpcError, codes, method};
 use doc_kernel::api::{ApiError, LinkIssue, LinkProblem, NoteWrite, text_hash};
-use doc_kernel::{GraphFilter, GraphNodeKind};
+use doc_kernel::{AccessRefusal, AgentOp, GraphFilter, GraphNodeKind};
 use doc_storage::config::ApiAccess;
 use doc_storage::normalize_slash_path;
 use serde_json::{Value, json};
@@ -50,8 +50,13 @@ impl AppState {
     pub fn poll_api(&mut self) -> bool {
         let mut changed = false;
         let mut caught_up = false;
+        let mut opened = false;
         for _ in 0..CALLS_PER_FRAME {
-            let Some(call) = self.api.as_ref().and_then(|s| s.try_recv()) else {
+            let Some(call) = self
+                .api_deferred
+                .take()
+                .or_else(|| self.api.as_ref().and_then(|s| s.try_recv()))
+            else {
                 break;
             };
             // Its caller gave up waiting; running it now could apply a retried write twice.
@@ -82,6 +87,19 @@ impl AppState {
                     Err(e) => call.reply(Err(e)),
                 }
                 continue;
+            }
+            // One `editor.open` a frame: the next waits (with every call after it, to keep
+            // their order) for the next frame.
+            if call.method == "editor.open" {
+                if opened {
+                    self.api_deferred = Some(call);
+                    if let Some(wake) = &self.waker {
+                        wake();
+                    }
+                    changed = true;
+                    break;
+                }
+                opened = true;
             }
             let result = self.api_call(&call.method, &call.params);
             if result.is_ok() && method(&call.method).is_some_and(|m| m.kind != MethodKind::Read) {
@@ -147,6 +165,12 @@ impl AppState {
                 format!("no method {name}"),
             ));
         };
+        // Before anything else about the request: a refused caller learns nothing more.
+        if self.kernel.vault_root().is_some() {
+            self.kernel
+                .check_agent_op(agent_op(spec.kind))
+                .map_err(refusal)?;
+        }
         for param in spec.params.iter().filter(|p| p.required) {
             if params.get(param.name).is_none_or(Value::is_null) {
                 return Err(RpcError::invalid_params(format!(
@@ -158,7 +182,7 @@ impl AppState {
         if self.kernel.vault_root().is_none() {
             return Err(RpcError::new(codes::NO_VAULT, "no vault is open"));
         }
-        access_check(self.kernel.api_access(), spec.kind)
+        Ok(())
     }
 
     /// Answer one request.
@@ -176,12 +200,10 @@ impl AppState {
                     "active": active.as_deref().map(normalize_slash_path),
                     "open": k.buffers.buffers.iter().map(|b| normalize_slash_path(&b.rel_path)).collect::<Vec<_>>(),
                     // What this caller may do, so an agent can plan instead of being refused.
-                    "access": match k.api_access() {
-                        ApiAccess::Off => "off",
-                        ApiAccess::ReadOnly => "read_only",
-                        ApiAccess::ReadWrite => "read_write",
-                    },
-                    "write_folders": k.agent_write_folder_names(),
+                    // (Under Off this call is refused too, so it is never "off".)
+                    "access": if k.api_access() == ApiAccess::ReadWrite { "read_write" } else { "read_only" },
+                    // Where writes may go: null for anywhere, else the folders (maybe none).
+                    "write_folders": k.agent_writes_limited().then(|| k.agent_write_folder_names()),
                 })
             }
             "notes.list" => {
@@ -438,7 +460,11 @@ impl AppState {
             "editor.open" => {
                 let rel = self.note_ref(&p, "note")?;
                 let line = p.opt_int("line")?.filter(|l| *l >= 1);
-                let shown = self.open_note(&rel, line.map(|l| NoteJump::Line(l as usize)));
+                // Already in front with no line to go to: nothing to do (opening it again
+                // would run plugins' on-open hooks for nothing).
+                let active = self.active_buffer().is_some_and(|b| b.rel_path == rel);
+                let shown = (active && line.is_none())
+                    || self.open_note(&rel, line.map(|l| NoteJump::Line(l as usize)));
                 json!({ "path": normalize_slash_path(&rel), "shown": shown })
             }
             other => {
@@ -494,23 +520,20 @@ impl AppState {
     }
 }
 
-/// Whether `access` lets a caller use a method of `kind`, with a refusal that says what
-/// happened and that only the user can change it. Off refuses everything, `vault.info`
-/// included: the vault's name and open notes are the user's too. Read only allows reads and
-/// `Ui` methods (showing a note changes no file).
-fn access_check(access: ApiAccess, kind: MethodKind) -> Result<(), RpcError> {
-    let refusal = match (access, kind) {
-        (ApiAccess::Off, _) => {
-            "Agents and terminal tools are turned off for this vault. The user can turn them \
-             on in the Agent panel's settings."
-        }
-        (ApiAccess::ReadOnly, MethodKind::Write) => {
-            "Agents can only read this vault. The user can allow writing in the Agent panel's \
-             settings."
-        }
-        _ => return Ok(()),
-    };
-    Err(RpcError::new(codes::FORBIDDEN, refusal))
+/// What a method asks of the vault, in the kernel's terms (`doc_api` stays a leaf, so the
+/// mapping lives here). The access policy itself is [`doc_kernel::check_agent_access`], the
+/// same for the agent panel's agent.
+fn agent_op(kind: MethodKind) -> AgentOp {
+    match kind {
+        MethodKind::Read => AgentOp::Read,
+        MethodKind::Write => AgentOp::Write,
+        MethodKind::Ui => AgentOp::Ui,
+    }
+}
+
+/// The access level's refusal as an answer.
+fn refusal(why: AccessRefusal) -> RpcError {
+    RpcError::new(codes::FORBIDDEN, why.to_string())
 }
 
 /// The request's parameters, read with errors a caller can act on.
@@ -587,6 +610,12 @@ fn api_error(e: ApiError) -> RpcError {
         ApiError::Edit(_) => RpcError::new(codes::EDIT_FAILED, message),
         ApiError::NotAllowed { path, folders } => RpcError::new(codes::FORBIDDEN, message)
             .with_data(json!({ "path": normalize_slash_path(&path), "allowed_folders": folders })),
+        ApiError::LinksOutside { notes, folders } => RpcError::new(codes::FORBIDDEN, message)
+            .with_data(json!({
+                "notes": notes.iter().map(|n| normalize_slash_path(n)).collect::<Vec<_>>(),
+                "allowed_folders": folders,
+            })),
+        ApiError::Refused(_) => RpcError::new(codes::FORBIDDEN, message),
         ApiError::Io(_) => RpcError::new(codes::INTERNAL, message),
     }
 }
@@ -1064,8 +1093,8 @@ mod tests {
             assert_eq!(err.code, codes::FORBIDDEN);
             assert_eq!(
                 err.message,
-                "Agents can only read this vault. The user can allow writing in the Agent \
-                 panel's settings."
+                "Agents can only read this vault. You can allow writing in the Agent panel's \
+                 Access settings."
             );
         }
         assert_eq!(
@@ -1112,12 +1141,8 @@ mod tests {
         });
         for err in errors {
             assert_eq!(err.code, codes::FORBIDDEN);
-            assert!(
-                err.message.contains("turned off for this vault"),
-                "{}",
-                err.message
-            );
-            assert!(err.message.contains("Agent panel's settings"));
+            assert!(err.message.contains("access is off"), "{}", err.message);
+            assert!(err.message.contains("Agent panel's Access settings"));
         }
     }
 
@@ -1177,10 +1202,18 @@ mod tests {
                 ),
             ]
             .map(Result::unwrap_err);
-            let ok_rename = c
+            // Inside, but Top.md (outside) links to it: its link would be rewritten.
+            let outside_links = c
                 .call(
                     "note.rename",
                     json!({"note": "Research/Draft", "to": "Research/Final"}),
+                )
+                .unwrap_err();
+            // Nothing outside links to this one.
+            let ok_rename = c
+                .call(
+                    "note.rename",
+                    json!({"note": "Research/Fresh", "to": "Research/Fresher"}),
                 )
                 .unwrap();
             let via_links = [
@@ -1193,9 +1226,16 @@ mod tests {
                     json!({"name": "Escaped", "folder": "Research/Out"}),
                 ),
             ];
-            (ok_create, ok_edit, refused, ok_rename, via_links)
+            (
+                ok_create,
+                ok_edit,
+                refused,
+                outside_links,
+                ok_rename,
+                via_links,
+            )
         });
-        let (ok_create, ok_edit, refused, ok_rename, via_links) = answers;
+        let (ok_create, ok_edit, refused, outside_links, ok_rename, via_links) = answers;
         assert_eq!(ok_create["path"], "Research/Fresh.md");
         assert_eq!(ok_edit["path"], "Research/Draft.md");
         for err in &refused {
@@ -1212,12 +1252,18 @@ mod tests {
                 json!(["Research"])
             );
         }
-        assert_eq!(ok_rename["to"], "Research/Final.md");
+        assert_eq!(outside_links.code, codes::FORBIDDEN);
+        assert_eq!(
+            outside_links.data.as_ref().unwrap()["notes"],
+            json!(["Top.md"])
+        );
+        assert!(dir.path().join("Research/Draft.md").exists());
         assert_eq!(
             std::fs::read_to_string(dir.path().join("Top.md")).unwrap(),
-            "see [[Final]]\n",
-            "a rename inside keeps the links to it from outside working"
+            "see [[Draft]]\n",
+            "a note outside the folders is never rewritten"
         );
+        assert_eq!(ok_rename["to"], "Research/Fresher.md");
         assert!(dir.path().join("Private/Secret.md").exists());
         assert!(!dir.path().join("Research2/Nope.md").exists());
         assert!(!dir.path().join("Nope.md").exists());
@@ -1303,5 +1349,96 @@ mod tests {
             std::fs::read_to_string(b.path().join("B.md")).unwrap(),
             "b\n"
         );
+    }
+
+    /// Full-text search runs on a worker, apart from the other reads: read only allows it,
+    /// and off refuses it like any call.
+    #[test]
+    fn search_follows_the_access_level_too() {
+        let (_dir, mut s) = state_with_vault(&[("Log.md", "# Log\nfind me\n")]);
+        let found = with_client(&mut s, |mut c| {
+            c.call("search.text", json!({"query": "find"})).unwrap()
+        });
+        assert_eq!(found["results"][0]["path"], "Log.md");
+        s.set_api_access(ApiAccess::Off);
+        let err = with_client(&mut s, |mut c| {
+            c.call("search.text", json!({"query": "find"})).unwrap_err()
+        });
+        assert_eq!(err.code, codes::FORBIDDEN);
+    }
+
+    /// Read only allows showing a note; the note already in front isn't opened again.
+    #[test]
+    fn editor_open_is_allowed_read_only_but_paced() {
+        let (_dir, mut s) = state_with_vault(&[("A.md", "# A\n"), ("B.md", "# B\n")]);
+        assert_eq!(s.api_access(), ApiAccess::ReadOnly);
+        assert!(s.open_note(Path::new("A.md"), None));
+        let tabs = s.kernel.buffers.tab_count();
+        let again = s.api_call("editor.open", &json!({"note": "A"})).unwrap();
+        assert_eq!(again["shown"], true);
+        assert_eq!(s.kernel.buffers.tab_count(), tabs);
+
+        let shown = s.api_call("editor.open", &json!({"note": "B"})).unwrap();
+        assert_eq!(shown["shown"], true);
+        assert_eq!(s.active_buffer().unwrap().rel_path, Path::new("B.md"));
+    }
+
+    #[test]
+    fn only_one_editor_open_is_answered_a_frame() {
+        let (_dir, mut s) = state_with_vault(&[("A.md", "# A\n"), ("B.md", "# B\n")]);
+        let endpoint = s.api_endpoint().expect("the API starts");
+        // Three clients, each with one open: all three wait in the queue at once.
+        let clients: Vec<_> = ["A", "B", "A"]
+            .into_iter()
+            .map(|note| {
+                let endpoint = endpoint.clone();
+                std::thread::spawn(move || {
+                    let mut c = doc_api::Client::connect(&endpoint.0, &endpoint.1).unwrap();
+                    c.call("editor.open", json!({ "note": note })).unwrap()
+                })
+            })
+            .collect();
+        // Let all three arrive.
+        std::thread::sleep(Duration::from_millis(300));
+        s.poll_api();
+        assert!(
+            s.api_deferred.is_some(),
+            "the second waits for the next frame"
+        );
+        let mut frames = 1;
+        while clients.iter().any(|c| !c.is_finished()) && frames < 500 {
+            s.poll_api();
+            frames += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(frames >= 3, "one a frame: {frames}");
+        for c in clients {
+            assert_eq!(c.join().unwrap()["shown"], true);
+        }
+    }
+
+    /// The `doc` command exits 4 when the user's settings refuse, and prints the folders.
+    #[test]
+    fn the_doc_command_exits_4_when_refused() {
+        let Some(bin) = doc_binary() else {
+            eprintln!("skipped: build the doc command first (cargo build -p doc_cli)");
+            return;
+        };
+        let (_dir, mut s) =
+            state_with_writable_vault(&[("Drafts/A.md", "# A\n"), ("Top.md", "# Top\n")]);
+        assert!(s.agent_add_write_folder("Drafts"));
+        let (_, err, code) = run_doc(&mut s, &bin, &["append", "Top", "x"], "");
+        assert_eq!(code, 4, "{err}");
+        assert!(err.contains("allowed folders: Drafts"), "{err}");
+        s.set_api_access(ApiAccess::ReadOnly);
+        let (out, _, code) = run_doc(&mut s, &bin, &["info"], "");
+        assert_eq!(code, 0);
+        assert!(
+            out.contains("access: read_only (writes only in Drafts)"),
+            "{out}"
+        );
+        let (_, err, code) = run_doc(&mut s, &bin, &["append", "Drafts/A", "x"], "");
+        assert_eq!(code, 4, "{err}");
+        assert!(err.contains("can only read this vault"), "{err}");
     }
 }

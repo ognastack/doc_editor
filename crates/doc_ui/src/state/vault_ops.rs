@@ -217,6 +217,8 @@ impl AppState {
             self.set_status(format!("Could not open folder: {}", root.display()));
             return;
         };
+        // Another app process may have changed what agents may do here.
+        self.reload_agent_access();
         self.open_vault_store(Arc::new(store));
     }
 
@@ -360,6 +362,11 @@ impl AppState {
         if let Ok(nodes) = self.kernel.scan_tree() {
             collect_dir_paths(&nodes, &mut dirs);
         }
+
+        // The access settings' folder suggestions, current whenever the tree is.
+        let mut sorted = dirs.clone();
+        sorted.sort_by_key(|d| d.to_lowercase());
+        self.agent.vault_folders = sorted;
 
         let mut builder = FileTree::new()
             .key("vault-tree")
@@ -774,6 +781,8 @@ impl AppState {
             {
                 // Agent change records follow the file, so Revert acts on its new location.
                 self.agent.changes.rename_prefix(old_rel, final_rel);
+                // So do the folders agents may write in, when a folder moves.
+                self.agent_folders_follow_rename(old_rel, final_rel);
                 // Re-key view state for the renamed note or every open note inside a renamed folder.
                 let new_id = normalize_slash_path(&final_rel);
                 let child_prefix = format!("{old_id}/");
@@ -811,6 +820,7 @@ impl AppState {
         };
         match self.kernel.trash_entry(&rel) {
             Ok(()) => {
+                self.agent_folders_follow_removal(&rel);
                 self.notify_windows(WindowEvent::Removed { path: rel.clone() });
                 self.sync_viewer_docs();
                 let prefix = normalize_slash_path(&rel);

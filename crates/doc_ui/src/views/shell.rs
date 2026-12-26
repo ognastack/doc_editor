@@ -598,10 +598,14 @@ fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     let k = &theme.kit;
     let c = &k.c;
     let access = s.api_access();
-    let mut label = crate::state::agent_access::access_status_label(access).to_owned();
-    let limited = !s.agent_write_folders().is_empty();
-    if limited && access == ApiAccess::ReadWrite {
-        label.push_str(" (some folders)");
+    let mut label = crate::state::agent_access::access_status_label(access);
+    // Wherever agents could write, say when folders limit it.
+    if s.agent_folders_limit_writes() {
+        label.push_str(if s.agent_write_folders().is_empty() {
+            " (no folders)"
+        } else {
+            " (some folders)"
+        });
     }
     let icon_color = match access {
         ApiAccess::Off => c.icon_faint,
@@ -619,7 +623,7 @@ fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
                 .center_y()
                 .child(icon(&icons::SHIELD, 11.0).color(icon_color))
                 .child(text(label).font(k.ty.small).color(c.text_muted))
-                .help("What agents and terminal tools can do in this vault")
+                .help("Access: what agents can do in this vault")
                 .on_press(|s: &mut AppState| s.open_agent_settings()),
         ),
     )

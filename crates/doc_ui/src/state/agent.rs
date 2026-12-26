@@ -149,6 +149,10 @@ pub fn split_command_line(line: &str) -> Vec<String> {
 fn fs_error(err: AgentFsError, path: &Path) -> acp::Error {
     match err {
         AgentFsError::NotFound(_) => acp::Error::resource_not_found(Some(file_uri(path))),
+        // The user's access settings: the same code the editor API answers them with.
+        AgentFsError::Refused(_) | AgentFsError::NotAllowed { .. } => {
+            acp::Error::new(doc_api::codes::FORBIDDEN as i32, err.to_string())
+        }
         AgentFsError::Io(_)
         | AgentFsError::NotText(_)
         | AgentFsError::Conflict(_)
@@ -650,6 +654,8 @@ impl AppState {
             }
             acp::AgentRequest::RequestPermissionRequest(req) => {
                 self.agent.transcript.push_permission(id.clone(), &req);
+                // The prompt is in the conversation, which the access settings would hide.
+                self.agent.settings_open = false;
                 if self.agent.cancel_requested {
                     self.agent.transcript.resolve_permission(&id, "Cancelled");
                     if let Some(h) = &self.agent.handle {
@@ -792,6 +798,7 @@ mod tests {
         );
         s.persist_enabled = false;
         s.open_vault_path(dir.path().to_path_buf());
+        s.set_api_access(doc_storage::config::ApiAccess::ReadWrite);
         assert!(s.agent_add_write_folder("Drafts"));
         let root = s.kernel.agent_vault_root().unwrap();
 
@@ -801,7 +808,7 @@ mod tests {
         assert!(
             err.message
                 .contains("only change notes in these folders of this vault: Drafts")
-                && err.message.contains("Agent panel's settings"),
+                && err.message.contains("Agent panel's Access settings"),
             "{}",
             err.message
         );
@@ -820,5 +827,54 @@ mod tests {
             "plan\n"
         );
         assert!(s.agent.changes.get(Path::new("Drafts/Plan.md")).is_some());
+    }
+
+    /// The access level governs the panel agent's file requests as it does terminal tools.
+    #[test]
+    fn the_panel_agent_follows_the_access_level() {
+        use doc_storage::config::ApiAccess;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Note.md"), "note\n").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        let root = s.kernel.agent_vault_root().unwrap();
+        let note = root.join("Note.md");
+        let read = |s: &AppState| {
+            s.kernel
+                .agent_read(&note, None, None)
+                .map_err(|e| fs_error(e, &note))
+        };
+
+        // The default, read only: reads work, writes are refused with the user's way out.
+        assert_eq!(read(&s).unwrap(), "note\n");
+        let err = s.agent_write_file(&note, "agent\n").unwrap_err();
+        assert_eq!(err.code, (doc_api::codes::FORBIDDEN as i32).into());
+        assert_eq!(
+            err.message,
+            "Agents can only read this vault. You can allow writing in the Agent panel's \
+             Access settings."
+        );
+        assert!(s.agent_write_file(&root.join("New.md"), "x").is_err());
+
+        s.set_api_access(ApiAccess::Off);
+        let err = read(&s).unwrap_err();
+        assert!(err.message.contains("access is off"), "{}", err.message);
+        assert!(s.agent_write_file(&note, "agent\n").is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Note.md")).unwrap(),
+            "note\n"
+        );
+        assert!(!dir.path().join("New.md").exists());
+        assert!(s.agent.changes.is_empty());
+
+        s.set_api_access(ApiAccess::ReadWrite);
+        s.agent_write_file(&note, "agent\n").unwrap();
+        // (The note is open in a tab: the edit is in it, autosaved later.)
+        assert_eq!(read(&s).unwrap(), "agent\n");
+        assert!(s.agent.changes.get(Path::new("Note.md")).is_some());
     }
 }
