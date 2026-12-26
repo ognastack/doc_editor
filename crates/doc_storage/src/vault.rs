@@ -543,7 +543,7 @@ impl LocalFsStore {
         if fs::symlink_metadata(&abs).is_err() {
             return Err(StorageError::NotFound(rel_path.to_path_buf()));
         }
-        trash::delete(&abs).map_err(|e| StorageError::Trash(e.to_string()))
+        move_to_trash(&abs).map_err(|e| StorageError::Trash(e.to_string()))
     }
 }
 
@@ -889,6 +889,24 @@ pub(crate) fn sort_nodes(nodes: &mut [VaultNode]) {
         (false, true) => Ordering::Greater,
         _ => a.name().to_lowercase().cmp(&b.name().to_lowercase()),
     });
+}
+
+/// Move `abs` to the system Trash.
+fn move_to_trash(abs: &Path) -> std::result::Result<(), trash::Error> {
+    // macOS trashes through Finder by default, which keeps "Put Back". Finder doesn't answer on
+    // headless machines (CI), so tests move the file to the Trash directly; what they check is
+    // which path is trashed, not how.
+    #[cfg(all(test, target_os = "macos"))]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut ctx = trash::TrashContext::default();
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+        ctx.delete(abs)
+    }
+    #[cfg(not(all(test, target_os = "macos")))]
+    {
+        trash::delete(abs)
+    }
 }
 
 #[cfg(test)]
