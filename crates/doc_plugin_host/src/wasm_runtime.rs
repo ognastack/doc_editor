@@ -299,15 +299,17 @@ impl WasmPluginInstance {
                 .map_err(classify_wasmi_error)?;
         }
 
+        // Parsed before the bridge is taken: on an invalid response the bridge stays in the
+        // store, so `invoke_collecting` still reports the notes this call already wrote.
+        let response: PluginResponse = serde_json::from_slice(&resp_buf)
+            .map_err(|e| PluginHostError::InvalidResponse(e.to_string()))?;
+
         let mutations = store
             .data_mut()
             .bridge
             .take()
             .map(|b| b.mutations)
             .unwrap_or_default();
-
-        let response: PluginResponse = serde_json::from_slice(&resp_buf)
-            .map_err(|e| PluginHostError::InvalidResponse(e.to_string()))?;
 
         Ok((response, mutations))
     }
@@ -595,7 +597,19 @@ pub(crate) mod tests {
         trap_after: bool,
         only_op: Option<u8>,
     ) -> Vec<u8> {
-        let resp = br#"{"status":"ok"}"#;
+        wasm_host_call_once_module_responding(req, trap_after, only_op, OK)
+    }
+
+    const OK: &[u8] = br#"{"status":"ok"}"#;
+
+    /// [`wasm_host_call_once_module`] whose `doc_handle` returns `resp` (under 100 bytes).
+    pub(crate) fn wasm_host_call_once_module_responding(
+        req: &[u8],
+        trap_after: bool,
+        only_op: Option<u8>,
+        resp: &[u8],
+    ) -> Vec<u8> {
+        assert!(resp.len() < 100);
         assert!(req.len() < 100);
         let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
         let type_sec = vec![
@@ -621,7 +635,7 @@ pub(crate) mod tests {
             body1.extend_from_slice(&[0x20, 0x00, 0x2D, 0x00, 0x07, 0x41]);
             encode_sleb128(&mut body1, op as i64);
             body1.extend_from_slice(&[0x47, 0x04, 0x40, 0x42]);
-            encode_sleb128(&mut body1, pack_ptr_len(512, resp.len()));
+            encode_sleb128(&mut body1, pack_ptr_len(768, OK.len()));
             body1.extend_from_slice(&[0x0F, 0x0B]);
         }
         // i32.const 16; i32.const len; call 0; drop; then trap or return packed response
@@ -637,8 +651,9 @@ pub(crate) mod tests {
         push_vec(&mut code, &body0);
         push_vec(&mut code, &body1);
         push_section(&mut w, 10, &code);
-        // Two active segments: the request at 16, the response at 512.
-        let mut data = vec![0x02, 0x00, 0x41, 16, 0x0B];
+        // Three active segments: the request at 16, the response at 512, and the plain
+        // `ok` answer to other requests at 768.
+        let mut data = vec![0x03, 0x00, 0x41, 16, 0x0B];
         data.push(req.len() as u8);
         data.extend_from_slice(req);
         data.extend_from_slice(&[0x00, 0x41]);
@@ -646,6 +661,11 @@ pub(crate) mod tests {
         data.push(0x0B);
         data.push(resp.len() as u8);
         data.extend_from_slice(resp);
+        data.extend_from_slice(&[0x00, 0x41]);
+        encode_sleb128(&mut data, 768);
+        data.push(0x0B);
+        data.push(OK.len() as u8);
+        data.extend_from_slice(OK);
         push_section(&mut w, 11, &data);
         w
     }

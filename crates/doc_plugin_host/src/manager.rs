@@ -1440,6 +1440,31 @@ mod tests {
         assert!(kernel.vault_files.contains(&PathBuf::from("Late.md")));
     }
 
+    #[test]
+    fn notes_written_before_an_invalid_response_are_still_indexed() {
+        let write_then_garbage = crate::wasm_runtime::tests::wasm_host_call_once_module_responding(
+            br#"{"call":"write_note","rel_path":"Late.md","content":"x"}"#,
+            false,
+            Some(b'e'),
+            b"not json",
+        );
+        let vault = tempfile::tempdir().unwrap();
+        write_vault_plugin(
+            vault.path(),
+            "writer",
+            r#""vault:write","commands:register""#,
+            r#""commands":[{"id":"writer.go","title":"Go","category":"T"}]"#,
+            &write_then_garbage,
+        );
+        let mut kernel = trusted_vault_kernel(vault.path());
+        let mut mgr = PluginManager::new();
+        mgr.reload_plugins(&mut kernel);
+        let resp = mgr.execute_command("writer.go", &mut kernel);
+        assert!(matches!(resp, Some(PluginResponse::Error { .. })));
+        assert!(vault.path().join("Late.md").is_file());
+        assert!(kernel.vault_files.contains(&PathBuf::from("Late.md")));
+    }
+
     /// Has no `editor:*` or `vault:read`, yet returns effects that would need them.
     struct OverreachPlugin {
         saw_note: Arc<std::sync::atomic::AtomicBool>,
