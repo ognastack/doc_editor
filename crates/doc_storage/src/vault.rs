@@ -379,8 +379,12 @@ impl LocalFsStore {
             }
             Err(e) => return Err(e.into()),
         };
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        // A file half written (the disk filled up) isn't left behind.
+        if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&abs);
+            return Err(e.into());
+        }
         Ok(normalized)
     }
 

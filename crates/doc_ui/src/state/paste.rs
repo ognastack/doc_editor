@@ -3,32 +3,15 @@
 //! and linked. Anything else is the editor's own plain paste. The rules are
 //! `doc_markdown::paste`; saving the picture is the kernel's.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
 use doc_markdown::editor_ops::{EditResult, Selection};
-use doc_markdown::paste::{Paste, html_paste, image_markdown, link_paste, place_block, single_url};
+use doc_markdown::paste::{
+    Paste, html_paste, image_markdown, in_code, link_paste, place_block, single_url,
+};
 use rune::{ClipboardContent, Tx};
 
 use super::AppState;
-
-/// `target` (a vault path) as seen from the folder holding vault path `note`: what a Markdown
-/// link in that note says (`../Attachments/x.png` from `Research/Note.md`).
-pub fn relative_to_note(note: &Path, target: &Path) -> String {
-    let dir: Vec<Component> = note
-        .parent()
-        .map(|p| p.components().collect())
-        .unwrap_or_default();
-    let to: Vec<Component> = target.components().collect();
-    let common = dir.iter().zip(&to).take_while(|(a, b)| a == b).count();
-    let mut out = PathBuf::new();
-    for _ in common..dir.len() {
-        out.push("..");
-    }
-    for c in &to[common..] {
-        out.push(c);
-    }
-    out.to_string_lossy().replace('\\', "/")
-}
 
 impl AppState {
     /// The note being edited: an editor window's (within `in_window_editor`) or the active tab's.
@@ -51,6 +34,10 @@ impl AppState {
             return false;
         }
         let selected = &edit.text[start..end];
+        // In code, a paste is the copied text as it is.
+        if in_code(&edit.text, start, end) {
+            return false;
+        }
 
         // 1. A picture: a screenshot, or an image copied from a page (which may bring its
         // address as text, but no words). Copied text with pictures in it is 3.
@@ -82,13 +69,14 @@ impl AppState {
 
     /// Save a pasted picture into the vault and link it at the cursor.
     fn paste_image(&mut self, png: &[u8]) -> bool {
-        let Some(note) = self.editing_note_path() else {
+        if self.editing_note_path().is_none() {
             self.set_status("Open a note to paste a picture into.");
             return true;
-        };
+        }
         match self.kernel.save_pasted_image(png) {
             Ok(rel) => {
-                let link = image_markdown(&relative_to_note(&note, &rel));
+                // From the vault's top, so the link keeps working when the note moves.
+                let link = image_markdown(&rel.to_string_lossy().replace('\\', "/"));
                 let cursor = link.len();
                 self.replace_selection_with(Paste { text: link, cursor });
                 self.set_status(format!("Saved the picture as {}", rel.display()));
@@ -104,9 +92,19 @@ impl AppState {
             return;
         }
         let window = self.editing_window.clone();
+        // The clipboard answers later: the paste goes to the note it was asked in, or nowhere.
+        let note = self.editing_note_path();
         tx.read_clipboard(move |s: &mut AppState, content: &ClipboardContent, _| {
-            let text = content.text().replace("\r\n", "\n");
+            let text = content.text().replace("\r\n", "\n").replace('\r', "\n");
             if text.is_empty() {
+                return;
+            }
+            let still_there = match &window {
+                Some(key) => s.in_window_editor(key, |s| s.editing_note_path()) == note,
+                None => s.editing_note_path() == note,
+            };
+            if !still_there {
+                s.set_status("The note changed before the clipboard answered: nothing pasted.");
                 return;
             }
             let run = |s: &mut AppState| {
@@ -140,25 +138,43 @@ impl AppState {
 /// Whether copied HTML holds words besides its pictures (a web page's selection, not just an
 /// image copied from it).
 fn html_has_text(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    // Word and Outlook put a stylesheet before the picture: its text isn't the copy's.
+    let mut cleaned = String::with_capacity(lower.len());
+    let mut rest = lower.as_str();
+    'outer: while !rest.is_empty() {
+        for tag in ["<style", "<script", "<head", "<title"] {
+            if rest.starts_with(tag) {
+                let close = format!("</{}>", &tag[1..]);
+                rest = rest.find(&close).map_or("", |e| &rest[e + close.len()..]);
+                continue 'outer;
+            }
+        }
+        let ch = rest.chars().next().unwrap_or(' ');
+        cleaned.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
     let mut in_tag = false;
-    let mut text = String::new();
-    for c in html.chars() {
+    let mut in_entity = false;
+    for c in cleaned.chars() {
         match c {
             '<' => in_tag = true,
             '>' => in_tag = false,
-            c if !in_tag => text.push(c),
+            // Entities (`&nbsp;`, `&#160;`) are spaces here, not words.
+            '&' if !in_tag => in_entity = true,
+            ';' if in_entity => in_entity = false,
+            c if !in_tag && !in_entity && c.is_alphanumeric() => return true,
+            c if in_entity && c.is_whitespace() => in_entity = false,
             _ => {}
         }
     }
-    text.replace("&nbsp;", " ")
-        .trim()
-        .chars()
-        .any(char::is_alphanumeric)
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -314,7 +330,7 @@ mod tests {
         let text = note(&rt);
         let link = text.strip_prefix("Chart:\n").unwrap();
         let rel = link
-            .strip_prefix("![](../")
+            .strip_prefix("![](")
             .and_then(|l| l.strip_suffix(')'))
             .unwrap_or_else(|| panic!("{text:?}"));
         assert!(rel.starts_with("Attachments/Pasted-image-"), "{rel}");
@@ -341,6 +357,80 @@ mod tests {
             .map(|(u, _)| u)
             .unwrap_or_else(|| panic!("{prepared}"));
         assert_eq!(std::fs::read(shown).unwrap(), PNG, "{shown}");
+    }
+
+    #[test]
+    fn in_code_a_paste_is_the_copied_text() {
+        let (_dir, s) = state_with(&[("Plan.md", "```\n\n```\nRun `cargo` now\n")], "Plan.md");
+        let mut t = 0.0;
+        let (mut rt, board) = main_runtime(s, (4, 4), &mut t);
+        board.set_content(
+            ClipboardContent::new("Run x\nHead").with_html("<p>Run <b>x</b></p><h1>Head</h1>"),
+        );
+        paste(&mut rt, &mut t);
+        assert_eq!(
+            note(&rt),
+            "```\nRun x\nHead\n```\nRun `cargo` now\n",
+            "the fence keeps the text"
+        );
+        // A URL over inline code replaces it, as a plain paste does.
+        let text = note(&rt);
+        let at = text.find("cargo").unwrap();
+        select(&mut rt, (at, at + 5), &mut t);
+        board.set_content(ClipboardContent::new("https://x.example"));
+        paste(&mut rt, &mut t);
+        assert!(
+            note(&rt).contains("Run `https://x.example` now"),
+            "{}",
+            note(&rt)
+        );
+    }
+
+    #[test]
+    fn a_word_picture_with_a_stylesheet_is_saved() {
+        let (dir, s) = state_with(&[("Plan.md", "")], "Plan.md");
+        let mut t = 0.0;
+        let (mut rt, board) = main_runtime(s, (0, 0), &mut t);
+        board.set_content(
+            ClipboardContent::new("")
+                .with_html(
+                    "<style>p.MsoNormal{margin:0}</style><p>&#160;<img src=clip_image001.png></p>",
+                )
+                .with_image(rune::ClipboardImage::from_png(PNG).unwrap()),
+        );
+        paste(&mut rt, &mut t);
+        let text = note(&rt);
+        let rel = text
+            .strip_prefix("![](")
+            .and_then(|l| l.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("{text:?}"));
+        assert_eq!(std::fs::read(dir.path().join(rel)).unwrap(), PNG);
+    }
+
+    #[test]
+    fn a_plain_paste_answered_after_switching_notes_goes_nowhere() {
+        let (_dir, s) = state_with(&[("Plan.md", ""), ("B.md", "")], "Plan.md");
+        let mut t = 0.0;
+        let (mut rt, board) = main_runtime(s, (0, 0), &mut t);
+        board.set_content(ClipboardContent::new("a\rb"));
+        rt.update(|s, tx| {
+            s.paste_plain_text(tx);
+            // Before the clipboard answers, another note becomes active.
+            s.open_note(Path::new("B.md"), None);
+        });
+        frames(&mut rt, &mut t);
+        frames(&mut rt, &mut t);
+        assert_eq!(note(&rt), "", "B.md is untouched");
+        rt.update(|s, _| {
+            s.open_note(Path::new("Plan.md"), None);
+        });
+        frames(&mut rt, &mut t);
+        assert_eq!(note(&rt), "");
+        // Asked and answered in the same note: a lone \r is a line break.
+        rt.update(|s, tx| s.paste_plain_text(tx));
+        frames(&mut rt, &mut t);
+        frames(&mut rt, &mut t);
+        assert_eq!(note(&rt), "a\nb");
     }
 
     #[test]
@@ -408,30 +498,12 @@ mod tests {
     }
 
     #[test]
-    fn picture_links_are_relative_to_the_note() {
-        let img = Path::new("Attachments/p.png");
-        assert_eq!(
-            relative_to_note(Path::new("Note.md"), img),
-            "Attachments/p.png"
-        );
-        assert_eq!(
-            relative_to_note(Path::new("Research/Note.md"), img),
-            "../Attachments/p.png"
-        );
-        assert_eq!(
-            relative_to_note(Path::new("a/b/Note.md"), img),
-            "../../Attachments/p.png"
-        );
-        assert_eq!(
-            relative_to_note(Path::new("Attachments/Note.md"), img),
-            "p.png"
-        );
-    }
-
-    #[test]
     fn html_text_is_told_from_a_lone_picture() {
         assert!(!html_has_text("<meta charset='utf-8'><img src=\"a.png\">"));
         assert!(!html_has_text("<p>&nbsp;<img src=a.png></p>"));
         assert!(html_has_text("<p>Revenue <img src=a.png></p>"));
+        assert!(!html_has_text(
+            "<style>p.MsoNormal{margin:0}</style><p>&#160;<img src=clip_image001.png></p>"
+        ));
     }
 }

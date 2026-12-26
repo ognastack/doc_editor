@@ -5,6 +5,55 @@
 
 use crate::clip::fragment_markdown;
 
+/// Whether `start..end` of `text` touches code: a fenced or indented-fence block, or an
+/// inline `` `code` `` span. A paste there is the copied text, unconverted.
+pub fn in_code(text: &str, start: usize, end: usize) -> bool {
+    let mut fences = crate::fence::FenceTracker::new();
+    let mut at = 0usize;
+    for raw in text.split_inclusive('\n') {
+        let line_end = at + raw.len();
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let kind = fences.classify(line);
+        // The lines the selection is on (an empty selection at a line's end counts too).
+        let touches = start <= at + line.len() && end >= at;
+        if touches {
+            if kind != crate::fence::FenceLine::Outside {
+                return true;
+            }
+            // Inline code spans on this line.
+            let b = line.as_bytes();
+            let mut i = 0usize;
+            let mut open: Option<(usize, usize)> = None;
+            while i < b.len() {
+                if b[i] == b'`' {
+                    let s = i;
+                    while i < b.len() && b[i] == b'`' {
+                        i += 1;
+                    }
+                    match open {
+                        None => open = Some((s, i - s)),
+                        Some((os, run)) if run == i - s => {
+                            let (cs, ce) = (at + os, at + i);
+                            if start < ce && end > cs {
+                                return true;
+                            }
+                            open = None;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                i += 1;
+            }
+        }
+        if at > end {
+            break;
+        }
+        at = line_end;
+    }
+    false
+}
+
 /// What a paste inserts in place of the selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paste {
@@ -34,8 +83,12 @@ pub fn link_paste(selected: &str, clipboard: &str) -> Option<Paste> {
     // Keep the selection's own spaces outside the link.
     let lead = &selected[..selected.len() - selected.trim_start().len()];
     let trail = &selected[selected.trim_end().len()..];
-    let label = selected.trim().replace('[', "\\[").replace(']', "\\]");
-    let target = if url.contains(['(', ')', ' ', '<', '>']) {
+    let label = selected
+        .trim()
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]");
+    let target = if url.contains(['(', ')', ' ', '<', '>', '\\']) {
         format!("<{}>", url.replace('<', "%3C").replace('>', "%3E"))
     } else {
         url.to_owned()
@@ -114,10 +167,16 @@ fn tidy_word_processor_html(html: &str) -> String {
             || style.contains("font-weight:800");
         let italic = style.contains("font-style:italic");
         let body_and_more = &after[tag_end + 1..];
-        let close = body_and_more.find("</span>");
-        let nested = body_and_more.find("<span");
+        // Only a marked span looks for its end, and no further than the next span: one pass
+        // over the HTML however many spans it has.
+        let close = if bold || italic {
+            let limit = body_and_more.find("<span").unwrap_or(body_and_more.len());
+            body_and_more[..limit].find("</span>")
+        } else {
+            None
+        };
         match close {
-            Some(c) if (bold || italic) && nested.is_none_or(|n| n > c) => {
+            Some(c) => {
                 let body = &body_and_more[..c];
                 let (open, shut) = match (bold, italic) {
                     (true, true) => ("<strong><em>", "</em></strong>"),
@@ -155,17 +214,107 @@ fn words(s: &str) -> Vec<&str> {
 /// HTML has no formatting, can't be read, or reads as the same words with nothing added.
 /// `url` (where the copy came from) makes relative links absolute.
 pub fn html_paste(html: &str, plain: &str, url: Option<&str>) -> Option<String> {
-    if !has_structure(html) {
+    // Converting takes time on the UI thread; a copy this big pastes as its text.
+    if html.len() > MAX_PASTE_HTML || !has_structure(html) || is_code_copy(html) {
         return None;
     }
     let html = tidy_word_processor_html(html);
     let md = fragment_markdown(&html, url)?;
-    let md = md.trim_end().to_owned();
+    let md = drop_data_images(&lift_empty_table_headers(md.trim_end()));
     // Nothing gained (formatting the converter dropped): the copied text is better.
     if words(&md) == words(plain) {
         return None;
     }
+    // The converter leaves out parts of a page it takes for chrome (a footer, an aside, a
+    // button). Better the plain text than a paste missing words.
+    if lost_words(plain, &md) {
+        return None;
+    }
     Some(md)
+}
+
+/// Largest copied HTML converted, in bytes.
+pub const MAX_PASTE_HTML: usize = 1024 * 1024;
+
+/// Code copied from a page that lays it out as a table (GitHub, GitLab, Gists: one row a
+/// line, numbers in a column) or in `<pre>` cells: its text, indentation and all, is the paste.
+fn is_code_copy(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    lower.contains("blob-code")
+        || lower.contains("blob-num")
+        || lower.contains("js-file-line")
+        || (lower.contains("<table") && lower.contains("<pre"))
+}
+
+/// Lowercase letter-and-digit runs: the words a comparison counts.
+fn word_set(s: &str) -> std::collections::HashMap<String, usize> {
+    let mut out = std::collections::HashMap::new();
+    for w in s
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        *out.entry(w.to_lowercase()).or_insert(0) += 1;
+    }
+    out
+}
+
+/// Whether the Markdown is missing words the copied text has (a couple are allowed for
+/// bullets and numbering the text spells out).
+fn lost_words(plain: &str, md: &str) -> bool {
+    let (want, have) = (word_set(plain), word_set(md));
+    let missing: usize = want
+        .iter()
+        .map(|(w, n)| n.saturating_sub(*have.get(w).unwrap_or(&0)))
+        .sum();
+    let total: usize = want.values().sum();
+    missing > 2.max(total / 50)
+}
+
+/// Pictures embedded in the HTML as `data:` URLs would put their bytes in the note: drop them.
+fn drop_data_images(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut rest = md;
+    while let Some(at) = rest.find("](data:") {
+        let Some(open) = rest[..at].rfind("![") else {
+            out.push_str(&rest[..at + 2]);
+            rest = &rest[at + 2..];
+            continue;
+        };
+        let Some(close) = rest[at..].find(')') else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        rest = &rest[at + close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A table copied from a spreadsheet has no header row, so the converter makes an empty
+/// one: the first row becomes the header instead.
+fn lift_empty_table_headers(md: &str) -> String {
+    let lines: Vec<&str> = md.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    let is_row = |l: &str| l.trim_start().starts_with('|');
+    let empty_row = |l: &str| is_row(l) && l.chars().all(|c| c == '|' || c.is_whitespace());
+    let rule_row = |l: &str| {
+        is_row(l) && l.contains('-') && l.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+    };
+    while i < lines.len() {
+        if empty_row(lines[i])
+            && lines.get(i + 1).is_some_and(|l| rule_row(l))
+            && lines.get(i + 2).is_some_and(|l| is_row(l))
+        {
+            out.push(lines[i + 2].to_owned());
+            out.push(lines[i + 1].to_owned());
+            i += 3;
+            continue;
+        }
+        out.push(lines[i].to_owned());
+        i += 1;
+    }
+    out.join("\n")
 }
 
 /// Where pasted Markdown goes: blocks (headings, lists, tables, quotes, code) start on a line
@@ -245,6 +394,69 @@ mod tests {
         assert!(link_paste("https://old.example", "https://a.example").is_none());
         assert!(link_paste("x", "see https://a.example").is_none());
         assert!(link_paste("x", "https://").is_none());
+        // Backslashes can't break out of the label or the target.
+        assert_eq!(
+            link_paste("foo\\", "https://a.example").unwrap().text,
+            "[foo\\\\](https://a.example)"
+        );
+        assert_eq!(
+            link_paste("x", "https://a.example/a\\").unwrap().text,
+            "[x](<https://a.example/a\\>)"
+        );
+    }
+
+    #[test]
+    fn code_is_told_apart() {
+        let t = "intro\n```\nlet x\n```\nrun `cargo` now\n";
+        assert!(in_code(t, 10, 10), "inside the fence");
+        assert!(!in_code(t, 2, 2));
+        let run = t.find("run").unwrap();
+        assert!(!in_code(t, run, run + 3));
+        let cargo = t.find("cargo").unwrap();
+        assert!(in_code(t, cargo, cargo + 5), "inline code");
+        assert!(!in_code(t, cargo - 2, cargo - 2), "before the backtick");
+        assert!(!in_code(t, t.len(), t.len()));
+    }
+
+    #[test]
+    fn a_huge_spanned_paste_converts_in_one_pass() {
+        let html = format!(
+            "<b>x</b>{}",
+            "<span style=\"font-weight:700\">a".repeat(100_000)
+        );
+        let t = std::time::Instant::now();
+        let _ = tidy_word_processor_html(&html);
+        assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
+        assert_eq!(
+            html_paste(&"<b>x</b>".repeat(200_000), "x", None),
+            None,
+            "over the size cap"
+        );
+    }
+
+    #[test]
+    fn pastes_that_would_lose_words_or_embed_bytes_are_declined_or_cleaned() {
+        let html =
+            "<p>Main <b>point</b></p><aside>Aside keep</aside><footer>Footer text keep</footer>";
+        assert_eq!(
+            html_paste(html, "Main point Aside keep Footer text keep", None),
+            None
+        );
+        let md = html_paste(
+            "<p>Look <b>here</b></p><img src=\"data:image/png;base64,AAAA\">",
+            "Look here",
+            None,
+        )
+        .unwrap();
+        assert!(!md.contains("data:"), "{md}");
+        // Code laid out as a table pastes as its text.
+        let gist = "<table class=\"highlight\"><tr><td class=\"blob-num\">1</td><td class=\"blob-code\">  let x = 1;</td></tr></table>";
+        assert_eq!(html_paste(gist, "  let x = 1;", None), None);
+        // A spreadsheet's rows: the first is the header.
+        let sheet =
+            "<table><tr><td>Plan</td><td>Price</td></tr><tr><td>Team</td><td>49</td></tr></table>";
+        let md = html_paste(sheet, "Plan\tPrice\nTeam\t49", None).unwrap();
+        assert!(md.starts_with("| Plan | Price |"), "{md}");
     }
 
     #[test]
