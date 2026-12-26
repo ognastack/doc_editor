@@ -107,8 +107,10 @@ fn socket_folders() -> Vec<(std::path::PathBuf, String)> {
 
 /// `parent/name`, made with mode 0700, and refused if it is a link, or someone else's; others'
 /// access is removed. When the name is taken by something that isn't this user's folder
-/// (another user can make it first in a shared `/tmp`), a new folder with a random suffix is
-/// made instead; creating it fails if it exists, so it is never someone else's.
+/// (another user can make it first in a shared `/tmp`), a folder `name-<8 hex>` that an
+/// earlier launch made is reused if it is this user's, a real folder and mode 0700; otherwise
+/// a new one with a random suffix is made. Creating it fails if it exists, so it is never
+/// someone else's.
 #[cfg(unix)]
 fn private_dir(parent: &std::path::Path, name: &str) -> io::Result<std::path::PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
@@ -117,6 +119,9 @@ fn private_dir(parent: &std::path::Path, name: &str) -> io::Result<std::path::Pa
     match claim_dir(&dir) {
         Ok(()) => Ok(dir),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            if let Some(earlier) = earlier_private_dir(parent, name) {
+                return Ok(earlier);
+            }
             let fresh = parent.join(format!("{name}-{}", &new_token()?[..8]));
             std::fs::DirBuilder::new().mode(0o700).create(&fresh)?;
             claim_dir(&fresh)?;
@@ -124,6 +129,38 @@ fn private_dir(parent: &std::path::Path, name: &str) -> io::Result<std::path::Pa
         }
         Err(e) => Err(e),
     }
+}
+
+/// A `parent/name-<8 hex>` folder made by an earlier launch (see [`private_dir`]): this user's,
+/// not a link, and mode exactly 0700. Without this every launch would leave one more folder
+/// behind while the usual name stays taken.
+#[cfg(unix)]
+fn earlier_private_dir(parent: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+
+    let uid = unsafe { libc::geteuid() };
+    let prefix = format!("{name}-");
+    let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(parent)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix(&prefix))
+                .is_some_and(|suffix| {
+                    suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+        })
+        .map(|entry| entry.path())
+        .filter(|path| {
+            std::fs::symlink_metadata(path).is_ok_and(|meta| {
+                meta.is_dir() && meta.uid() == uid && meta.mode() & 0o777 == 0o700
+            })
+        })
+        .collect();
+    found.sort();
+    found.into_iter().next()
 }
 
 #[cfg(unix)]
@@ -186,6 +223,31 @@ mod tests {
         assert!(dir.starts_with(parent.path()));
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+
+        // The next launch reuses that folder instead of making one more.
+        assert_eq!(private_dir(parent.path(), "doc-editor-x").unwrap(), dir);
+        let folders = || {
+            std::fs::read_dir(parent.path())
+                .unwrap()
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("doc-editor-x-")
+                })
+                .count()
+        };
+        assert_eq!(folders(), 1);
+        // A folder others can open is not reused (nor changed).
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let next = private_dir(parent.path(), "doc-editor-x").unwrap();
+        assert_ne!(next, dir);
+        assert_eq!(folders(), 2);
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
 
         // A folder whose socket path would be too long is skipped for the next one.
         let deep = parent.path().join("d".repeat(MAX_SOCKET_PATH));
