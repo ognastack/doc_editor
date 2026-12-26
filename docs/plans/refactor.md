@@ -73,7 +73,7 @@ written once.
       pub sync: Option<fn(&mut AppState) -> bool>,          // every poll, in KINDS order
       pub poll: Option<fn(&mut AppState, &mut Tx) -> bool>, // the window's own poll
       pub files_changed: Option<fn(&mut AppState, &DiskChanges)>,
-      pub closes_when_file_leaves: bool,
+      pub file_left: FileLeft, // Stays, Closes or ClosesAndSays
   }
   ```
 
@@ -89,12 +89,14 @@ written once.
   - disk changes, via `window_files_changed()`.
 - **Sync order is explicit.** `KINDS` sets the order the syncs run in: diagram drafts reach
   their note before editor windows can close its buffer.
-- **One rule for files that aren't notes and leave the vault.** Kinds marked
-  `closes_when_file_leaves` (file viewers and drawings) close when the vault's file list
-  changes and their file is gone from both the list and the disk, and the status bar says so.
+- **One rule for files that aren't notes and leave the vault.** Each kind's `file_left`
+  says what its windows do: file viewers close silently, as before, and drawings close and
+  the status bar says so, as before. Each window is checked when the vault's file list changes
+  after it opened (as drawing pads were), and it closes when its file is in neither the list
+  nor the store (`file_info`, so hidden folders and paths outside the vault count as gone).
   This replaces the two copies in `poll_files` and `sync_drawing_windows`. Notes keep the
-  watcher's removal events, which already apply to every kind through `react`. The disk check
-  means a list that is behind never closes a window by mistake.
+  watcher's removal events, which already apply to every kind through `react`. Asking the
+  store means a list that is behind never closes a window by mistake.
 - **`WindowStates<T>`.** Drawing pads, diagram drafts and editor windows now share the per-window
   state map and its "take out the state of closed windows" step.
 - **Tests:**

@@ -300,9 +300,9 @@ pub struct AppState {
     pub diagram_drafts: diagrams::DiagramDrafts,
     /// Drawing windows' canvases, by window key.
     pub drawing_pads: drawing::DrawingPads,
-    /// The vault's file list as windows last checked it (see
-    /// `window_kinds::close_windows_whose_files_left`).
-    pub window_files_rev: u64,
+    /// For each window that shows a vault file, the vault's file list (`vault_files_rev`) it
+    /// was last checked against (see `window_kinds::close_windows_whose_files_left`).
+    pub window_files_seen: std::collections::HashMap<String, u64>,
     /// The slash menu, while one is open (see `slash.rs`).
     pub slash_menu: Option<slash::SlashMenu>,
     /// The `/query` a slash pick is replacing, for the formatting edit it runs to take out in
@@ -420,7 +420,7 @@ impl AppState {
             window_editors: Default::default(),
             diagram_drafts: Default::default(),
             drawing_pads: Default::default(),
-            window_files_rev: 0,
+            window_files_seen: Default::default(),
             slash_menu: None,
             pending_slash_removal: None,
             editing_window: None,

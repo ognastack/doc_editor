@@ -21,11 +21,12 @@ fn load_demo_vault_with_trust(s: &mut AppState, trust_plugins: bool) {
         if let Ok(canonical) = std::fs::canonicalize(&dir) {
             s.kernel.config.set_vault_trusted(&canonical, trust_plugins);
         }
-        s.open_vault_path(dir);
         // Scenes run on `fixtures/` in place: nothing they do (an autosave, a diagram window
-        // writing its draft) may reach it.
-        if let Some(inner) = s.kernel.store.take() {
-            s.kernel.store = Some(std::sync::Arc::new(ReadOnlyStore(inner)));
+        // writing its draft) may reach it, so the vault opens read-only from the start.
+        if let Ok(store) = doc_storage::LocalFsStore::open(&dir) {
+            s.open_vault_store(std::sync::Arc::new(ReadOnlyStore(std::sync::Arc::new(
+                store,
+            ))));
         }
     }
 }

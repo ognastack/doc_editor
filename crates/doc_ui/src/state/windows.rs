@@ -95,6 +95,7 @@ impl AppState {
     /// Open a window showing `content`, or focus the one that already shows it. Returns its key.
     pub fn open_window(&mut self, content: WindowContent) -> String {
         let key = self.windows.open(content, None);
+        self.stamp_window_files(&key);
         self.save_current_session();
         key
     }

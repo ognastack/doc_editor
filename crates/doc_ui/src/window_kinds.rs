@@ -51,9 +51,20 @@ pub struct WindowKind {
     pub poll: Option<fn(&mut AppState, &mut rune::Tx) -> bool>,
     /// Vault files changed on disk.
     pub files_changed: Option<fn(&mut AppState, &DiskChanges)>,
-    /// The window shows a vault file that isn't a note (the watcher reports notes' removals
-    /// itself): it closes when the file leaves the vault outside the app.
-    pub closes_when_file_leaves: bool,
+    /// What happens when the window's file leaves the vault outside the app. Only kinds that
+    /// show a file that isn't a note: the watcher reports notes' removals itself.
+    pub file_left: FileLeft,
+}
+
+/// What a window does when its file leaves the vault outside the app.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileLeft {
+    /// Nothing here (not a file's window, or one the watcher closes).
+    Stays,
+    /// It closes.
+    Closes,
+    /// It closes and the status bar says why (the window may hold unsaved work).
+    ClosesAndSays,
 }
 
 /// Every kind, in the order their `sync` runs: diagram windows before editor windows, so a
@@ -87,7 +98,7 @@ pub static NOTE: WindowKind = WindowKind {
     sync: Some(|s| s.sync_window_editors() | s.sync_viewer_docs()),
     files_changed: Some(|s, c| s.reload_viewer_docs(c.notes, !c.tree_changed)),
     poll: None,
-    closes_when_file_leaves: false,
+    file_left: FileLeft::Stays,
 };
 
 /// A live editor for one Mermaid block of a note.
@@ -99,7 +110,7 @@ pub static DIAGRAM: WindowKind = WindowKind {
     sync: Some(AppState::sync_diagram_windows),
     files_changed: None,
     poll: None,
-    closes_when_file_leaves: false,
+    file_left: FileLeft::Stays,
 };
 
 /// A drawing on its canvas.
@@ -111,7 +122,7 @@ pub static DRAWING: WindowKind = WindowKind {
     sync: Some(AppState::sync_drawing_windows),
     files_changed: Some(|s, c| s.reload_changed_drawings(c.files)),
     poll: None,
-    closes_when_file_leaves: true,
+    file_left: FileLeft::ClosesAndSays,
 };
 
 /// A vault file that isn't a note, read-only.
@@ -123,7 +134,7 @@ pub static FILE: WindowKind = WindowKind {
     sync: Some(AppState::sync_file_views),
     files_changed: Some(|s, c| s.reload_changed_files(c.files)),
     poll: None,
-    closes_when_file_leaves: true,
+    file_left: FileLeft::Closes,
 };
 
 /// A plugin's window slot. Its windows are kept in step with the plugins when they change
@@ -136,7 +147,7 @@ pub static PLUGIN: WindowKind = WindowKind {
     sync: None,
     files_changed: None,
     poll: None,
-    closes_when_file_leaves: false,
+    file_left: FileLeft::Stays,
 };
 
 /// The quick-capture window.
@@ -148,7 +159,7 @@ pub static CAPTURE: WindowKind = WindowKind {
     sync: None,
     files_changed: None,
     poll: None,
-    closes_when_file_leaves: false,
+    file_left: FileLeft::Stays,
 };
 
 /// The whole vault's graph.
@@ -160,7 +171,7 @@ pub static GRAPH: WindowKind = WindowKind {
     sync: None,
     files_changed: None,
     poll: Some(|s, tx| s.poll_graph_in(crate::state::graph::GraphWhich::Vault, tx)),
-    closes_when_file_leaves: false,
+    file_left: FileLeft::Stays,
 };
 
 /// The window machinery's test kind.
@@ -172,7 +183,7 @@ pub static PROBE: WindowKind = WindowKind {
     sync: None,
     files_changed: None,
     poll: None,
-    closes_when_file_leaves: false,
+    file_left: FileLeft::Stays,
 };
 
 /// State kept for each open window of a kind, by window key.
@@ -199,7 +210,8 @@ impl<T> DerefMut for WindowStates<T> {
 
 impl<T> WindowStates<T> {
     /// Take out the state of windows that are no longer open (`open` lists the open windows'
-    /// keys), for the kind to flush, in key order.
+    /// keys), sorted by key. A kind whose state must be saved first (diagram drafts) saves it
+    /// before calling this.
     pub fn take_closed<'a>(&mut self, open: impl IntoIterator<Item = &'a str>) -> Vec<(String, T)> {
         let open: Vec<&str> = open.into_iter().collect();
         let mut closed: Vec<String> = self
@@ -272,37 +284,60 @@ impl AppState {
         }
     }
 
-    /// When the vault's file list changed: windows of kinds that show a file that isn't a
-    /// note close if their file left the vault outside the app (deleted, or moved where the
-    /// app didn't follow it). The app's own renames and deletes have already moved or closed
-    /// them. A file still on disk is never taken for gone, even if the list is behind.
+    /// Note the vault's file list a newly opened window starts from: its file is checked when
+    /// the list next changes. (Windows not opened through here, like restored ones, are
+    /// stamped by their first check.)
+    pub(crate) fn stamp_window_files(&mut self, key: &str) {
+        let shows_file = self
+            .windows
+            .get(key)
+            .is_some_and(|e| kind_of(&e.content).file_left != FileLeft::Stays);
+        if shows_file {
+            let rev = self.kernel.vault_files_rev;
+            self.window_files_seen.entry(key.to_string()).or_insert(rev);
+        }
+    }
+
+    /// Close windows whose file left the vault outside the app (deleted, or moved where the
+    /// app didn't follow it), for kinds whose [`WindowKind::file_left`] says so. The app's own
+    /// renames and deletes have already moved or closed them. Each window is checked when the
+    /// vault's file list changes after it opened (a window opened on a missing file shows why
+    /// it can't be read until then), and a file the store still finds is never taken for gone,
+    /// even if the list is behind.
     fn close_windows_whose_files_left(&mut self) -> bool {
         let rev = self.kernel.vault_files_rev;
-        if self.window_files_rev == rev {
-            return false;
+        let mut seen = std::mem::take(&mut self.window_files_seen);
+        let mut gone: Vec<(PathBuf, FileLeft)> = Vec::new();
+        for e in self.windows.entries() {
+            let left = kind_of(&e.content).file_left;
+            let Some(path) = e.content.note().filter(|_| left != FileLeft::Stays) else {
+                continue;
+            };
+            let checked = seen.insert(e.key.clone(), rev);
+            if checked.is_none_or(|was| was == rev) {
+                continue;
+            }
+            let listed = self.kernel.attachment_files.iter().any(|f| f == path);
+            let found = (self.kernel.store.as_ref()).is_some_and(|s| s.file_info(path).is_some());
+            if !listed && !found {
+                gone.push((path.to_path_buf(), left));
+            }
         }
-        self.window_files_rev = rev;
-        let Some(root) = self.kernel.vault_root().map(|r| r.to_path_buf()) else {
-            return false;
-        };
-        let mut gone: Vec<PathBuf> = self
-            .windows
-            .entries()
-            .iter()
-            .filter(|e| kind_of(&e.content).closes_when_file_leaves)
-            .filter_map(|e| e.content.note().map(|p| p.to_path_buf()))
-            .filter(|p| !self.kernel.attachment_files.contains(p) && !root.join(p).exists())
-            .collect();
-        gone.sort();
-        gone.dedup();
+        self.window_files_seen = seen;
+        gone.sort_by(|a, b| a.0.cmp(&b.0));
+        gone.dedup_by(|a, b| a.0 == b.0);
         let changed = !gone.is_empty();
-        for path in gone {
-            self.set_status(format!(
-                "{} was moved or deleted outside the app, so its window closed",
-                path.display()
-            ));
+        for (path, left) in gone {
+            if left == FileLeft::ClosesAndSays {
+                self.set_status(format!(
+                    "{} was moved or deleted outside the app, so its window closed",
+                    path.display()
+                ));
+            }
             self.notify_windows(crate::windows::WindowEvent::Removed { path });
         }
+        let open = &self.windows;
+        self.window_files_seen.retain(|k, _| open.get(k).is_some());
         changed
     }
 }
@@ -310,6 +345,21 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new kind of content doesn't compile here until it has a sample in [`samples`].
+    #[allow(dead_code)]
+    fn has_a_sample(c: &WindowContent) {
+        match c {
+            WindowContent::NoteViewer { .. }
+            | WindowContent::PluginSlot { .. }
+            | WindowContent::QuickCapture
+            | WindowContent::FileViewer { .. }
+            | WindowContent::VaultGraph
+            | WindowContent::Diagram { .. }
+            | WindowContent::Drawing { .. }
+            | WindowContent::Probe { .. } => {}
+        }
+    }
 
     /// One sample of every kind of content.
     fn samples() -> Vec<WindowContent> {
@@ -352,6 +402,85 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), KINDS.len());
         assert_eq!(KINDS.len(), samples().len(), "no kind without content");
+    }
+
+    /// The order `sync` runs in matters in one place: a closed diagram window's last edits
+    /// reach its note's buffer before the editor windows' sync closes that buffer.
+    #[test]
+    fn diagram_windows_sync_before_editor_windows() {
+        let at = |k: &WindowKind| KINDS.iter().position(|x| std::ptr::eq(*x, k)).unwrap();
+        assert!(at(&DIAGRAM) < at(&NOTE));
+    }
+
+    /// A window opened on a file that's already missing shows why until the file list next
+    /// changes; then it closes, saying so only for kinds that may hold unsaved work. Files
+    /// the vault doesn't show (hidden folders, outside the vault) count as gone even if they
+    /// exist.
+    #[test]
+    fn file_windows_close_when_the_list_next_changes_without_their_file() {
+        let root = tempfile::TempDir::new().unwrap();
+        let vault = root.path().join("vault");
+        std::fs::create_dir_all(vault.join(".hid")).unwrap();
+        std::fs::write(vault.join(".hid/p.png"), b"x").unwrap();
+        std::fs::write(root.path().join("out.png"), b"x").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(vault.clone());
+        let open = |s: &mut AppState, content| s.open_window(content);
+        let keys = [
+            open(
+                &mut s,
+                WindowContent::FileViewer {
+                    path: "gone.png".into(),
+                },
+            ),
+            open(
+                &mut s,
+                WindowContent::Drawing {
+                    file: "Drawings/gone.svg".into(),
+                },
+            ),
+            open(
+                &mut s,
+                WindowContent::FileViewer {
+                    path: ".hid/p.png".into(),
+                },
+            ),
+            open(
+                &mut s,
+                WindowContent::FileViewer {
+                    path: "../out.png".into(),
+                },
+            ),
+        ];
+        s.poll();
+        assert!(
+            keys.iter().all(|k| s.windows.get(k).is_some()),
+            "kept until the list changes"
+        );
+        assert_eq!(
+            s.drawing_pads.len(),
+            1,
+            "the drawing window shows why it can't be read"
+        );
+
+        s.kernel.vault_files_rev += 1; // the list changed (another file came or went)
+        s.poll();
+        assert!(s.windows.entries().is_empty(), "all closed");
+        assert!(s.drawing_pads.is_empty());
+        assert!(
+            s.window_files_seen.is_empty(),
+            "closed windows are forgotten"
+        );
+        let status = s
+            .status_message
+            .as_ref()
+            .map(|(m, _)| m.clone())
+            .unwrap_or_default();
+        assert!(status.contains("Drawings/gone.svg"), "{status}");
     }
 
     fn open_kinds(s: &mut AppState, dir: &str) -> Vec<String> {
@@ -457,6 +586,7 @@ mod tests {
         let late = s.open_window(WindowContent::FileViewer {
             path: "Work/late.svg".into(),
         });
+        s.sync_window_kinds();
         s.kernel.vault_files_rev += 1;
         s.sync_window_kinds();
         assert!(s.windows.get(&late).is_some(), "still on disk: kept");
