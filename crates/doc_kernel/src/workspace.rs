@@ -675,7 +675,7 @@ impl WorkspaceKernel {
     /// Apply already-debounced filesystem events (split out from the watcher for testability).
     pub fn apply_disk_events_with<B>(
         &mut self,
-        events: Vec<DiskEvent>,
+        mut events: Vec<DiskEvent>,
         mut block_renderer: B,
     ) -> DiskSyncOutcome
     where
@@ -688,11 +688,15 @@ impl WorkspaceKernel {
         let Some(store) = self.store.clone() else {
             return outcome;
         };
+        if events.contains(&DiskEvent::Rescan) {
+            events.retain(|e| *e != DiskEvent::Rescan);
+            events.extend(self.notes_changed_behind_the_watcher(store.as_ref()));
+        }
 
         for ev in events {
             let is_created = matches!(ev, DiskEvent::Created(_));
             match ev {
-                DiskEvent::TreeChanged => {
+                DiskEvent::TreeChanged | DiskEvent::Rescan => {
                     outcome.tree_changed = true;
                 }
                 DiskEvent::Removed(rel) => {
@@ -793,6 +797,28 @@ impl WorkspaceKernel {
             self.data_generation += 1;
         }
         outcome
+    }
+
+    /// The watcher lost events: what it would have reported, found by comparing every note
+    /// on disk with the index (and open notes with what their buffer last saw). Notes that
+    /// came or went are found by the tree change this also reports.
+    fn notes_changed_behind_the_watcher(&mut self, store: &dyn VaultStore) -> Vec<DiskEvent> {
+        let _ = self.refresh_file_list();
+        let mut events = Vec::new();
+        for rel in &self.vault_files {
+            let Ok((_, hash)) = store.read_note(rel) else {
+                continue;
+            };
+            let open = self.buffers.position_by_path(rel).is_some();
+            let indexed = self.index.note_hash(rel);
+            if (indexed.is_some() && indexed != Some(hash))
+                || (open && self.sync_tracker.last_saved(rel) != Some(hash))
+            {
+                events.push(DiskEvent::Modified(rel.clone()));
+            }
+        }
+        events.push(DiskEvent::TreeChanged);
+        events
     }
 
     /// After the tree changed, bring the index in line with the notes on disk: a folder
@@ -970,6 +996,38 @@ mod tests {
         kernel.apply_disk_events_with(vec![DiskEvent::Removed("Moved".into())], |_| None);
         assert!(!kernel.index.contains_note(Path::new("Moved/A.md")));
         assert!(!kernel.index.contains_note(Path::new("Moved/B.md")));
+    }
+
+    #[test]
+    fn lost_watcher_events_are_recovered_by_a_rescan() {
+        let store = Arc::new(
+            MemoryStore::with_notes(
+                "V",
+                [("Dirty.md", "d1"), ("Clean.md", "c1"), ("Closed.md", "x1")],
+            )
+            .unwrap(),
+        );
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store.clone(), None).unwrap();
+        let dirty = kernel.open_note(Path::new("Dirty.md")).unwrap();
+        kernel.update_active_content_with("mine".into(), 0, 0, |_| None);
+        let clean = kernel.open_note(Path::new("Clean.md")).unwrap();
+        // A `git checkout` the system could not report note by note.
+        store.write_note(Path::new("Dirty.md"), "d2").unwrap();
+        store.write_note(Path::new("Clean.md"), "c2").unwrap();
+        store
+            .write_note(Path::new("Closed.md"), "x2 [[Clean]]")
+            .unwrap();
+        store.write_note(Path::new("New.md"), "n").unwrap();
+
+        let outcome = kernel.apply_disk_events_with(vec![DiskEvent::Rescan], |_| None);
+        assert!(outcome.tree_changed);
+        assert!(kernel.buffers.buffers[dirty].conflict_on_disk);
+        assert_eq!(kernel.buffers.buffers[dirty].content, "mine");
+        assert_eq!(kernel.buffers.buffers[clean].content, "c2");
+        assert_eq!(kernel.index.backlink_count(Path::new("Clean.md")), 1);
+        assert!(kernel.index.contains_note(Path::new("New.md")));
+        assert!(outcome.changed_paths.contains(&PathBuf::from("Closed.md")));
     }
 
     #[test]

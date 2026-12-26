@@ -14,6 +14,9 @@ pub enum DiskEvent {
     Modified(PathBuf),
     Removed(PathBuf),
     TreeChanged,
+    /// The system dropped events (its queue overflowed, as in a big `git checkout`): any
+    /// note may have changed, so everything should be checked against the disk again.
+    Rescan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +95,9 @@ impl VaultWatcher {
         let shown = Arc::new(Mutex::new(HashSet::new()));
         let shown_for_loop = Arc::clone(&shown);
         let (out_tx, out_rx) = mpsc::channel::<DiskEvent>();
+        // Events name real paths (`/private/var/...` on macOS for `/var/...`): compare them
+        // with the real root, or none of them is inside it.
+        let vault_root = std::fs::canonicalize(&vault_root).unwrap_or(vault_root);
 
         let mut watcher = notify::recommended_watcher(move |res| {
             let _ = raw_tx.send(res);
@@ -139,6 +145,7 @@ struct PendingBatch {
     modified: HashSet<PathBuf>,
     removed: HashSet<PathBuf>,
     tree_dirty: bool,
+    rescan: bool,
     first_at: Option<Instant>,
     last_at: Option<Instant>,
 }
@@ -146,6 +153,10 @@ struct PendingBatch {
 impl PendingBatch {
     /// Record one raw notify event. Returns `true` if it changed anything worth emitting.
     fn record(&mut self, vault_root: &Path, event: &Event, shown: &HashSet<PathBuf>) -> bool {
+        if event.need_rescan() {
+            self.record_lost_events();
+            return true;
+        }
         let mut relevant = false;
         for abs_path in &event.paths {
             let Ok(rel) = abs_path.strip_prefix(vault_root) else {
@@ -169,9 +180,14 @@ impl PendingBatch {
                         relevant = true;
                     }
                     EventKind::Modify(_) => {
+                        // Where the file is now is what counts: never report it both gone
+                        // and changed in one batch.
                         if abs_path.exists() {
+                            self.removed.remove(&rel_buf);
                             self.modified.insert(rel_buf);
                         } else {
+                            self.created.remove(&rel_buf);
+                            self.modified.remove(&rel_buf);
                             self.removed.insert(rel_buf);
                             self.tree_dirty = true;
                         }
@@ -194,6 +210,14 @@ impl PendingBatch {
                     | EventKind::Remove(_)
                     | EventKind::Modify(ModifyKind::Name(_)) => {
                         self.tree_dirty = true;
+                        // A file on screen saved atomically (a temp file renamed over it) is
+                        // new content too.
+                        if !matches!(event.kind, EventKind::Remove(_))
+                            && shown.contains(&rel_buf)
+                            && abs_path.exists()
+                        {
+                            self.modified.insert(rel_buf);
+                        }
                         relevant = true;
                     }
                     // New content of a file on screen: its view reads it again.
@@ -215,6 +239,15 @@ impl PendingBatch {
         relevant
     }
 
+    /// The watcher lost events (an error, or the system's queue overflowed).
+    fn record_lost_events(&mut self) {
+        self.rescan = true;
+        self.tree_dirty = true;
+        let now = Instant::now();
+        self.first_at.get_or_insert(now);
+        self.last_at = Some(now);
+    }
+
     fn is_due(&self, now: Instant) -> bool {
         match (self.first_at, self.last_at) {
             (Some(first), Some(last)) => {
@@ -233,6 +266,9 @@ impl PendingBatch {
         if std::mem::take(&mut self.tree_dirty) {
             out.push(DiskEvent::TreeChanged);
         }
+        if std::mem::take(&mut self.rescan) {
+            out.push(DiskEvent::Rescan);
+        }
         self.first_at = None;
         self.last_at = None;
         out
@@ -249,18 +285,25 @@ fn debounce_loop(
     let mut batch = PendingBatch::default();
 
     loop {
-        let timeout = if batch.first_at.is_some() {
-            Duration::from_millis(50)
+        // Idle, nothing pending: sleep until the next event (or the watcher is dropped).
+        let received = if batch.first_at.is_some() {
+            raw_rx.recv_timeout(Duration::from_millis(50))
         } else {
-            Duration::from_millis(250)
+            raw_rx
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         };
-
-        match raw_rx.recv_timeout(timeout) {
-            Ok(Ok(event)) => {
-                let shown = shown.lock().map(|s| s.clone()).unwrap_or_default();
-                batch.record(&vault_root, &event, &shown);
-            }
-            Ok(Err(_)) => {}
+        match received {
+            Ok(Ok(event)) => match shown.lock() {
+                Ok(shown) => {
+                    batch.record(&vault_root, &event, &shown);
+                }
+                Err(_) => {
+                    batch.record(&vault_root, &event, &HashSet::new());
+                }
+            },
+            // Events were lost: what changed is unknown.
+            Ok(Err(_)) => batch.record_lost_events(),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -268,8 +311,13 @@ fn debounce_loop(
         if batch.is_due(Instant::now()) {
             let events = batch.drain();
             let emitted = !events.is_empty();
+            let mut gone = false;
             for ev in events {
-                let _ = out_tx.send(ev);
+                gone |= out_tx.send(ev).is_err();
+            }
+            // Nobody listens any more (the watcher was dropped): no more wake-ups.
+            if gone {
+                break;
             }
             if emitted && let Some(wake) = &on_wake {
                 wake();
@@ -306,6 +354,97 @@ mod tests {
         assert_eq!(
             tracker.classify_disk_change(&path, h2, true),
             DiskChangeAction::ShowConflict
+        );
+    }
+
+    #[test]
+    fn lost_events_ask_for_a_rescan() {
+        use notify::event::Flag;
+        let root = PathBuf::from("/vault");
+        let mut batch = PendingBatch::default();
+        let overflow = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        assert!(batch.record(&root, &overflow, &HashSet::new()));
+        assert_eq!(batch.drain(), [DiskEvent::TreeChanged, DiskEvent::Rescan]);
+        batch.record_lost_events();
+        assert_eq!(batch.drain(), [DiskEvent::TreeChanged, DiskEvent::Rescan]);
+    }
+
+    #[test]
+    fn a_note_replaced_within_a_batch_is_reported_once_as_it_ends() {
+        use notify::event::{DataChange, ModifyKind, RemoveKind};
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+        let note = root.join("A.md");
+        let remove = Event::new(EventKind::Remove(RemoveKind::File)).add_path(note.clone());
+        let modify =
+            Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any))).add_path(note.clone());
+
+        // Removed, then there again: a change, not a removal.
+        std::fs::write(&note, "new").unwrap();
+        let mut batch = PendingBatch::default();
+        batch.record(&root, &remove, &HashSet::new());
+        batch.record(&root, &modify, &HashSet::new());
+        let events = batch.drain();
+        assert!(
+            !events.contains(&DiskEvent::Removed("A.md".into())),
+            "{events:?}"
+        );
+        assert!(events.contains(&DiskEvent::Modified("A.md".into())));
+
+        // Changed, then gone: a removal only.
+        std::fs::remove_file(&note).unwrap();
+        let mut batch = PendingBatch::default();
+        let create =
+            Event::new(EventKind::Create(notify::event::CreateKind::File)).add_path(note.clone());
+        batch.record(&root, &create, &HashSet::new());
+        batch.record(&root, &modify, &HashSet::new());
+        let events = batch.drain();
+        assert_eq!(
+            events,
+            [DiskEvent::Removed("A.md".into()), DiskEvent::TreeChanged]
+        );
+    }
+
+    #[test]
+    fn a_shown_file_saved_by_renaming_over_it_reports_new_content() {
+        use notify::event::{ModifyKind, RenameMode};
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("pic.png"), "png").unwrap();
+        let shown = HashSet::from([PathBuf::from("pic.png")]);
+        let renamed = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)))
+            .add_path(root.join("pic.png"));
+        let mut batch = PendingBatch::default();
+        assert!(batch.record(&root, &renamed, &shown));
+        assert_eq!(
+            batch.drain(),
+            [
+                DiskEvent::Modified("pic.png".into()),
+                DiskEvent::TreeChanged
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_watcher_started_on_a_symlinked_path_still_sees_changes() {
+        let base = tempfile::TempDir::new().unwrap();
+        let real = base.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let watcher = VaultWatcher::start(link).unwrap();
+        std::fs::write(real.join("New.md"), "x").unwrap();
+        // Poll for up to 10 s: only the arrival time varies, not the result.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        while Instant::now() < deadline && !seen.contains(&DiskEvent::Created("New.md".into())) {
+            seen.extend(watcher.drain_events());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            seen.contains(&DiskEvent::Created("New.md".into())),
+            "{seen:?}"
         );
     }
 
