@@ -470,7 +470,12 @@ fn mermaid_number(n: f64) -> String {
     let magnitude = n.abs().log10().floor() as i32;
     let decimals = (5 - magnitude).clamp(0, 12) as usize;
     let s = format!("{n:.decimals$}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
+    // Trailing zeros go only after a decimal point: `100000` keeps its own.
+    let s = if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        s.as_str()
+    };
     if s.is_empty() || s == "-" {
         "0".into()
     } else {
@@ -627,6 +632,19 @@ pub fn insert_chart_block(text: &str, start: usize, end: usize) -> (String, usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mermaid_numbers_keep_integer_trailing_zeros() {
+        assert_eq!(mermaid_number(100_000.0), "100000");
+        assert_eq!(mermaid_number(500_000.0), "500000");
+        assert_eq!(mermaid_number(1_200_000.0), "1200000");
+        assert_eq!(mermaid_number(-100_000.0), "-100000");
+        assert_eq!(mermaid_number(120_000.0), "120000");
+        assert_eq!(mermaid_number(50_000.0), "50000");
+        assert_eq!(mermaid_number(2.5), "2.5");
+        assert_eq!(mermaid_number(10.0), "10");
+        assert_eq!(mermaid_number(0.0001), "0.0001");
+    }
     use crate::query::Source;
 
     fn row(label: &str, values: &[Option<&str>]) -> ChartRow {
