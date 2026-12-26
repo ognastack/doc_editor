@@ -429,7 +429,9 @@ fn render_sparkline_svg_block(info: &str, body: &str) -> PluginResponse {
         .fold(f32::INFINITY, f32::min)
         .min(0.0);
     let max_v = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let span = (max_v - min_v).max(1.0);
+    // In f64: the span of two large f32 values of opposite sign overflows f32 to infinity,
+    // and infinity over infinity is NaN in the SVG.
+    let span = (f64::from(max_v) - f64::from(min_v)).max(1.0);
 
     let step = plot_w / (values.len() - 1) as f32;
     let bar_w = (step * 0.42).clamp(6.0, 26.0);
@@ -438,7 +440,7 @@ fn render_sparkline_svg_block(info: &str, body: &str) -> PluginResponse {
     let mut points = Vec::with_capacity(values.len());
     for (idx, &v) in values.iter().enumerate() {
         let x = pad_x + idx as f32 * step;
-        let norm = ((v - min_v) / span).clamp(0.0, 1.0);
+        let norm = ((f64::from(v) - f64::from(min_v)) / span).clamp(0.0, 1.0) as f32;
         let y = base_y - norm * plot_h;
         points.push((x, y));
     }
@@ -519,3 +521,19 @@ fn render_sparkline_svg_block(info: &str, body: &str) -> PluginResponse {
 }
 
 export_plugin!(handle);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparkline_of_huge_values_has_no_nan_coordinates() {
+        for body in ["1e38, -1e38", "3e38, -3e38, 0", "3.4e38 -3.4e38"] {
+            let svg = format!("{:?}", render_sparkline_svg_block("sparkline", body));
+            assert!(
+                !svg.contains("NaN") && !svg.contains("inf"),
+                "{body}: {svg}"
+            );
+        }
+    }
+}

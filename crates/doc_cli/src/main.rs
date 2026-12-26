@@ -70,14 +70,8 @@ fn main() -> ExitCode {
             let Some(m) = command(cmd) else {
                 return usage_error(&format!("no command {cmd} (see doc help)"));
             };
-            let json_out = args.iter().any(|a| a == "--json");
-            let rest: Vec<String> = args[1..]
-                .iter()
-                .filter(|a| *a != "--json")
-                .cloned()
-                .collect();
-            match parse_args(m, &rest) {
-                Ok(params) => run(m.name, params, json_out, Some(m)),
+            match parse_command_line(m, &args[1..]) {
+                Ok((params, json_out)) => run(m.name, params, json_out, Some(m)),
                 Err(e) => usage_error(&format!("{e}\n\n{}", format::help(m))),
             }
         }
@@ -102,7 +96,15 @@ fn usage_error(message: &str) -> ExitCode {
 
 /// Turn `args` into the method's parameters: `--name value` options, and positionals in
 /// order for the positional parameters no option gave (so `--note N text` works).
+#[cfg(test)]
 fn parse_args(m: &MethodSpec, args: &[String]) -> Result<Value, String> {
+    parse_command_line(m, args).map(|(params, _)| params)
+}
+
+/// The method's parameters from `args`, and whether `--json` asked for JSON output. `--json`
+/// is a flag only where an option could be: after `--`, or as an option's value, it is text.
+fn parse_command_line(m: &MethodSpec, args: &[String]) -> Result<(Value, bool), String> {
+    let mut json_out = false;
     let mut params = Map::new();
     let mut loose = Vec::new();
     let mut stdin_used = false;
@@ -127,6 +129,11 @@ fn parse_args(m: &MethodSpec, args: &[String]) -> Result<Value, String> {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             });
+        if flag == Some("json") {
+            json_out = true;
+            i += 1;
+            continue;
+        }
         if let Some(flag) = flag {
             let (name, inline) = match flag.split_once('=') {
                 Some((n, v)) => (n, Some(v.to_owned())),
@@ -172,7 +179,7 @@ fn parse_args(m: &MethodSpec, args: &[String]) -> Result<Value, String> {
             });
         }
     }
-    Ok(Value::Object(params))
+    Ok((Value::Object(params), json_out))
 }
 
 /// Set parameter `spec` to `value` (`-` reads standard input for text).
@@ -341,6 +348,22 @@ mod tests {
             parse_args(m, &args(&["N", "--nope", "x"]))
                 .unwrap_err()
                 .contains("put --")
+        );
+        // `--json` is the output flag only where an option could be.
+        assert_eq!(
+            parse_command_line(m, &args(&["N", "--json", "--", "--json"])).unwrap(),
+            (json!({"note": "N", "text": "--json"}), true)
+        );
+        assert_eq!(
+            parse_command_line(m, &args(&["N", "--heading", "--json", "--", "body"])).unwrap(),
+            (
+                json!({"note": "N", "heading": "--json", "text": "body"}),
+                false
+            )
+        );
+        assert_eq!(
+            parse_command_line(m, &args(&["N", "body"])).unwrap(),
+            (json!({"note": "N", "text": "body"}), false)
         );
         assert!(
             parse_args(m, &args(&["N", "t", "--heading", "a", "--heading", "b"]))

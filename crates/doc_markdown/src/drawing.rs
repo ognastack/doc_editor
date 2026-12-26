@@ -558,30 +558,25 @@ fn svg_links(line: &str) -> Vec<(std::ops::Range<usize>, String)> {
 fn literal_spans(line: &str) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let b = line.as_bytes();
+    let spans = crate::fence::code_spans(line);
+    let mut next_span = 0usize;
     let mut i = 0usize;
-    let mut open: Option<(usize, usize)> = None;
     while i < b.len() {
-        if open.is_none() && line[i..].starts_with("<!--") {
+        while spans.get(next_span).is_some_and(|r| r.start < i) {
+            next_span += 1;
+        }
+        if let Some(span) = spans.get(next_span).filter(|r| r.start == i) {
+            out.push(span.clone());
+            i = span.end;
+            next_span += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"<!--") {
             let end = line[i + 4..]
                 .find("-->")
                 .map_or(line.len(), |e| i + 4 + e + 3);
             out.push(i..end);
             i = end;
-            continue;
-        }
-        if b[i] == b'`' {
-            let s = i;
-            while i < b.len() && b[i] == b'`' {
-                i += 1;
-            }
-            match open {
-                None => open = Some((s, i - s)),
-                Some((os, run)) if run == i - s => {
-                    out.push(os..i);
-                    open = None;
-                }
-                _ => {}
-            }
             continue;
         }
         i += 1;
@@ -672,6 +667,17 @@ pub fn insert_drawing_link(text: &str, sel: Selection, link: &str) -> Option<Edi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawing_link_at_on_non_ascii_lines_does_not_panic() {
+        assert_eq!(drawing_link_at("Café\n", 2), None);
+        assert_eq!(drawing_link_at("Hello — world\n", 0), None);
+        assert_eq!(
+            drawing_link_at("Café <!-- c --> ![d](d.svg) — x\n", 3),
+            Some("d.svg".to_owned())
+        );
+        assert_eq!(drawing_link_at("é <!-- ![d](d.svg) -->\n", 0), None);
+    }
 
     fn sample() -> Drawing {
         let mut pen = Item::new(Tool::Pen, [10.0, 10.0], "#e5484d", 4.0, false);

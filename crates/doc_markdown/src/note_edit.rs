@@ -264,9 +264,14 @@ pub fn retarget_wikilinks(
             continue;
         };
         let inner = &span[open..];
+        // The target ends at a heading, alias, size or the close; a backslash ends it only
+        // as a table's escaped pipe (`\|`).
         let cut = inner
-            .find(['#', '|', '\\', ']', '^'])
-            .unwrap_or(inner.len());
+            .char_indices()
+            .find(|&(i, c)| {
+                matches!(c, '#' | '|' | ']' | '^') || (c == '\\' && inner[i + 1..].starts_with('|'))
+            })
+            .map_or(inner.len(), |(i, _)| i);
         out.push_str(&content[last..link.byte_range.start]);
         out.push_str(&span[..open]);
         out.push_str(target);
@@ -421,5 +426,21 @@ mod tests {
             "[[New#A#B]] | [[New\\|alias]] | ![[New|300]] | [[New#H|al]]"
         );
         assert_eq!(wikilink_text("N", Some("A#B"), None).unwrap(), "[[N#A#B]]");
+    }
+
+    #[test]
+    fn table_escaped_pipes_and_backslashes_in_wikilink_targets() {
+        let links = parse_wikilinks("| [[Old\\|Alias]] | x |");
+        assert_eq!(links[0].target, "Old");
+        assert_eq!(links[0].alias.as_deref(), Some("Alias"));
+        let (out, n) = retarget_wikilinks("| [[Old\\|Alias]] |", |l| {
+            (l.target == "Old").then(|| "New".to_owned())
+        });
+        assert_eq!((out.as_str(), n), ("| [[New\\|Alias]] |", 1));
+        // A backslash inside the target is part of it.
+        let (out, n) = retarget_wikilinks("[[Dir\\Old]]", |l| {
+            (l.target == "Dir\\Old").then(|| "New".to_owned())
+        });
+        assert_eq!((out.as_str(), n), ("[[New]]", 1));
     }
 }

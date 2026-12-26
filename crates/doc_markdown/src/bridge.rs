@@ -68,25 +68,17 @@ pub fn parse_wikilinks(source: &str) -> Vec<ParsedWikilink> {
 
         let bytes = line.as_bytes();
         let mut i = 0usize;
-        let mut inline_code_ticks = 0usize;
+        let spans = crate::fence::code_spans(line);
+        let mut next_span = 0usize;
 
         while i < bytes.len() {
-            if bytes[i] == b'`' {
-                let start = i;
-                while i < bytes.len() && bytes[i] == b'`' {
-                    i += 1;
-                }
-                let run = i - start;
-                if inline_code_ticks == 0 {
-                    inline_code_ticks = run;
-                } else if inline_code_ticks == run {
-                    inline_code_ticks = 0;
-                }
-                continue;
+            // Inline code is skipped whole.
+            while spans.get(next_span).is_some_and(|r| r.start < i) {
+                next_span += 1;
             }
-
-            if inline_code_ticks > 0 {
-                i += 1;
+            if let Some(span) = spans.get(next_span).filter(|r| r.start == i) {
+                i = span.end;
+                next_span += 1;
                 continue;
             }
 
@@ -104,7 +96,12 @@ pub fn parse_wikilinks(source: &str) -> Vec<ParsedWikilink> {
                     let inner = &line[content_start..content_end];
                     if !inner.is_empty() && !inner.contains('[') && !inner.contains('\n') {
                         let (target_part, alias) = match inner.split_once('|') {
-                            Some((t, a)) => (t.trim(), Some(a.trim().to_string())),
+                            // In a table the pipe is escaped (`[[Note\|Alias]]`): the
+                            // backslash isn't part of the target.
+                            Some((t, a)) => (
+                                t.strip_suffix('\\').unwrap_or(t).trim(),
+                                Some(a.trim().to_string()),
+                            ),
                             None => (inner.trim(), None),
                         };
                         let (target, heading) = match target_part.split_once('#') {
@@ -219,12 +216,22 @@ pub fn parse_headings(source: &str) -> Vec<HeadingAnchor> {
             continue;
         }
 
-        let trimmed = line.trim_start();
+        // Up to three spaces before the `#`s; four (or a tab) make an indented code line.
+        let trimmed = line.trim_start_matches(' ');
+        let indented = line.len() - trimmed.len() > 3 || trimmed.starts_with('\t');
         let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) {
+        if !indented && (1..=6).contains(&hashes) {
             let rest = &trimmed[hashes..];
             if rest.starts_with(' ') || rest.starts_with('\t') {
-                let title = rest.trim().trim_end_matches('#').trim().to_string();
+                // A closing run of `#`s goes only after white space: `## C#` is `C#`.
+                let text = rest.trim();
+                let unclosed = text.trim_end_matches('#');
+                let title = if unclosed.is_empty() || unclosed.ends_with([' ', '\t']) {
+                    unclosed.trim()
+                } else {
+                    text
+                };
+                let title = title.to_string();
                 if !title.is_empty() {
                     out.push(HeadingAnchor {
                         level: hashes as u8,
@@ -550,28 +557,52 @@ where
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0usize;
-    let mut inline_ticks = 0usize;
+    let spans = crate::fence::code_spans(line);
+    let mut next_span = 0usize;
 
     while i < bytes.len() {
-        if bytes[i] == b'`' {
-            let start = i;
-            while i < bytes.len() && bytes[i] == b'`' {
-                i += 1;
-            }
-            let run = i - start;
-            if inline_ticks == 0 {
-                inline_ticks = run;
-            } else if inline_ticks == run {
-                inline_ticks = 0;
-            }
-            out.push_str(&line[start..i]);
+        // Inline code is copied whole.
+        while spans.get(next_span).is_some_and(|r| r.start < i) {
+            next_span += 1;
+        }
+        if let Some(span) = spans.get(next_span).filter(|r| r.start == i) {
+            out.push_str(&line[span.clone()]);
+            i = span.end;
+            next_span += 1;
             continue;
         }
 
-        if inline_ticks == 0 && i + 1 < bytes.len() && bytes[i] == b'!' && bytes[i + 1] == b'[' {
+        if i + 1 < bytes.len() && bytes[i] == b'!' && bytes[i + 1] == b'[' {
             if let Some(close_bracket) = line[i + 2..].find("](") {
                 let alt_end = i + 2 + close_bracket;
                 let url_start = alt_end + 2;
+                // `<…>` destination (what Copy Link and drawings write for paths with spaces
+                // or brackets): the path is everything up to `>`, `)` included.
+                if let Some(angled) = line[url_start..].strip_prefix('<')
+                    && let Some(gt) = angled.find(['>', '<'])
+                    && angled.as_bytes()[gt] == b'>'
+                {
+                    let url_part = &angled[..gt];
+                    let after = url_start + 1 + gt + 1;
+                    if let Some(close_paren) = line[after..].find(')')
+                        && let Some(resolved) = is_relative_asset_url(url_part)
+                            .then(|| resolve_asset(url_part))
+                            .flatten()
+                    {
+                        let title = line[after..after + close_paren].trim();
+                        out.push_str(&line[i..url_start]);
+                        out.push('<');
+                        out.push_str(&path_to_md_url(&resolved));
+                        out.push('>');
+                        if !title.is_empty() {
+                            out.push(' ');
+                            out.push_str(title);
+                        }
+                        out.push(')');
+                        i = after + close_paren + 1;
+                        continue;
+                    }
+                }
                 if let Some(close_paren) = line[url_start..].find(')') {
                     let url_end = url_start + close_paren;
                     let raw_dest = line[url_start..url_end].trim();
@@ -633,6 +664,24 @@ mod tests {
         assert_eq!(url(r"\\?\C:\v\img\b.png"), "C:/v/img/b.png");
         assert_eq!(url(r"\\?\UNC\srv\share\v\b.png"), "//srv/share/v/b.png");
         assert_eq!(url("/home/v/b.png"), "/home/v/b.png");
+    }
+
+    #[test]
+    fn angle_bracket_image_destinations_are_resolved_whole() {
+        let resolve = |raw: &str| Some(Path::new("/vault").join(raw));
+        let out = rewrite_relative_md_images(
+            "![chart (v2).png](<img/chart (v2).png>) and ![b](<a b.png> \"t\")\n",
+            &resolve,
+        );
+        assert_eq!(
+            out,
+            "![chart (v2).png](</vault/img/chart (v2).png>) and ![b](</vault/a b.png> \"t\")\n"
+        );
+        // Plain destinations are rewritten as before.
+        assert_eq!(
+            rewrite_relative_md_images("![a](img/a.png)", &resolve),
+            "![a](/vault/img/a.png)"
+        );
     }
 
     #[test]
@@ -825,6 +874,61 @@ Also ![[badge.svg]] and [[Missing Note]].
                 target: "Ideas/New".into(),
                 heading: None,
             })
+        );
+    }
+
+    #[test]
+    fn unmatched_or_escaped_backticks_do_not_hide_links() {
+        let targets = |md: &str| {
+            parse_wikilinks(md)
+                .into_iter()
+                .map(|l| l.target)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(targets("it's a ` tick [[A]]\n"), ["A"]);
+        assert_eq!(targets("\\`not code [[B]] `[[C]]`\n"), ["B"]);
+        assert_eq!(targets("`[[D]]` and ``[[E]]` `` [[F]]\n"), ["F"]);
+        let resolve = |raw: &str| Some(Path::new("/v").join(raw));
+        assert_eq!(
+            rewrite_relative_md_images("a ` b ![x](i.png)\n`![y](j.png)`", &resolve),
+            "a ` b ![x](/v/i.png)\n`![y](j.png)`"
+        );
+    }
+
+    #[test]
+    fn heading_closing_hashes_and_indented_code() {
+        let titles = |md: &str| {
+            parse_headings(md)
+                .into_iter()
+                .map(|h| h.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            titles(
+                "## C#
+## F# ##
+# Done ###
+"
+            ),
+            ["C#", "F#", "Done"]
+        );
+        assert_eq!(
+            titles(
+                "# a #b
+#  x\\#
+"
+            ),
+            ["a #b", "x\\#"]
+        );
+        // Four spaces or a tab: an indented code line, not a heading.
+        assert_eq!(
+            titles(
+                "    # comment
+\t# also
+   # Kept
+"
+            ),
+            ["Kept"]
         );
     }
 }

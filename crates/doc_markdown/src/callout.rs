@@ -83,6 +83,10 @@ fn callout_header(rest: &str) -> Option<(CalloutKind, Option<bool>, String)> {
         return None;
     }
     let mut after = &inner[close + 1..];
+    // `[!note](url)` and `[!note][ref]` are links, `[!note]: url` a link definition.
+    if after.starts_with(['(', '[', ':']) {
+        return None;
+    }
     let fold = match after.chars().next() {
         Some('-') => Some(false),
         Some('+') => Some(true),
@@ -203,28 +207,11 @@ fn code_ranges(text: &str) -> Vec<Range<usize>> {
             at += raw.len();
             continue;
         }
-        let b = line.as_bytes();
-        let mut i = 0usize;
-        let mut open: Option<(usize, usize)> = None;
-        while i < b.len() {
-            if b[i] == b'`' {
-                let s = i;
-                while i < b.len() && b[i] == b'`' {
-                    i += 1;
-                }
-                let run = i - s;
-                match open {
-                    None => open = Some((s, run)),
-                    Some((os, orun)) if orun == run => {
-                        out.push(at + os..at + i);
-                        open = None;
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            i += 1;
-        }
+        out.extend(
+            crate::fence::code_spans(line)
+                .into_iter()
+                .map(|r| at + r.start..at + r.end),
+        );
         at += raw.len();
     }
     out
@@ -279,26 +266,18 @@ pub fn footnote_defs(text: &str) -> Vec<FootnoteDef> {
         // Lines indented under it (four spaces or a tab) continue it, and so do blank lines
         // between such lines (a footnote of several paragraphs).
         loop {
+            // Look ahead on a copy: blank lines belong only if an indented line follows
+            // them, and nothing is taken off `lines` until that is known.
+            let mut ahead = lines.clone();
             let mut blanks = 0usize;
             let mut blank_bytes = 0usize;
             let indented = loop {
-                let Some(next) = lines.peek() else { break None };
+                let Some(next) = ahead.next() else { break None };
                 let next_line = next.trim_end_matches(['\r', '\n']);
                 if next_line.trim().is_empty() {
-                    // Look past it: it belongs only if an indented line follows.
                     blanks += 1;
                     blank_bytes += next.len();
-                    let mut ahead = lines.clone();
-                    for _ in 0..blanks {
-                        ahead.next();
-                    }
-                    match ahead.peek() {
-                        Some(l) if l.starts_with("    ") || l.starts_with('\t') => {
-                            lines.next();
-                            continue;
-                        }
-                        _ => break None,
-                    }
+                    continue;
                 }
                 break next_line
                     .strip_prefix("    ")
@@ -306,8 +285,6 @@ pub fn footnote_defs(text: &str) -> Vec<FootnoteDef> {
                     .map(|m| (m.to_owned(), next.len()));
             };
             let Some((more, len)) = indented else {
-                // Blank lines looked past but not followed by more: not part of it. They
-                // were taken off the iterator only when an indented line followed.
                 break;
             };
             for _ in 0..blanks {
@@ -316,7 +293,9 @@ pub fn footnote_defs(text: &str) -> Vec<FootnoteDef> {
             body.push('\n');
             body.push_str(&more);
             at += blank_bytes + len;
-            lines.next();
+            for _ in 0..=blanks {
+                lines.next();
+            }
         }
         out.push(FootnoteDef {
             label: label.to_owned(),
@@ -615,14 +594,18 @@ pub fn insert_callout(text: &str, sel: Selection) -> EditResult {
 
 /// The next unused numeric footnote label in `text`.
 pub fn next_footnote_label(text: &str) -> String {
-    let used = footnote_defs(text)
+    let used: std::collections::HashSet<usize> = footnote_defs(text)
         .into_iter()
         .map(|d| d.label)
         .chain(footnote_refs(text).into_iter().map(|(_, l)| l.to_owned()))
         .filter_map(|l| l.parse::<usize>().ok())
-        .max()
-        .unwrap_or(0);
-    (used + 1).to_string()
+        .collect();
+    let max = used.iter().copied().max().unwrap_or(0);
+    // Past the largest number used, or, when that is `usize::MAX`, the smallest one unused.
+    let next = max
+        .checked_add(1)
+        .unwrap_or_else(|| (1..).find(|n| !used.contains(n)).unwrap_or(1));
+    next.to_string()
 }
 
 /// Add a footnote: `[^n]` after the selection and `[^n]: definition` at the note's end. With
@@ -694,6 +677,51 @@ pub fn insert_footnote(text: &str, sel: Selection, definition: Option<&str>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_with_bang_text_is_not_a_callout() {
+        assert!(find_callouts("> [!note](https://x.y) more\n").is_empty());
+        assert!(find_callouts("> [!note][ref]\n").is_empty());
+        assert_eq!(find_callouts("> [!note] Title\n> body\n").len(), 1);
+        assert_eq!(find_callouts("> [!tip]- (folded)\n> body\n").len(), 1);
+    }
+
+    #[test]
+    fn next_footnote_label_does_not_overflow() {
+        assert_eq!(next_footnote_label("a[^18446744073709551615]"), "1");
+        assert_eq!(
+            next_footnote_label("a[^1] b[^18446744073709551615]\n\n[^2]: x\n"),
+            "3"
+        );
+        assert_eq!(next_footnote_label("a[^1] b[^4]"), "5");
+        assert_eq!(next_footnote_label("plain"), "1");
+    }
+
+    #[test]
+    fn footnote_defs_keep_offsets_past_blank_and_whitespace_lines() {
+        for text in [
+            "A[^1] B[^2]\n\n[^1]: a\n\n \n[^2]: café",
+            "A[^1] B[^2]\n\n[^1]: a\n\n    \n[^2]: café",
+            "A[^1] B[^2]\n\n[^1]: a\n\n    \n\n[^2]: café\n",
+            "A[^1] B[^2]\n\n[^1]: a\n\n\t\n    more\n[^2]: café\n",
+        ] {
+            let defs = footnote_defs(text);
+            assert_eq!(defs.len(), 2, "{text:?}");
+            for d in &defs {
+                let slice = &text[d.range.clone()];
+                assert!(
+                    slice.starts_with(&format!("[^{}]:", d.label)),
+                    "{text:?}: {slice:?}"
+                );
+            }
+            let notes = number_footnotes(text);
+            let _ = render_footnote_refs(text, &notes);
+        }
+        let text = "x[^1]\n\n[^1]: a\n\n    \n    more\n\ntail\n";
+        let defs = footnote_defs(text);
+        assert_eq!(defs[0].text, "a\n\n\nmore");
+        assert_eq!(&text[defs[0].range.clone()], "[^1]: a\n\n    \n    more\n");
+    }
 
     #[test]
     fn footnote_scanning_is_linear() {
