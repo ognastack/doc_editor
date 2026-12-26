@@ -1251,6 +1251,54 @@ mod tests {
     }
 
     #[test]
+    fn a_block_falls_to_the_next_owner_when_its_plugin_faults_on_the_worker() {
+        use crate::manager::tests::write_vault_plugin;
+        use crate::wasm_runtime::tests::{
+            wasm_host_call_once_module, wasm_host_call_once_module_responding,
+        };
+        let vault = tempfile::tempdir().unwrap();
+        std::fs::write(vault.path().join("Note.md"), "# Note\n").unwrap();
+        let caps = r#""markdown:block""#;
+        let blocks = r#""markdown_blocks":["x"]"#;
+        // `aaa` owns the block (it sorts first) but traps when asked to render it.
+        let trap = wasm_host_call_once_module(br#"{"call":"list_notes"}"#, true, Some(b'r'));
+        write_vault_plugin(vault.path(), "aaa", caps, blocks, &trap);
+        let render = wasm_host_call_once_module_responding(
+            br#"{"call":"list_notes"}"#,
+            false,
+            Some(b'r'),
+            br#"{"status":"block_output","output":{"kind":"markdown","content":"B"}}"#,
+        );
+        write_vault_plugin(vault.path(), "bbb", caps, blocks, &render);
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_local_vault(vault.path(), None).unwrap();
+        let root = kernel.vault_root().unwrap().to_path_buf();
+        kernel.config.set_vault_trusted(&root, true);
+
+        let mut runtime = ThreadedPluginRuntime::new(PluginManager::new());
+        runtime.reload_plugins(&mut kernel);
+        let block = doc_markdown::parse_fenced_blocks("```x\nhi\n```\n").remove(0);
+        // Wait out the typing-path timeout on a slow machine: the render is what matters.
+        let render_once = |runtime: &mut ThreadedPluginRuntime, kernel: &WorkspaceKernel| {
+            let out = runtime.render_block(&block, "Note.md", kernel);
+            thread::sleep(Duration::from_millis(50));
+            out
+        };
+        assert_eq!(render_once(&mut runtime, &kernel), None);
+        let aaa = runtime
+            .list_plugins()
+            .into_iter()
+            .find(|p| p.manifest.id == "aaa")
+            .unwrap();
+        assert!(matches!(aaa.status, PluginStatus::Faulted(_)));
+        assert_eq!(
+            render_once(&mut runtime, &kernel),
+            Some(BlockReplacement::Markdown("B".into())),
+            "the worker kept routing the block to the faulted plugin"
+        );
+    }
+
+    #[test]
     fn a_wasm_fault_during_a_ui_action_reaches_the_plugin_list() {
         let dir = tempfile::tempdir().unwrap();
         let plugin_dir = dir.path().join(".doc-editor/plugins/trap-ui");

@@ -375,12 +375,14 @@ impl PluginManager {
                 .kv_snapshot
                 .extend(overlay.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
+        let mut faulted = false;
         let mut result = match &mut plugin.backend {
             LoadedBackend::Wasm(wasm) => match wasm.invoke_collecting(&req, bridge) {
                 (Ok(resp), muts) => Some((resp, muts)),
                 (Err(err), muts) => {
                     // `muts` keeps only the notes the plugin wrote before it failed.
                     plugin.status = PluginStatus::Faulted(err.to_string());
+                    faulted = true;
                     Some((
                         PluginResponse::Error {
                             message: err.to_string(),
@@ -395,6 +397,12 @@ impl PluginManager {
             }
             LoadedBackend::UntrustedWasm | LoadedBackend::Broken => None,
         };
+        if faulted {
+            // Rebuild the owner maps at once, whichever path made the call (a detached
+            // render on the worker included), so another plugin claiming the same block or
+            // command takes over instead of it routing to a plugin that no longer runs.
+            let _ = self.build_registration_snapshot();
+        }
         if let Some((resp, _)) = &mut result {
             sanitize_response(resp, &caps);
         }
@@ -1140,7 +1148,7 @@ fn event_kind(ev: &PluginEvent) -> PluginEventKind {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use doc_plugin_api::{
         BadgeTone, HostRequest, HostResponse, PluginCommandContribution, PluginContributions,
