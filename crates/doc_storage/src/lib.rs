@@ -40,6 +40,9 @@ pub enum StorageError {
     #[error("Permission denied: {0}")]
     PermissionDenied(String),
 
+    #[error("Changed on disk since it was last read; not overwriting it: {0}")]
+    ChangedOnDisk(PathBuf),
+
     #[error("{} open note(s) have unsaved changes", .0.len())]
     UnsavedChanges(Vec<PathBuf>),
 }

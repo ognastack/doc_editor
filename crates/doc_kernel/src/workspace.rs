@@ -327,6 +327,20 @@ impl WorkspaceKernel {
         self.prepare_markdown_with(rel_path, content, |_| None)
     }
 
+    /// The path a note goes by in the kernel (its buffer, index entry and sync hash):
+    /// `./` and the like removed and, for a note the index knows only under another case
+    /// (`a.md` for `A.md`: one file on macOS and Windows), the index's spelling. So the same
+    /// note never gets two buffers that overwrite each other.
+    pub fn canonical_note_path(&self, rel_path: &Path) -> PathBuf {
+        let Ok(clean) = doc_storage::vault::normalize_safe_rel_path(rel_path) else {
+            return rel_path.to_path_buf();
+        };
+        if self.index.contains_note(&clean) || self.buffers.position_by_path(&clean).is_some() {
+            return clean;
+        }
+        self.index.find_note_ignoring_case(&clean).unwrap_or(clean)
+    }
+
     /// Make sure `rel_path` has an open buffer, for an editor window, without making it a tab
     /// or changing the active tab. Returns its buffer index.
     pub fn open_note_for_window_with<B>(
@@ -337,6 +351,7 @@ impl WorkspaceKernel {
     where
         B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
     {
+        let rel_path = &self.canonical_note_path(rel_path);
         if let Some(idx) = self.buffers.position_by_path(rel_path) {
             return Ok(idx);
         }
@@ -363,6 +378,7 @@ impl WorkspaceKernel {
     where
         B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
     {
+        let rel_path = &self.canonical_note_path(rel_path);
         if let Some(idx) = self.buffers.position_by_path(rel_path) {
             let idx = self.buffers.attach(idx).unwrap_or(idx);
             self.events.emit(PluginEvent::ActiveNoteChanged {
@@ -452,12 +468,40 @@ impl WorkspaceKernel {
         if !buf.dirty && !buf.conflict_on_disk {
             return Ok(false);
         }
+        // An ordinary save (not "keep mine" on a conflict) only replaces what this buffer
+        // last saw on disk. The watcher reports changes a little later, so an edit made in
+        // another program just before an autosave, or the note's deletion, is caught here
+        // rather than silently overwritten (or the note silently re-created).
+        if !buf.conflict_on_disk {
+            let changed = match store.read_note(&buf.rel_path) {
+                Ok((_, disk_hash)) => {
+                    self.sync_tracker.last_saved(&buf.rel_path) != Some(disk_hash)
+                }
+                Err(doc_storage::StorageError::NotFound(_))
+                | Err(doc_storage::StorageError::InvalidUtf8(_)) => true,
+                // Unknown: the write below reports the same problem, if it is one.
+                Err(_) => false,
+            };
+            if changed {
+                buf.conflict_on_disk = true;
+                return Err(doc_storage::StorageError::ChangedOnDisk(
+                    buf.rel_path.clone(),
+                ));
+            }
+        }
         let hash = store.write_note(&buf.rel_path, &buf.content)?;
         self.sync_tracker.record_saved(buf.rel_path.clone(), hash);
         buf.dirty = false;
         buf.last_edit_at = None;
         buf.conflict_on_disk = false;
         let slash = buf.id.clone();
+        let rel = buf.rel_path.clone();
+        // Kept over a deletion: the note is back in the vault.
+        if !self.vault_files.contains(&rel) {
+            let content = buf.content.clone();
+            self.index.upsert_note(rel, &content);
+            let _ = self.refresh_file_list();
+        }
         self.events.emit(PluginEvent::NoteSaved { rel_path: slash });
         Ok(true)
     }
@@ -513,6 +557,7 @@ impl WorkspaceKernel {
     /// otherwise it is written to disk, and the watcher reports it in
     /// [`DiskSyncOutcome::changed_paths`] like any other change to a note with no buffer.
     pub fn write_note_text(&mut self, rel_path: &Path, content: &str) -> Result<()> {
+        let rel_path = &self.canonical_note_path(rel_path);
         if let Some(idx) = self.buffers.position_by_path(rel_path) {
             self.replace_buffer_content(idx, content.to_owned());
             return Ok(());
@@ -655,7 +700,9 @@ impl WorkspaceKernel {
                     outcome
                         .removed_hashes
                         .extend(self.index.note_hashes_under(&rel));
-                    self.index.remove_note(&rel);
+                    for gone in self.index.remove_prefix(&rel) {
+                        self.sync_tracker.forget(&gone);
+                    }
                     self.sync_tracker.forget(&rel);
                     outcome.removed_paths.push(rel.clone());
                     outcome.tree_changed = true;
@@ -736,8 +783,8 @@ impl WorkspaceKernel {
             }
         }
 
-        if outcome.tree_changed {
-            let _ = self.refresh_file_list();
+        if outcome.tree_changed && self.refresh_file_list().is_ok() {
+            self.reconcile_index(store.as_ref(), &mut outcome);
         }
         if outcome.tree_changed
             || !outcome.attachments_changed.is_empty()
@@ -746,6 +793,51 @@ impl WorkspaceKernel {
             self.data_generation += 1;
         }
         outcome
+    }
+
+    /// After the tree changed, bring the index in line with the notes on disk: a folder
+    /// moved, renamed or removed outside the app reports only the folder, never the notes in
+    /// it. Notes no longer on disk leave the index (reported as removed); notes that appeared
+    /// are indexed (reported as created).
+    fn reconcile_index(&mut self, store: &dyn VaultStore, outcome: &mut DiskSyncOutcome) {
+        let on_disk: std::collections::HashSet<&PathBuf> = self.vault_files.iter().collect();
+        let indexed = self.index.all_notes();
+        for gone in &indexed {
+            if !on_disk.contains(gone) {
+                outcome.removed_hashes.extend(self.index.note_hash(gone));
+            }
+        }
+        let ghosts = self
+            .index
+            .remove_where(|p| !on_disk.contains(&p.to_path_buf()));
+        for gone in ghosts {
+            self.sync_tracker.forget(&gone);
+            self.events.emit(PluginEvent::NoteDeleted {
+                rel_path: normalize_slash_path(&gone),
+            });
+            outcome.removed_paths.push(gone);
+        }
+        let indexed: std::collections::HashSet<PathBuf> = indexed.into_iter().collect();
+        let new: Vec<PathBuf> = self
+            .vault_files
+            .iter()
+            .filter(|p| !indexed.contains(*p))
+            .cloned()
+            .collect();
+        for rel in new {
+            let Ok((content, hash)) = store.read_note(&rel) else {
+                continue;
+            };
+            self.index.upsert_note(rel.clone(), &content);
+            if !outcome.created_paths.iter().any(|(p, _)| *p == rel) {
+                outcome.created_paths.push((rel.clone(), hash));
+            }
+            if self.buffers.position_by_path(&rel).is_none()
+                && !outcome.changed_paths.contains(&rel)
+            {
+                outcome.changed_paths.push(rel);
+            }
+        }
     }
 
     pub fn active_note_snapshot(&self) -> Option<NoteSnapshot> {
@@ -790,6 +882,120 @@ impl WorkspaceKernel {
 mod tests {
     use super::*;
     use doc_storage::MemoryStore;
+
+    #[test]
+    fn autosave_never_overwrites_an_edit_made_on_disk_meanwhile() {
+        let store = Arc::new(MemoryStore::with_notes("V", [("A.md", "v1")]).unwrap());
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store.clone(), None).unwrap();
+        let idx = kernel.open_note(Path::new("A.md")).unwrap();
+        kernel.update_active_content_with("mine".into(), 0, 0, |_| None);
+        // Another program saves before the watcher has reported it.
+        store.write_note(Path::new("A.md"), "theirs").unwrap();
+
+        let outcome = kernel.flush_due_autosaves(Instant::now() + Duration::from_secs(5));
+        assert!(outcome.saved.is_empty());
+        assert_eq!(outcome.failed.len(), 1);
+        assert_eq!(store.read_note(Path::new("A.md")).unwrap().0, "theirs");
+        let buf = &kernel.buffers.buffers[idx];
+        assert!(buf.conflict_on_disk && buf.dirty);
+        assert_eq!(kernel.unsaved_paths(), vec![PathBuf::from("A.md")]);
+        // "Keep mine" (a save while in conflict) still writes.
+        assert!(kernel.save_buffer(idx).unwrap());
+        assert_eq!(store.read_note(Path::new("A.md")).unwrap().0, "mine");
+    }
+
+    #[test]
+    fn a_note_deleted_on_disk_is_not_silently_recreated_by_autosave() {
+        let store = Arc::new(MemoryStore::with_notes("V", [("A.md", "v1")]).unwrap());
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store.clone(), None).unwrap();
+        let idx = kernel.open_note(Path::new("A.md")).unwrap();
+        kernel.update_active_content_with("mine".into(), 0, 0, |_| None);
+        store.trash_entry(Path::new("A.md")).unwrap();
+        kernel.apply_disk_events_with(vec![DiskEvent::Removed("A.md".into())], |_| None);
+
+        let outcome = kernel.flush_due_autosaves(Instant::now() + Duration::from_secs(5));
+        assert!(outcome.saved.is_empty());
+        assert!(
+            store.read_note(Path::new("A.md")).is_err(),
+            "not re-created"
+        );
+        assert!(kernel.buffers.buffers[idx].conflict_on_disk);
+
+        // Keeping the edits brings the note back, in the file list and the index too.
+        assert!(kernel.save_buffer(idx).unwrap());
+        assert_eq!(store.read_note(Path::new("A.md")).unwrap().0, "mine");
+        assert!(kernel.vault_files.contains(&PathBuf::from("A.md")));
+        assert!(kernel.index.contains_note(Path::new("A.md")));
+    }
+
+    #[test]
+    fn a_folder_moved_on_disk_leaves_no_ghost_notes_in_the_index() {
+        let store = Arc::new(
+            MemoryStore::with_notes(
+                "V",
+                [
+                    ("Folder/A.md", "# A"),
+                    ("Folder/B.md", "# B"),
+                    ("C.md", "[[A]]"),
+                ],
+            )
+            .unwrap(),
+        );
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store.clone(), None).unwrap();
+        store
+            .rename_entry(Path::new("Folder"), Path::new("Moved"))
+            .unwrap();
+        // A folder moved away reports only a tree change, never its notes.
+        let outcome = kernel.apply_disk_events_with(vec![DiskEvent::TreeChanged], |_| None);
+        assert!(!kernel.index.contains_note(Path::new("Folder/A.md")));
+        assert!(!kernel.index.contains_note(Path::new("Folder/B.md")));
+        assert!(kernel.index.contains_note(Path::new("Moved/A.md")));
+        assert_eq!(
+            kernel.index.resolve_wikilink("A"),
+            Some(PathBuf::from("Moved/A.md"))
+        );
+        let mut removed = outcome.removed_paths.clone();
+        removed.sort();
+        assert_eq!(
+            removed,
+            vec![PathBuf::from("Folder/A.md"), PathBuf::from("Folder/B.md")]
+        );
+        assert_eq!(outcome.created_paths.len(), 2);
+
+        // A folder removal reported by name drops every note below it.
+        store.trash_entry(Path::new("Moved")).unwrap();
+        kernel.apply_disk_events_with(vec![DiskEvent::Removed("Moved".into())], |_| None);
+        assert!(!kernel.index.contains_note(Path::new("Moved/A.md")));
+        assert!(!kernel.index.contains_note(Path::new("Moved/B.md")));
+    }
+
+    #[test]
+    fn the_same_note_never_gets_two_buffers() {
+        let store = Arc::new(MemoryStore::with_notes("V", [("Dir/A.md", "# A")]).unwrap());
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store.clone(), None).unwrap();
+        let a = kernel.open_note(Path::new("Dir/A.md")).unwrap();
+        assert_eq!(kernel.open_note(Path::new("./Dir/A.md")).unwrap(), a);
+        assert_eq!(kernel.open_note(Path::new("Dir/./A.md")).unwrap(), a);
+        assert_eq!(
+            kernel
+                .open_note_for_window_with(Path::new("./Dir/A.md"), |_| None)
+                .unwrap(),
+            a
+        );
+        // Another case names the same note on macOS and Windows.
+        assert_eq!(kernel.open_note(Path::new("dir/a.md")).unwrap(), a);
+        assert_eq!(kernel.buffers.buffers.len(), 1);
+
+        kernel
+            .write_note_text(Path::new("./Dir/A.md"), "# A edited")
+            .unwrap();
+        assert_eq!(kernel.buffers.buffers[a].content, "# A edited");
+        assert_eq!(kernel.buffers.buffers.len(), 1);
+    }
 
     #[test]
     fn write_note_text_edits_open_buffers_and_writes_others_to_disk() {

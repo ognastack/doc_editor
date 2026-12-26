@@ -35,6 +35,11 @@ impl SyncTracker {
         self.last_saved_hashes.insert(rel_path, hash);
     }
 
+    /// The hash last saved or read for `rel_path`, if any.
+    pub fn last_saved(&self, rel_path: &Path) -> Option<[u8; 32]> {
+        self.last_saved_hashes.get(rel_path).copied()
+    }
+
     pub fn forget(&mut self, rel_path: &Path) {
         self.last_saved_hashes.remove(rel_path);
     }

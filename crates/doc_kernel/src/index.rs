@@ -266,12 +266,12 @@ impl VaultIndex {
 
     /// Remove a note **or folder** (every indexed note at or below `path`). Returns removed paths.
     pub fn remove_prefix(&mut self, path: &Path) -> Vec<PathBuf> {
-        let removed: Vec<PathBuf> = self
-            .notes
-            .keys()
-            .filter(|p| p.starts_with(path))
-            .cloned()
-            .collect();
+        self.remove_where(|p| p.starts_with(path))
+    }
+
+    /// Remove every indexed note `gone` accepts, rebuilding the links once. Returns them.
+    pub fn remove_where(&mut self, mut gone: impl FnMut(&Path) -> bool) -> Vec<PathBuf> {
+        let removed: Vec<PathBuf> = self.notes.keys().filter(|p| gone(p)).cloned().collect();
         if removed.is_empty() {
             return removed;
         }
