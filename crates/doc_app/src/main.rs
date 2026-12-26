@@ -59,7 +59,7 @@ fn main() {
 
     let spec = AppSpec {
         min_size: Some((760.0, 520.0)),
-        scenes: scenes::SCENES,
+        scenes: scenes::all(),
         setup: Some(setup),
         poll: Some(poll),
         ..AppSpec::new("Doc Editor", (1340.0, 860.0), init, app_view)

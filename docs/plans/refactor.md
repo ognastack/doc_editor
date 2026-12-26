@@ -175,20 +175,23 @@ pub struct InsertTool {
 - The layers don't change: command ids and palette entries stay in `doc_kernel`, while icons
   and handlers stay in `doc_ui`.
 
-## Phase 4: scenes split by feature
+## Phase 4: scenes split by feature (as built)
 
-`doc_app/src/scenes.rs` has grown to 1,277 lines, and every feature PR edits it, so parallel
-PRs conflict there.
+`doc_app/src/scenes.rs` had grown to 1,352 lines, and every feature PR edited it, so parallel
+PRs conflicted there.
 
-- It becomes `doc_app/src/scenes/`: a `mod.rs` with the shared helpers (loading the demo vault,
-  copying it to a temp folder, the split and dark setups) and one module per feature: editor,
-  windows, graph, files, diagrams, drawing, terminal, agent, tables and charts, callouts, and
-  so on.
-- Each module exports its own `SCENES` list. The top-level list joins them, so a new feature
-  adds a module and one line.
-- Scene names stay the same, so the `--scene` commands and the README screenshots don't change.
-  A test checks that the names are unique, and that every screenshot in `docs/screenshots/`
-  has a scene that makes it.
+- It's now `doc_app/src/scenes/`. `mod.rs` keeps the shared helpers: loading the demo vault
+  read-only, copying a folder, and the vault scenes' setup. There is one module per feature:
+  editor, navigation, graph, files, plugins, vaults, windows, diagrams, drawing, templates,
+  tables, research (clipping and sources), terminal and agent.
+- Each module has its own `SCENES`, and `GROUPS` in `mod.rs` joins them, so a new feature adds
+  a module and one line. `scenes::all()` is the list the app's `--scene` reads.
+- Each scene moved whole and unchanged. Scene names stay the same, so the `--scene` commands
+  and the README screenshots don't change. Only the order of the list changed, which is now
+  grouped by feature.
+- Tests: scene names are unique, no group is empty, and every screenshot in
+  `docs/screenshots/` has a scene that makes it. Two are saved under shorter names
+  (`diagram-chart`, `diagram-quadrant`), and the test maps them.
 
 ## Order and size
 
