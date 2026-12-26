@@ -1,5 +1,6 @@
 pub mod block_format;
 pub mod bridge;
+pub mod chart;
 pub mod clip;
 pub mod diagram;
 pub mod editor_ops;
