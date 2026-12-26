@@ -5,6 +5,7 @@ pub mod shortcuts;
 pub mod state;
 pub mod theme;
 pub mod views;
+pub mod window_kinds;
 pub mod windows;
 
 pub use shortcuts::{on_key_capture, on_open_files};

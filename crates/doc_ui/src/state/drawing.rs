@@ -5,7 +5,6 @@
 //! reading and writing the file is the kernel's.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -58,14 +57,12 @@ pub struct DrawingPad {
     /// The file's text as last read or written: a save checks it's still that, so a change
     /// made outside the app is never overwritten.
     on_disk: String,
-    /// The vault's file list as last checked (to notice the file going).
-    files_rev: u64,
 }
 
 /// Undo steps kept per window.
 const UNDO_STEPS: usize = 100;
 
-pub type DrawingPads = HashMap<String, DrawingPad>;
+pub type DrawingPads = crate::window_kinds::WindowStates<DrawingPad>;
 
 /// The page's place on a canvas of `size`: its scale and top-left corner. The page fits,
 /// centred, with a margin.
@@ -102,7 +99,6 @@ impl DrawingPad {
             erase_from: None,
             error: None,
             on_disk,
-            files_rev: 0,
         }
     }
 
@@ -188,8 +184,7 @@ impl AppState {
         });
         // A new window gets its pad from what was just read; one already open keeps its own.
         if !self.drawing_pads.contains_key(&key) {
-            let mut pad = DrawingPad::new(file.to_path_buf(), drawing, text);
-            pad.files_rev = self.kernel.vault_files_rev;
+            let pad = DrawingPad::new(file.to_path_buf(), drawing, text);
             self.drawing_pads.insert(key.clone(), pad);
         }
         self.sync_drawing_windows();
@@ -326,10 +321,10 @@ impl AppState {
                 _ => None,
             })
             .collect();
-        let before = self.drawing_pads.len();
-        self.drawing_pads
-            .retain(|key, _| windows.iter().any(|(k, _)| k == key));
-        changed |= self.drawing_pads.len() != before;
+        changed |= !self
+            .drawing_pads
+            .take_closed(windows.iter().map(|(k, _)| k.as_str()))
+            .is_empty();
         for (key, file) in windows {
             match self.drawing_pads.get_mut(&key) {
                 Some(pad) if pad.file == file => {}
@@ -339,7 +334,7 @@ impl AppState {
                     changed = true;
                 }
                 None => {
-                    let mut pad = match self.kernel.read_drawing_file(&file) {
+                    let pad = match self.kernel.read_drawing_file(&file) {
                         Ok((d, text)) => DrawingPad::new(file, d, text),
                         Err(e) => {
                             let mut pad = DrawingPad::new(file, Drawing::default(), String::new());
@@ -347,31 +342,10 @@ impl AppState {
                             pad
                         }
                     };
-                    pad.files_rev = self.kernel.vault_files_rev;
                     self.drawing_pads.insert(key, pad);
                     changed = true;
                 }
             }
-        }
-        // A drawing deleted or moved outside the app: its window closes (the app's own
-        // renames have moved the window along already).
-        let rev = self.kernel.vault_files_rev;
-        let gone: Vec<PathBuf> = self
-            .drawing_pads
-            .values_mut()
-            .filter(|pad| pad.files_rev != rev)
-            .filter_map(|pad| {
-                pad.files_rev = rev;
-                (!self.kernel.attachment_files.contains(&pad.file)).then(|| pad.file.clone())
-            })
-            .collect();
-        for path in gone {
-            self.set_status(format!(
-                "{} was moved or deleted outside the app, so its window closed",
-                path.display()
-            ));
-            self.notify_windows(crate::windows::WindowEvent::Removed { path });
-            changed = true;
         }
         changed
     }
@@ -411,6 +385,26 @@ impl AppState {
                 pad.rev.bump();
                 true
             }
+        }
+    }
+
+    /// Keys drawing window `key` takes: Undo and Redo go over its strokes (it has no text to
+    /// undo).
+    pub(crate) fn drawing_window_key(&mut self, key: &str, ev: &rune::KeyEvent) -> bool {
+        use rune::Key;
+        if ev.mods.alt || !self.drawing_pads.contains_key(key) {
+            return false;
+        }
+        match ev.key {
+            Key::Command('z') if !ev.mods.shift => {
+                self.drawing_undo(key);
+                true
+            }
+            Key::Command('z' | 'Z' | 'y') => {
+                self.drawing_redo(key);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -1047,7 +1041,7 @@ mod tests {
         std::fs::remove_file(dir.path().join(&file)).unwrap();
         rt.update(|s, _| {
             s.kernel.refresh_file_list().unwrap();
-            s.sync_drawing_windows();
+            s.sync_window_kinds();
         });
         assert!(
             !rt.state
@@ -1058,7 +1052,7 @@ mod tests {
             "its window closed"
         );
         rt.update(|s, _| {
-            s.sync_drawing_windows();
+            s.sync_window_kinds();
         });
         assert!(rt.state.drawing_pads.is_empty());
         assert!(!dir.path().join(&file).exists());

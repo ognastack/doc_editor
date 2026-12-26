@@ -90,8 +90,33 @@ fn content_view(
     content: &WindowContent,
     theme: &EditorTheme,
 ) -> El {
+    (crate::window_kinds::kind_of(content).view)(s, cx, key, content, theme)
+}
+
+// Each kind's view, as its `WindowKind` table names it. A view is only ever given its own
+// kind's content; anything else draws nothing.
+
+pub(crate) fn note_content(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    key: &str,
+    content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
     match content {
         WindowContent::NoteViewer { note } => note_window_view(s, cx, key, note, theme),
+        _ => col(),
+    }
+}
+
+pub(crate) fn diagram_content(
+    s: &AppState,
+    cx: &mut Cx<AppState>,
+    key: &str,
+    content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    match content {
         WindowContent::Diagram { note, .. } => crate::views::diagram_window::diagram_window_view(
             s,
             key,
@@ -99,18 +124,85 @@ fn content_view(
             cx.window_size().0,
             theme,
         ),
-        WindowContent::Probe { label, note } => probe_view(s, label, note.as_deref(), theme),
-        WindowContent::PluginSlot { plugin_id, slot_id } => {
-            plugin_window_view(s, key, plugin_id, slot_id, theme)
-        }
-        WindowContent::QuickCapture => quick_capture_view(s, key, theme),
-        WindowContent::FileViewer { path } => {
-            crate::views::file_view::file_view(s, path, FileViewPlace::Window, theme)
-        }
-        WindowContent::VaultGraph => crate::views::graph_pane::vault_graph_view(s, theme),
+        _ => col(),
+    }
+}
+
+pub(crate) fn drawing_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    key: &str,
+    content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    match content {
         WindowContent::Drawing { file } => {
             crate::views::drawing_window::drawing_window_view(s, key, file, theme)
         }
+        _ => col(),
+    }
+}
+
+pub(crate) fn file_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    _key: &str,
+    content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    match content {
+        WindowContent::FileViewer { path } => {
+            crate::views::file_view::file_view(s, path, FileViewPlace::Window, theme)
+        }
+        _ => col(),
+    }
+}
+
+pub(crate) fn plugin_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    key: &str,
+    content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    match content {
+        WindowContent::PluginSlot { plugin_id, slot_id } => {
+            plugin_window_view(s, key, plugin_id, slot_id, theme)
+        }
+        _ => col(),
+    }
+}
+
+pub(crate) fn capture_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    key: &str,
+    _content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    quick_capture_view(s, key, theme)
+}
+
+pub(crate) fn graph_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    _key: &str,
+    _content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    crate::views::graph_pane::vault_graph_view(s, theme)
+}
+
+pub(crate) fn probe_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    _key: &str,
+    content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    match content {
+        WindowContent::Probe { label, note } => probe_view(s, label, note.as_deref(), theme),
+        _ => col(),
     }
 }
 
@@ -480,13 +572,9 @@ fn probe_view(
 fn secondary_poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
     s.flush_window_requests(tx);
     s.sync_window_title(tx);
-    // The vault graph moves and rebuilds from its own window's poll, so its wakes reach the
-    // window that draws it.
-    let graph = s
-        .windows
-        .get(crate::state::tx_window(tx))
-        .is_some_and(|e| e.content == WindowContent::VaultGraph)
-        && s.poll_graph_in(crate::state::graph::GraphWhich::Vault, tx);
+    // A kind's own poll (the vault graph moves and rebuilds there, so its wakes reach the
+    // window that draws it).
+    let graph = s.window_kind_poll(tx);
     // Typing in one place reaches the others at once; this catches any other change.
     let editors = s.sync_window_editors();
     s.poll_window_save() | graph | editors

@@ -5,7 +5,6 @@
 //! and, when blocks above it come and go, by the source last seen in it. When the note's block
 //! and the draft both changed, writing stops until the user picks one.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -90,7 +89,7 @@ impl DiagramDraft {
     }
 }
 
-pub type DiagramDrafts = HashMap<String, DiagramDraft>;
+pub type DiagramDrafts = crate::window_kinds::WindowStates<DiagramDraft>;
 
 /// A block's source as the note holds it: `\n` line endings.
 fn normalized(source: &str) -> String {

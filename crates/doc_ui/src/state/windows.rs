@@ -95,6 +95,7 @@ impl AppState {
     /// Open a window showing `content`, or focus the one that already shows it. Returns its key.
     pub fn open_window(&mut self, content: WindowContent) -> String {
         let key = self.windows.open(content, None);
+        self.stamp_window_files(&key);
         self.save_current_session();
         key
     }
@@ -385,16 +386,8 @@ impl AppState {
             self.close_window(key);
             return true;
         }
-        match &entry.content {
-            WindowContent::NoteViewer { .. } => self.note_window_command(key, command_id),
-            WindowContent::Diagram { .. } => self.diagram_window_command(key, command_id),
-            WindowContent::Drawing { .. } => self.drawing_window_command(key, command_id),
-            WindowContent::Probe { .. }
-            | WindowContent::PluginSlot { .. }
-            | WindowContent::QuickCapture
-            | WindowContent::FileViewer { .. }
-            | WindowContent::VaultGraph => false,
-        }
+        let _ = entry;
+        self.window_kind_command(key, command_id)
     }
 }
 
