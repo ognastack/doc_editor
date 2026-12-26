@@ -244,9 +244,11 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
                 if !authorized {
                     reader.get_mut().deadline = None;
                     let _ = conn.set_recv_timeout(None);
+                    // The name is the first hello's: a repeated hello answers the same but
+                    // can't rename the connection mid-way.
+                    client = client_name(&params);
                 }
                 authorized = true;
-                client = client_name(&params);
                 Ok(json!({ "server": "doc-editor", "protocol": PROTOCOL_VERSION }))
             } else {
                 Err(RpcError::new(codes::UNAUTHORIZED, "wrong token"))

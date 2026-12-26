@@ -178,14 +178,18 @@ mod tests {
         assert!(rest.is_empty());
     }
 
-    /// `hello` may name the client; each of its calls carries the name. A client that names
-    /// none (an older `doc`) still connects, and its calls carry none.
+    /// `hello` may name the client; each of its calls carries the name (the first hello's).
+    /// A client that names none (an older `doc`) still connects, and its calls carry none.
     #[test]
     fn calls_carry_the_client_name_from_hello() {
         let (server, _) = running_server();
         let (endpoint, token) = (server.endpoint().to_owned(), server.token().to_owned());
         let client = std::thread::spawn(move || {
             let mut named = Client::connect_as(&endpoint, &token, Some(" doc\u{7} mcp ")).unwrap();
+            // A second hello can't rename the connection.
+            named
+                .call("hello", json!({ "token": token, "client": "You" }))
+                .unwrap();
             named.call("one", json!({})).unwrap();
             let mut plain = Client::connect(&endpoint, &token).unwrap();
             plain.call("two", json!({})).unwrap();
