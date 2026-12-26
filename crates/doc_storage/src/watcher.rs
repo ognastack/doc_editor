@@ -275,6 +275,17 @@ impl PendingBatch {
     }
 }
 
+/// Whether a watcher error means events were missed, so the vault must be compared again.
+/// Reading the system's event queue failed (I/O), or the watch limit stopped new folders
+/// from being watched. Others (a path gone before it could be watched, a watch already
+/// removed) lose nothing: what they concern is reported as a change anyway.
+fn error_loses_events(e: &notify::Error) -> bool {
+    matches!(
+        e.kind,
+        notify::ErrorKind::Io(_) | notify::ErrorKind::MaxFilesWatch
+    )
+}
+
 fn debounce_loop(
     vault_root: PathBuf,
     raw_rx: Receiver<notify::Result<Event>>,
@@ -303,7 +314,8 @@ fn debounce_loop(
                 }
             },
             // Events were lost: what changed is unknown.
-            Ok(Err(_)) => batch.record_lost_events(),
+            Ok(Err(e)) if error_loses_events(&e) => batch.record_lost_events(),
+            Ok(Err(_)) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -355,6 +367,18 @@ mod tests {
             tracker.classify_disk_change(&path, h2, true),
             DiskChangeAction::ShowConflict
         );
+    }
+
+    #[test]
+    fn only_errors_that_lose_events_ask_for_a_rescan() {
+        use notify::{Error, ErrorKind};
+        assert!(error_loses_events(&Error::new(ErrorKind::MaxFilesWatch)));
+        assert!(error_loses_events(&Error::io(std::io::Error::other(
+            "read"
+        ))));
+        assert!(!error_loses_events(&Error::path_not_found()));
+        assert!(!error_loses_events(&Error::watch_not_found()));
+        assert!(!error_loses_events(&Error::generic("x")));
     }
 
     #[test]

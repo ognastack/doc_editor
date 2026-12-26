@@ -77,6 +77,15 @@ pub trait VaultStore: Send + Sync {
         None
     }
 
+    /// Whether two vault paths name one file: `a.md` and `A.md` on a case-insensitive disk,
+    /// or a link and its target. Stores without such aliases compare the paths.
+    fn same_file(&self, a: &Path, b: &Path) -> bool {
+        match (normalize_safe_rel_path(a), normalize_safe_rel_path(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+
     /// Write a vault file that isn't a note (a drawing), path-checked as notes are. With
     /// `create_new` it never replaces a file (AlreadyExists); otherwise it replaces the file
     /// whole, crash-safely. Returns the normalized vault path. Stores that can't refuse.

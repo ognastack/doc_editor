@@ -497,7 +497,13 @@ impl AppState {
             ));
             return;
         }
-        self.force_save_active();
+        match self.kernel.save_buffer(idx) {
+            Ok(_) => {
+                self.sync_plugins_after_change();
+                self.set_status("Saved");
+            }
+            Err(e) => self.set_status(format!("Save failed: {e}")),
+        }
     }
 
     /// Write the active tab to disk, over the disk's version if that changed (Keep Mine).
@@ -513,8 +519,7 @@ impl AppState {
         if idx >= self.kernel.buffers.buffers.len() {
             return;
         }
-        self.kernel.buffers.buffers[idx].dirty = true;
-        match self.kernel.save_buffer(idx) {
+        match self.kernel.keep_mine(idx) {
             Ok(_) => {
                 self.sync_plugins_after_change();
                 self.set_status("Saved");

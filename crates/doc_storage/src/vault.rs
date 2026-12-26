@@ -594,6 +594,16 @@ impl VaultStore for LocalFsStore {
         })
     }
 
+    fn same_file(&self, a: &Path, b: &Path) -> bool {
+        match (
+            LocalFsStore::resolve_visible(self, a),
+            LocalFsStore::resolve_visible(self, b),
+        ) {
+            (Ok(a), Ok(b)) => same_file::is_same_file(a, b).unwrap_or(false),
+            _ => false,
+        }
+    }
+
     fn read_note(&self, rel_path: &Path) -> Result<(String, [u8; 32])> {
         LocalFsStore::read_note(self, rel_path)
     }
