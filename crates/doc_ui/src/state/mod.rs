@@ -482,9 +482,22 @@ impl AppState {
         }
     }
 
+    /// Save everything before the windows close (switching or closing the vault, quitting):
+    /// a diagram window's draft that can't go into its block is added at its note's end.
     pub fn flush_all_dirty(&mut self) {
         // Diagram windows' last edits go into their notes first.
         self.flush_diagram_windows();
+        self.flush_dirty_notes();
+    }
+
+    /// Save everything while the windows stay open (before an agent reads the vault): a
+    /// diagram window in conflict with its note keeps its draft and its choice.
+    pub fn flush_all_dirty_keeping_windows(&mut self) {
+        self.write_diagram_windows();
+        self.flush_dirty_notes();
+    }
+
+    fn flush_dirty_notes(&mut self) {
         if let Some((path, err)) = self.kernel.flush_all_dirty().first() {
             self.set_status(format!("Save failed for {}: {err}", path.display()));
         }

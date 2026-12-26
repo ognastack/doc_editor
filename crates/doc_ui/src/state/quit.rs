@@ -29,16 +29,28 @@ impl AppState {
     /// The app was asked to quit (or its last window to close). Saves what it can, and
     /// returns whether the quit may go ahead. A session end (logout, shutdown) always may.
     pub fn quit_requested(&mut self, session_end: bool) -> bool {
-        self.flush_before_quit();
-        let unsaved = self.kernel.unsaved_paths();
-        if unsaved.is_empty() || session_end {
-            return true;
-        }
+        // What can be saved without a choice is saved; a diagram window waiting for one keeps
+        // its draft while the quit may still be held.
+        self.flush_all_dirty_keeping_windows();
+        let mut unsaved = self.kernel.unsaved_paths();
+        unsaved.extend(
+            self.windows
+                .diagram_drafts
+                .values()
+                .filter(|d| d.has_unwritten())
+                .map(|d| d.note.clone()),
+        );
+        unsaved.dedup();
         let now = Instant::now();
-        if self
-            .quit_held_at
-            .is_some_and(|at| now.saturating_duration_since(at) < QUIT_AGAIN_WITHIN)
-        {
+        let go = unsaved.is_empty()
+            || session_end
+            || self
+                .quit_held_at
+                .is_some_and(|at| now.saturating_duration_since(at) < QUIT_AGAIN_WITHIN);
+        if go {
+            // The windows close next: a draft that couldn't go into its block is added at its
+            // note's end.
+            self.flush_before_quit();
             return true;
         }
         self.quit_held_at = Some(now);
@@ -49,8 +61,9 @@ impl AppState {
             n => format!(" and {n} other notes"),
         };
         self.set_status(format!(
-            "Not quit: {first}{more} has edits that aren't on disk (it changed on disk too, or \
-             couldn't be saved). Reload or Keep Mine, or quit again to discard them."
+            "Not quit: {first}{more} has edits that can't be saved without your choice (it \
+             changed elsewhere too, or couldn't be saved). Resolve it, or quit again to quit \
+             anyway."
         ));
         false
     }

@@ -267,7 +267,7 @@ impl AppState {
             return;
         };
         // The agent's own tools may read files from disk: save pending edits first.
-        self.flush_all_dirty();
+        self.flush_all_dirty_keeping_windows();
 
         let wake = self.waker.clone();
         let spawned = AgentHandle::spawn(SpawnOptions {
@@ -407,7 +407,7 @@ impl AppState {
         }
 
         // Agents that read through their own tools see the current text on disk.
-        self.flush_all_dirty();
+        self.flush_all_dirty_keeping_windows();
         let sent = self.agent.handle.as_ref().is_some_and(|h| h.prompt(blocks));
         if sent {
             self.agent.transcript.push_user(text, context);
