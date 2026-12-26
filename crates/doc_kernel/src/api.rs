@@ -509,7 +509,7 @@ impl WorkspaceKernel {
         let template = template.map(|t| self.resolve_note_ref(t)).transpose()?;
         // A template may put its notes in its own folder; check where the note will really go.
         let place = match template.as_deref().and_then(|t| self.template_folder(t)) {
-            Some(f) if f.trim().trim_matches(['.', '/']).is_empty() => PathBuf::new(),
+            Some(f) if crate::notes::is_root_folder(&f) => PathBuf::new(),
             Some(f) => PathBuf::from(f.trim()),
             None => dir.clone().unwrap_or_default(),
         };
