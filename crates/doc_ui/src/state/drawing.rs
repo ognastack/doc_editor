@@ -183,9 +183,9 @@ impl AppState {
             file: file.to_path_buf(),
         });
         // A new window gets its pad from what was just read; one already open keeps its own.
-        if !self.drawing_pads.contains_key(&key) {
+        if !self.windows.drawing_pads.contains_key(&key) {
             let pad = DrawingPad::new(file.to_path_buf(), drawing, text);
-            self.drawing_pads.insert(key.clone(), pad);
+            self.windows.drawing_pads.insert(key.clone(), pad);
         }
         self.sync_drawing_windows();
         Some(key)
@@ -198,7 +198,7 @@ impl AppState {
         let key = self.open_window(WindowContent::Drawing {
             file: file.to_path_buf(),
         });
-        self.drawing_pads.insert(
+        self.windows.drawing_pads.insert(
             key.clone(),
             DrawingPad::new(file.to_path_buf(), drawing, String::new()),
         );
@@ -213,7 +213,7 @@ impl AppState {
             self.set_status("Open a note to add a drawing");
             return;
         };
-        let preview = match self.editing_window.clone() {
+        let preview = match self.windows.editing.clone() {
             Some(key) => self.window_mode(&key),
             None => self.view_mode(),
         } == doc_storage::config::ViewMode::Preview;
@@ -271,8 +271,8 @@ impl AppState {
 
     /// The vault path of the note being edited.
     fn editing_note(&self) -> Option<PathBuf> {
-        match &self.editing_window {
-            Some(key) => self.window_editors.get(key).map(|w| w.note.clone()),
+        match &self.windows.editing {
+            Some(key) => self.windows.editors.get(key).map(|w| w.note.clone()),
             None => self.active_buffer().map(|b| b.rel_path.clone()),
         }
     }
@@ -314,6 +314,7 @@ impl AppState {
         let mut changed = false;
         let windows: Vec<(String, PathBuf)> = self
             .windows
+            .registry
             .entries()
             .iter()
             .filter_map(|e| match &e.content {
@@ -322,11 +323,12 @@ impl AppState {
             })
             .collect();
         changed |= !self
+            .windows
             .drawing_pads
             .take_closed(windows.iter().map(|(k, _)| k.as_str()))
             .is_empty();
         for (key, file) in windows {
-            match self.drawing_pads.get_mut(&key) {
+            match self.windows.drawing_pads.get_mut(&key) {
                 Some(pad) if pad.file == file => {}
                 // Renamed or moved: the same drawing, at its new path.
                 Some(pad) => {
@@ -342,7 +344,7 @@ impl AppState {
                             pad
                         }
                     };
-                    self.drawing_pads.insert(key, pad);
+                    self.windows.drawing_pads.insert(key, pad);
                     changed = true;
                 }
             }
@@ -354,6 +356,7 @@ impl AppState {
     /// picture. Windows mid-stroke wait for the save, which notices it.
     pub(crate) fn reload_changed_drawings(&mut self, changed: &[PathBuf]) {
         let keys: Vec<String> = self
+            .windows
             .drawing_pads
             .iter()
             .filter(|(_, pad)| changed.contains(&pad.file) && !pad.busy())
@@ -367,11 +370,11 @@ impl AppState {
     /// Read window `key`'s drawing again if the file isn't what the window last saw. Returns
     /// whether it was different.
     fn reload_drawing_pad(&mut self, key: &str) -> bool {
-        let Some(file) = self.drawing_pads.get(key).map(|p| p.file.clone()) else {
+        let Some(file) = self.windows.drawing_pads.get(key).map(|p| p.file.clone()) else {
             return false;
         };
         let read = self.kernel.read_drawing_file(&file);
-        let Some(pad) = self.drawing_pads.get_mut(key) else {
+        let Some(pad) = self.windows.drawing_pads.get_mut(key) else {
             return false;
         };
         match read {
@@ -392,7 +395,7 @@ impl AppState {
     /// undo).
     pub(crate) fn drawing_window_key(&mut self, key: &str, ev: &rune::KeyEvent) -> bool {
         use rune::Key;
-        if ev.mods.alt || !self.drawing_pads.contains_key(key) {
+        if ev.mods.alt || !self.windows.drawing_pads.contains_key(key) {
             return false;
         }
         match ev.key {
@@ -409,13 +412,13 @@ impl AppState {
     }
 
     pub fn set_drawing_tool(&mut self, key: &str, tool: PadTool) {
-        if let Some(pad) = self.drawing_pads.get_mut(key) {
+        if let Some(pad) = self.windows.drawing_pads.get_mut(key) {
             pad.tool = tool;
         }
     }
 
     pub fn set_drawing_color(&mut self, key: &str, color: &str) {
-        if let Some(pad) = self.drawing_pads.get_mut(key) {
+        if let Some(pad) = self.windows.drawing_pads.get_mut(key) {
             pad.color = color.to_owned();
             // Picking a colour means drawing with it.
             if pad.tool == PadTool::Eraser {
@@ -425,20 +428,20 @@ impl AppState {
     }
 
     pub fn set_drawing_width(&mut self, key: &str, width: f32) {
-        if let Some(pad) = self.drawing_pads.get_mut(key) {
+        if let Some(pad) = self.windows.drawing_pads.get_mut(key) {
             pad.width = width;
         }
     }
 
     pub fn toggle_drawing_fill(&mut self, key: &str) {
-        if let Some(pad) = self.drawing_pads.get_mut(key) {
+        if let Some(pad) = self.windows.drawing_pads.get_mut(key) {
             pad.fill = !pad.fill;
         }
     }
 
     /// The pointer went down on the canvas at `at` (canvas coordinates, size `size`).
     pub fn drawing_press(&mut self, key: &str, at: [f32; 2], size: [f32; 2]) {
-        let Some(pad) = self.drawing_pads.get_mut(key) else {
+        let Some(pad) = self.windows.drawing_pads.get_mut(key) else {
             return;
         };
         if pad.error.is_some() {
@@ -468,7 +471,7 @@ impl AppState {
 
     /// The pointer moved, pressed, to `at`.
     pub fn drawing_drag(&mut self, key: &str, at: [f32; 2], size: [f32; 2]) {
-        let Some(pad) = self.drawing_pads.get_mut(key) else {
+        let Some(pad) = self.windows.drawing_pads.get_mut(key) else {
             return;
         };
         let p = pad.to_page(at, size);
@@ -488,7 +491,7 @@ impl AppState {
     /// The pointer came up (or the drag was cancelled): the stroke joins the drawing, which
     /// is saved.
     pub fn drawing_release(&mut self, key: &str, cancelled: bool) {
-        let Some(pad) = self.drawing_pads.get_mut(key) else {
+        let Some(pad) = self.windows.drawing_pads.get_mut(key) else {
             return;
         };
         let mut changed = false;
@@ -513,7 +516,7 @@ impl AppState {
     }
 
     pub fn drawing_undo(&mut self, key: &str) {
-        let Some(pad) = self.drawing_pads.get_mut(key) else {
+        let Some(pad) = self.windows.drawing_pads.get_mut(key) else {
             return;
         };
         if pad.busy() || pad.error.is_some() {
@@ -529,7 +532,7 @@ impl AppState {
     }
 
     pub fn drawing_redo(&mut self, key: &str) {
-        let Some(pad) = self.drawing_pads.get_mut(key) else {
+        let Some(pad) = self.windows.drawing_pads.get_mut(key) else {
             return;
         };
         if pad.busy() || pad.error.is_some() {
@@ -546,7 +549,7 @@ impl AppState {
 
     /// Clear the page (one undo step).
     pub fn drawing_clear(&mut self, key: &str) {
-        let Some(pad) = self.drawing_pads.get_mut(key) else {
+        let Some(pad) = self.windows.drawing_pads.get_mut(key) else {
             return;
         };
         if pad.is_empty() || pad.busy() || pad.error.is_some() {
@@ -561,7 +564,7 @@ impl AppState {
     /// Write window `key`'s drawing to its file, and show the new picture wherever it's in a
     /// preview.
     fn save_drawing_pad(&mut self, key: &str) {
-        let Some(pad) = self.drawing_pads.get(key) else {
+        let Some(pad) = self.windows.drawing_pads.get(key) else {
             return;
         };
         let file = pad.file.clone();
@@ -569,7 +572,7 @@ impl AppState {
         let expected = pad.on_disk.clone();
         match self.kernel.save_drawing(&file, &drawing, &expected) {
             Ok(text) => {
-                if let Some(pad) = self.drawing_pads.get_mut(key) {
+                if let Some(pad) = self.windows.drawing_pads.get_mut(key) {
                     pad.on_disk = text;
                 }
                 self.forget_preview_image(&file);
@@ -589,13 +592,13 @@ impl AppState {
                     file.display()
                 );
                 self.set_status(e.clone());
-                if let Some(pad) = self.drawing_pads.get_mut(key) {
+                if let Some(pad) = self.windows.drawing_pads.get_mut(key) {
                     pad.error = Some(e);
                 }
             }
             Err(DrawingSaveError::Failed(e)) => {
                 self.set_status(e.clone());
-                if let Some(pad) = self.drawing_pads.get_mut(key) {
+                if let Some(pad) = self.windows.drawing_pads.get_mut(key) {
                     pad.error = Some(e);
                 }
             }
@@ -608,7 +611,7 @@ impl AppState {
             return;
         };
         let abs = root.join(rel);
-        let mut retained = self.retained_images.borrow_mut();
+        let mut retained = self.preview.retained_images.borrow_mut();
         // The preview keys pictures by the path it resolved, which may spell it differently
         // (`Notes/../Drawings/…`): drop every handle that names the same file.
         let target = abs.canonicalize().unwrap_or(abs);
@@ -617,7 +620,7 @@ impl AppState {
             p.canonicalize().map(|c| c == target).unwrap_or(false)
         });
         drop(retained);
-        if let Some(cache) = &self.images {
+        if let Some(cache) = &self.preview.images {
             for img in gone {
                 cache.evict(img.id());
             }
@@ -647,7 +650,7 @@ impl AppState {
         match command_id {
             // Every stroke is saved already.
             SAVE_ACTIVE_NOTE => {
-                if let Some(pad) = self.drawing_pads.get(key) {
+                if let Some(pad) = self.windows.drawing_pads.get(key) {
                     let name = pad.file.display().to_string();
                     self.set_status(format!("{name} is saved"));
                 }
@@ -703,7 +706,7 @@ mod tests {
             .find(|e| e.key.as_deref() == Some(drawing_canvas_key(key).as_str()))
             .expect("the canvas is drawn");
         let [x, y, w, h] = canvas.rect;
-        let d = &rt.state.drawing_pads[key].canvas.borrow().drawing;
+        let d = &rt.state.windows.drawing_pads[key].canvas.borrow().drawing;
         let (scale, origin) = page_fit([w, h], (d.width, d.height));
         (x + origin[0] + p[0] * scale, y + origin[1] + p[1] * scale)
     }
@@ -754,6 +757,7 @@ mod tests {
         let note = rt.state.active_buffer().unwrap().content.clone();
         let file = rt
             .state
+            .windows
             .drawing_pads
             .values()
             .next()
@@ -771,7 +775,7 @@ mod tests {
             "linked under the heading"
         );
         assert!(on_disk(&dir, &file).items.is_empty(), "saved, empty");
-        let key = rt.state.drawing_pads.keys().next().unwrap().clone();
+        let key = rt.state.windows.drawing_pads.keys().next().unwrap().clone();
 
         // The drawing window, as its own window draws it.
         let s = rt.state;
@@ -919,14 +923,14 @@ mod tests {
 
         // On the drawing's line, the command opens it, with its shapes.
         s.run_format_command(core_commands::EDIT_DRAWING);
-        assert_eq!(s.drawing_pads.len(), 1);
-        let pad = s.drawing_pads.values().next().unwrap();
+        assert_eq!(s.windows.drawing_pads.len(), 1);
+        let pad = s.windows.drawing_pads.values().next().unwrap();
         assert_eq!(pad.file, file);
         assert_eq!(pad.canvas.borrow().drawing, d);
         assert_eq!(s.active_edit().unwrap().text, text, "nothing inserted");
         // Again: the same window.
         s.run_format_command(core_commands::EDIT_DRAWING);
-        assert_eq!(s.windows.entries().len(), 1);
+        assert_eq!(s.windows.registry.entries().len(), 1);
 
         // On another SVG: not opened, and nothing is made.
         let at = text.find("![Logo]").unwrap();
@@ -934,7 +938,7 @@ mod tests {
         edit.anchor = at;
         edit.focus = at;
         s.run_format_command(core_commands::EDIT_DRAWING);
-        assert_eq!(s.windows.entries().len(), 1);
+        assert_eq!(s.windows.registry.entries().len(), 1);
         assert!(
             s.status_message
                 .as_ref()
@@ -959,7 +963,7 @@ mod tests {
         edit.anchor = 4;
         edit.focus = 4;
         s.run_format_command(core_commands::EDIT_DRAWING);
-        assert!(s.drawing_pads.is_empty());
+        assert!(s.windows.drawing_pads.is_empty());
         assert!(s.kernel.attachment_files.is_empty(), "no file made");
     }
 
@@ -988,9 +992,12 @@ mod tests {
         std::fs::write(dir.path().join(&file), to_svg(&theirs)).unwrap();
         drag(&mut rt, &key, &[[500.0, 100.0], [600.0, 300.0]], &mut t);
         assert_eq!(on_disk(&dir, &file), theirs, "the outside change is kept");
-        assert_eq!(rt.state.drawing_pads[&key].canvas.borrow().drawing, theirs);
+        assert_eq!(
+            rt.state.windows.drawing_pads[&key].canvas.borrow().drawing,
+            theirs
+        );
         assert!(
-            !rt.state.drawing_pads[&key].can_undo(),
+            !rt.state.windows.drawing_pads[&key].can_undo(),
             "old steps don't apply"
         );
         assert!(status(&rt.state).contains("changed outside the app"));
@@ -1001,7 +1008,10 @@ mod tests {
         // The disk watcher's report of a change shows it at once.
         std::fs::write(dir.path().join(&file), to_svg(&theirs)).unwrap();
         rt.update(|s, _| s.reload_changed_drawings(std::slice::from_ref(&file)));
-        assert_eq!(rt.state.drawing_pads[&key].canvas.borrow().drawing, theirs);
+        assert_eq!(
+            rt.state.windows.drawing_pads[&key].canvas.borrow().drawing,
+            theirs
+        );
 
         // Undo in the middle of a stroke waits for it.
         let (x, y) = page_point(&rt, &key, [100.0, 400.0]);
@@ -1021,13 +1031,13 @@ mod tests {
 
         // A full drawing says so instead of dropping strokes.
         rt.update(|s, _| {
-            let pad = &s.drawing_pads[&key];
+            let pad = &s.windows.drawing_pads[&key];
             let one = pad.canvas.borrow().drawing.items[0].clone();
             pad.canvas.borrow_mut().drawing.items = vec![one; MAX_ITEMS];
         });
         drag(&mut rt, &key, &[[100.0, 100.0], [300.0, 300.0]], &mut t);
         assert_eq!(
-            rt.state.drawing_pads[&key]
+            rt.state.windows.drawing_pads[&key]
                 .canvas
                 .borrow()
                 .drawing
@@ -1046,6 +1056,7 @@ mod tests {
         assert!(
             !rt.state
                 .windows
+                .registry
                 .entries()
                 .iter()
                 .any(|e| matches!(e.content, WindowContent::Drawing { .. })),
@@ -1054,7 +1065,7 @@ mod tests {
         rt.update(|s, _| {
             s.sync_window_kinds();
         });
-        assert!(rt.state.drawing_pads.is_empty());
+        assert!(rt.state.windows.drawing_pads.is_empty());
         assert!(!dir.path().join(&file).exists());
     }
 

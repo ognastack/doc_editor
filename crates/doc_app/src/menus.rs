@@ -43,6 +43,7 @@ impl MenuInputs {
                 Vec::new()
             } else {
                 s.windows
+                    .registry
                     .entries()
                     .iter()
                     .map(|e| (e.key.clone(), s.window_title(&e.key)))

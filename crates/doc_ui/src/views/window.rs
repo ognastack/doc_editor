@@ -55,7 +55,7 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let theme = EditorTheme::build(s.theme_mode());
     let key = cx.window_key().unwrap_or(MAIN_WINDOW).to_owned();
 
-    let body = match s.windows.get(&key) {
+    let body = match s.windows.registry.get(&key) {
         Some(entry) => content_view(s, cx, &key, &entry.content.clone(), &theme),
         // Closing: the registry forgot the window before Rune dropped it.
         None => col(),
@@ -231,12 +231,12 @@ fn quick_capture_view(s: &AppState, key: &str, theme: &EditorTheme) -> El {
         None => "Open or create a vault to capture into".to_owned(),
     };
 
-    let input = TextArea::new(&s.capture_text)
+    let input = TextArea::new(&s.capture.draft)
         .placeholder("A thought, a quote, a link…")
         .auto_grow(3, 8)
         .width(None)
         .return_inserts_newline(true)
-        .on_edit(|s: &mut AppState| &mut s.capture_text)
+        .on_edit(|s: &mut AppState| &mut s.capture.draft)
         .on_key_preview(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Enter && ev.mods.cmd {
                 s.submit_capture(tx);
@@ -263,7 +263,7 @@ fn quick_capture_view(s: &AppState, key: &str, theme: &EditorTheme) -> El {
                 .truncate(),
         )
         .child(input);
-    if let Some(error) = &s.capture_error {
+    if let Some(error) = &s.capture.error {
         body = body.child(text(error.clone()).font(k.ty.small).color(c.danger.fg));
     }
     body = body.child(
@@ -282,7 +282,7 @@ fn quick_capture_view(s: &AppState, key: &str, theme: &EditorTheme) -> El {
                 Button::new("Capture")
                     .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Regular)
-                    .disabled(s.capture_text.text.trim().is_empty())
+                    .disabled(s.capture.draft.text.trim().is_empty())
                     .on_press(|s: &mut AppState, tx: &mut Tx| s.submit_capture(tx))
                     .build(k)
                     .key("capture-submit"),
@@ -358,7 +358,7 @@ fn note_window_view(
     let k = &theme.kit;
     let c = &k.c;
     let (Some(w), Some(idx)) = (
-        s.window_editors.get(key),
+        s.windows.editors.get(key),
         s.kernel.buffers.position_by_path(note),
     ) else {
         // Not loaded yet (the next poll opens it), or it can't be read.

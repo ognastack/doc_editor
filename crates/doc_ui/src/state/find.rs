@@ -5,6 +5,8 @@ use doc_markdown::editor_ops::{
 use rune::Tx;
 
 use super::AppState;
+use rune::TextEdit;
+use std::ops::Range;
 
 impl AppState {
     pub fn insert_text_in_active(&mut self, snippet: &str) {
@@ -90,38 +92,38 @@ impl AppState {
     }
 
     pub fn recompute_find_matches(&mut self) {
-        let query = self.find_query.text.clone();
+        let query = self.find.query.text.clone();
         let Some(buf) = self.active_buffer() else {
-            self.find_matches.clear();
-            self.find_current = 0;
+            self.find.matches.clear();
+            self.find.current = 0;
             return;
         };
-        self.find_matches = find_all_matches(
+        self.find.matches = find_all_matches(
             &buf.content,
             &query,
-            self.find_case_sensitive,
-            self.find_whole_word,
+            self.find.case_sensitive,
+            self.find.whole_word,
         );
-        if self.find_matches.is_empty() || self.find_current >= self.find_matches.len() {
-            self.find_current = 0;
+        if self.find.matches.is_empty() || self.find.current >= self.find.matches.len() {
+            self.find.current = 0;
         }
     }
 
     pub fn step_find_match(&mut self, forward: bool, tx: &mut Tx) {
-        if self.find_matches.is_empty() {
+        if self.find.matches.is_empty() {
             return;
         }
-        let len = self.find_matches.len();
-        self.find_current = if forward {
-            (self.find_current + 1) % len
+        let len = self.find.matches.len();
+        self.find.current = if forward {
+            (self.find.current + 1) % len
         } else {
-            (self.find_current + len - 1) % len
+            (self.find.current + len - 1) % len
         };
         self.jump_to_current_find_match(tx);
     }
 
     pub fn jump_to_current_find_match(&mut self, tx: &mut Tx) {
-        let Some(range) = self.find_matches.get(self.find_current).cloned() else {
+        let Some(range) = self.find.matches.get(self.find.current).cloned() else {
             return;
         };
         let line_1 = if let Some(edit) = self.active_edit_mut() {
@@ -135,10 +137,10 @@ impl AppState {
     }
 
     pub fn replace_current_match(&mut self, tx: &mut Tx) {
-        let Some(range) = self.find_matches.get(self.find_current).cloned() else {
+        let Some(range) = self.find.matches.get(self.find.current).cloned() else {
             return;
         };
-        let replacement = self.replace_query.text.clone();
+        let replacement = self.find.replacement.text.clone();
         if let Some(edit) = self.active_edit_mut() {
             let res = replace_match(&edit.text, range, &replacement);
             edit.replace_text_recorded(&res.text);
@@ -150,13 +152,13 @@ impl AppState {
     }
 
     pub fn replace_all_in_active(&mut self) {
-        let query = self.find_query.text.clone();
-        let replacement = self.replace_query.text.clone();
+        let query = self.find.query.text.clone();
+        let replacement = self.find.replacement.text.clone();
         if query.is_empty() {
             return;
         }
-        let case_sensitive = self.find_case_sensitive;
-        let whole_word = self.find_whole_word;
+        let case_sensitive = self.find.case_sensitive;
+        let whole_word = self.find.whole_word;
         let count = if let Some(edit) = self.active_edit_mut() {
             let (updated, count) =
                 replace_all_matches(&edit.text, &query, &replacement, case_sensitive, whole_word);
@@ -170,6 +172,33 @@ impl AppState {
         if count > 0 {
             self.on_active_buffer_changed();
             self.set_status(format!("Replaced {count} occurrences"));
+        }
+    }
+}
+
+/// Find and replace in the active note.
+pub struct FindState {
+    pub open: bool,
+    pub replace_open: bool,
+    pub query: TextEdit,
+    pub replacement: TextEdit,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub matches: Vec<Range<usize>>,
+    pub current: usize,
+}
+
+impl Default for FindState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            replace_open: false,
+            query: TextEdit::new(""),
+            replacement: TextEdit::new(""),
+            case_sensitive: false,
+            whole_word: false,
+            matches: Vec::new(),
+            current: 0,
         }
     }
 }

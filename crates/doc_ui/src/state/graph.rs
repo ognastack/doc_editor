@@ -409,12 +409,13 @@ impl AppState {
 
     /// Whether the local graph is on screen.
     pub fn graph_tab_showing(&self) -> bool {
-        self.backlinks_open && self.inspector_tab == InspectorTab::Graph
+        self.layout.backlinks_open && self.layout.inspector_tab == InspectorTab::Graph
     }
 
     /// Whether the vault graph's window is open.
     pub fn vault_graph_showing(&self) -> bool {
         self.windows
+            .registry
             .entries()
             .iter()
             .any(|e| e.content == WindowContent::VaultGraph)
@@ -422,8 +423,8 @@ impl AppState {
 
     /// Show the local graph tab.
     pub fn open_graph_tab(&mut self) {
-        self.backlinks_open = true;
-        self.inspector_tab = InspectorTab::Graph;
+        self.layout.backlinks_open = true;
+        self.layout.inspector_tab = InspectorTab::Graph;
     }
 
     /// Open the vault graph's window (or bring it forward).
@@ -1142,7 +1143,7 @@ mod tests {
         run(&mut rt);
         assert!(rt.state.graph_panel.graph.node("note:Far.md").is_some());
         // Hidden: nothing is rebuilt.
-        rt.update(|s, _tx| s.inspector_tab = InspectorTab::Backlinks);
+        rt.update(|s, _tx| s.layout.inspector_tab = InspectorTab::Backlinks);
         let before = rt.state.graph_panel.rev.get();
         rt.update(|s, tx| {
             s.kernel.index.upsert_note("Beta.md".into(), "No links.");
@@ -1349,6 +1350,7 @@ mod tests {
         let key = rt
             .state
             .windows
+            .registry
             .entries()
             .iter()
             .find(|e| e.content == WindowContent::VaultGraph)

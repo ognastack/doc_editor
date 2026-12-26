@@ -204,7 +204,7 @@ impl AppState {
 
     fn edit_in(&self, window: Option<&str>) -> Option<&rune::TextEdit> {
         match window {
-            Some(key) => self.window_editors.get(key).map(|w| &w.view.edit),
+            Some(key) => self.windows.editors.get(key).map(|w| &w.view.edit),
             None => {
                 let id = &self.kernel.buffers.active()?.id;
                 self.tab_views.get(id).map(|v| &v.edit)
@@ -216,11 +216,11 @@ impl AppState {
     /// and still valid there: the slash is where it was, and the cursor is after it on the
     /// same line with no space typed.
     pub fn slash_query(&self) -> Option<String> {
-        self.slash_query_in(self.editing_window.as_deref())
+        self.slash_query_in(self.windows.editing.as_deref())
     }
 
     fn slash_query_in(&self, window: Option<&str>) -> Option<String> {
-        let menu = self.slash_menu.as_ref()?;
+        let menu = self.slash.menu.as_ref()?;
         if menu.window.as_deref() != window || menu.note != self.slash_note_id(window) {
             return None;
         }
@@ -250,12 +250,12 @@ impl AppState {
     /// start, keep it open while the query is typed, close it otherwise.
     pub fn update_slash_menu(&mut self) {
         if self.slash_query().is_some() {
-            if let Some(menu) = &mut self.slash_menu {
+            if let Some(menu) = &mut self.slash.menu {
                 menu.selected = 0;
             }
             return;
         }
-        self.slash_menu = None;
+        self.slash.menu = None;
         let Some(edit) = self.active_edit() else {
             return;
         };
@@ -271,9 +271,9 @@ impl AppState {
         if let Some(slash) = slash_trigger(&edit.text, edit.focus)
             && !doc_markdown::block_format::in_code_or_front_matter(&edit.text, slash)
         {
-            self.slash_menu = Some(SlashMenu {
-                window: self.editing_window.clone(),
-                note: self.slash_note_id(self.editing_window.as_deref()),
+            self.slash.menu = Some(SlashMenu {
+                window: self.windows.editing.clone(),
+                note: self.slash_note_id(self.windows.editing.as_deref()),
                 slash,
                 selected: 0,
             });
@@ -283,11 +283,12 @@ impl AppState {
     /// The cursor moved: close the menu if it's no longer after the slash.
     pub fn check_slash_menu(&mut self) {
         let mine = self
-            .slash_menu
+            .slash
+            .menu
             .as_ref()
-            .is_some_and(|m| m.window == self.editing_window);
+            .is_some_and(|m| m.window == self.windows.editing);
         if mine && self.slash_query().is_none() {
-            self.slash_menu = None;
+            self.slash.menu = None;
         }
     }
 
@@ -298,7 +299,7 @@ impl AppState {
         window: Option<&str>,
     ) -> Option<(usize, Vec<&'static SlashItem>, usize)> {
         let q = self.slash_query_in(window)?;
-        let menu = self.slash_menu.as_ref()?;
+        let menu = self.slash.menu.as_ref()?;
         let items = slash_matches(&q);
         let selected = menu.selected.min(items.len().saturating_sub(1));
         Some((menu.slash, items, selected))
@@ -310,10 +311,10 @@ impl AppState {
         let query = self.slash_query()?;
         let items = slash_matches(&query);
         let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
-        let menu = self.slash_menu.as_mut()?;
+        let menu = self.slash.menu.as_mut()?;
         match &ev.key {
             Key::Escape => {
-                self.slash_menu = None;
+                self.slash.menu = None;
                 Some(true)
             }
             _ if items.is_empty() => None,
@@ -340,7 +341,7 @@ impl AppState {
         if self.slash_query().is_none() {
             return;
         }
-        let Some(menu) = self.slash_menu.take() else {
+        let Some(menu) = self.slash.menu.take() else {
             return;
         };
         let Some(edit) = self.active_edit_mut() else {
@@ -362,10 +363,28 @@ impl AppState {
             edit.focus = menu.slash;
             self.on_active_buffer_changed();
         } else {
-            self.pending_slash_removal = Some(range);
+            self.slash.pending_removal = Some(range);
         }
         self.run_format_command(command);
-        self.pending_slash_removal = None;
+        self.slash.pending_removal = None;
+    }
+}
+
+/// The slash menu, while open, and the `/query` a pick replaces.
+pub struct SlashState {
+    /// The slash menu, while one is open (see `slash.rs`).
+    pub menu: Option<SlashMenu>,
+    /// The `/query` a slash pick is replacing, for the formatting edit it runs to take out in
+    /// the same undo step.
+    pub pending_removal: Option<std::ops::Range<usize>>,
+}
+
+impl Default for SlashState {
+    fn default() -> Self {
+        Self {
+            menu: None,
+            pending_removal: None,
+        }
     }
 }
 

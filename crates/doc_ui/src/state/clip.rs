@@ -100,18 +100,18 @@ impl AppState {
         self.close_transient_overlays();
         // One clip at a time: an open dialog (a download running, a pasted selection) is
         // kept, never replaced.
-        if let Some(dialog) = &mut self.clip_dialog {
+        if let Some(dialog) = &mut self.dialogs.clip {
             dialog.url.focused = true;
             tx.focus(CLIP_URL_INPUT_KEY, false);
             return;
         }
-        self.clip_dialog = Some(ClipDialog::new(ClipMode::Page, ""));
+        self.dialogs.clip = Some(ClipDialog::new(ClipMode::Page, ""));
         tx.focus(CLIP_URL_INPUT_KEY, false);
         tx.read_clipboard(|s: &mut AppState, content: &ClipboardContent, _| {
             let Some(address) = copied_address(content.text()) else {
                 return;
             };
-            if let Some(dialog) = &mut s.clip_dialog
+            if let Some(dialog) = &mut s.dialogs.clip
                 && dialog.mode == ClipMode::Page
                 && dialog.downloading.is_none()
                 && dialog.url.text.trim().is_empty()
@@ -132,14 +132,14 @@ impl AppState {
             self.set_status("Open a vault to clip into.");
             return;
         }
-        if self.clip_dialog.is_some() {
+        if self.dialogs.clip.is_some() {
             self.set_status("Finish or cancel the clipping that is open first.");
             return;
         }
         self.close_transient_overlays();
         tx.read_clipboard(|s: &mut AppState, content: &ClipboardContent, tx| {
             // The vault may have closed, or another clip begun, while the clipboard was read.
-            if !s.has_vault() || s.clip_dialog.is_some() {
+            if !s.has_vault() || s.dialogs.clip.is_some() {
                 return;
             }
             let html = match content.html() {
@@ -158,16 +158,16 @@ impl AppState {
 
     /// Show the dialog for saving `html` as an excerpt.
     pub fn open_selection_clip(&mut self, html: String, url: &str) {
-        self.clip_dialog = Some(ClipDialog::new(ClipMode::Selection { html }, url));
+        self.dialogs.clip = Some(ClipDialog::new(ClipMode::Selection { html }, url));
     }
 
     pub fn close_clip_dialog(&mut self) {
-        self.clip_dialog = None;
+        self.dialogs.clip = None;
     }
 
     /// Clip: download the page (in the background), or save the pasted excerpt.
     pub fn submit_clip_dialog(&mut self) {
-        let Some(dialog) = &mut self.clip_dialog else {
+        let Some(dialog) = &mut self.dialogs.clip else {
             return;
         };
         if dialog.downloading.is_some() {
@@ -232,7 +232,7 @@ impl AppState {
         let fetch = self.clip_fetch;
         let Some(wake) = self.waker.clone() else {
             let result = fetch(&url, &AtomicBool::new(false));
-            if let Some(dialog) = &mut self.clip_dialog {
+            if let Some(dialog) = &mut self.dialogs.clip {
                 dialog.downloading = Some(url);
             }
             self.finish_clip_download(result);
@@ -240,7 +240,7 @@ impl AppState {
         };
         let (send, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        if let Some(dialog) = &mut self.clip_dialog {
+        if let Some(dialog) = &mut self.dialogs.clip {
             dialog.downloading = Some(url.clone());
             dialog.rx = Some(rx);
             // An earlier download still running for this dialog stops.
@@ -260,7 +260,7 @@ impl AppState {
 
     /// Take a finished download, if one is waiting. True when something changed.
     pub fn poll_clip(&mut self) -> bool {
-        let Some(rx) = self.clip_dialog.as_ref().and_then(|d| d.rx.as_ref()) else {
+        let Some(rx) = self.dialogs.clip.as_ref().and_then(|d| d.rx.as_ref()) else {
             return false;
         };
         let result = match rx.try_recv() {
@@ -276,7 +276,7 @@ impl AppState {
 
     /// A download finished: save the page as a source note (or show why it failed).
     pub fn finish_clip_download(&mut self, result: ClipResult) {
-        let Some(dialog) = &mut self.clip_dialog else {
+        let Some(dialog) = &mut self.dialogs.clip else {
             return;
         };
         dialog.rx = None;
@@ -299,7 +299,7 @@ impl AppState {
     }
 
     fn clip_error(&mut self, message: String) {
-        if let Some(dialog) = &mut self.clip_dialog {
+        if let Some(dialog) = &mut self.dialogs.clip {
             dialog.downloading = None;
             dialog.rx = None;
             dialog.error = Some(message);
@@ -308,7 +308,7 @@ impl AppState {
 
     /// The clipping is in the vault: close the dialog and open its note.
     fn clip_saved(&mut self, saved: SavedClip) {
-        self.clip_dialog = None;
+        self.dialogs.clip = None;
         if !saved.existed {
             self.rebuild_file_tree();
         }
@@ -323,10 +323,11 @@ impl AppState {
 
     /// Source notes matching the picker's query, best first.
     pub fn source_picker_items(&self) -> Vec<SourceEntry> {
-        let query = self.palette_query.text.trim();
+        let query = self.palette.query.text.trim();
         // Read the vault once while the picker is open, not on every frame and key.
         let sources = self
-            .source_picker_cache
+            .dialogs
+            .sources
             .borrow_mut()
             .get_or_insert_with(|| self.kernel.list_sources())
             .clone();
@@ -356,7 +357,7 @@ impl AppState {
 
     /// "Cite Source…": pick a source note; its link goes in at the cursor.
     pub fn open_source_picker(&mut self, tx: &mut Tx) {
-        if self.clip_dialog.is_some() {
+        if self.dialogs.clip.is_some() {
             return;
         }
         if self.active_buffer().is_none() {
@@ -364,16 +365,16 @@ impl AppState {
             return;
         }
         self.close_transient_overlays();
-        self.source_picker_cache.replace(None);
-        self.cite_as_footnote = false;
+        self.dialogs.sources.replace(None);
+        self.dialogs.cite_as_footnote = false;
         self.open_palette(PaletteMode::SourcePicker, tx);
     }
 
     /// "Cite Source as Footnote…": as Cite Source, with the link going in a new footnote.
     pub fn open_source_footnote_picker(&mut self, tx: &mut Tx) {
         self.open_source_picker(tx);
-        if self.palette.is_some() {
-            self.cite_as_footnote = true;
+        if self.palette.mode.is_some() {
+            self.dialogs.cite_as_footnote = true;
         }
     }
 
@@ -385,7 +386,7 @@ impl AppState {
             return;
         }
         match cite_link(source) {
-            Some(link) if std::mem::take(&mut self.cite_as_footnote) => {
+            Some(link) if std::mem::take(&mut self.dialogs.cite_as_footnote) => {
                 self.apply_block_edit(|t, s| {
                     doc_markdown::callout::insert_footnote(t, s, Some(&link))
                 });
@@ -466,7 +467,7 @@ mod tests {
     fn downloading(s: &mut AppState, url: &str) {
         let mut dialog = ClipDialog::new(ClipMode::Page, url);
         dialog.downloading = Some(url.into());
-        s.clip_dialog = Some(dialog);
+        s.dialogs.clip = Some(dialog);
     }
 
     #[test]
@@ -485,7 +486,7 @@ mod tests {
         let (dir, mut s) = vault(&[("Home.md", "# Home")]);
         downloading(&mut s, "https://news.example/acme");
         s.finish_clip_download(Ok(page("Acme raises prices", "https://news.example/acme")));
-        assert!(s.clip_dialog.is_none());
+        assert!(s.dialogs.clip.is_none());
         let path = Path::new("Sources/Acme raises prices.md");
         assert_eq!(s.active_buffer().unwrap().rel_path, path);
         let text = std::fs::read_to_string(dir.path().join(path)).unwrap();
@@ -495,9 +496,9 @@ mod tests {
 
         // Asking for the same page again opens its note without downloading.
         s.open_note(Path::new("Home.md"), None);
-        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "news.example/acme/#more"));
+        s.dialogs.clip = Some(ClipDialog::new(ClipMode::Page, "news.example/acme/#more"));
         s.submit_clip_dialog();
-        assert!(s.clip_dialog.is_none());
+        assert!(s.dialogs.clip.is_none());
         assert_eq!(s.active_buffer().unwrap().rel_path, path);
         assert!(status(&s).starts_with("Already clipped"));
     }
@@ -505,20 +506,20 @@ mod tests {
     #[test]
     fn failures_stay_in_the_dialog() {
         let (_dir, mut s) = vault(&[]);
-        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "  "));
+        s.dialogs.clip = Some(ClipDialog::new(ClipMode::Page, "  "));
         s.submit_clip_dialog();
-        let error = s.clip_dialog.as_ref().unwrap().error.clone().unwrap();
+        let error = s.dialogs.clip.as_ref().unwrap().error.clone().unwrap();
         assert_eq!(error, "Paste the address of a web page.");
 
-        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "mailto:a@b.example"));
+        s.dialogs.clip = Some(ClipDialog::new(ClipMode::Page, "mailto:a@b.example"));
         s.submit_clip_dialog();
-        assert!(s.clip_dialog.as_ref().unwrap().error.is_some());
+        assert!(s.dialogs.clip.as_ref().unwrap().error.is_some());
 
         downloading(&mut s, "https://down.example");
         s.finish_clip_download(Err(ClipFailure::Download(doc_web_network_error(
             "no route",
         ))));
-        let dialog = s.clip_dialog.as_ref().unwrap();
+        let dialog = s.dialogs.clip.as_ref().unwrap();
         assert!(dialog.downloading.is_none());
         assert!(dialog.error.as_deref().unwrap().starts_with("Not clipped:"));
     }
@@ -562,12 +563,12 @@ mod tests {
     fn a_download_runs_on_a_thread_and_wakes_the_ui() {
         let (_dir, mut s) = vault(&[]);
         let wakes = threaded(&mut s, fake_page);
-        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "news.example/a"));
+        s.dialogs.clip = Some(ClipDialog::new(ClipMode::Page, "news.example/a"));
         s.submit_clip_dialog();
-        assert!(s.clip_dialog.as_ref().unwrap().downloading.is_some());
+        assert!(s.dialogs.clip.as_ref().unwrap().downloading.is_some());
         // Enter again while it runs does nothing.
         s.submit_clip_dialog();
-        poll_until(&mut s, |s| s.clip_dialog.is_none());
+        poll_until(&mut s, |s| s.dialogs.clip.is_none());
         assert_eq!(
             s.active_buffer().unwrap().rel_path,
             Path::new("Sources/Fetched page.md")
@@ -579,14 +580,15 @@ mod tests {
     fn a_crashed_download_is_reported_and_still_wakes() {
         let (_dir, mut s) = vault(&[]);
         let wakes = threaded(&mut s, panicking_page);
-        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "news.example/a"));
+        s.dialogs.clip = Some(ClipDialog::new(ClipMode::Page, "news.example/a"));
         s.submit_clip_dialog();
         poll_until(&mut s, |s| {
-            s.clip_dialog
+            s.dialogs
+                .clip
                 .as_ref()
                 .is_some_and(|d| d.downloading.is_none())
         });
-        let error = s.clip_dialog.as_ref().unwrap().error.clone().unwrap();
+        let error = s.dialogs.clip.as_ref().unwrap().error.clone().unwrap();
         assert!(error.contains("the download stopped"), "{error}");
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
     }
@@ -595,19 +597,19 @@ mod tests {
     fn a_download_after_the_dialog_closed_or_the_vault_changed_saves_nothing() {
         let (dir, mut s) = vault(&[]);
         threaded(&mut s, slow_page);
-        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "news.example/a"));
+        s.dialogs.clip = Some(ClipDialog::new(ClipMode::Page, "news.example/a"));
         s.submit_clip_dialog();
         s.close_clip_dialog();
         // A new dialog for another page doesn't receive the old answer.
-        s.clip_dialog = Some(ClipDialog::new(ClipMode::Page, "news.example/b"));
+        s.dialogs.clip = Some(ClipDialog::new(ClipMode::Page, "news.example/b"));
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(!s.poll_clip());
-        assert!(s.clip_dialog.as_ref().unwrap().error.is_none());
+        assert!(s.dialogs.clip.as_ref().unwrap().error.is_none());
 
         s.submit_clip_dialog();
         let other = TempDir::new().unwrap();
         s.open_vault_path(other.path().to_path_buf());
-        assert!(s.clip_dialog.is_none());
+        assert!(s.dialogs.clip.is_none());
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(!s.poll_clip());
         assert!(!dir.path().join("Sources").exists());
@@ -629,7 +631,7 @@ mod tests {
             s.open_clip_dialog(tx);
         });
         let s = rt.state;
-        let dialog = s.clip_dialog.as_ref().unwrap();
+        let dialog = s.dialogs.clip.as_ref().unwrap();
         assert_eq!(dialog.mode, ClipMode::Page);
         assert_eq!(
             dialog.downloading.as_deref(),
@@ -645,7 +647,7 @@ mod tests {
             "",
         );
         s.submit_clip_dialog();
-        assert!(s.clip_dialog.is_none(), "{:?}", s.status_message);
+        assert!(s.dialogs.clip.is_none(), "{:?}", s.status_message);
         let rel = s.active_buffer().unwrap().rel_path.clone();
         assert!(rel.starts_with("Sources"), "{rel:?}");
         let text = std::fs::read_to_string(dir.path().join(&rel)).unwrap();
@@ -712,7 +714,7 @@ mod tests {
             .map(|e| e.title)
             .collect();
         assert_eq!(titles, ["Beta launches", "Acme raises prices"]);
-        s.palette_query = TextEdit::new("acme");
+        s.palette.query = TextEdit::new("acme");
         let picked = s.source_picker_items().remove(0);
         let edit = s.active_edit_mut().unwrap();
         edit.anchor = 8;

@@ -114,28 +114,34 @@ written once.
 
 Before, it took hand edits in about eight places that nothing checked.
 
-## Phase 2: `AppState` grouped by feature
+## Phase 2: `AppState` grouped by feature (as built)
 
 **Goal:** a feature's state lives in one struct, `s.find.query` rather than `s.find_query`, and
 the borrow checker can see that separate groups don't overlap.
 
-The groups, taken from the current fields:
+Done one group per commit, mechanically: each group struct sits in its feature's module with a
+`Default` that holds the old initial values, and every use was renamed. No logic changed. The
+groups:
 
-- `find`: the 8 find and replace fields.
-- `vault_search`: 7 fields.
-- `palette`: 3 fields.
-- `tree`: the file tree, its rev, filter, menus and the new-item dialog.
-- `files`: the main file, file views, `files_seen_rev`, the view version, watched files and
-  PDF text.
-- `windows`: the registry, the save timer, held and failed plugin windows, pending main
-  commands, `editing_window`, and the phase 1 `WindowStates` maps.
-- `dialogs`: new vault, clip, delete and vault-change confirmations, and the source picker.
-- `capture`, `slash`, `layout` (sidebar, split, inspector and backlinks sizes), and `preview`
-  (images, retained images, math, callout folds).
+| Group | Module | Holds |
+| --- | --- | --- |
+| `find` | `find` | find and replace (8 fields) |
+| `vault_search` | `vault_ops` | the background full-text search (7) |
+| `palette` | `commands` | the palette's mode, query and selection (3) |
+| `tree` | `vault_ops` | the file tree, its rev, filter, menus and New Note or Folder prompt (6) |
+| `files` | `files` | the main file, file views, watched files and PDF text (6) |
+| `windows` | `windows` | the registry, save timer, held and failed windows, pending main command, the editing window, and each kind's `WindowStates` (10) |
+| `capture` | `capture` | the quick-capture draft and error (2) |
+| `slash` | `slash` | the slash menu and the `/query` it replaces (2) |
+| `dialogs` | `dialogs` | new vault, clip, delete and vault-change confirmations, the source picker (6) |
+| `layout` | `layout` | sidebar, split, backlinks and inspector (7) |
+| `preview` | `preview` | math, images, retained images, callout folds (4) |
 
-It's done one group per commit, mechanically, with no logic edits. It ends with about 15
-top-level fields instead of 93. Because the diff is large, it should land when no other branch
-is open.
+`AppState` went from 86 fields to 36. What's left is mostly one field per feature already
+(`kernel`, `agent`, `terminal`, `tags_panel`, `graph_panel`...) plus a few app-wide ones
+(`status_message`, `persist_enabled`, `clock_override`). Grouping those further would mean
+changing types like `AgentPanel`, which is more than a mechanical move, so it's left for when
+those features change.
 
 ## Phase 3: one description per insert tool
 

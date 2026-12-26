@@ -10,7 +10,7 @@ use crate::theme::EditorTheme;
 pub fn clip_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(dialog) = &s.clip_dialog else {
+    let Some(dialog) = &s.dialogs.clip else {
         return col();
     };
     let selection = matches!(dialog.mode, ClipMode::Selection { .. });
@@ -36,10 +36,10 @@ pub fn clip_modal(s: &AppState, theme: &EditorTheme) -> El {
     let input = TextInput::new(&dialog.url)
         .placeholder(placeholder)
         .disabled(busy)
-        .on_edit_opt(|s: &mut AppState| s.clip_dialog.as_mut().map(|d| &mut d.url))
+        .on_edit_opt(|s: &mut AppState| s.dialogs.clip.as_mut().map(|d| &mut d.url))
         // Typing clears the last error (the edit hook above also runs on focus).
         .on_change(|s: &mut AppState, _| {
-            if let Some(d) = &mut s.clip_dialog {
+            if let Some(d) = &mut s.dialogs.clip {
                 d.error = None;
             }
         })
@@ -135,7 +135,8 @@ pub fn clip_modal(s: &AppState, theme: &EditorTheme) -> El {
         .modal_trap()
         .on_press(|s: &mut AppState| {
             // A click outside doesn't throw away a download in progress.
-            if s.clip_dialog
+            if s.dialogs
+                .clip
                 .as_ref()
                 .is_some_and(|d| d.downloading.is_none())
             {

@@ -20,6 +20,9 @@ use super::{
     AgentStatus, AppState, InspectorTab, NewItemKind, NewItemPrompt, NoteJump, SidebarMode,
     TabViewState, VaultChange,
 };
+use doc_kernel::FileSearchResult;
+use rune::PointerPress;
+use rune_kit::FileNode;
 
 impl AppState {
     /// Open `root` from a user action (switcher, menu, folder dialog). Asks first while an agent
@@ -39,7 +42,7 @@ impl AppState {
             return;
         }
         if self.agent_is_running() {
-            self.vault_change_confirm = Some(VaultChange::Open { root, note });
+            self.dialogs.vault_change = Some(VaultChange::Open { root, note });
             return;
         }
         self.open_vault_then_note(root, note);
@@ -73,7 +76,7 @@ impl AppState {
             return;
         }
         if self.agent_is_running() {
-            self.vault_change_confirm = Some(VaultChange::Close);
+            self.dialogs.vault_change = Some(VaultChange::Close);
             return;
         }
         self.close_vault();
@@ -95,7 +98,7 @@ impl AppState {
 
     /// Carry out the vault change the user confirmed in the "stop agent" prompt.
     pub fn confirm_vault_change(&mut self) {
-        match self.vault_change_confirm.take() {
+        match self.dialogs.vault_change.take() {
             Some(VaultChange::Open { root, note }) => self.open_vault_then_note(root, note),
             Some(VaultChange::Close) => self.close_vault(),
             None => {}
@@ -147,49 +150,49 @@ impl AppState {
         self.tab_views.clear();
         // Drafts were written before the vault closed; their paths could name the next
         // vault's notes.
-        self.diagram_drafts.clear();
+        self.windows.diagram_drafts.clear();
         // Viewer documents are keyed by note path, which the next vault can reuse.
         self.viewer_docs.clear();
         // Work handed to the main window, and a pending window save, were for the old
         // vault; its session was saved before the switch.
-        self.pending_main_command = None;
-        self.window_save_due = None;
-        self.retained_images.borrow_mut().clear();
+        self.windows.pending_main_command = None;
+        self.windows.save_due = None;
+        self.preview.retained_images.borrow_mut().clear();
         // A search still running in the old vault must not deliver into the new one.
-        if let Some(cancel) = self.vault_search_cancel.take() {
+        if let Some(cancel) = self.vault_search.cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
-        self.vault_search_gen = self.vault_search_gen.wrapping_add(1);
-        self.vault_search_rx = None;
-        self.vault_search_in_flight = false;
+        self.vault_search.generation = self.vault_search.generation.wrapping_add(1);
+        self.vault_search.rx = None;
+        self.vault_search.in_flight = false;
         // A clip downloading for the old vault must not land in the new one.
-        self.clip_dialog = None;
-        self.main_file = None;
-        self.file_views.clear();
+        self.dialogs.clip = None;
+        self.files.main = None;
+        self.files.views.clear();
         self.graph_panel = super::graph::GraphPanel::default();
         self.vault_graph = super::graph::GraphPanel::for_vault();
         self.pending_note_updates.clear();
-        self.source_picker_cache.replace(None);
+        self.dialogs.sources.replace(None);
         // "Clipped to …" and the like name notes of the previous vault.
         self.status_message = None;
-        self.vault_search_results.clear();
-        self.vault_search_query = TextEdit::new("");
-        self.tree_filter = TextEdit::new("");
-        self.find_open = false;
-        self.find_replace_open = false;
-        self.tree_menu = None;
-        self.tree_bg_menu = None;
-        self.new_item_dialog = None;
-        self.delete_confirm = None;
+        self.vault_search.results.clear();
+        self.vault_search.query = TextEdit::new("");
+        self.tree.filter = TextEdit::new("");
+        self.find.open = false;
+        self.find.replace_open = false;
+        self.tree.menu = None;
+        self.tree.background_menu = None;
+        self.tree.new_item = None;
+        self.dialogs.delete = None;
         self.vault_menu_open = false;
-        self.vault_change_confirm = None;
+        self.dialogs.vault_change = None;
         // Terminals run in the vault they were opened in.
         self.terminal.clear();
-        self.palette = None;
-        self.find_matches.clear();
-        self.sidebar_mode = SidebarMode::Files;
+        self.palette.mode = None;
+        self.find.matches.clear();
+        self.layout.sidebar_mode = SidebarMode::Files;
         self.tags_panel = Default::default();
-        self.inspector_tab = InspectorTab::Backlinks;
+        self.layout.inspector_tab = InspectorTab::Backlinks;
     }
 
     pub fn open_vault_path(&mut self, root: PathBuf) {
@@ -235,7 +238,7 @@ impl AppState {
                 Ok(root) => {
                     self.request_open_vault_with_note(root, Some(path.clone()));
                     // While the agent prompt waits, later files must not replace its target.
-                    if self.vault_change_confirm.is_some() {
+                    if self.dialogs.vault_change.is_some() {
                         return;
                     }
                 }
@@ -269,13 +272,13 @@ impl AppState {
 
         self.reset_vault_ui();
         // Opened callouts were another vault's notes.
-        self.callout_folds.clear();
+        self.preview.callout_folds.clear();
 
-        self.sidebar_open = session.sidebar_open;
-        self.sidebar_ratio = session.sidebar_ratio.clamp(0.14, 0.42);
-        self.split_ratio = session.split_ratio.clamp(0.20, 0.80);
-        self.backlinks_open = session.backlinks_open;
-        self.backlinks_ratio = session.backlinks_ratio.clamp(0.55, 0.86);
+        self.layout.sidebar_open = session.sidebar_open;
+        self.layout.sidebar_ratio = session.sidebar_ratio.clamp(0.14, 0.42);
+        self.layout.split_ratio = session.split_ratio.clamp(0.20, 0.80);
+        self.layout.backlinks_open = session.backlinks_open;
+        self.layout.backlinks_ratio = session.backlinks_ratio.clamp(0.55, 0.86);
         self.terminal.ratio = session.terminal_ratio.clamp(0.25, 0.85);
         let saved_windows = session.windows;
 
@@ -304,8 +307,8 @@ impl AppState {
 
         if let Some(active) = self.active_buffer() {
             let id = active.id.clone();
-            if self.file_tree.contains(&id) {
-                self.file_tree.select(&id);
+            if self.tree.model.contains(&id) {
+                self.tree.model.select(&id);
             }
         }
 
@@ -319,22 +322,23 @@ impl AppState {
 
     pub fn rebuild_file_tree(&mut self) {
         if self.kernel.store.is_none() {
-            self.file_tree = TreeModel::new().key("vault-tree");
+            self.tree.model = TreeModel::new().key("vault-tree");
             return;
         }
 
         let prev_expanded: HashSet<String> = self
-            .file_tree
+            .tree
+            .model
             .children(None)
             .collect::<Vec<_>>()
             .into_iter()
-            .filter(|id| self.file_tree.is_expanded(id))
+            .filter(|id| self.tree.model.is_expanded(id))
             .map(str::to_owned)
             .collect();
-        let prev_cursor = self.file_tree.cursor().map(str::to_owned);
+        let prev_cursor = self.tree.model.cursor().map(str::to_owned);
 
         let _ = self.kernel.refresh_file_list();
-        self.file_tree_rev = self.kernel.vault_files_rev;
+        self.tree.rev = self.kernel.vault_files_rev;
         let mut files = self.kernel.vault_files.clone();
         files.extend(self.kernel.attachment_files.iter().cloned());
         let mut dirs = Vec::new();
@@ -370,12 +374,12 @@ impl AppState {
             model.select(&active.id);
         }
 
-        let q = self.tree_filter.text.trim().to_lowercase();
+        let q = self.tree.filter.text.trim().to_lowercase();
         if !q.is_empty() {
             model.filter(move |n| n.name.to_lowercase().contains(&q));
         }
 
-        self.file_tree = model;
+        self.tree.model = model;
     }
 
     /// Open `rel_path` in a tab (or switch to its tab) and make it active. Returns whether
@@ -392,7 +396,7 @@ impl AppState {
         };
 
         // A note goes back to the editor from a shown file.
-        self.main_file = None;
+        self.files.main = None;
         if let Some(pos) = self.kernel.buffers.position_by_path(&clean) {
             // A note open only for an editor window becomes a tab too.
             let pos = self.kernel.buffers.attach(pos).unwrap_or(pos);
@@ -401,8 +405,8 @@ impl AppState {
                 let view = TabViewState::new(&self.kernel.buffers.buffers[pos].content);
                 self.tab_views.insert(id.clone(), view);
             }
-            if self.file_tree.contains(&id) {
-                self.file_tree.select(&id);
+            if self.tree.model.contains(&id) {
+                self.tree.model.select(&id);
             }
             self.apply_note_jump(&id, heading_or_line);
             self.recompute_find_matches();
@@ -430,8 +434,8 @@ impl AppState {
         self.tab_views.insert(id.clone(), tab_view);
         self.kernel.buffers.push_and_activate(buf);
 
-        if self.file_tree.contains(&id) {
-            self.file_tree.select(&id);
+        if self.tree.model.contains(&id) {
+            self.tree.model.select(&id);
         }
         self.apply_note_jump(&id, heading_or_line);
         self.recompute_find_matches();
@@ -488,9 +492,9 @@ impl AppState {
     pub fn select_tab(&mut self, id: &str) {
         self.flush_active_if_dirty();
         if self.kernel.buffers.select_by_id(id) {
-            self.main_file = None;
-            if self.file_tree.contains(id) {
-                self.file_tree.select(id);
+            self.files.main = None;
+            if self.tree.model.contains(id) {
+                self.tree.model.select(id);
             }
             self.recompute_find_matches();
             self.kernel.events.emit(PluginEvent::ActiveNoteChanged {
@@ -644,7 +648,7 @@ impl AppState {
     pub fn open_new_item_dialog(&mut self, kind: NewItemKind, parent_dir: Option<PathBuf>) {
         let mut input = TextEdit::new("");
         input.focused = true;
-        self.new_item_dialog = Some(NewItemPrompt {
+        self.tree.new_item = Some(NewItemPrompt {
             kind,
             parent_dir,
             input,
@@ -655,7 +659,7 @@ impl AppState {
     }
 
     pub fn submit_new_item_dialog(&mut self) {
-        let Some(prompt) = self.new_item_dialog.as_mut() else {
+        let Some(prompt) = self.tree.new_item.as_mut() else {
             return;
         };
         let raw_name = prompt.input.text.trim().to_string();
@@ -679,14 +683,14 @@ impl AppState {
                 let initial = format!("# {}\n\n", note_title(Path::new(&raw_name)));
                 match self.kernel.create_note(&rel, &initial) {
                     Ok(created) => {
-                        self.new_item_dialog = None;
+                        self.tree.new_item = None;
                         self.rebuild_file_tree();
                         self.refresh_all_previews();
                         self.open_note(&created, None);
                         self.set_status(format!("Created {}", created.display()));
                     }
                     Err(e) => {
-                        if let Some(p) = self.new_item_dialog.as_mut() {
+                        if let Some(p) = self.tree.new_item.as_mut() {
                             p.error = Some(e.to_string());
                         }
                     }
@@ -694,12 +698,12 @@ impl AppState {
             }
             NewItemKind::Folder => match self.kernel.create_folder(&rel) {
                 Ok(created) => {
-                    self.new_item_dialog = None;
+                    self.tree.new_item = None;
                     self.rebuild_file_tree();
                     self.set_status(format!("Created folder {}", created.display()));
                 }
                 Err(e) => {
-                    if let Some(p) = self.new_item_dialog.as_mut() {
+                    if let Some(p) = self.tree.new_item.as_mut() {
                         p.error = Some(e.to_string());
                     }
                 }
@@ -767,7 +771,7 @@ impl AppState {
     }
 
     pub fn confirm_trash_entry(&mut self) {
-        let Some(rel) = self.delete_confirm.take() else {
+        let Some(rel) = self.dialogs.delete.take() else {
             return;
         };
         match self.kernel.trash_entry(&rel) {
@@ -792,19 +796,19 @@ impl AppState {
     // -------------------------------------------------------------------------
 
     pub fn trigger_vault_search(&mut self) {
-        let query = self.vault_search_query.text.trim().to_string();
-        self.vault_search_gen = self.vault_search_gen.wrapping_add(1);
-        let gen_id = self.vault_search_gen;
+        let query = self.vault_search.query.text.trim().to_string();
+        self.vault_search.generation = self.vault_search.generation.wrapping_add(1);
+        let gen_id = self.vault_search.generation;
 
         // Each keystroke supersedes the previous search: stop it instead of letting every
         // keystroke's full-vault scan run to completion in parallel.
-        if let Some(prev) = self.vault_search_cancel.take() {
+        if let Some(prev) = self.vault_search.cancel.take() {
             prev.store(true, Ordering::Relaxed);
         }
 
         if query.is_empty() {
-            self.vault_search_results.clear();
-            self.vault_search_in_flight = false;
+            self.vault_search.results.clear();
+            self.vault_search.in_flight = false;
             return;
         }
 
@@ -812,7 +816,7 @@ impl AppState {
             return;
         };
         let files = self.kernel.index.all_notes();
-        let case_sensitive = self.vault_search_case;
+        let case_sensitive = self.vault_search.case_sensitive;
         let wake = self.waker.clone();
         // Search what the user sees: unsaved buffer text wins over the copy on disk.
         let overrides: HashMap<PathBuf, String> = self
@@ -826,7 +830,7 @@ impl AppState {
         let cancel = Arc::new(AtomicBool::new(false));
 
         if wake.is_none() {
-            self.vault_search_results = search_vault_fulltext_with(
+            self.vault_search.results = search_vault_fulltext_with(
                 store.as_ref(),
                 &files,
                 &query,
@@ -836,14 +840,14 @@ impl AppState {
                 &cancel,
             )
             .unwrap_or_default();
-            self.vault_search_in_flight = false;
+            self.vault_search.in_flight = false;
             return;
         }
 
         let (tx, rx) = mpsc::channel();
-        self.vault_search_rx = Some(rx);
-        self.vault_search_in_flight = true;
-        self.vault_search_cancel = Some(Arc::clone(&cancel));
+        self.vault_search.rx = Some(rx);
+        self.vault_search.in_flight = true;
+        self.vault_search.cancel = Some(Arc::clone(&cancel));
 
         let _ = thread::Builder::new()
             .name("vault-search".into())
@@ -875,6 +879,56 @@ fn collect_dir_paths(nodes: &[VaultNode], out: &mut Vec<String>) {
         {
             out.push(normalize_slash_path(rel_path));
             collect_dir_paths(children, out);
+        }
+    }
+}
+
+/// Full-text search across the vault, run in the background.
+pub struct VaultSearch {
+    pub query: TextEdit,
+    pub case_sensitive: bool,
+    pub results: Vec<FileSearchResult>,
+    pub in_flight: bool,
+    pub generation: u64,
+    pub rx: Option<mpsc::Receiver<(u64, Vec<FileSearchResult>)>>,
+    /// Cancellation flag of the in-flight background search (set when superseded).
+    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Default for VaultSearch {
+    fn default() -> Self {
+        Self {
+            query: TextEdit::new(""),
+            case_sensitive: false,
+            results: Vec::new(),
+            in_flight: false,
+            generation: 0,
+            rx: None,
+            cancel: None,
+        }
+    }
+}
+
+/// The sidebar's file tree: its nodes, filter, menus and the New Note or Folder prompt.
+pub struct FileTreeState {
+    pub model: TreeModel<FileNode<()>>,
+    /// `kernel.vault_files_rev` the file tree was last built from.
+    pub rev: u64,
+    pub filter: TextEdit,
+    pub menu: Option<(String, PointerPress)>,
+    pub background_menu: Option<PointerPress>,
+    pub new_item: Option<NewItemPrompt>,
+}
+
+impl Default for FileTreeState {
+    fn default() -> Self {
+        Self {
+            model: TreeModel::new().key("vault-tree"),
+            rev: 0,
+            filter: TextEdit::new(""),
+            menu: None,
+            background_menu: None,
+            new_item: None,
         }
     }
 }
@@ -931,7 +985,7 @@ mod tests {
         let mut s = state();
         s.open_vault_path(a.path().to_path_buf());
         s.request_open_vault(b.path().to_path_buf());
-        assert_eq!(s.vault_change_confirm, None);
+        assert_eq!(s.dialogs.vault_change, None);
         assert!(s.kernel.is_open_vault(b.path()));
         assert_eq!(s.kernel.config.existing_recent_vaults().len(), 2);
     }
@@ -943,19 +997,19 @@ mod tests {
         let mut s = state();
         s.open_vault_path(a.path().to_path_buf());
 
-        s.vault_change_confirm = Some(VaultChange::Open {
+        s.dialogs.vault_change = Some(VaultChange::Open {
             root: b.path().to_path_buf(),
             note: Some(b.path().join("B.md")),
         });
         s.confirm_vault_change();
         assert!(s.kernel.is_open_vault(b.path()));
-        assert_eq!(s.vault_change_confirm, None);
+        assert_eq!(s.dialogs.vault_change, None);
         assert_eq!(
             s.active_buffer().map(|b| b.rel_path.clone()),
             Some(PathBuf::from("B.md"))
         );
 
-        s.vault_change_confirm = Some(VaultChange::Close);
+        s.dialogs.vault_change = Some(VaultChange::Close);
         s.confirm_vault_change();
         assert!(!s.has_vault());
     }
@@ -1007,24 +1061,24 @@ mod tests {
         // Stand-in for a search started in A whose results arrive after the switch.
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        s.vault_search_rx = Some(rx);
-        s.vault_search_cancel = Some(Arc::clone(&cancel));
-        s.vault_search_in_flight = true;
-        s.vault_search_query = TextEdit::new("needle");
-        let old_gen = s.vault_search_gen;
+        s.vault_search.rx = Some(rx);
+        s.vault_search.cancel = Some(Arc::clone(&cancel));
+        s.vault_search.in_flight = true;
+        s.vault_search.query = TextEdit::new("needle");
+        let old_gen = s.vault_search.generation;
 
         s.request_open_vault(b.path().to_path_buf());
         assert!(
             cancel.load(Ordering::Relaxed),
             "the old search is cancelled"
         );
-        assert!(s.vault_search_rx.is_none());
-        assert!(!s.vault_search_in_flight);
-        assert!(s.vault_search_query.text.is_empty());
-        assert_ne!(s.vault_search_gen, old_gen);
+        assert!(s.vault_search.rx.is_none());
+        assert!(!s.vault_search.in_flight);
+        assert!(s.vault_search.query.text.is_empty());
+        assert_ne!(s.vault_search.generation, old_gen);
         let _ = tx.send((old_gen, Vec::new()));
         s.poll();
-        assert!(s.vault_search_results.is_empty());
+        assert!(s.vault_search.results.is_empty());
     }
 
     #[test]

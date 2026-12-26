@@ -17,25 +17,25 @@ const PALETTE_ROWS: usize = 18;
 /// points), so overlays fit small extra windows.
 pub fn push_overlays(s: &AppState, theme: &EditorTheme, window: (f32, f32), layer: &mut Vec<El>) {
     let (window_w, window_h) = window;
-    if let Some(mode) = s.palette {
+    if let Some(mode) = s.palette.mode {
         layer.push(palette_overlay(s, mode, theme, window_h));
     }
     if s.plugin_manager_open {
         layer.push(plugin_manager_modal(s, theme, window_w, window_h));
     }
-    if s.new_item_dialog.is_some() {
+    if s.tree.new_item.is_some() {
         layer.push(new_item_modal(s, theme));
     }
-    if s.new_vault_dialog.is_some() {
+    if s.dialogs.new_vault.is_some() {
         layer.push(crate::views::new_vault::new_vault_modal(s, theme, window_h));
     }
-    if s.clip_dialog.is_some() {
+    if s.dialogs.clip.is_some() {
         layer.push(crate::views::clip::clip_modal(s, theme));
     }
-    if s.delete_confirm.is_some() {
+    if s.dialogs.delete.is_some() {
         layer.push(delete_confirm_modal(s, theme));
     }
-    if s.vault_change_confirm.is_some() {
+    if s.dialogs.vault_change.is_some() {
         layer.push(vault_change_confirm_modal(s, theme));
     }
 }
@@ -67,7 +67,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         PaletteMode::SourcePicker => "Cite a source…",
     };
 
-    let input = TextInput::new(&s.palette_query)
+    let input = TextInput::new(&s.palette.query)
         .placeholder(placeholder)
         .leading_icon(match mode {
             PaletteMode::QuickSwitcher => &icons::SEARCH,
@@ -77,8 +77,8 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             PaletteMode::SourcePicker => &icons::LINK,
         })
         .clear_button()
-        .on_edit(|s: &mut AppState| &mut s.palette_query)
-        .on_change(|s: &mut AppState, _| s.palette_selected = 0)
+        .on_edit(|s: &mut AppState| &mut s.palette.query)
+        .on_change(|s: &mut AppState, _| s.palette.selected = 0)
         .on_key_preview(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
             handle_palette_key(s, mode, ev, tx)
         })
@@ -90,14 +90,14 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
     match mode {
         PaletteMode::QuickSwitcher => {
             let matches = s.quick_switcher_items();
-            let query_trim = s.palette_query.text.trim().to_string();
+            let query_trim = s.palette.query.text.trim().to_string();
             let exact_exists = matches.iter().any(|m| {
                 m.title.eq_ignore_ascii_case(&query_trim)
                     || m.display_path.eq_ignore_ascii_case(&query_trim)
             });
 
             for (idx, item) in matches.iter().take(18).enumerate() {
-                let selected = idx == s.palette_selected;
+                let selected = idx == s.palette.selected;
                 let open_path = item.rel_path.clone();
                 let row_el = k.interactive(
                     row()
@@ -147,7 +147,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
 
             if !query_trim.is_empty() && !exact_exists {
                 let create_idx = matches.len().min(18);
-                let selected = create_idx == s.palette_selected;
+                let selected = create_idx == s.palette.selected;
                 let target = query_trim.clone();
                 let create_row = k.interactive(
                     row()
@@ -180,9 +180,9 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             }
         }
         PaletteMode::CommandPalette => {
-            let cmds = s.kernel.commands.filter(&s.palette_query.text);
+            let cmds = s.kernel.commands.filter(&s.palette.query.text);
             for (idx, cmd) in cmds.iter().take(18).enumerate() {
-                let selected = idx == s.palette_selected;
+                let selected = idx == s.palette.selected;
                 let cmd_id = cmd.id.clone();
                 let is_plugin = matches!(cmd.owner, CommandOwner::Plugin(_));
                 let mut r = row()
@@ -261,9 +261,9 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             items_col = source_picker_rows(s, theme, items_col);
         }
         PaletteMode::VaultSwitcher => {
-            let vaults = rank_vault_roots(&s.recent_vaults, &s.palette_query.text);
+            let vaults = rank_vault_roots(&s.recent_vaults, &s.palette.query.text);
             for (idx, root) in vaults.iter().take(PALETTE_ROWS).enumerate() {
-                let selected = idx == s.palette_selected;
+                let selected = idx == s.palette.selected;
                 let is_open = s.is_current_vault(root);
                 let name = root
                     .file_name()
@@ -323,7 +323,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             }
 
             let new_idx = vaults.len().min(PALETTE_ROWS);
-            let selected = new_idx == s.palette_selected;
+            let selected = new_idx == s.palette.selected;
             let new_row = k.interactive(
                 row()
                     .key("vs-new-vault")
@@ -353,7 +353,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             items_col = items_col.child(new_row);
 
             let pick_idx = vaults.len().min(PALETTE_ROWS) + 1;
-            let selected = pick_idx == s.palette_selected;
+            let selected = pick_idx == s.palette.selected;
             let pick_row = k.interactive(
                 row()
                     .key("vs-open-folder")
@@ -460,7 +460,7 @@ fn template_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) ->
             .px(10.0)
             .py(8.0)
             .radius(7.0)
-            .fill(row_fill(s.palette_selected == 0))
+            .fill(row_fill(s.palette.selected == 0))
             .center_y()
             .gap(10.0)
             .child(icon(&icons::PLUS, 14.0).color(theme.accent))
@@ -498,7 +498,7 @@ fn template_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) ->
         );
     }
     for (idx, template) in templates.iter().enumerate() {
-        let selected = idx == s.palette_selected;
+        let selected = idx == s.palette.selected;
         let destination = s
             .kernel
             .template_folder(template)
@@ -551,7 +551,7 @@ fn source_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> E
     let c = &k.c;
     let sources = s.source_picker_items();
     if sources.is_empty() {
-        let hint = if s.palette_query.text.trim().is_empty() {
+        let hint = if s.palette.query.text.trim().is_empty() {
             "No sources yet. Clip a web page (Clip Web Page…) to add one."
         } else {
             "No source matches"
@@ -564,7 +564,7 @@ fn source_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> E
         );
     }
     for (idx, source) in sources.into_iter().enumerate() {
-        let selected = idx == s.palette_selected;
+        let selected = idx == s.palette.selected;
         let host = source
             .url
             .as_deref()
@@ -625,7 +625,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
     let total = match mode {
         PaletteMode::QuickSwitcher => {
             let matches = s.quick_switcher_items();
-            let q = s.palette_query.text.trim();
+            let q = s.palette.query.text.trim();
             let exact = matches
                 .iter()
                 .any(|m| m.title.eq_ignore_ascii_case(q) || m.display_path.eq_ignore_ascii_case(q));
@@ -634,14 +634,14 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
         PaletteMode::CommandPalette => s
             .kernel
             .commands
-            .filter(&s.palette_query.text)
+            .filter(&s.palette.query.text)
             .len()
             .min(18),
         PaletteMode::TemplatePicker => template_picker_row_count(s),
         PaletteMode::SourcePicker => s.source_picker_items().len(),
         // Recent vaults, then "New vault…" and "Open folder as vault…".
         PaletteMode::VaultSwitcher => {
-            rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
+            rank_vault_roots(&s.recent_vaults, &s.palette.query.text)
                 .len()
                 .min(PALETTE_ROWS)
                 + 2
@@ -655,13 +655,13 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
         }
         Key::Down => {
             if total > 0 {
-                s.palette_selected = (s.palette_selected + 1) % total;
+                s.palette.selected = (s.palette.selected + 1) % total;
             }
             true
         }
         Key::Up => {
             if total > 0 {
-                s.palette_selected = (s.palette_selected + total - 1) % total;
+                s.palette.selected = (s.palette.selected + total - 1) % total;
             }
             true
         }
@@ -670,12 +670,12 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                 PaletteMode::QuickSwitcher => {
                     let matches = s.quick_switcher_items();
                     let shown = matches.len().min(18);
-                    if s.palette_selected < shown {
-                        let path = matches[s.palette_selected].rel_path.clone();
+                    if s.palette.selected < shown {
+                        let path = matches[s.palette.selected].rel_path.clone();
                         s.close_palette();
                         s.open_note(&path, None);
                     } else {
-                        let target = s.palette_query.text.trim().to_string();
+                        let target = s.palette.query.text.trim().to_string();
                         if !target.is_empty() {
                             s.close_palette();
                             let url = format!("vault://missing/{}", urlencoding::encode(&target));
@@ -687,8 +687,8 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                     let cmd_id = s
                         .kernel
                         .commands
-                        .filter(&s.palette_query.text)
-                        .get(s.palette_selected)
+                        .filter(&s.palette.query.text)
+                        .get(s.palette.selected)
                         .map(|c| c.id.clone());
                     if let Some(id) = cmd_id {
                         s.close_palette();
@@ -697,7 +697,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                 }
                 PaletteMode::TemplatePicker => {
                     let templates = s.template_picker_items();
-                    match templates.get(s.palette_selected) {
+                    match templates.get(s.palette.selected) {
                         Some(template) => {
                             let template = template.clone();
                             s.pick_template(&template, tx);
@@ -707,17 +707,17 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                     }
                 }
                 PaletteMode::SourcePicker => {
-                    if let Some(source) = s.source_picker_items().get(s.palette_selected) {
+                    if let Some(source) = s.source_picker_items().get(s.palette.selected) {
                         let source = source.clone();
                         s.cite_source(&source);
                     }
                 }
                 PaletteMode::VaultSwitcher => {
-                    let vaults: Vec<_> = rank_vault_roots(&s.recent_vaults, &s.palette_query.text)
+                    let vaults: Vec<_> = rank_vault_roots(&s.recent_vaults, &s.palette.query.text)
                         .into_iter()
                         .take(PALETTE_ROWS)
                         .collect();
-                    let selected = s.palette_selected;
+                    let selected = s.palette.selected;
                     s.close_palette();
                     match vaults.get(selected) {
                         Some(root) => s.request_open_vault(root.clone()),
@@ -737,7 +737,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
 fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(prompt) = &s.new_item_dialog else {
+    let Some(prompt) = &s.tree.new_item else {
         return col();
     };
 
@@ -765,14 +765,14 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
 
     let input = TextInput::new(&prompt.input)
         .placeholder(placeholder)
-        .on_edit_opt(|s: &mut AppState| s.new_item_dialog.as_mut().map(|p| &mut p.input))
+        .on_edit_opt(|s: &mut AppState| s.tree.new_item.as_mut().map(|p| &mut p.input))
         .on_key_preview(|s: &mut AppState, ev: &KeyEvent, _| match ev.key {
             Key::Enter => {
                 s.submit_new_item_dialog();
                 true
             }
             Key::Escape => {
-                s.new_item_dialog = None;
+                s.tree.new_item = None;
                 true
             }
             _ => false,
@@ -811,7 +811,7 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
-                        .on_press(|s: &mut AppState| s.new_item_dialog = None)
+                        .on_press(|s: &mut AppState| s.tree.new_item = None)
                         .build(k)
                         .key("new-item-cancel"),
                 )
@@ -836,14 +836,14 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
         .center()
         .fill(c.scrim)
         .modal_trap()
-        .on_press(|s: &mut AppState| s.new_item_dialog = None)
+        .on_press(|s: &mut AppState| s.tree.new_item = None)
         .child(card)
 }
 
 fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(target) = &s.delete_confirm else {
+    let Some(target) = &s.dialogs.delete else {
         return col();
     };
     let name = Path::new(target).display().to_string();
@@ -886,7 +886,7 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
                         Button::new("Cancel")
                             .variant(ButtonVariant::Ghost)
                             .control_size(ControlSize::Regular)
-                            .on_press(|s: &mut AppState| s.delete_confirm = None)
+                            .on_press(|s: &mut AppState| s.dialogs.delete = None)
                             .build(k)
                             .key("delete-cancel"),
                     )
@@ -911,7 +911,7 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
         .center()
         .fill(c.scrim)
         .modal_trap()
-        .on_press(|s: &mut AppState| s.delete_confirm = None)
+        .on_press(|s: &mut AppState| s.dialogs.delete = None)
         .child(card)
 }
 
@@ -919,7 +919,7 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
 fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(change) = &s.vault_change_confirm else {
+    let Some(change) = &s.dialogs.vault_change else {
         return col();
     };
     // What leaving would stop: the agent, the terminal's programs, or both.
@@ -980,7 +980,7 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
                         Button::new("Cancel")
                             .variant(ButtonVariant::Ghost)
                             .control_size(ControlSize::Regular)
-                            .on_press(|s: &mut AppState| s.vault_change_confirm = None)
+                            .on_press(|s: &mut AppState| s.dialogs.vault_change = None)
                             .build(k)
                             .key("vault-change-cancel"),
                     )
@@ -1005,7 +1005,7 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
         .center()
         .fill(c.scrim)
         .modal_trap()
-        .on_press(|s: &mut AppState| s.vault_change_confirm = None)
+        .on_press(|s: &mut AppState| s.dialogs.vault_change = None)
         .child(card)
 }
 
@@ -1340,20 +1340,20 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let mut s = state();
         s.recent_vaults = vec![dir.path().to_path_buf()];
-        s.palette = Some(PaletteMode::VaultSwitcher);
+        s.palette.mode = Some(PaletteMode::VaultSwitcher);
         // Down from the one recent vault lands on "New vault…".
         s = press(s, Key::Down);
-        assert_eq!(s.palette_selected, 1);
+        assert_eq!(s.palette.selected, 1);
         s = press(s, Key::Enter);
-        assert!(s.palette.is_none());
-        assert!(s.new_vault_dialog.is_some());
+        assert!(s.palette.mode.is_none());
+        assert!(s.dialogs.new_vault.is_some());
         // Then "Open folder as vault…", then back to the top.
-        s.new_vault_dialog = None;
-        s.palette = Some(PaletteMode::VaultSwitcher);
-        s.palette_selected = 1;
+        s.dialogs.new_vault = None;
+        s.palette.mode = Some(PaletteMode::VaultSwitcher);
+        s.palette.selected = 1;
         s = press(s, Key::Down);
-        assert_eq!(s.palette_selected, 2);
+        assert_eq!(s.palette.selected, 2);
         s = press(s, Key::Down);
-        assert_eq!(s.palette_selected, 0);
+        assert_eq!(s.palette.selected, 0);
     }
 }

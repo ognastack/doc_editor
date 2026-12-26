@@ -110,9 +110,9 @@ pub fn scene_split_dark(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
-    s.sidebar_mode = SidebarMode::Files;
-    s.backlinks_open = false;
+    s.layout.sidebar_open = true;
+    s.layout.sidebar_mode = SidebarMode::Files;
+    s.layout.backlinks_open = false;
     s.open_note(Path::new("Welcome.md"), None);
 }
 
@@ -120,9 +120,9 @@ pub fn scene_split_light(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Light;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
-    s.sidebar_mode = SidebarMode::Files;
-    s.backlinks_open = false;
+    s.layout.sidebar_open = true;
+    s.layout.sidebar_mode = SidebarMode::Files;
+    s.layout.backlinks_open = false;
     s.open_note(Path::new("Welcome.md"), None);
 }
 
@@ -255,8 +255,8 @@ pub fn scene_preview_rich(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Preview;
-    s.sidebar_open = true;
-    s.backlinks_open = true;
+    s.layout.sidebar_open = true;
+    s.layout.backlinks_open = true;
     s.open_note(Path::new("Welcome.md"), None);
 }
 
@@ -264,12 +264,12 @@ pub fn scene_find_replace(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
+    s.layout.sidebar_open = true;
     s.open_note(Path::new("Welcome.md"), None);
-    s.find_open = true;
-    s.find_replace_open = true;
-    s.find_query = TextEdit::new("Rune");
-    s.replace_query = TextEdit::new("Rune GPU");
+    s.find.open = true;
+    s.find.replace_open = true;
+    s.find.query = TextEdit::new("Rune");
+    s.find.replacement = TextEdit::new("Rune GPU");
     s.recompute_find_matches();
 }
 
@@ -278,9 +278,9 @@ pub fn scene_quick_switcher(s: &mut AppState) {
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
     s.open_note(Path::new("Welcome.md"), None);
-    s.palette = Some(PaletteMode::QuickSwitcher);
-    s.palette_query = TextEdit::new("rend");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::QuickSwitcher);
+    s.palette.query = TextEdit::new("rend");
+    s.palette.selected = 0;
 }
 
 pub fn scene_command_palette(s: &mut AppState) {
@@ -288,18 +288,18 @@ pub fn scene_command_palette(s: &mut AppState) {
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
     s.open_note(Path::new("Welcome.md"), None);
-    s.palette = Some(PaletteMode::CommandPalette);
-    s.palette_query = TextEdit::new("reading");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::CommandPalette);
+    s.palette.query = TextEdit::new("reading");
+    s.palette.selected = 0;
 }
 
 pub fn scene_vault_search(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
-    s.sidebar_mode = SidebarMode::Search;
-    s.vault_search_query = TextEdit::new("Rune");
+    s.layout.sidebar_open = true;
+    s.layout.sidebar_mode = SidebarMode::Search;
+    s.vault_search.query = TextEdit::new("Rune");
     s.trigger_vault_search();
 }
 
@@ -307,9 +307,9 @@ pub fn scene_backlinks(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
-    s.backlinks_open = true;
-    s.inspector_tab = InspectorTab::Backlinks;
+    s.layout.sidebar_open = true;
+    s.layout.backlinks_open = true;
+    s.layout.inspector_tab = InspectorTab::Backlinks;
     s.open_note(Path::new("Architecture.md"), None);
     s.open_note(Path::new("Welcome.md"), None);
 }
@@ -318,7 +318,7 @@ pub fn scene_graph_local(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Editor;
-    s.sidebar_open = false;
+    s.layout.sidebar_open = false;
     s.open_note(Path::new("Welcome.md"), None);
     s.open_graph_tab();
     s.set_graph_depth(2);
@@ -329,7 +329,7 @@ pub fn scene_graph_local(s: &mut AppState) {
 pub fn scene_graph_vault(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_note(Path::new("Welcome.md"), None);
     s.open_vault_graph();
     s.settle_one_graph_now(doc_ui::state::graph::GraphWhich::Vault);
@@ -339,8 +339,8 @@ pub fn scene_mermaid(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
-    s.backlinks_open = true;
+    s.layout.sidebar_open = true;
+    s.layout.backlinks_open = true;
     s.open_note(Path::new("Architecture.md"), None);
 }
 
@@ -348,8 +348,8 @@ pub fn scene_local_image(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
-    s.backlinks_open = true;
+    s.layout.sidebar_open = true;
+    s.layout.backlinks_open = true;
     s.open_note(Path::new("Design/Renderer.md"), None);
 }
 
@@ -358,8 +358,8 @@ fn show_file(s: &mut AppState, path: &str) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
-    s.backlinks_open = false;
+    s.layout.sidebar_open = true;
+    s.layout.backlinks_open = false;
     s.open_note(Path::new("Welcome.md"), None);
     s.open_file(Path::new(path));
 }
@@ -380,10 +380,10 @@ pub fn scene_plugin_inspector(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
-    s.backlinks_open = true;
+    s.layout.sidebar_open = true;
+    s.layout.backlinks_open = true;
     s.open_note(Path::new("Welcome.md"), None);
-    s.inspector_tab = InspectorTab::PluginSlot {
+    s.layout.inspector_tab = InspectorTab::PluginSlot {
         plugin_id: "reading-stats".into(),
         slot_id: "stats-inspector".into(),
     };
@@ -393,8 +393,8 @@ pub fn scene_plugin_blocks(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
-    s.backlinks_open = true;
+    s.layout.sidebar_open = true;
+    s.layout.backlinks_open = true;
     s.open_note(Path::new("Welcome.md"), None);
 
     let demo_blocks = "\
@@ -434,7 +434,7 @@ title: Weekly Vault Velocity (Wasm SVG)
     if let Some(buf) = s.kernel.buffers.active_mut() {
         buf.dirty = false;
     }
-    s.inspector_tab = InspectorTab::PluginSlot {
+    s.layout.inspector_tab = InspectorTab::PluginSlot {
         plugin_id: "reading-stats".into(),
         slot_id: "stats-inspector".into(),
     };
@@ -445,7 +445,7 @@ pub fn scene_plugin_manager(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
+    s.layout.sidebar_open = true;
     s.open_note(Path::new("Welcome.md"), None);
     s.plugin_manager_open = true;
 }
@@ -454,7 +454,7 @@ pub fn scene_plugin_untrusted(s: &mut AppState) {
     load_demo_vault_with_trust(s, false);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
+    s.layout.sidebar_open = true;
     s.open_note(Path::new("Welcome.md"), None);
 }
 
@@ -463,7 +463,7 @@ fn terminal_scene(s: &mut AppState, theme: ThemeMode) {
     load_demo_vault(s);
     s.kernel.config.theme = theme;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
+    s.layout.sidebar_open = true;
     s.open_note(Path::new("Welcome.md"), None);
     let p = "\x1b[32mdemo_vault\x1b[0m \x1b[2m$\x1b[0m ";
     let output = format!(
@@ -500,10 +500,10 @@ fn agent_scene_base(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = false;
-    s.backlinks_open = true;
-    s.backlinks_ratio = 0.64;
-    s.inspector_tab = InspectorTab::Agent;
+    s.layout.sidebar_open = false;
+    s.layout.backlinks_open = true;
+    s.layout.backlinks_ratio = 0.64;
+    s.layout.inspector_tab = InspectorTab::Agent;
     s.open_note(Path::new("Welcome.md"), None);
 }
 
@@ -516,7 +516,7 @@ pub fn scene_agent_setup(s: &mut AppState) {
 /// The status bar's chip for files agents changed, with the agent panel closed.
 pub fn scene_agent_changes(s: &mut AppState) {
     agent_scene_base(s);
-    s.backlinks_open = false;
+    s.layout.backlinks_open = false;
     s.agent.changes.record(
         Path::new("Welcome.md"),
         Some("a\n".into()),
@@ -619,9 +619,9 @@ fn vault_scene_base(s: &mut AppState) {
     seed_recent_vaults(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = true;
-    s.sidebar_mode = SidebarMode::Files;
-    s.backlinks_open = false;
+    s.layout.sidebar_open = true;
+    s.layout.sidebar_mode = SidebarMode::Files;
+    s.layout.backlinks_open = false;
     s.open_note(Path::new("Welcome.md"), None);
 }
 
@@ -632,22 +632,22 @@ pub fn scene_vault_menu(s: &mut AppState) {
 
 pub fn scene_vault_switcher(s: &mut AppState) {
     vault_scene_base(s);
-    s.palette = Some(PaletteMode::VaultSwitcher);
-    s.palette_query = TextEdit::new("");
-    s.palette_selected = 1;
+    s.palette.mode = Some(PaletteMode::VaultSwitcher);
+    s.palette.query = TextEdit::new("");
+    s.palette.selected = 1;
 }
 
 pub fn scene_vault_switcher_filtered(s: &mut AppState) {
     vault_scene_base(s);
-    s.palette = Some(PaletteMode::VaultSwitcher);
-    s.palette_query = TextEdit::new("ex");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::VaultSwitcher);
+    s.palette.query = TextEdit::new("ex");
+    s.palette.selected = 0;
 }
 
 pub fn scene_vault_change_confirm(s: &mut AppState) {
     vault_scene_base(s);
     let target = s.kernel.config.recent_vaults.get(1).cloned();
-    s.vault_change_confirm = target.map(|root| VaultChange::Open { root, note: None });
+    s.dialogs.vault_change = target.map(|root| VaultChange::Open { root, note: None });
 }
 
 pub fn scene_vault_closed(s: &mut AppState) {
@@ -659,7 +659,7 @@ pub fn scene_vault_closed(s: &mut AppState) {
 pub fn scene_window_probe(s: &mut AppState) {
     vault_scene_base(s);
     // Start from no windows, so the probe is `win-1` whatever the user's last vault restored.
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_window(WindowContent::Probe {
         label: "Probe window".into(),
         note: Some("Welcome.md".into()),
@@ -677,9 +677,9 @@ pub fn scene_window_probe_modal(s: &mut AppState) {
 /// The probe window with the command palette open; capture small with `--window win-1`.
 pub fn scene_window_probe_palette(s: &mut AppState) {
     scene_window_probe(s);
-    s.palette = Some(PaletteMode::CommandPalette);
-    s.palette_query = TextEdit::new("");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::CommandPalette);
+    s.palette.query = TextEdit::new("");
+    s.palette.selected = 0;
 }
 
 /// The probe window with the New Vault dialog open; capture small with `--window win-1`.
@@ -687,7 +687,7 @@ pub fn scene_window_probe_new_vault(s: &mut AppState) {
     scene_window_probe(s);
     s.open_new_vault_dialog();
     s.set_new_vault_parent(std::path::PathBuf::from("/Users/you/Documents/Doc Editor"));
-    if let Some(dialog) = &mut s.new_vault_dialog {
+    if let Some(dialog) = &mut s.dialogs.new_vault {
         dialog.name = TextEdit::new("Thesis");
     }
 }
@@ -695,7 +695,7 @@ pub fn scene_window_probe_new_vault(s: &mut AppState) {
 /// An editor window on a note with no open tab, in Split; capture with `--window win-1`.
 pub fn scene_note_viewer(s: &mut AppState) {
     vault_scene_base(s);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_note_window(Path::new("Design/Renderer.md"));
 }
 
@@ -703,7 +703,7 @@ pub fn scene_note_viewer(s: &mut AppState) {
 pub fn scene_note_viewer_light(s: &mut AppState) {
     vault_scene_base(s);
     s.kernel.config.theme = ThemeMode::Light;
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_note_window(Path::new("Welcome.md"));
 }
 
@@ -712,7 +712,7 @@ pub fn scene_plugin_window(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_plugin_window("reading-stats", "stats-window");
 }
 
@@ -722,7 +722,7 @@ pub fn scene_note_window_toolbar(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     if let Some(key) = s.open_note_window(Path::new("Welcome.md")) {
         s.sync_window_editors();
         s.set_window_mode(&key, ViewMode::Split);
@@ -740,7 +740,7 @@ pub fn scene_drawing_window(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     let shape = |tool: Tool, pts: &[[f32; 2]], color: usize, width: f32, fill: bool| {
         let mut it = Item::new(tool, pts[0], PALETTE[color].1, width, fill);
         for p in &pts[1..] {
@@ -839,6 +839,7 @@ pub fn scene_drawing_window(s: &mut AppState) {
 pub fn scene_drawing_in_note(s: &mut AppState) {
     scene_drawing_window(s);
     let Some(drawing) = s
+        .windows
         .drawing_pads
         .values()
         .next()
@@ -855,15 +856,15 @@ pub fn scene_drawing_in_note(s: &mut AppState) {
     if copy_dir(&src, &copy).is_err() {
         return;
     }
-    s.windows = WindowRegistry::default();
-    s.drawing_pads.clear();
+    s.windows.registry = WindowRegistry::default();
+    s.windows.drawing_pads.clear();
     if let Ok(canonical) = std::fs::canonicalize(&copy) {
         s.kernel.config.set_vault_trusted(&canonical, true);
     }
     s.open_vault_path(copy);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = false;
+    s.layout.sidebar_open = false;
     s.open_note(Path::new("Welcome.md"), None);
     let Ok(file) = s.kernel.create_drawing(&drawing) else {
         return;
@@ -902,7 +903,7 @@ pub fn scene_diagram_window(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Architecture.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_diagram_window(Path::new("Architecture.md"), 0);
 }
 
@@ -911,7 +912,7 @@ pub fn scene_diagram_window_items(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Architecture.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     if let Some(key) = s.open_diagram_window(Path::new("Architecture.md"), 0) {
         s.apply_diagram_template(&key, 0);
         if let Some(edit) = s.diagram_edit_mut(&key) {
@@ -926,7 +927,7 @@ pub fn scene_diagram_window_items(s: &mut AppState) {
 /// The diagram window with the Bar Chart template and a line series added over it.
 pub fn scene_diagram_window_chart(s: &mut AppState) {
     scene_diagram_window(s);
-    let key = s.windows.entries()[0].key.clone();
+    let key = s.windows.registry.entries()[0].key.clone();
     let bar = AppState::diagram_template_named("Bar Chart").unwrap_or(0);
     s.apply_diagram_template(&key, bar);
     if let Some(edit) = s.diagram_edit_mut(&key) {
@@ -940,7 +941,7 @@ pub fn scene_diagram_window_chart(s: &mut AppState) {
 pub fn scene_diagram_window_quadrant(s: &mut AppState) {
     scene_diagram_window(s);
     s.kernel.config.theme = ThemeMode::Light;
-    let key = s.windows.entries()[0].key.clone();
+    let key = s.windows.registry.entries()[0].key.clone();
     let quadrant = AppState::diagram_template_named("Quadrant").unwrap_or(0);
     s.apply_diagram_template(&key, quadrant);
 }
@@ -948,7 +949,7 @@ pub fn scene_diagram_window_quadrant(s: &mut AppState) {
 /// The diagram window with a source that can't be drawn: it says why.
 pub fn scene_diagram_window_error(s: &mut AppState) {
     scene_diagram_window(s);
-    let key = s.windows.entries()[0].key.clone();
+    let key = s.windows.registry.entries()[0].key.clone();
     if let Some(edit) = s.diagram_edit_mut(&key) {
         edit.text = "kanban\n  Todo\n    Write the plan".into();
     }
@@ -958,7 +959,7 @@ pub fn scene_diagram_window_error(s: &mut AppState) {
 pub fn scene_diagram_window_light(s: &mut AppState) {
     scene_diagram_window(s);
     s.kernel.config.theme = ThemeMode::Light;
-    let key = s.windows.entries()[0].key.clone();
+    let key = s.windows.registry.entries()[0].key.clone();
     s.apply_diagram_template(&key, 1);
 }
 
@@ -967,9 +968,9 @@ pub fn scene_template_picker(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.palette = Some(PaletteMode::TemplatePicker);
-    s.palette_query = TextEdit::new("");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::TemplatePicker);
+    s.palette.query = TextEdit::new("");
+    s.palette.selected = 0;
 }
 
 /// The name prompt for a note from a template.
@@ -978,7 +979,7 @@ pub fn scene_note_from_template(s: &mut AppState) {
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
     s.open_new_item_dialog(doc_ui::NewItemKind::Note, Some("Research".into()));
-    if let Some(prompt) = &mut s.new_item_dialog {
+    if let Some(prompt) = &mut s.tree.new_item {
         prompt.template = Some("Templates/Competitor.md".into());
         prompt.template_folder = Some("Competitors".into());
         prompt.input = TextEdit::new("Acme Corp");
@@ -990,8 +991,8 @@ pub fn scene_property_table(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
-    s.sidebar_open = false;
-    s.backlinks_open = false;
+    s.layout.sidebar_open = false;
+    s.layout.backlinks_open = false;
     for (name, body) in [
         (
             "Acme",
@@ -1111,12 +1112,12 @@ Cheapest, and small teams love it.
     if let Some(buf) = s.kernel.buffers.active_mut() {
         buf.dirty = false;
     }
-    s.sidebar_open = true;
-    s.sidebar_mode = SidebarMode::Tags;
+    s.layout.sidebar_open = true;
+    s.layout.sidebar_mode = SidebarMode::Tags;
     s.refresh_tags_panel();
     s.tags_panel.open.insert("customer".into());
-    s.backlinks_open = true;
-    s.inspector_tab = InspectorTab::Outline;
+    s.layout.backlinks_open = true;
+    s.layout.inspector_tab = InspectorTab::Outline;
 }
 
 /// Charts from notes' properties and from a CSV file in the vault, in Split view.
@@ -1163,9 +1164,9 @@ pub fn scene_quick_capture(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.windows = WindowRegistry::default();
+    s.windows.registry = WindowRegistry::default();
     s.open_quick_capture();
-    s.capture_text =
+    s.capture.draft =
         TextEdit::new("Acme raised prices 20% on the team plan\nhttps://acme.example/pricing");
 }
 
@@ -1211,7 +1212,7 @@ pub fn scene_clip_web_page(s: &mut AppState) {
     let url = "https://technews.example/2026/acme-prices";
     let mut dialog = ClipDialog::new(ClipMode::Page, url);
     dialog.downloading = Some(url.into());
-    s.clip_dialog = Some(dialog);
+    s.dialogs.clip = Some(dialog);
 }
 
 /// "Clip Web Page…" explaining why a page couldn't be clipped.
@@ -1221,7 +1222,7 @@ pub fn scene_clip_error(s: &mut AppState) {
     s.open_note(Path::new("Welcome.md"), None);
     let mut dialog = ClipDialog::new(ClipMode::Page, "https://intranet.example/report.pdf");
     dialog.error = Some("Not clipped: that address is not a web page (application/pdf)".into());
-    s.clip_dialog = Some(dialog);
+    s.dialogs.clip = Some(dialog);
 }
 
 /// "Paste as Clipping" asking where the copied text came from.
@@ -1241,9 +1242,9 @@ pub fn scene_cite_source(s: &mut AppState) {
     index_demo_sources(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.palette = Some(PaletteMode::SourcePicker);
-    s.palette_query = TextEdit::new("");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::SourcePicker);
+    s.palette.query = TextEdit::new("");
+    s.palette.selected = 0;
 }
 
 /// A sources note: a live table of the clipped pages.
@@ -1252,8 +1253,8 @@ pub fn scene_sources_table(s: &mut AppState) {
     index_demo_sources(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Preview;
-    s.sidebar_open = true;
-    s.backlinks_open = false;
+    s.layout.sidebar_open = true;
+    s.layout.backlinks_open = false;
     s.open_note(Path::new("Welcome.md"), None);
     if let Some(edit) = s.active_edit_mut() {
         edit.replace_text(doc_storage::SOURCES_NOTE_TEXT);
@@ -1271,7 +1272,7 @@ pub fn scene_new_vault(s: &mut AppState) {
     s.close_vault();
     s.open_new_vault_dialog();
     s.set_new_vault_parent(std::path::PathBuf::from("/Users/you/Documents/Doc Editor"));
-    if let Some(dialog) = &mut s.new_vault_dialog {
+    if let Some(dialog) = &mut s.dialogs.new_vault {
         dialog.name = TextEdit::new("Thesis");
     }
 }
@@ -1279,7 +1280,7 @@ pub fn scene_new_vault(s: &mut AppState) {
 /// The "New Vault…" dialog explaining why a name can't be used.
 pub fn scene_new_vault_error(s: &mut AppState) {
     scene_new_vault(s);
-    if let Some(dialog) = &mut s.new_vault_dialog {
+    if let Some(dialog) = &mut s.dialogs.new_vault {
         dialog.name = TextEdit::new("Thesis/Draft");
     }
 }

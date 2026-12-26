@@ -265,7 +265,7 @@ mod tests {
             note(&rt),
             "Prices went up[^1].\n\n[^1]: [[Sources/Acme|Acme raises prices]]\n"
         );
-        assert!(rt.state.palette.is_none());
+        assert!(rt.state.palette.mode.is_none());
         // A plain Cite Source afterwards links in place again.
         rt.update(|s, tx| s.execute_command(core_commands::CITE_SOURCE, tx));
         frames(&mut rt, &mut t);

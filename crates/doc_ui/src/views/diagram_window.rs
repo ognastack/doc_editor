@@ -27,7 +27,7 @@ pub fn diagram_window_view(
 ) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(draft) = s.diagram_drafts.get(key) else {
+    let Some(draft) = s.windows.diagram_drafts.get(key) else {
         // The next poll opens the note.
         return col()
             .w_full()
@@ -293,7 +293,7 @@ fn source_editor(key: &str, draft: &DiagramDraft, theme: &EditorTheme) -> El {
         })
         .on_scroll_offset_state(move |s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
             tx.live_only();
-            if let Some(d) = s.diagram_drafts.get_mut(&k3) {
+            if let Some(d) = s.windows.diagram_drafts.get_mut(&k3) {
                 d.layout_handle.set_scroll_offset(pos.offset);
             }
         })
@@ -443,7 +443,7 @@ mod tests {
         rt.click(&format!("diagram-item-{key}-5"));
         frames(&mut rt, &mut t);
         type_keys(&mut rt, "Ship it", &mut t);
-        let draft = rt.state.diagram_drafts[&key].edit.text.clone();
+        let draft = rt.state.windows.diagram_drafts[&key].edit.text.clone();
         assert!(draft.ends_with("    E --> N1[Ship it]"), "{draft}");
         assert!(
             drawn_texts(&rt).iter().any(|t| t == "Ship it"),
@@ -453,8 +453,11 @@ mod tests {
 
         // Once typing pauses, the note has it, and its tab too.
         rt.update(|s, _| {
-            s.diagram_drafts.get_mut(&key).unwrap().pending_since =
-                Some(Instant::now() - DIAGRAM_WRITE_DELAY * 2);
+            s.windows
+                .diagram_drafts
+                .get_mut(&key)
+                .unwrap()
+                .pending_since = Some(Instant::now() - DIAGRAM_WRITE_DELAY * 2);
             s.poll();
         });
         frames(&mut rt, &mut t);
@@ -557,7 +560,7 @@ mod tests {
         rt.click(&format!("diagram-item-{key}-1"));
         frames(&mut rt, &mut t);
         type_keys(&mut rt, "40, 58, 85, 104", &mut t);
-        let draft = rt.state.diagram_drafts[&key].edit.text.clone();
+        let draft = rt.state.windows.diagram_drafts[&key].edit.text.clone();
         assert!(draft.ends_with("\n    line [40, 58, 85, 104]"), "{draft}");
         assert!(!drawn_texts(&rt).iter().any(|t| t == "Nothing to draw yet"));
 

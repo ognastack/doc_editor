@@ -1,5 +1,5 @@
 //! The formatting toolbar's commands: each edits the note being edited (the main window's
-//! tab, or a note window's editor while `editing_window` names it) through the pure
+//! tab, or a note window's editor while `windows.editing` names it) through the pure
 //! transforms in `doc_markdown`, as one undoable change.
 
 use doc_kernel::core_commands;
@@ -70,7 +70,7 @@ impl AppState {
             self.edit_or_insert_drawing();
             return true;
         }
-        let mode = match self.editing_window.clone() {
+        let mode = match self.windows.editing.clone() {
             Some(key) => self.window_mode(&key),
             None => self.view_mode(),
         };
@@ -211,13 +211,13 @@ impl AppState {
     /// Open a folded callout in the preview, or fold an open one (its
     /// [`crate::views::preview_pane::callout_fold_key`]).
     pub fn toggle_callout_fold(&mut self, key: &str) {
-        if !self.callout_folds.remove(key) {
-            self.callout_folds.insert(key.to_owned());
+        if !self.preview.callout_folds.remove(key) {
+            self.preview.callout_folds.insert(key.to_owned());
         }
     }
 
     pub(crate) fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {
-        let removal = self.pending_slash_removal.take();
+        let removal = self.slash.pending_removal.take();
         let Some(edit) = self.active_edit_mut() else {
             return;
         };
