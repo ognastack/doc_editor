@@ -104,7 +104,12 @@ pub fn parse_wikilinks(source: &str) -> Vec<ParsedWikilink> {
                     let inner = &line[content_start..content_end];
                     if !inner.is_empty() && !inner.contains('[') && !inner.contains('\n') {
                         let (target_part, alias) = match inner.split_once('|') {
-                            Some((t, a)) => (t.trim(), Some(a.trim().to_string())),
+                            // In a table the pipe is escaped (`[[Note\|Alias]]`): the
+                            // backslash isn't part of the target.
+                            Some((t, a)) => (
+                                t.strip_suffix('\\').unwrap_or(t).trim(),
+                                Some(a.trim().to_string()),
+                            ),
                             None => (inner.trim(), None),
                         };
                         let (target, heading) = match target_part.split_once('#') {
@@ -555,6 +560,32 @@ fn rewrite_images_in_line(line: &str, note_dir: &Path, vault_root: &Path) -> Str
             if let Some(close_bracket) = line[i + 2..].find("](") {
                 let alt_end = i + 2 + close_bracket;
                 let url_start = alt_end + 2;
+                // `<…>` destination (what Copy Link and drawings write for paths with spaces
+                // or brackets): the path is everything up to `>`, `)` included.
+                if let Some(angled) = line[url_start..].strip_prefix('<')
+                    && let Some(gt) = angled.find(['>', '<'])
+                    && angled.as_bytes()[gt] == b'>'
+                {
+                    let url_part = &angled[..gt];
+                    let after = url_start + 1 + gt + 1;
+                    if let Some(close_paren) = line[after..].find(')')
+                        && is_relative_asset_url(url_part)
+                    {
+                        let title = line[after..after + close_paren].trim();
+                        let resolved = resolve_local_asset(url_part, note_dir, vault_root);
+                        out.push_str(&line[i..url_start]);
+                        out.push('<');
+                        out.push_str(&path_to_md_url(&resolved));
+                        out.push('>');
+                        if !title.is_empty() {
+                            out.push(' ');
+                            out.push_str(title);
+                        }
+                        out.push(')');
+                        i = after + close_paren + 1;
+                        continue;
+                    }
+                }
                 if let Some(close_paren) = line[url_start..].find(')') {
                     let url_end = url_start + close_paren;
                     let raw_dest = line[url_start..url_end].trim();
@@ -604,6 +635,25 @@ fn is_relative_asset_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn angle_bracket_image_destinations_are_resolved_whole() {
+        let root = Path::new("/vault");
+        let out = rewrite_relative_md_images(
+            "![chart (v2).png](<img/chart (v2).png>) and ![b](<a b.png> \"t\")\n",
+            root,
+            root,
+        );
+        assert_eq!(
+            out,
+            "![chart (v2).png](</vault/img/chart (v2).png>) and ![b](</vault/a b.png> \"t\")\n"
+        );
+        // Plain destinations are rewritten as before.
+        assert_eq!(
+            rewrite_relative_md_images("![a](img/a.png)", root, root),
+            "![a](/vault/img/a.png)"
+        );
+    }
 
     #[test]
     fn only_web_and_mail_links_are_opened_externally() {
