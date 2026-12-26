@@ -545,8 +545,8 @@ pub const TABLE_BLOCK_SNIPPET: &str = "```table\nfrom: \ncolumns: name\nsort: na
 /// Returns the new text and the cursor, after `from: `.
 pub fn insert_table_block(text: &str, start: usize, end: usize) -> (String, usize) {
     let snap = |i: usize| crate::editor_ops::snap_char_boundary(text, i);
-    let end = snap(start.max(end));
-    let start = snap(start.min(end));
+    // The selection may run either way (anchor after focus).
+    let (start, end) = (snap(start.min(end)), snap(start.max(end)));
     let before = &text[..start];
     let after = &text[end..];
     let lead = if before.is_empty() || before.ends_with("\n\n") {
@@ -655,6 +655,14 @@ mod tests {
 
     fn cond(text: &str) -> Condition {
         parse_conditions(text).unwrap().remove(0)
+    }
+
+    #[test]
+    fn table_block_replaces_a_backwards_selection() {
+        let (out, _) = insert_table_block("a XYZ b", 5, 2);
+        assert_eq!(out, format!("a \n\n{TABLE_BLOCK_SNIPPET}\n b"));
+        let (out, _) = crate::chart::insert_chart_block("a XYZ b", 5, 2);
+        assert!(!out.contains("XYZ"), "{out}");
     }
 
     #[test]

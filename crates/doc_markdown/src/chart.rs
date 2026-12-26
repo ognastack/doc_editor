@@ -608,8 +608,8 @@ pub fn has_chart_block(source: &str, data: bool) -> bool {
 /// Returns the new text and the cursor, after `from: `.
 pub fn insert_chart_block(text: &str, start: usize, end: usize) -> (String, usize) {
     let snap = |i: usize| crate::editor_ops::snap_char_boundary(text, i);
-    let end = snap(start.max(end));
-    let start = snap(start.min(end));
+    // The selection may run either way (anchor after focus).
+    let (start, end) = (snap(start.min(end)), snap(start.max(end)));
     let before = &text[..start];
     let after = &text[end..];
     let lead = if before.is_empty() || before.ends_with("\n\n") {

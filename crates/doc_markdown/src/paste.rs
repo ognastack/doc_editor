@@ -274,20 +274,44 @@ fn lost_words(plain: &str, md: &str) -> bool {
 fn drop_data_images(md: &str) -> String {
     let mut out = String::with_capacity(md.len());
     let mut rest = md;
-    while let Some(at) = rest.find("](data:") {
-        let Some(open) = rest[..at].rfind("![") else {
+    while let Some(at) = rest.find("![") {
+        if let Some(len) = data_image_len(&rest[at..]) {
+            out.push_str(&rest[..at]);
+            rest = &rest[at + len..];
+        } else {
             out.push_str(&rest[..at + 2]);
             rest = &rest[at + 2..];
-            continue;
-        };
-        let Some(close) = rest[at..].find(')') else {
-            break;
-        };
-        out.push_str(&rest[..open]);
-        rest = &rest[at + close + 1..];
+        }
     }
     out.push_str(rest);
     out
+}
+
+/// The length of the `![alt](data:…)` picture `s` starts with, if it is one (the scheme in
+/// any case, the destination bare or in `<…>`).
+fn data_image_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = 2;
+    let mut depth = 0usize;
+    // The alt text, to its own `]` (nested brackets and escapes allowed).
+    loop {
+        match *b.get(i)? {
+            b'\\' => i += 1,
+            b'[' => depth += 1,
+            b']' if depth == 0 => break,
+            b']' => depth -= 1,
+            b'\n' => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    let dest = s.get(i + 1..)?.strip_prefix('(')?;
+    let url = dest.strip_prefix('<').unwrap_or(dest);
+    if !url.get(..5)?.eq_ignore_ascii_case("data:") {
+        return None;
+    }
+    let close = dest.find(')')?;
+    Some(i + 2 + close + 1)
 }
 
 /// A table copied from a spreadsheet has no header row, so the converter makes an empty
@@ -374,6 +398,24 @@ pub fn image_markdown(rel: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_data_pictures_are_dropped() {
+        assert_eq!(
+            drop_data_images("![Logo](https://a/b.png) Note [x](data:text/plain,1)"),
+            "![Logo](https://a/b.png) Note [x](data:text/plain,1)"
+        );
+        assert_eq!(
+            drop_data_images(
+                "a ![p](data:image/png;base64,AA) b ![Q [1]](DATA:x) c ![r](<data:y>) d"
+            ),
+            "a  b  c  d"
+        );
+        assert_eq!(
+            drop_data_images("![ok](img.png) ![x](data:"),
+            "![ok](img.png) ![x](data:"
+        );
+    }
 
     #[test]
     fn a_url_over_selected_text_makes_a_link() {
