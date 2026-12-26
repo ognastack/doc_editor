@@ -218,11 +218,15 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/screenshots");
         let names: Vec<&str> = all().iter().map(|(n, _)| *n).collect();
         let mut shots = 0;
-        for entry in std::fs::read_dir(&dir).unwrap() {
+        let entries = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for entry in entries {
             let file = entry.unwrap().file_name().to_string_lossy().into_owned();
-            let Some(shot) = file.strip_suffix(".png") else {
+            let Some((shot, ext)) = file.rsplit_once('.') else {
                 continue;
             };
+            if !ext.eq_ignore_ascii_case("png") {
+                continue;
+            }
             let scene = RENAMED
                 .iter()
                 .find(|(s, _)| *s == shot)
@@ -231,5 +235,11 @@ mod tests {
             shots += 1;
         }
         assert!(shots > 0, "screenshots found in {}", dir.display());
+        for (shot, _) in RENAMED {
+            assert!(
+                dir.join(format!("{shot}.png")).exists(),
+                "{shot}.png is still used"
+            );
+        }
     }
 }

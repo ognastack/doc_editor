@@ -1,4 +1,4 @@
-//! The editor and preview: split layouts, tables, the slash menu, callouts, pasting, find.
+//! The editor and preview: split layouts, the table editor, the slash menu, callouts, pasting, find.
 
 use super::*;
 
