@@ -4,6 +4,7 @@ pub mod buffers;
 pub mod chart;
 pub mod clip;
 pub mod commands;
+pub mod drawing;
 pub mod events;
 pub mod files;
 pub mod graph;

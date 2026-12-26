@@ -76,6 +76,17 @@ pub trait VaultStore: Send + Sync {
         let _ = rel_path;
         None
     }
+
+    /// Write a vault file that isn't a note (a drawing), path-checked as notes are. With
+    /// `create_new` it never replaces a file (AlreadyExists); otherwise it replaces the file
+    /// whole, crash-safely. Returns the normalized vault path. Stores that can't refuse.
+    fn write_file_bytes(&self, rel_path: &Path, bytes: &[u8], create_new: bool) -> Result<PathBuf> {
+        let _ = (bytes, create_new);
+        Err(StorageError::PermissionDenied(format!(
+            "this vault can't store {}",
+            rel_path.display()
+        )))
+    }
 }
 
 /// What a store knows about a file without reading it.

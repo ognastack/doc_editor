@@ -118,6 +118,12 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
         core_commands::EDIT_DIAGRAM,
     ),
     item(
+        "Drawing",
+        "lines, shapes, colours",
+        &["draw", "sketch", "doodle", "pen", "whiteboard", "paint"],
+        core_commands::EDIT_DRAWING,
+    ),
+    item(
         "Property Table",
         "notes and their properties",
         &["query", "properties", "database", "notes"],

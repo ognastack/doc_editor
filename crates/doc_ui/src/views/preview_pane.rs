@@ -562,7 +562,14 @@ fn chunk_el(
             }
             let path = std::path::Path::new(src);
             if path.exists() {
-                let img = cache.file(path, 260.0, scale.max(1.0));
+                // A drawing is drawn at the size it's shown (it fills the column); other
+                // pictures decode at their own size.
+                let size_pt = if is_drawing(path) {
+                    col_width.unwrap_or(740.0).clamp(260.0, 1400.0)
+                } else {
+                    260.0
+                };
+                let img = cache.file(path, size_pt, scale.max(1.0));
                 retained.insert(src.to_owned(), img.clone(), ImageSource::File);
                 Some(img)
             } else {
@@ -801,4 +808,14 @@ fn footnotes_el(
         );
     }
     list
+}
+
+/// A picture from the drawing tool: an SVG in a `Drawings` folder.
+fn is_drawing(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+        && path
+            .parent()
+            .and_then(|d| d.file_name())
+            .is_some_and(|d| d == doc_markdown::drawing::DRAWINGS_FOLDER)
 }

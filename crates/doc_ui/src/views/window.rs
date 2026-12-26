@@ -108,6 +108,9 @@ fn content_view(
             crate::views::file_view::file_view(s, path, FileViewPlace::Window, theme)
         }
         WindowContent::VaultGraph => crate::views::graph_pane::vault_graph_view(s, theme),
+        WindowContent::Drawing { file } => {
+            crate::views::drawing_window::drawing_window_view(s, key, file, theme)
+        }
     }
 }
 

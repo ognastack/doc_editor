@@ -57,6 +57,7 @@ pub mod core_commands {
     pub const CITE_SOURCE_FOOTNOTE: &str = "core.edit.cite_source_footnote";
     pub const INSERT_IMAGE: &str = "core.edit.insert_image";
     pub const EDIT_DIAGRAM: &str = "core.edit.diagram";
+    pub const EDIT_DRAWING: &str = "core.edit.drawing";
     pub const TABLE_ROW_ABOVE: &str = "core.table.row_above";
     pub const TABLE_ROW_BELOW: &str = "core.table.row_below";
     pub const TABLE_DELETE_ROW: &str = "core.table.delete_row";
@@ -437,6 +438,12 @@ impl CommandRegistry {
             (
                 core_commands::EDIT_DIAGRAM,
                 "Diagram: Edit or Insert",
+                "Edit",
+                "",
+            ),
+            (
+                core_commands::EDIT_DRAWING,
+                "Drawing: Edit or Insert",
                 "Edit",
                 "",
             ),

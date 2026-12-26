@@ -35,6 +35,7 @@ pub const FORMAT_COMMANDS: &[&str] = &[
     core_commands::INSERT_PROPERTY_TABLE,
     core_commands::INSERT_CHART,
     core_commands::EDIT_DIAGRAM,
+    core_commands::EDIT_DRAWING,
     core_commands::TABLE_ROW_ABOVE,
     core_commands::TABLE_ROW_BELOW,
     core_commands::TABLE_DELETE_ROW,
@@ -63,6 +64,10 @@ impl AppState {
         if id == core_commands::EDIT_DIAGRAM {
             // Opening a diagram doesn't need the editor's text in view.
             self.edit_or_insert_diagram();
+            return true;
+        }
+        if id == core_commands::EDIT_DRAWING {
+            self.edit_or_insert_drawing();
             return true;
         }
         let mode = match self.editing_window.clone() {

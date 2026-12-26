@@ -53,6 +53,9 @@ pub enum WindowContent {
     /// diagram, written back into the note. It follows renames, and closes when the note goes
     /// to the Trash.
     Diagram { note: PathBuf, index: usize },
+    /// A drawing (an SVG the drawing tool made) on its canvas. It follows renames, and closes
+    /// when the file goes to the Trash.
+    Drawing { file: PathBuf },
     /// A minimal content kind that exercises the window machinery (tests and the
     /// `window-probe` headless scene). It optionally follows a note: renames retitle it and
     /// moving the note to the Trash closes it, as real note-based windows will.
@@ -116,6 +119,12 @@ impl WindowContent {
             WindowContent::Diagram { note, .. } => {
                 format!("Diagram in {}", doc_storage::note_title(note))
             }
+            WindowContent::Drawing { file } => format!(
+                "Drawing: {}",
+                file.file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| file.display().to_string())
+            ),
         };
         match vault_name {
             Some(vault) if self.scope() == WindowScope::Vault => format!("{base} — {vault}"),
@@ -130,6 +139,7 @@ impl WindowContent {
             WindowContent::NoteViewer { note } => Some(note),
             WindowContent::Diagram { note, .. } => Some(note),
             WindowContent::FileViewer { path } => Some(path),
+            WindowContent::Drawing { file } => Some(file),
             WindowContent::Probe { note, .. } => note.as_deref(),
             WindowContent::PluginSlot { .. }
             | WindowContent::QuickCapture
@@ -142,6 +152,7 @@ impl WindowContent {
             // Plugins (and which ones are trusted) depend on the vault.
             WindowContent::NoteViewer { .. }
             | WindowContent::Diagram { .. }
+            | WindowContent::Drawing { .. }
             | WindowContent::FileViewer { .. }
             | WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
@@ -161,6 +172,7 @@ impl WindowContent {
             WindowContent::FileViewer { .. } => (860.0, 720.0),
             WindowContent::VaultGraph => (1040.0, 760.0),
             WindowContent::Diagram { .. } => (1100.0, 720.0),
+            WindowContent::Drawing { .. } => (1080.0, 780.0),
         }
     }
 
@@ -194,6 +206,7 @@ impl WindowContent {
                 index: *index,
             },
             WindowContent::FileViewer { .. } => WindowContent::FileViewer { path: note },
+            WindowContent::Drawing { .. } => WindowContent::Drawing { file: note },
             WindowContent::Probe { label, .. } => WindowContent::Probe {
                 label: label.clone(),
                 note: Some(note),
