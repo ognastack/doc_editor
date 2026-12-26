@@ -60,6 +60,12 @@ pub struct HostCallMutations {
     pub kv_updates: HashMap<String, serde_json::Value>,
     /// Vault-relative notes written or created during the call (for incremental re-indexing).
     pub written_paths: Vec<PathBuf>,
+    /// Key under which `kv_updates` are stored in the config (see
+    /// [`HostCallBridge::new_with_kv_scope`]). Set by the plugin manager.
+    pub kv_scope: String,
+    /// Order of this call's KV writes among all calls on one runtime, so writes applied out of
+    /// order (a late background result) never replace newer values. Set by the plugin manager.
+    pub kv_seq: u64,
 }
 
 impl HostCallMutations {
@@ -114,6 +120,26 @@ impl HostCallBridge {
         active_note: Option<NoteSnapshot>,
         config: &AppConfig,
     ) -> Self {
+        Self::new_with_kv_scope(
+            plugin_id,
+            plugin_id,
+            capabilities,
+            raw_store,
+            active_note,
+            config,
+        )
+    }
+
+    /// Like [`Self::new`], but the plugin's key-value store lives under `kv_scope` in the
+    /// config instead of under its bare ID (vault plugins get a per-vault scope).
+    pub fn new_with_kv_scope(
+        plugin_id: &str,
+        kv_scope: &str,
+        capabilities: HashSet<Capability>,
+        raw_store: Option<Arc<dyn VaultStore>>,
+        active_note: Option<NoteSnapshot>,
+        config: &AppConfig,
+    ) -> Self {
         let guard = CapabilityGuard::new(plugin_id, capabilities);
         let store = raw_store.map(|s| {
             ScopedVaultStore::new(
@@ -125,7 +151,7 @@ impl HostCallBridge {
         let kv_snapshot = config
             .plugins
             .kv_store
-            .get(plugin_id)
+            .get(kv_scope)
             .cloned()
             .unwrap_or_default();
 
@@ -134,7 +160,10 @@ impl HostCallBridge {
             store,
             active_note,
             kv_snapshot,
-            mutations: HostCallMutations::default(),
+            mutations: HostCallMutations {
+                kv_scope: kv_scope.to_string(),
+                ..Default::default()
+            },
             host_calls: 0,
             scope: CallScope::Interactive,
         }

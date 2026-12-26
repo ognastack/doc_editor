@@ -13,7 +13,7 @@ Doc Editor automatically discovers plugins from two directories. The first sourc
 
 > **Restricted Mode (Vault Trust):** Vault-local `.doc-editor/plugins/` binaries are never compiled or executed automatically when opening an untrusted vault. Doc Editor displays a **Restricted Mode** banner so you can inspect requested capabilities and explicitly click **Trust Vault Plugins** (revocable anytime via **Restrict Vault** or the Command Palette).
 >
-> Trust is pinned to the exact contents of each plugin folder at the moment you trust the vault (a BLAKE3 fingerprint of every file). A plugin that is added or modified afterwards — for example by `git pull` — returns to **Untrusted** until you approve it again.
+> Trust is pinned to the exact contents of each plugin folder at the moment you trust the vault (a BLAKE3 fingerprint of every file). A plugin that is added or modified afterwards — for example by `git pull` — returns to **Untrusted** until you approve it again. The check runs on the very bytes of `plugin.json` and the module that are loaded, so a file swapped while the plugin loads cannot run under the earlier approval. A plugin folder may itself be a symlink, but a plugin containing a folder symlink can never be trusted.
 
 Each plugin folder contains two files:
 
@@ -71,15 +71,15 @@ Every host call and extension point is gated by `capabilities`:
 
 | Capability | Access Granted |
 | :--- | :--- |
-| `vault:read` | List notes and read note contents inside the open vault |
+| `vault:read` | List notes and read note contents inside the open vault. Also needed to return the `OpenNote` effect (an opened note becomes the active note) |
 | `vault:write` | Create and update notes inside the open vault (path-traversal guarded) |
-| `editor:read` | Read the active note snapshot (path, content, cursor, link counts, `#tags`, YAML frontmatter) |
-| `editor:write` | Insert text into the active editor buffer |
+| `editor:read` | Read the active note snapshot (path, content, cursor, link counts, `#tags`, YAML frontmatter). Without it, requests carry no `active_note` and `GetActiveNote` is refused |
+| `editor:write` | Insert text into the active editor buffer, by the `InsertEditorText` host call or the `InsertText` effect |
 | `commands:register` | Register commands in the Command Palette (`Cmd/Ctrl+P`). Command ids must be namespaced as `<plugin-id>.<name>`; ids outside your namespace (including `core.*`) are ignored |
 | `markdown:block` | Intercept declared fenced code blocks (` ```lang `) as Markdown, `UiNode` cards, or GPU-rasterized SVG (`BlockRenderOutput::Svg`) |
 | `markdown:transform` | Run pre-render Markdown transforms |
 | `ui:slot` | Contribute declarative `UiNode` widgets to sidebar, inspector, status bar, or a window of their own |
-| `storage:kv` | Read/write isolated per-plugin JSON settings via `KvGet` / `KvSet` |
+| `storage:kv` | Read/write isolated per-plugin JSON settings via `KvGet` / `KvSet`. A vault plugin's store is per vault: the same plugin ID in another vault, or installed globally, has a store of its own |
 
 ### Slot locations & plugin windows
 
@@ -104,6 +104,7 @@ PluginResponse::CommandResult {
 - **Render requests are read-only.** During `RenderBlock`, `TransformMarkdown` and `RenderSlot` (which run speculatively on every keystroke) the host refuses `WriteNote`, `CreateNote`, `InsertEditorText`, `ShowToast` and `KvSet`. Perform side effects from commands, UI actions, lifecycle events or `Init`.
 - Each `host_call` costs 10,000 fuel plus 1 fuel per request/response byte, and one plugin invocation may make at most 512 host calls.
 - Per invocation: at most 16 toasts (500 characters each) and 1 MiB of editor inserts. Per plugin KV store: keys ≤ 256 bytes, values ≤ 64 KiB, ≤ 256 keys, ≤ 1 MiB total.
+- **Returned effects are capped too.** A response carries at most 64 effects, 16 `Notify` effects (500 characters each, as is a `CommandResult` message), 1 MiB of `InsertText` and one `RefreshSlots`; effects past a cap, and effects the plugin lacks the capability for (`InsertText` without `editor:write`, `OpenNote` without `vault:read`), are dropped. Inserts and toasts made through host calls count against the same caps as the returned effects, not on top of them.
 
 ## Quickstart in Rust (`doc_plugin_sdk`)
 

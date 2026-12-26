@@ -414,6 +414,41 @@ impl AppConfig {
         plugin_dir_fingerprint(plugin_dir).as_deref() == Some(approved.as_str())
     }
 
+    /// `true` if the vault is trusted and holds an approval for a plugin folder of this name.
+    /// Cheap (reads nothing); the loader uses it to decide whether to read a module at all.
+    pub fn has_vault_plugin_approval(&self, vault_root: &Path, plugin_dir: &Path) -> bool {
+        let key = vault_root.to_string_lossy().to_string();
+        self.plugins.trusted_vaults.contains(&key)
+            && plugin_dir.file_name().is_some_and(|name| {
+                self.plugins
+                    .trusted_plugin_fingerprints
+                    .get(&key)
+                    .is_some_and(|m| m.contains_key(name.to_string_lossy().as_ref()))
+            })
+    }
+
+    /// Like [`Self::is_vault_plugin_trusted`], but `loaded` gives the bytes the caller has
+    /// already read (relative slash path, bytes), and those are hashed in place of the files
+    /// on disk. Trust is then checked against exactly the bytes that will run, so a file
+    /// swapped between the check and the read cannot slip through.
+    pub fn is_vault_plugin_trusted_with(
+        &self,
+        vault_root: &Path,
+        plugin_dir: &Path,
+        loaded: &[(&str, &[u8])],
+    ) -> bool {
+        if !self.has_vault_plugin_approval(vault_root, plugin_dir) {
+            return false;
+        }
+        let key = vault_root.to_string_lossy().to_string();
+        let name = plugin_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let approved = &self.plugins.trusted_plugin_fingerprints[&key][&name];
+        plugin_dir_fingerprint_with(plugin_dir, loaded).as_deref() == Some(approved.as_str())
+    }
+
     pub fn is_agent_enabled_for(&self, vault_root: &Path) -> bool {
         let key = vault_root.to_string_lossy().to_string();
         self.agent.enabled_vaults.contains(&key)
@@ -470,29 +505,65 @@ pub fn fingerprint_plugin_dirs(plugins_root: &Path) -> HashMap<String, String> {
 
 /// BLAKE3 over every file in a plugin directory (relative path + length + bytes, in sorted
 /// order). File symlinks are hashed by the content they point to, since that is what the
-/// loader reads.
+/// loader reads. A folder symlink inside the plugin directory is not followed, so its contents
+/// could change without changing the hash: a plugin directory containing one (or one that
+/// cannot be fully read) has no fingerprint and can never be trusted. The plugin directory
+/// itself may be a symlink: its contents are walked and hashed like any other.
 pub fn plugin_dir_fingerprint(plugin_dir: &Path) -> Option<String> {
-    let mut files: Vec<(String, PathBuf)> = walkdir::WalkDir::new(plugin_dir)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_file())
-        .filter_map(|e| {
-            let rel = e.path().strip_prefix(plugin_dir).ok()?;
-            Some((crate::normalize_slash_path(rel), e.path().to_path_buf()))
-        })
-        .collect();
+    plugin_dir_fingerprint_with(plugin_dir, &[])
+}
+
+/// [`plugin_dir_fingerprint`], hashing the given in-memory bytes (keyed by relative slash
+/// path) in place of those files on disk. Each given file must still exist in the folder,
+/// or there is no fingerprint.
+pub fn plugin_dir_fingerprint_with(plugin_dir: &Path, loaded: &[(&str, &[u8])]) -> Option<String> {
+    let mut overrides: HashMap<&str, &[u8]> = HashMap::new();
+    for &(rel, bytes) in loaded {
+        // The same file read twice must have read the same both times.
+        if overrides
+            .insert(rel, bytes)
+            .is_some_and(|prev| prev != bytes)
+        {
+            return None;
+        }
+    }
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for entry in walkdir::WalkDir::new(plugin_dir).follow_links(false) {
+        let entry = entry.ok()?;
+        if entry.depth() > 0 && entry.path_is_symlink() && entry.path().is_dir() {
+            return None;
+        }
+        if !entry.path().is_file() {
+            continue;
+        }
+        let rel = entry.path().strip_prefix(plugin_dir).ok()?;
+        files.push((crate::normalize_slash_path(rel), entry.path().to_path_buf()));
+    }
     if files.is_empty() {
         return None;
     }
     files.sort();
+    let mut used = 0;
     let mut hasher = blake3::Hasher::new();
     for (rel, abs) in files {
-        let bytes = fs::read(&abs).ok()?;
+        let read;
+        let bytes: &[u8] = match overrides.get(rel.as_str()) {
+            Some(b) => {
+                used += 1;
+                b
+            }
+            None => {
+                read = fs::read(&abs).ok()?;
+                &read
+            }
+        };
         hasher.update(rel.as_bytes());
         hasher.update(&[0]);
         hasher.update(&(bytes.len() as u64).to_le_bytes());
-        hasher.update(&bytes);
+        hasher.update(bytes);
+    }
+    if used != overrides.len() {
+        return None;
     }
     Some(hasher.finalize().to_hex().to_string())
 }
@@ -620,5 +691,83 @@ mod tests {
             loaded.plugin_kv_get("demo", "wpm"),
             Some(&serde_json::json!(220))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_folder_with_a_folder_symlink_cannot_be_trusted() {
+        let vault = TempDir::new().unwrap();
+        let plugins = AppConfig::vault_plugins_dir(vault.path());
+        let p = plugins.join("p");
+        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(plugins.join("mutable")).unwrap();
+        fs::write(plugins.join("mutable/plugin.wasm"), "v1").unwrap();
+        fs::write(p.join("plugin.json"), "{}").unwrap();
+        std::os::unix::fs::symlink("../mutable", p.join("sub")).unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.set_vault_trusted(vault.path(), true);
+        assert!(!cfg.is_vault_plugin_trusted(vault.path(), &p));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_plugin_folder_can_be_trusted() {
+        let vault = TempDir::new().unwrap();
+        let elsewhere = TempDir::new().unwrap();
+        let real = elsewhere.path().join("real");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("plugin.json"), "{}").unwrap();
+        fs::write(real.join("plugin.wasm"), "v1").unwrap();
+        let plugins = AppConfig::vault_plugins_dir(vault.path());
+        fs::create_dir_all(&plugins).unwrap();
+        let p = plugins.join("p");
+        std::os::unix::fs::symlink(&real, &p).unwrap();
+
+        // Same hash as the real folder: the link itself is not part of the contents.
+        assert!(plugin_dir_fingerprint(&p).is_some());
+        assert_eq!(plugin_dir_fingerprint(&p), plugin_dir_fingerprint(&real));
+        let mut cfg = AppConfig::default();
+        cfg.set_vault_trusted(vault.path(), true);
+        assert!(cfg.is_vault_plugin_trusted(vault.path(), &p));
+        fs::write(real.join("plugin.wasm"), "v2").unwrap();
+        assert!(!cfg.is_vault_plugin_trusted(vault.path(), &p));
+    }
+
+    #[test]
+    fn trust_can_be_checked_against_bytes_already_read() {
+        let vault = TempDir::new().unwrap();
+        let plugins = AppConfig::vault_plugins_dir(vault.path());
+        let a = plugins.join("a");
+        fs::create_dir_all(a.join("bin")).unwrap();
+        fs::write(a.join("plugin.json"), "{}").unwrap();
+        fs::write(a.join("bin/plugin.wasm"), "v1").unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.set_vault_trusted(vault.path(), true);
+        assert!(cfg.has_vault_plugin_approval(vault.path(), &a));
+        assert!(!cfg.has_vault_plugin_approval(vault.path(), &plugins.join("b")));
+
+        // The approved bytes match; the hash is the same as hashing the files on disk.
+        let approved: &[(&str, &[u8])] = &[("plugin.json", b"{}"), ("bin/plugin.wasm", b"v1")];
+        assert_eq!(
+            plugin_dir_fingerprint_with(&a, approved),
+            plugin_dir_fingerprint(&a)
+        );
+        assert!(cfg.is_vault_plugin_trusted_with(vault.path(), &a, approved));
+        // Bytes read before a swap are checked, not whatever is on disk now.
+        assert!(!cfg.is_vault_plugin_trusted_with(
+            vault.path(),
+            &a,
+            &[("bin/plugin.wasm", b"evil")]
+        ));
+        fs::write(a.join("bin/plugin.wasm"), "evil").unwrap();
+        assert!(cfg.is_vault_plugin_trusted_with(vault.path(), &a, approved));
+        // A loaded file that is no longer in the folder, or read differently twice: no.
+        assert!(!cfg.is_vault_plugin_trusted_with(vault.path(), &a, &[("gone.wasm", b"v1")]));
+        assert!(!cfg.is_vault_plugin_trusted_with(
+            vault.path(),
+            &a,
+            &[("plugin.json", b"{}"), ("plugin.json", b"[]")]
+        ));
     }
 }
