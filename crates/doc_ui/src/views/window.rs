@@ -607,6 +607,35 @@ pub fn main_window_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {
     s.window_focus_changed(focused, tx);
 }
 
+/// App quit hook (`App::on_quit_request_with_reason`): saves everything it can, and holds the
+/// first quit while edits can't be saved (see `state::quit`).
+pub fn on_quit_request(
+    s: &mut AppState,
+    reason: rune::QuitReason,
+    tx: &mut Tx,
+) -> rune::QuitResponse {
+    if s.quit_requested(reason.is_session_end()) {
+        rune::QuitResponse::Quit
+    } else {
+        // The status bar saying why is in the main window.
+        tx.focus_window(MAIN_WINDOW);
+        rune::QuitResponse::Defer
+    }
+}
+
+/// App quit hook (`App::on_quit`), run before any window closes for the quit: the last
+/// chance to write edits still waiting for autosave, and diagram windows' drafts.
+pub fn on_quit(s: &mut AppState, _tx: &mut Tx) {
+    s.flush_before_quit();
+}
+
+/// Main-window close hook (`App::on_close`). Autosave runs in the main window's poll, so the
+/// notes' edits are written now. Only the notes: on a quit the extra windows may already be
+/// gone, and the session saved by [`on_quit`] keeps them for next time.
+pub fn main_window_close(s: &mut AppState, _tx: &mut Tx) {
+    s.flush_notes_on_close();
+}
+
 /// Work the main window's `poll` does for windows: open and focus the windows asked for.
 pub fn main_window_poll(s: &mut AppState, tx: &mut Tx) {
     s.flush_window_requests(tx);

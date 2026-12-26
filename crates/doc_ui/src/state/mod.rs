@@ -20,6 +20,7 @@ pub mod paste;
 mod plugin_bridge;
 mod plugin_windows;
 pub mod preview;
+mod quit;
 mod scroll;
 pub mod slash;
 mod tables;
@@ -239,6 +240,8 @@ pub struct AppState {
 
     // Status message
     pub status_message: Option<(String, Instant)>,
+    /// When a quit was last held for edits that couldn't be saved (see `state::quit`).
+    pub quit_held_at: Option<Instant>,
 
     // Disable disk config persistence during headless test scenes
     pub persist_enabled: bool,
@@ -300,6 +303,7 @@ impl AppState {
             viewer_docs: HashMap::new(),
             slash: Default::default(),
             status_message: None,
+            quit_held_at: None,
             persist_enabled: true,
         };
         {

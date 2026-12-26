@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use doc_kernel::core_commands;
 use doc_plugin_host::{PluginManager, ThreadedPluginRuntime};
 use doc_ui::{
-    AppState, app_view, main_window_focus, main_window_poll, on_ime, on_key_capture, on_open_files,
+    AppState, app_view, main_window_close, main_window_focus, main_window_poll, on_ime,
+    on_key_capture, on_open_files, on_quit, on_quit_request,
 };
 use rune::{App, AppSpec, Chrome, Tx, Waker};
 
@@ -89,5 +90,10 @@ fn main() {
         .on_ime(on_ime)
         .on_focus(main_window_focus)
         .on_open_files(on_open_files)
+        // Edits still waiting for autosave, and diagram windows' drafts, are written before
+        // the app quits or its window closes; a quit waits while some can't be.
+        .on_quit_request_with_reason(on_quit_request)
+        .on_quit(on_quit)
+        .on_close(main_window_close)
         .run();
 }
