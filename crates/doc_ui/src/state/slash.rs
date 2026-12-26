@@ -32,7 +32,8 @@ const fn item(
     }
 }
 
-pub const SLASH_ITEMS: &[SlashItem] = &[
+/// The slash menu's own entries (line styles); the insert tools' entries follow them.
+const LINE_ITEMS: &[SlashItem] = &[
     item(
         "Heading 1",
         "# ",
@@ -81,68 +82,27 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
         &["fence", "snippet", "pre"],
         core_commands::FORMAT_CODE_BLOCK,
     ),
-    item(
-        "Table",
-        "| | |",
-        &["grid", "columns"],
-        core_commands::INSERT_MARKDOWN_TABLE,
-    ),
-    item(
-        "Divider",
-        "---",
-        &["hr", "rule", "line", "separator"],
-        core_commands::INSERT_DIVIDER,
-    ),
-    item(
-        "Callout",
-        "> [!note]",
-        &["note", "tip", "warning", "admonition", "alert", "info"],
-        core_commands::INSERT_CALLOUT,
-    ),
-    item(
-        "Footnote",
-        "[^1]",
-        &["reference", "cite", "endnote"],
-        core_commands::INSERT_FOOTNOTE,
-    ),
-    item(
-        "Image",
-        "![]()",
-        &["img", "picture", "photo"],
-        core_commands::INSERT_IMAGE,
-    ),
-    item(
-        "Diagram",
-        "Mermaid, in its window",
-        &["mermaid", "flowchart", "chart", "graph"],
-        core_commands::EDIT_DIAGRAM,
-    ),
-    item(
-        "Drawing",
-        "lines, shapes, colours",
-        &["draw", "sketch", "doodle", "pen", "whiteboard", "paint"],
-        core_commands::EDIT_DRAWING,
-    ),
-    item(
-        "Property Table",
-        "notes and their properties",
-        &["query", "properties", "database", "notes"],
-        core_commands::INSERT_PROPERTY_TABLE,
-    ),
-    item(
-        "Chart",
-        "from notes or a CSV file",
-        &["plot", "bar", "pie", "csv", "data"],
-        core_commands::INSERT_CHART,
-    ),
 ];
+
+/// Every entry the menu offers, in order: the line styles, then the insert tools that have a
+/// slash entry ([`crate::insert_tools::INSERT_TOOLS`]).
+pub fn slash_items() -> &'static [SlashItem] {
+    static ITEMS: std::sync::LazyLock<Vec<SlashItem>> = std::sync::LazyLock::new(|| {
+        let tools = crate::insert_tools::INSERT_TOOLS.iter().filter_map(|t| {
+            let e = t.slash.as_ref()?;
+            Some(item(e.name, e.hint, e.aliases, t.command))
+        });
+        LINE_ITEMS.iter().copied().chain(tools).collect()
+    });
+    &ITEMS
+}
 
 /// The items `query` finds, best first: names starting with it, then names with a word
 /// starting with it, then aliases starting with it, then names containing it. Case is ignored.
 pub fn slash_matches(query: &str) -> Vec<&'static SlashItem> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
-        return SLASH_ITEMS.iter().collect();
+        return slash_items().iter().collect();
     }
     let rank = |it: &SlashItem| -> Option<u8> {
         let name = it.name.to_lowercase();
@@ -158,7 +118,7 @@ pub fn slash_matches(query: &str) -> Vec<&'static SlashItem> {
             None
         }
     };
-    let mut hits: Vec<(u8, usize, &SlashItem)> = SLASH_ITEMS
+    let mut hits: Vec<(u8, usize, &SlashItem)> = slash_items()
         .iter()
         .enumerate()
         .filter_map(|(i, it)| rank(it).map(|r| (r, i, it)))
@@ -349,13 +309,11 @@ impl AppState {
         };
         let range = menu.slash..edit.focus;
         // Commands that edit the text in one step take the `/query` out in that same step, so
-        // one undo brings it back. The two that insert their own way get it removed first.
-        let own_way = [
-            core_commands::EDIT_DIAGRAM,
-            core_commands::INSERT_PROPERTY_TABLE,
-            core_commands::INSERT_CHART,
-        ];
-        if own_way.contains(&command) {
+        // one undo brings it back. Tools that insert their own way get it removed first.
+        let first = crate::insert_tools::insert_tool(command)
+            .and_then(|t| t.slash.as_ref())
+            .is_some_and(|e| e.clears_query_first);
+        if first {
             let mut text = edit.text.clone();
             text.replace_range(range, "");
             edit.replace_text_recorded(&text);
@@ -398,7 +356,7 @@ mod tests {
 
     #[test]
     fn queries_find_blocks_by_name_and_alias() {
-        assert_eq!(names("").len(), SLASH_ITEMS.len());
+        assert_eq!(names("").len(), slash_items().len());
         assert_eq!(names("h")[..3], ["Heading 1", "Heading 2", "Heading 3"]);
         assert_eq!(names("h2")[0], "Heading 2");
         assert_eq!(names("todo"), ["Checklist"]);
