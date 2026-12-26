@@ -309,13 +309,11 @@ impl AppState {
         };
         let range = menu.slash..edit.focus;
         // Commands that edit the text in one step take the `/query` out in that same step, so
-        // one undo brings it back. The two that insert their own way get it removed first.
-        let own_way = [
-            core_commands::EDIT_DIAGRAM,
-            core_commands::INSERT_PROPERTY_TABLE,
-            core_commands::INSERT_CHART,
-        ];
-        if own_way.contains(&command) {
+        // one undo brings it back. Tools that insert their own way get it removed first.
+        let first = crate::insert_tools::insert_tool(command)
+            .and_then(|t| t.slash.as_ref())
+            .is_some_and(|e| e.clears_query_first);
+        if first {
             let mut text = edit.text.clone();
             text.replace_range(range, "");
             edit.replace_text_recorded(&text);

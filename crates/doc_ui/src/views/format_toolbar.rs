@@ -171,12 +171,17 @@ fn insert_buttons(
             .iter()
             .filter_map(|t| Some((t, t.toolbar.as_ref()?)))
     };
-    let mut out = vec![gap()];
-    for (tool, b) in tools().filter(|(t, _)| t.edits_in_place) {
+    let mut out = Vec::new();
+    for (i, (tool, b)) in tools().filter(|(t, _)| t.edits_in_place).enumerate() {
+        if i == 0 {
+            out.push(gap());
+        }
         out.push(in_place(b.icon, b.label, b.help, tool.command, false));
     }
-    out.push(gap());
-    for (tool, b) in tools().filter(|(t, _)| !t.edits_in_place) {
+    for (i, (tool, b)) in tools().filter(|(t, _)| !t.edits_in_place).enumerate() {
+        if i == 0 {
+            out.push(gap());
+        }
         let cmd = tool.command;
         out.push(
             // Opens a window, so the editor isn't refocused.

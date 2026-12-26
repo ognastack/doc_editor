@@ -58,6 +58,20 @@ pub mod core_commands {
     pub const INSERT_IMAGE: &str = "core.edit.insert_image";
     pub const EDIT_DIAGRAM: &str = "core.edit.diagram";
     pub const EDIT_DRAWING: &str = "core.edit.drawing";
+    /// The commands that insert something into a note at the cursor: the UI describes each as
+    /// an insert tool (its button, slash entry and handler), and a test there checks it does.
+    pub const INSERTS: &[&str] = &[
+        FORMAT_LINK,
+        INSERT_IMAGE,
+        INSERT_MARKDOWN_TABLE,
+        INSERT_DIVIDER,
+        INSERT_CALLOUT,
+        INSERT_FOOTNOTE,
+        EDIT_DIAGRAM,
+        EDIT_DRAWING,
+        INSERT_PROPERTY_TABLE,
+        INSERT_CHART,
+    ];
     pub const TABLE_ROW_ABOVE: &str = "core.table.row_above";
     pub const TABLE_ROW_BELOW: &str = "core.table.row_below";
     pub const TABLE_DELETE_ROW: &str = "core.table.delete_row";

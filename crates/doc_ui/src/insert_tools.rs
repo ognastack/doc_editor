@@ -43,10 +43,14 @@ pub struct SlashEntry {
     pub hint: &'static str,
     /// Other words that find it.
     pub aliases: &'static [&'static str],
+    /// Picked from the menu, the `/query` is taken out as its own step before it runs. Tools
+    /// that edit the text in one step take it out in that same step instead, so one undo
+    /// brings it back.
+    pub clears_query_first: bool,
 }
 
-/// Every insert tool, in toolbar and slash menu order. On the toolbar, the tools that edit in
-/// place come first, then a gap, then those that open a window.
+/// Every insert tool, in slash menu order. The toolbar shows those with a button in the same
+/// order, but grouped: the tools that edit in place, a gap, then those that open a window.
 pub static INSERT_TOOLS: &[InsertTool] = &[
     InsertTool {
         command: core_commands::FORMAT_LINK,
@@ -72,6 +76,7 @@ pub static INSERT_TOOLS: &[InsertTool] = &[
             name: "Image",
             hint: "![]()",
             aliases: &["img", "picture", "photo"],
+            clears_query_first: false,
         }),
     },
     InsertTool {
@@ -87,6 +92,7 @@ pub static INSERT_TOOLS: &[InsertTool] = &[
             name: "Table",
             hint: "| | |",
             aliases: &["grid", "columns"],
+            clears_query_first: false,
         }),
     },
     InsertTool {
@@ -102,6 +108,7 @@ pub static INSERT_TOOLS: &[InsertTool] = &[
             name: "Divider",
             hint: "---",
             aliases: &["hr", "rule", "line", "separator"],
+            clears_query_first: false,
         }),
     },
     InsertTool {
@@ -113,6 +120,7 @@ pub static INSERT_TOOLS: &[InsertTool] = &[
             name: "Callout",
             hint: "> [!note]",
             aliases: &["note", "tip", "warning", "admonition", "alert", "info"],
+            clears_query_first: false,
         }),
     },
     InsertTool {
@@ -124,6 +132,7 @@ pub static INSERT_TOOLS: &[InsertTool] = &[
             name: "Footnote",
             hint: "[^1]",
             aliases: &["reference", "cite", "endnote"],
+            clears_query_first: false,
         }),
     },
     InsertTool {
@@ -139,6 +148,7 @@ pub static INSERT_TOOLS: &[InsertTool] = &[
             name: "Diagram",
             hint: "Mermaid, in its window",
             aliases: &["mermaid", "flowchart", "chart", "graph"],
+            clears_query_first: true,
         }),
     },
     InsertTool {
@@ -154,6 +164,7 @@ pub static INSERT_TOOLS: &[InsertTool] = &[
             name: "Drawing",
             hint: "lines, shapes, colours",
             aliases: &["draw", "sketch", "doodle", "pen", "whiteboard", "paint"],
+            clears_query_first: false,
         }),
     },
     InsertTool {
@@ -165,6 +176,7 @@ pub static INSERT_TOOLS: &[InsertTool] = &[
             name: "Property Table",
             hint: "notes and their properties",
             aliases: &["query", "properties", "database", "notes"],
+            clears_query_first: true,
         }),
     },
     InsertTool {
@@ -176,6 +188,7 @@ pub static INSERT_TOOLS: &[InsertTool] = &[
             name: "Chart",
             hint: "from notes or a CSV file",
             aliases: &["plot", "bar", "pie", "csv", "data"],
+            clears_query_first: true,
         }),
     },
 ];
@@ -189,21 +202,19 @@ pub fn insert_tool(id: &str) -> Option<&'static InsertTool> {
 mod tests {
     use super::*;
 
-    /// Every kernel command that inserts something is an insert tool, and every insert tool
-    /// is a kernel command: one can't be added without the other.
+    /// The kernel's insert commands and the tools are the same set: one can't be added
+    /// without the other.
     #[test]
     fn every_insert_command_is_a_tool_and_back() {
         let registry = doc_kernel::CommandRegistry::with_core_commands();
-        let mut kernel: Vec<&str> = registry
-            .all()
-            .iter()
-            .filter(|c| c.title.contains("Insert"))
-            .map(|c| c.id.as_str())
-            .collect();
+        let mut kernel: Vec<&str> = core_commands::INSERTS.to_vec();
         let mut tools: Vec<&str> = INSERT_TOOLS.iter().map(|t| t.command).collect();
         kernel.sort();
         tools.sort();
         assert_eq!(kernel, tools);
+        for id in tools {
+            assert!(registry.get(id).is_some(), "{id} is in the palette");
+        }
     }
 
     #[test]
@@ -217,6 +228,59 @@ mod tests {
                 !crate::state::formatting::FORMAT_COMMANDS.contains(&id),
                 "{id} is a tool, not in FORMAT_COMMANDS too"
             );
+        }
+        let slash: Vec<&str> = crate::state::slash::slash_items()
+            .iter()
+            .map(|i| i.command)
+            .collect();
+        for (i, id) in slash.iter().enumerate() {
+            assert!(!slash[..i].contains(id), "{id} is in the slash menu once");
+        }
+    }
+
+    /// Every tool, run as its command on a note: in Split each one inserts (or opens its
+    /// window); in Preview the in-place ones wait and say why, and the text is untouched.
+    #[test]
+    fn every_tool_inserts_in_split_and_waits_in_preview() {
+        use doc_storage::config::ViewMode;
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.md"), "Hello\n").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s.open_note(std::path::Path::new("a.md"), None);
+        let reset = |s: &mut AppState| {
+            let edit = s.active_edit_mut().unwrap();
+            edit.replace_text_recorded("Hello\n");
+            edit.anchor = 6;
+            edit.focus = 6;
+            s.on_active_buffer_changed();
+            s.status_message = None;
+        };
+        for tool in INSERT_TOOLS {
+            s.kernel.config.view_mode = ViewMode::Split;
+            reset(&mut s);
+            let windows = s.windows.registry.entries().len();
+            assert!(s.run_format_command(tool.command), "{}", tool.command);
+            let text = s.active_edit().unwrap().text.clone();
+            if tool.edits_in_place {
+                assert_ne!(text, "Hello\n", "{} inserted", tool.command);
+            } else {
+                let opened = s.windows.registry.entries().len() > windows;
+                assert!(opened, "{} opened its window", tool.command);
+            }
+
+            s.kernel.config.view_mode = ViewMode::Preview;
+            reset(&mut s);
+            s.run_format_command(tool.command);
+            if tool.edits_in_place {
+                assert_eq!(s.active_edit().unwrap().text, "Hello\n", "{}", tool.command);
+                let status = s.status_message.as_ref().map(|(m, _)| m.as_str());
+                assert_eq!(status, Some("Switch to Editor or Split to format text"));
+            }
         }
     }
 }
