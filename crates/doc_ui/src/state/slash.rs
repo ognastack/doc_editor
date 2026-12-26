@@ -94,6 +94,18 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
         core_commands::INSERT_DIVIDER,
     ),
     item(
+        "Callout",
+        "> [!note]",
+        &["note", "tip", "warning", "admonition", "alert", "info"],
+        core_commands::INSERT_CALLOUT,
+    ),
+    item(
+        "Footnote",
+        "[^1]",
+        &["reference", "cite", "endnote"],
+        core_commands::INSERT_FOOTNOTE,
+    ),
+    item(
         "Image",
         "![]()",
         &["img", "picture", "photo"],

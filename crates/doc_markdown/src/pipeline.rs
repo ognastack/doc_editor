@@ -2,6 +2,10 @@ use crate::bridge::{
     CheckboxSpan, HeadingAnchor, ParsedWikilink, parse_checkboxes, parse_headings, parse_wikilinks,
     rewrite_chunk_for_preview, toggle_checkbox_in_source,
 };
+use crate::callout::{
+    CalloutKind, Footnote, find_callouts, footnote_defs, number_footnotes, plain_text,
+    render_footnote_refs,
+};
 use crate::fence::{FenceLine, FenceTracker};
 use crate::metadata::{NoteMetadata, parse_note_metadata};
 use serde::{Deserialize, Serialize};
@@ -51,6 +55,94 @@ pub enum PreviewSegment {
         raw_body: String,
         payload: serde_json::Value,
     },
+    /// A `> [!kind] Title` quote, drawn as a coloured box. Its body is segments of its own
+    /// (it can hold further callouts), with task maps into the raw source as chunks have.
+    Callout {
+        kind: CalloutKind,
+        title: String,
+        /// `Some(false)` when written folded (`[!kind]-`), `Some(true)` for `[!kind]+`.
+        fold: Option<bool>,
+        body: Vec<PreviewSegment>,
+    },
+}
+
+impl PreviewSegment {
+    /// Run `f` on every task map in this segment, a callout's body included.
+    pub fn for_each_task_map(&mut self, f: &mut impl FnMut(&mut Vec<Option<usize>>)) {
+        match self {
+            PreviewSegment::MarkdownChunk { task_map, .. } => f(task_map),
+            PreviewSegment::Callout { body, .. } => {
+                body.iter_mut().for_each(|seg| seg.for_each_task_map(f))
+            }
+            PreviewSegment::CustomBlock { .. } => {}
+        }
+    }
+}
+
+/// A footnote as the preview lists it under the note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedFootnote {
+    pub number: usize,
+    pub label: String,
+    /// Its text, prepared as a chunk is (wikilinks and pictures resolved).
+    pub markdown: String,
+}
+
+/// Deepest callout drawn inside callouts; deeper ones show as quotes.
+const MAX_CALLOUT_DEPTH: usize = 4;
+
+/// `markdown` (with `task_map`) as chunks and the callouts between them.
+fn split_callouts(
+    markdown: String,
+    task_map: Vec<Option<usize>>,
+    depth: usize,
+) -> Vec<PreviewSegment> {
+    let callouts = if depth < MAX_CALLOUT_DEPTH {
+        find_callouts(&markdown)
+    } else {
+        Vec::new()
+    };
+    if callouts.is_empty() {
+        return vec![PreviewSegment::MarkdownChunk { markdown, task_map }];
+    }
+    let mut tasks = task_map.into_iter();
+    let mut take = |text: &str| -> Vec<Option<usize>> {
+        let n = parse_checkboxes(text).len();
+        (0..n).map(|_| tasks.next().flatten()).collect()
+    };
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for c in callouts {
+        let before = &markdown[at..c.range.start];
+        let before_tasks = take(before);
+        if !before.trim().is_empty() {
+            out.push(PreviewSegment::MarkdownChunk {
+                markdown: before.to_owned(),
+                task_map: before_tasks,
+            });
+        }
+        let mut body_tasks = take(&markdown[c.range.clone()]);
+        if parse_checkboxes(&c.body).len() != body_tasks.len() {
+            body_tasks = vec![None; parse_checkboxes(&c.body).len()];
+        }
+        out.push(PreviewSegment::Callout {
+            kind: c.kind,
+            // Rewritten already (links, footnote numbers): shown as words.
+            title: plain_text(&c.title),
+            fold: c.fold,
+            body: split_callouts(c.body, body_tasks, depth + 1),
+        });
+        at = c.range.end;
+    }
+    let tail = &markdown[at..];
+    let tail_tasks = take(tail);
+    if !tail.trim().is_empty() {
+        out.push(PreviewSegment::MarkdownChunk {
+            markdown: tail.to_owned(),
+            task_map: tail_tasks,
+        });
+    }
+    out
 }
 
 /// Full output of the extensible Markdown preparation pipeline.
@@ -62,6 +154,8 @@ pub struct PreparedDocument {
     pub headings: Vec<HeadingAnchor>,
     pub wikilinks: Vec<ParsedWikilink>,
     pub metadata: NoteMetadata,
+    /// The footnotes the note refers to, in number order, listed under it.
+    pub footnotes: Vec<PreparedFootnote>,
     /// Unique to this preparation: each prepared document gets a new one, and a clone keeps
     /// it. A view can cache what it draws from `segments` and `metadata` under it.
     pub revision: u64,
@@ -156,6 +250,7 @@ where
     let mut pending_md = String::new();
     let mut pending_tasks: Vec<Option<usize>> = Vec::new();
     let mut cursor = metadata.body_start_byte.min(raw_source.len());
+    let notes = number_footnotes(&raw_source[cursor..]);
     let mut seen_raw_checkboxes = if cursor > 0 {
         parse_checkboxes(&raw_source[..cursor]).len()
     } else {
@@ -181,8 +276,26 @@ where
             pending_tasks.clear();
             return;
         }
-        let chunk_str = std::mem::take(pending_md);
+        let raw_chunk = std::mem::take(pending_md);
         let mut task_map = std::mem::take(pending_tasks);
+        // Definitions are taken out (listed under the note): so are their tasks' entries.
+        if !notes.is_empty() {
+            let defs = footnote_defs(&raw_chunk);
+            if !defs.is_empty() {
+                let boxes = parse_checkboxes(&raw_chunk);
+                if boxes.len() == task_map.len() {
+                    task_map = boxes
+                        .iter()
+                        .zip(task_map)
+                        .filter(|(b, _)| {
+                            !defs.iter().any(|d| d.range.contains(&b.marker_byte_offset))
+                        })
+                        .map(|(_, t)| t)
+                        .collect();
+                }
+            }
+        }
+        let chunk_str = render_footnote_refs(&raw_chunk, &notes);
         let chunk_links = parse_wikilinks(&chunk_str);
         let rewritten = rewrite_chunk_for_preview(
             &chunk_str,
@@ -201,10 +314,7 @@ where
             full_rendered.push('\n');
         }
         full_rendered.push_str(&rewritten);
-        segments.push(PreviewSegment::MarkdownChunk {
-            markdown: rewritten,
-            task_map,
-        });
+        segments.extend(split_callouts(rewritten, task_map, 0));
     };
 
     for (block_idx, block) in blocks.iter().enumerate() {
@@ -288,6 +398,28 @@ where
         });
     }
 
+    let footnotes = notes
+        .iter()
+        .cloned()
+        .map(|n| {
+            // A footnote can point at another.
+            let text = render_footnote_refs(&n.text, &notes);
+            let n = Footnote { text, ..n };
+            let links = parse_wikilinks(&n.text);
+            PreparedFootnote {
+                number: n.number,
+                label: n.label,
+                markdown: rewrite_chunk_for_preview(
+                    &n.text,
+                    &links,
+                    note_dir,
+                    vault_root,
+                    &resolve_link,
+                ),
+            }
+        })
+        .collect();
+
     PreparedDocument {
         segments,
         rendered_markdown: full_rendered,
@@ -295,6 +427,7 @@ where
         headings,
         wikilinks,
         metadata,
+        footnotes,
         revision: next_revision(),
     }
 }
@@ -329,9 +462,7 @@ where
     }
     if task_lines(raw_source) != task_lines(transformed) {
         for seg in &mut doc.segments {
-            if let PreviewSegment::MarkdownChunk { task_map, .. } = seg {
-                task_map.iter_mut().for_each(|t| *t = None);
-            }
+            seg.for_each_task_map(&mut |task_map| task_map.iter_mut().for_each(|t| *t = None));
         }
     }
     doc.checkboxes = parse_checkboxes(raw_source);
@@ -378,6 +509,106 @@ pub fn toggle_checkbox_in_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn prepare(src: &str) -> PreparedDocument {
+        prepare_document(
+            src,
+            Path::new("/vault"),
+            Path::new("/vault"),
+            |_| None,
+            |_| None,
+        )
+    }
+
+    #[test]
+    fn callouts_become_segments_and_their_tasks_still_toggle() {
+        let src = "- [ ] before\n\n> [!tip] Try this\n> Body with [[Other]]\n> - [ ] inside\n>\n> > [!warning]\n> > Nested\n\n- [ ] after\n";
+        let doc = prepare(src);
+        assert_eq!(doc.segments.len(), 3, "{:#?}", doc.segments);
+        let PreviewSegment::Callout {
+            kind, title, body, ..
+        } = &doc.segments[1]
+        else {
+            panic!("{:#?}", doc.segments)
+        };
+        assert_eq!((*kind, title.as_str()), (CalloutKind::Tip, "Try this"));
+        let PreviewSegment::MarkdownChunk { markdown, task_map } = &body[0] else {
+            panic!("{body:#?}")
+        };
+        assert!(
+            markdown.contains("](") && !markdown.contains("[[Other]]"),
+            "wikilinks resolved: {markdown}"
+        );
+        assert_eq!(task_map, &[Some(1)]);
+        assert!(matches!(
+            &body[1],
+            PreviewSegment::Callout {
+                kind: CalloutKind::Warning,
+                ..
+            }
+        ));
+        let PreviewSegment::MarkdownChunk { task_map, .. } = &doc.segments[2] else {
+            panic!()
+        };
+        assert_eq!(task_map, &[Some(2)]);
+
+        // Toggling the callout's task changes the right line of the note.
+        let (toggled, _) =
+            toggle_checkbox_in_segment(src, markdown, &[Some(1)], markdown.find("[ ]").unwrap())
+                .unwrap();
+        assert!(toggled.contains("> - [x] inside"), "{toggled}");
+        assert!(toggled.contains("- [ ] before") && toggled.contains("- [ ] after"));
+    }
+
+    #[test]
+    fn a_footnote_with_a_task_keeps_the_notes_checkboxes() {
+        let src = "- [ ] a\n\nX[^1]\n\n[^1]: note\n    - [ ] sub\n\n- [ ] b\n";
+        let doc = prepare_document(src, Path::new("/v"), Path::new("/v"), |_| None, |_| None);
+        let maps: Vec<_> = doc
+            .segments
+            .iter()
+            .filter_map(|s| match s {
+                PreviewSegment::MarkdownChunk { task_map, .. } => Some(task_map.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(maps.len(), 1);
+        // The definition's task is gone with it; the note's two still toggle theirs.
+        assert_eq!(maps[0], vec![Some(0), Some(2)]);
+    }
+
+    #[test]
+    fn callout_titles_are_words() {
+        let src = "> [!note] See [[Link]] **bold**[^1]\n> x\n\n[^1]: n\n";
+        let doc = prepare_document(src, Path::new("/v"), Path::new("/v"), |_| None, |_| None);
+        let title = doc
+            .segments
+            .iter()
+            .find_map(|s| match s {
+                PreviewSegment::Callout { title, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(title, "See Link bold¹");
+    }
+
+    #[test]
+    fn footnotes_are_listed_under_the_note() {
+        let doc = prepare("A claim[^src].\n\n[^src]: See [[Sources/Acme]].\n");
+        let PreviewSegment::MarkdownChunk { markdown, .. } = &doc.segments[0] else {
+            panic!()
+        };
+        assert_eq!(markdown.trim_end(), "A claim[¹](doc-footnote:1).");
+        assert_eq!(doc.footnotes.len(), 1);
+        assert_eq!(doc.footnotes[0].number, 1);
+        let fm = &doc.footnotes[0].markdown;
+        assert!(
+            fm.starts_with("See [") && fm.contains("](") && !fm.contains("[["),
+            "{fm}"
+        );
+        // A note with none has none.
+        assert!(prepare("Plain [^x] text.").footnotes.is_empty());
+    }
 
     #[test]
     fn pipeline_splits_custom_blocks_and_preserves_checkbox_indices() {

@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 
 use doc_kernel::core_commands;
+use doc_markdown::callout::{CalloutKind, plain_text};
 use doc_markdown::{
     NoteMetadata, PreparedDocument, PreviewSegment, VaultLinkAction, parse_vault_url,
 };
 use doc_plugin_api::BlockRenderOutput;
-use rune::{Cx, El, ScrollPos, ScrollSpec, Tx, col, icon, memo, row, text};
+use rune::{Color, Cx, El, Icon, ScrollPos, ScrollSpec, Tx, col, icon, memo, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, MissingImage};
 
 use crate::icons;
@@ -85,8 +86,11 @@ pub fn note_preview_view(
         col_width.map(f32::to_bits),
         format!("{:?}", s.theme_mode()),
         format!("{host:?}"),
+        // Opening or folding one of this note's callouts redraws it (not other notes).
+        callout_folds_of(s, id),
     );
     let content_col = memo("doc-preview-content", version, || {
+        let seen = std::cell::RefCell::new(std::collections::HashMap::new());
         let mut content_col = col()
             .key("doc-preview-content")
             .w_full()
@@ -98,106 +102,55 @@ pub fn note_preview_view(
             content_col = content_col.child(frontmatter_header_view(&prepared.metadata, theme));
         }
 
+        let notes = PreviewNotes {
+            texts: std::rc::Rc::new(
+                prepared
+                    .footnotes
+                    .iter()
+                    .map(|f| plain_text(&f.markdown))
+                    .collect(),
+            ),
+        };
         for (seg_idx, segment) in prepared.segments.iter().enumerate() {
             match segment {
                 PreviewSegment::MarkdownChunk { markdown, task_map } => {
-                    let style = theme.markdown_style(scale, col_width);
-                    let img_cache = s.images.clone();
-                    let retained_images = s.retained_images.clone();
-                    let seg_md_for_task = markdown.clone();
-                    let task_map_for_click = task_map.clone();
-
-                    let link_host = host.clone();
-                    let task_host = host.clone();
-                    // The link handler captures its host, so tell the Markdown cache what it
-                    // depends on; chunks with links then stay memoised.
-                    let link_key = match &host {
-                        PreviewHost::Main => "main".to_owned(),
-                        PreviewHost::Viewer { window, note } => {
-                            format!("{window}:{}", note.display())
-                        }
-                    };
-                    let md = Markdown::new(markdown.clone())
-                        .key(format!("preview-md-{id}-{seg_idx}"))
-                        .style(style)
-                        .selectable(true)
-                        .scroll_wide(true)
-                        .windowed(true)
-                        .missing_image(MissingImage::AltText)
-                        .images(move |src| {
-                            let cache = img_cache.as_ref()?;
-                            let mut retained = retained_images.borrow_mut();
-                            if let Some(existing) = retained.get(src) {
-                                return Some(existing);
-                            }
-                            let path = std::path::Path::new(src);
-                            if path.exists() {
-                                // A drawing is drawn at the size it's shown (it fills the
-                                // column); other pictures decode at their own size.
-                                let size_pt = if is_drawing(path) {
-                                    col_width.unwrap_or(740.0).clamp(260.0, 1400.0)
-                                } else {
-                                    260.0
-                                };
-                                let img = cache.file(path, size_pt, scale.max(1.0));
-                                retained.insert(src.to_owned(), img.clone(), ImageSource::File);
-                                Some(img)
-                            } else {
-                                None
-                            }
-                        })
-                        .link_style(theme.wikilink_link_style_fn())
-                        .link_help(|url| {
-                            if let Some(action) = parse_vault_url(url) {
-                                return match action {
-                                    VaultLinkAction::OpenNote { rel_path, heading } => {
-                                        match heading {
-                                            Some(h) => Some(format!(
-                                                "Open {} · #{}",
-                                                rel_path.display(),
-                                                h
-                                            )),
-                                            None => Some(format!("Open {}", rel_path.display())),
-                                        }
-                                    }
-                                    VaultLinkAction::CreateNote { target, .. } => {
-                                        Some(format!("Click to create \"{target}.md\""))
-                                    }
-                                };
-                            }
-                            Some(url.to_owned())
-                        })
-                        .on_link_key(link_key)
-                        .on_link_tx(move |s: &mut AppState, url, tx| match &link_host {
-                            PreviewHost::Main => s.handle_preview_link(url, tx),
-                            PreviewHost::Viewer { window, .. } => {
-                                s.handle_viewer_link(window, url, tx)
-                            }
-                        })
-                        .on_task_tx(
-                            move |s: &mut AppState,
-                                  _block_key,
-                                  open_bracket_offset,
-                                  _checked,
-                                  _| {
-                                match &task_host {
-                                    PreviewHost::Main => s.toggle_preview_checkbox(
-                                        &seg_md_for_task,
-                                        &task_map_for_click,
-                                        open_bracket_offset,
-                                    ),
-                                    PreviewHost::Viewer { note, .. } => s.toggle_viewer_checkbox(
-                                        note,
-                                        &seg_md_for_task,
-                                        &task_map_for_click,
-                                        open_bracket_offset,
-                                    ),
-                                }
-                            },
-                        )
-                        .build(k);
-
-                    content_col = content_col.child(md);
+                    content_col = content_col.child(chunk_el(
+                        s,
+                        theme,
+                        &host,
+                        format!("preview-md-{id}-{seg_idx}"),
+                        markdown,
+                        task_map,
+                        scale,
+                        col_width,
+                        &notes,
+                    ));
+                }
+                PreviewSegment::Callout {
+                    kind,
+                    title,
+                    fold,
+                    body,
+                } => {
+                    let path = seg_idx.to_string();
+                    content_col = content_col.child(callout_el(
+                        s,
+                        theme,
+                        &host,
+                        id,
+                        &path,
+                        &CalloutPlace {
+                            parent: String::new(),
+                            seen: &seen,
+                        },
+                        *kind,
+                        title,
+                        *fold,
+                        body,
+                        scale,
+                        col_width,
+                        &notes,
+                    ));
                 }
                 PreviewSegment::CustomBlock {
                     block_id,
@@ -244,6 +197,11 @@ pub fn note_preview_view(
                     content_col = content_col.child(block_el);
                 }
             }
+        }
+        if !prepared.footnotes.is_empty() {
+            content_col = content_col.child(footnotes_el(
+                s, theme, &host, id, prepared, scale, col_width, &notes,
+            ));
         }
         content_col
     });
@@ -506,7 +464,352 @@ mod tests {
     }
 }
 
-/// Whether `path` names an SVG picture.
+/// The footnotes' texts, which their numbers show on hover.
+pub struct PreviewNotes {
+    pub texts: std::rc::Rc<Vec<String>>,
+}
+
+/// The footnote number a preview link points to.
+pub fn footnote_number(url: &str) -> Option<usize> {
+    doc_markdown::callout::parse_footnote_url(url)
+}
+
+/// The fold key of a callout: the note, the titles of the callouts around it and its own,
+/// and how many before it had the same — so the key stays when text above it changes.
+pub fn callout_fold_key(note: &str, parent: &str, title: &str, nth: usize) -> String {
+    format!("{note}\u{1f}{parent}/{title}#{nth}")
+}
+
+/// The note's opened-or-folded callouts, for its preview's memo.
+fn callout_folds_of(s: &AppState, note: &str) -> Vec<String> {
+    let prefix = format!("{note}\u{1f}");
+    let mut keys: Vec<String> = s
+        .callout_folds
+        .iter()
+        .filter(|k| k.starts_with(&prefix))
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// Where a callout sits, for its fold key: the key path of the callout around it, and how
+/// many callouts of each key path the note has drawn so far.
+struct CalloutPlace<'a> {
+    parent: String,
+    seen: &'a std::cell::RefCell<std::collections::HashMap<String, usize>>,
+}
+
+/// The key of footnote `n`'s row under a preview (one preview a window).
+pub fn footnote_row_key(n: usize) -> String {
+    format!("footnote-row-{n}")
+}
+
+/// A click on a footnote's number: scroll its window's preview to the footnote.
+pub fn follow_footnote_link(url: &str, tx: &mut Tx) -> bool {
+    match footnote_number(url) {
+        Some(n) => {
+            tx.scroll_into_view(footnote_row_key(n));
+            true
+        }
+        None => false,
+    }
+}
+
+/// One chunk of a note's Markdown, with the preview's pictures, links and task checkboxes.
+#[allow(clippy::too_many_arguments)]
+fn chunk_el(
+    s: &AppState,
+    theme: &EditorTheme,
+    host: &PreviewHost,
+    key: String,
+    markdown: &str,
+    task_map: &[Option<usize>],
+    scale: f32,
+    col_width: Option<f32>,
+    notes: &PreviewNotes,
+) -> El {
+    let k = &theme.kit;
+    let style = theme.markdown_style(scale, col_width);
+    let img_cache = s.images.clone();
+    let retained_images = s.retained_images.clone();
+    let seg_md_for_task = markdown.to_owned();
+    let task_map_for_click = task_map.to_vec();
+
+    let link_host = host.clone();
+    let task_host = host.clone();
+    let help_notes = notes.texts.clone();
+    // The link handler captures its host, so tell the Markdown cache what it
+    // depends on; chunks with links then stay memoised.
+    let link_key = match host {
+        PreviewHost::Main => "main".to_owned(),
+        PreviewHost::Viewer { window, note } => {
+            format!("{window}:{}", note.display())
+        }
+    };
+    Markdown::new(markdown.to_owned())
+        .key(key)
+        .style(style)
+        .selectable(true)
+        .scroll_wide(true)
+        .windowed(true)
+        .missing_image(MissingImage::AltText)
+        .images(move |src| {
+            let cache = img_cache.as_ref()?;
+            let mut retained = retained_images.borrow_mut();
+            if let Some(existing) = retained.get(src) {
+                return Some(existing);
+            }
+            let path = std::path::Path::new(src);
+            if path.exists() {
+                // A drawing is drawn at the size it's shown (it fills the column); other
+                // pictures decode at their own size.
+                let size_pt = if is_drawing(path) {
+                    col_width.unwrap_or(740.0).clamp(260.0, 1400.0)
+                } else {
+                    260.0
+                };
+                let img = cache.file(path, size_pt, scale.max(1.0));
+                retained.insert(src.to_owned(), img.clone(), ImageSource::File);
+                Some(img)
+            } else {
+                None
+            }
+        })
+        .link_style(theme.wikilink_link_style_fn())
+        .link_help(move |url| {
+            // A footnote's number shows its text.
+            if let Some(n) = footnote_number(url) {
+                return help_notes.get(n.wrapping_sub(1)).cloned();
+            }
+            if let Some(action) = parse_vault_url(url) {
+                return match action {
+                    VaultLinkAction::OpenNote { rel_path, heading } => match heading {
+                        Some(h) => Some(format!("Open {} · #{}", rel_path.display(), h)),
+                        None => Some(format!("Open {}", rel_path.display())),
+                    },
+                    VaultLinkAction::CreateNote { target, .. } => {
+                        Some(format!("Click to create \"{target}.md\""))
+                    }
+                };
+            }
+            Some(url.to_owned())
+        })
+        .on_link_key(link_key)
+        .on_link_tx(move |s: &mut AppState, url, tx| match &link_host {
+            PreviewHost::Main => s.handle_preview_link(url, tx),
+            PreviewHost::Viewer { window, .. } => s.handle_viewer_link(window, url, tx),
+        })
+        .on_task_tx(
+            move |s: &mut AppState, _block_key, open_bracket_offset, _checked, _| match &task_host {
+                PreviewHost::Main => s.toggle_preview_checkbox(
+                    &seg_md_for_task,
+                    &task_map_for_click,
+                    open_bracket_offset,
+                ),
+                PreviewHost::Viewer { note, .. } => s.toggle_viewer_checkbox(
+                    note,
+                    &seg_md_for_task,
+                    &task_map_for_click,
+                    open_bracket_offset,
+                ),
+            },
+        )
+        .build(k)
+}
+
+/// A callout's colour and icon.
+fn callout_look(theme: &EditorTheme, kind: CalloutKind) -> (Color, &'static Icon) {
+    let c = &theme.kit.c;
+    match kind {
+        CalloutKind::Note | CalloutKind::Info => (theme.accent, &icons::CALLOUT_INFO),
+        CalloutKind::Tip | CalloutKind::Success => (c.success.fg, &icons::CALLOUT_TIP),
+        CalloutKind::Important | CalloutKind::Example => {
+            (Color::srgb_u8(0xa7, 0x8b, 0xfa), &icons::CALLOUT_IMPORTANT)
+        }
+        CalloutKind::Warning | CalloutKind::Question => (c.warning.fg, &icons::CALLOUT_WARNING),
+        CalloutKind::Danger => (c.danger.fg, &icons::CALLOUT_DANGER),
+        CalloutKind::Quote => (c.text_muted, &icons::QUOTE),
+    }
+}
+
+/// A `> [!kind] Title` callout: a tinted box with its icon and title over its body. One
+/// written folded (`[!kind]-`) shows only its title until clicked, and `[!kind]+` the other
+/// way round.
+#[allow(clippy::too_many_arguments)]
+fn callout_el(
+    s: &AppState,
+    theme: &EditorTheme,
+    host: &PreviewHost,
+    id: &str,
+    path: &str,
+    place: &CalloutPlace,
+    kind: CalloutKind,
+    title: &str,
+    fold: Option<bool>,
+    body: &[PreviewSegment],
+    scale: f32,
+    col_width: Option<f32>,
+    notes: &PreviewNotes,
+) -> El {
+    let k = &theme.kit;
+    let (tone, glyph) = callout_look(theme, kind);
+    let base = format!("{}/{title}", place.parent);
+    let nth = {
+        let mut seen = place.seen.borrow_mut();
+        let n = seen.entry(base.clone()).or_insert(0);
+        *n += 1;
+        *n - 1
+    };
+    let fold_key = callout_fold_key(id, &place.parent, title, nth);
+    let child_parent = format!("{base}#{nth}");
+    let open = match fold {
+        None => true,
+        Some(open_by_default) => open_by_default != s.callout_folds.contains(&fold_key),
+    };
+    let mut header = row()
+        .key(format!("callout-title-{id}-{path}"))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(icon(glyph, 15.0).color(tone))
+        .child(
+            text(title.to_owned())
+                .font(k.ty.ui_medium)
+                .color(tone)
+                .wrap()
+                .grow(1.0),
+        );
+    if fold.is_some() {
+        let chevron = icon(&icons::CHEVRON_DOWN, 14.0).color(tone.alpha(0.8));
+        header = header.child(if open {
+            chevron
+        } else {
+            chevron.rotate(-std::f32::consts::FRAC_PI_2)
+        });
+        header = k.interactive(header.on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            s.toggle_callout_fold(&fold_key);
+        }));
+    }
+    let inner_width = col_width.map(|w| (w - 30.0).max(160.0));
+    let mut card = col()
+        .key(format!("callout-{id}-{path}"))
+        .w_full()
+        .max_w(740.0)
+        .self_center()
+        .px(14.0)
+        .py(10.0)
+        .gap(6.0)
+        .radius(8.0)
+        .fill(tone.alpha(0.09))
+        .border(1.0, tone.alpha(0.32))
+        .child(header);
+    if open {
+        for (i, seg) in body.iter().enumerate() {
+            let sub = format!("{path}.{i}");
+            match seg {
+                PreviewSegment::MarkdownChunk { markdown, task_map } => {
+                    card = card.child(chunk_el(
+                        s,
+                        theme,
+                        host,
+                        format!("preview-md-{id}-{sub}"),
+                        markdown,
+                        task_map,
+                        scale,
+                        inner_width,
+                        notes,
+                    ));
+                }
+                PreviewSegment::Callout {
+                    kind,
+                    title,
+                    fold,
+                    body,
+                } => {
+                    card = card.child(callout_el(
+                        s,
+                        theme,
+                        host,
+                        id,
+                        &sub,
+                        &CalloutPlace {
+                            parent: child_parent.clone(),
+                            seen: place.seen,
+                        },
+                        *kind,
+                        title,
+                        *fold,
+                        body,
+                        scale,
+                        inner_width,
+                        notes,
+                    ));
+                }
+                PreviewSegment::CustomBlock { .. } => {}
+            }
+        }
+    }
+    card
+}
+
+/// The note's footnotes, numbered, under a rule at its end. A footnote link scrolls here.
+#[allow(clippy::too_many_arguments)]
+fn footnotes_el(
+    s: &AppState,
+    theme: &EditorTheme,
+    host: &PreviewHost,
+    id: &str,
+    prepared: &PreparedDocument,
+    scale: f32,
+    col_width: Option<f32>,
+    notes: &PreviewNotes,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let mut list = col()
+        .key(format!("preview-footnotes-{id}"))
+        .w_full()
+        .max_w(740.0)
+        .self_center()
+        .pt(14.0)
+        .gap(2.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .child(
+            text("Footnotes")
+                .font(k.ty.small_medium)
+                .color(c.text_muted),
+        );
+    let width = col_width.map(|w| (w - 30.0).max(160.0));
+    for f in &prepared.footnotes {
+        list = list.child(
+            row()
+                .key(footnote_row_key(f.number))
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(format!("{}.", f.number))
+                        .font(k.ty.ui)
+                        .color(c.text_muted)
+                        .w(24.0)
+                        .pt(2.0),
+                )
+                .child(col().grow(1.0).min_w(0.0).child(chunk_el(
+                    s,
+                    theme,
+                    host,
+                    format!("preview-footnote-{id}-{}", f.number),
+                    &f.markdown,
+                    &[],
+                    scale,
+                    width,
+                    notes,
+                ))),
+        );
+    }
+    list
+}
+
 /// A picture from the drawing tool: an SVG in a `Drawings` folder.
 fn is_drawing(path: &std::path::Path) -> bool {
     path.extension()
