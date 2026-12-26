@@ -233,7 +233,9 @@ impl AppState {
                 .as_ref()
                 .and_then(|st| st.relativize(path))
             {
-                self.open_note(&rel, None);
+                // A file of the vault that isn't a note shows in its viewer: as a note it
+                // would be edited and autosaved as Markdown, and indexed as one.
+                self.open_file(&rel);
                 continue;
             }
             let home = doc_storage::user_home_dir();
@@ -1139,6 +1141,15 @@ mod tests {
             s.active_buffer().map(|b| b.rel_path.clone()),
             Some(PathBuf::from("Second.md"))
         );
+
+        // A file of the vault that isn't a note shows in its viewer, not as a note's tab.
+        std::fs::write(a.path().join("data.csv"), "a,b\n1,2\n").unwrap();
+        s.kernel.refresh_file_list().unwrap();
+        let open = s.kernel.buffers.buffers.len();
+        s.open_paths(&[a.path().join("data.csv")]);
+        assert_eq!(s.kernel.buffers.buffers.len(), open);
+        assert_eq!(s.files.main, Some(PathBuf::from("data.csv")));
+        assert!(!s.kernel.index.contains_note(Path::new("data.csv")));
     }
 }
 

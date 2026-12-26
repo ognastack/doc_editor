@@ -680,7 +680,12 @@ impl AppState {
         if let Some(path) = path_from_file_uri(url)
             && let Ok(rel) = self.kernel.agent_rel_path(&path)
         {
-            self.open_note_and_scroll(&rel, None, tx);
+            if doc_storage::is_markdown_path(&rel) {
+                self.open_note_and_scroll(&rel, None, tx);
+            } else {
+                // Not a note: its viewer, never a Markdown tab.
+                self.open_file(&rel);
+            }
             return;
         }
         self.handle_preview_link(url, tx);
