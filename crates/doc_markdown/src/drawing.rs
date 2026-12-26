@@ -561,7 +561,7 @@ fn literal_spans(line: &str) -> Vec<std::ops::Range<usize>> {
     let mut i = 0usize;
     let mut open: Option<(usize, usize)> = None;
     while i < b.len() {
-        if open.is_none() && line[i..].starts_with("<!--") {
+        if open.is_none() && b[i..].starts_with(b"<!--") {
             let end = line[i + 4..]
                 .find("-->")
                 .map_or(line.len(), |e| i + 4 + e + 3);
@@ -672,6 +672,17 @@ pub fn insert_drawing_link(text: &str, sel: Selection, link: &str) -> Option<Edi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawing_link_at_on_non_ascii_lines_does_not_panic() {
+        assert_eq!(drawing_link_at("Café\n", 2), None);
+        assert_eq!(drawing_link_at("Hello — world\n", 0), None);
+        assert_eq!(
+            drawing_link_at("Café <!-- c --> ![d](d.svg) — x\n", 3),
+            Some("d.svg".to_owned())
+        );
+        assert_eq!(drawing_link_at("é <!-- ![d](d.svg) -->\n", 0), None);
+    }
 
     fn sample() -> Drawing {
         let mut pen = Item::new(Tool::Pen, [10.0, 10.0], "#e5484d", 4.0, false);
