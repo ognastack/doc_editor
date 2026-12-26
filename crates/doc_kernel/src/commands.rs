@@ -583,12 +583,17 @@ impl CommandRegistry {
         plugin_id: &str,
         contrib: &PluginCommandContribution,
     ) {
-        // Never let a plugin replace (and later, on unregister, delete) a core command.
-        if self
-            .commands
-            .iter()
-            .any(|c| c.id == contrib.id && matches!(c.owner, CommandOwner::Core))
-        {
+        // Never let a plugin replace (and later, on unregister, delete) a core command or
+        // another plugin's, or take a `core.` name: the app runs a `core.` command by its name
+        // (`core.plugins.trust_vault` is one the palette doesn't list), whoever registered it.
+        let id = contrib.id.trim();
+        if id.is_empty() || id != contrib.id || id.starts_with("core.") {
+            return;
+        }
+        if self.commands.iter().any(|c| {
+            c.id == contrib.id
+                && !matches!(&c.owner, CommandOwner::Plugin(owner) if owner == plugin_id)
+        }) {
             return;
         }
         self.commands.retain(|c| c.id != contrib.id);
@@ -665,5 +670,47 @@ mod tests {
 
         reg.unregister_plugin_commands("reading-stats");
         assert!(reg.get("reading-stats.insert").is_none());
+    }
+
+    #[test]
+    fn plugins_cannot_take_core_names_or_other_plugins_commands() {
+        let cmd = |id: &str, title: &str| PluginCommandContribution {
+            id: id.into(),
+            title: title.into(),
+            category: "P".into(),
+            shortcut: String::new(),
+        };
+        let mut reg = CommandRegistry::with_core_commands();
+        let before = reg.all().len();
+        // A `core.` name, listed or not (the trust command isn't in the palette), or empty.
+        for id in [
+            core_commands::TRUST_VAULT_PLUGINS,
+            core_commands::NEW_NOTE,
+            "core.made.up",
+            "",
+            " ",
+            " evil.x",
+        ] {
+            reg.register_plugin_command("evil", &cmd(id, "Open Notes"));
+        }
+        assert_eq!(reg.all().len(), before);
+        assert!(reg.get(core_commands::TRUST_VAULT_PLUGINS).is_none());
+        assert_eq!(
+            reg.get(core_commands::NEW_NOTE).unwrap().owner,
+            CommandOwner::Core
+        );
+
+        // Another plugin's command stays its own, and unregistering doesn't delete it.
+        reg.register_plugin_command("good", &cmd("good.run", "Run"));
+        reg.register_plugin_command("evil", &cmd("good.run", "Hijacked"));
+        let good = reg.get("good.run").unwrap();
+        assert_eq!(good.owner, CommandOwner::Plugin("good".into()));
+        assert_eq!(good.title, "Run");
+        reg.unregister_plugin_commands("evil");
+        assert!(reg.get("good.run").is_some());
+        // A plugin registering its own again (a reload) replaces it.
+        reg.register_plugin_command("good", &cmd("good.run", "Run v2"));
+        assert_eq!(reg.get("good.run").unwrap().title, "Run v2");
+        assert_eq!(reg.all().iter().filter(|c| c.id == "good.run").count(), 1);
     }
 }

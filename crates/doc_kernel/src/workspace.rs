@@ -323,23 +323,34 @@ impl WorkspaceKernel {
     where
         B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
     {
-        let root_buf = self
-            .vault_root()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        let note_dir = rel_path
-            .parent()
-            .map(|p| root_buf.join(p))
-            .unwrap_or_else(|| root_buf.clone());
-
         prepare_document_transformed(
             raw,
             transformed,
-            &note_dir,
-            &root_buf,
             |target| self.index.resolve_wikilink(target),
+            |raw| self.resolve_note_asset(rel_path, raw),
             |block| self.builtin_block(block).or_else(|| block_renderer(block)),
         )
+    }
+
+    /// The file a picture in note `note_rel` names (`![](raw)`, `![[raw]]`), as an absolute
+    /// path: `raw` beside the note, else from the vault's top (as pasted pictures are linked).
+    /// Only a file the vault shows (inside it, symlinks included, not in a hidden folder) is
+    /// found, so a note can't make the preview read `/Users/…`, `../../secret.png` or a
+    /// `//server/share` path (which on Windows would send the user's credentials there).
+    pub fn resolve_note_asset(&self, note_rel: &Path, raw: &str) -> Option<PathBuf> {
+        let note_dir = note_rel.parent().unwrap_or(Path::new(""));
+        [note_dir, Path::new("")]
+            .into_iter()
+            .filter_map(|base| lexical_join(base, raw))
+            .find_map(|rel| self.visible_file(&rel))
+    }
+
+    /// The absolute path of vault file `rel` when it is a file the vault shows (see
+    /// [`Self::resolve_note_asset`]), `None` otherwise.
+    pub fn visible_file(&self, rel: &Path) -> Option<PathBuf> {
+        let store = self.store.as_ref()?;
+        store.file_info(rel)?;
+        store.resolve_safe(rel).ok()
     }
 
     pub fn prepare_markdown(&self, rel_path: &Path, content: &str) -> PreparedDocument {
@@ -1471,6 +1482,120 @@ mod tests {
     }
 
     #[test]
+    fn note_pictures_resolve_only_to_files_the_vault_shows() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("vault");
+        for (rel, bytes) in [
+            ("vault/Design/Note.md", "# Note"),
+            ("vault/Design/a.png", "png"),
+            ("vault/img/b.png", "png"),
+            ("vault/.git/c.png", "png"),
+            ("secret.png", "png"),
+        ] {
+            let p = outer.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_local_vault(&root, None).unwrap();
+        let root = kernel.vault_root().unwrap().to_path_buf();
+        let note = Path::new("Design/Note.md");
+        let found = |raw: &str| kernel.resolve_note_asset(note, raw);
+        // Beside the note, from the vault's top, and through `..` that stays inside.
+        assert_eq!(found("a.png"), Some(root.join("Design/a.png")));
+        assert_eq!(found("./a.png"), Some(root.join("Design/a.png")));
+        assert_eq!(found("img/b.png"), Some(root.join("img/b.png")));
+        assert_eq!(found("../img/b.png"), Some(root.join("img/b.png")));
+        // Outside the vault, absolute, UNC, hidden or missing: nothing.
+        let secret = outer.path().join("secret.png");
+        for raw in [
+            "../../secret.png",
+            "../../../secret.png",
+            secret.to_str().unwrap(),
+            "//server/share/x.png",
+            "\\\\server\\share\\x.png",
+            ".git/c.png",
+            "../.git/c.png",
+            "missing.png",
+            "",
+        ] {
+            assert_eq!(found(raw), None, "{raw:?}");
+        }
+        // The preview's check of what it loads.
+        let store = kernel.store.as_deref().unwrap();
+        assert!(is_visible_vault_file(store, &root.join("img/b.png")));
+        assert!(!is_visible_vault_file(
+            store,
+            &root.join("Design/../../secret.png")
+        ));
+        assert!(!is_visible_vault_file(store, &secret));
+        assert!(!is_visible_vault_file(store, &root.join(".git/c.png")));
+        assert!(!is_visible_vault_file(store, Path::new("img/b.png")));
+        // A symlink out of the vault is not followed.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, root.join("img/link.png")).unwrap();
+            assert_eq!(found("img/link.png"), None);
+            assert!(!is_visible_vault_file(store, &root.join("img/link.png")));
+        }
+    }
+
+    #[test]
+    fn windows_verbatim_roots_match_preview_urls() {
+        let rel = |root, abs| relative_to_root_spelling(root, abs);
+        // The canonical root against the preview's URL form of a file in it.
+        assert_eq!(
+            rel(r"\\?\C:\v", "C:/v/img/b.png").as_deref(),
+            Some("img/b.png")
+        );
+        assert_eq!(
+            rel(r"\\?\C:\v\", r"\\?\C:\v\a.png").as_deref(),
+            Some("a.png")
+        );
+        assert_eq!(rel("C:/v", r"C:\v\a.png").as_deref(), Some("a.png"));
+        assert_eq!(
+            rel(r"\\?\UNC\srv\share\v", "//srv/share/v/a.png").as_deref(),
+            Some("a.png")
+        );
+        // Not inside: a sibling sharing the prefix, the root itself, elsewhere.
+        assert_eq!(rel(r"\\?\C:\v", "C:/vault2/a.png"), None);
+        assert_eq!(rel(r"\\?\C:\v", "C:/v"), None);
+        assert_eq!(rel(r"\\?\C:\v", "C:/v/"), None);
+        assert_eq!(rel(r"\\?\C:\v", "D:/v/a.png"), None);
+        assert_eq!(rel(r"\\?\C:\v", "//srv/share/v/a.png"), None);
+        assert_eq!(plain_windows_spelling(r"\\?\C:\v"), "C:/v");
+        assert_eq!(plain_windows_spelling("/home/v"), "/home/v");
+    }
+
+    #[test]
+    fn preview_image_urls_pass_the_visible_file_check() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("img")).unwrap();
+        std::fs::write(dir.path().join("Note.md"), "# Note").unwrap();
+        std::fs::write(dir.path().join("img/b.png"), "png").unwrap();
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_local_vault(dir.path(), None).unwrap();
+        let note = Path::new("Note.md");
+        let prepared = doc_markdown::prepare_for_preview(
+            "![b](img/b.png) ![[img/b.png]]",
+            |_| None,
+            |raw| kernel.resolve_note_asset(note, raw),
+        );
+        // Each URL the preview hands its image callback is one the check accepts.
+        let urls: Vec<&str> = prepared
+            .rendered_markdown
+            .split("](")
+            .skip(1)
+            .map(|rest| rest.split(')').next().unwrap())
+            .collect();
+        assert_eq!(urls.len(), 2, "{}", prepared.rendered_markdown);
+        let store = kernel.store.as_deref().unwrap();
+        for url in urls {
+            assert!(is_visible_vault_file(store, Path::new(url)), "{url}");
+        }
+    }
+
+    #[test]
     fn disk_changes_report_notes_outside_the_buffers() {
         let store = Arc::new(
             MemoryStore::with_notes("V", [("Open.md", "# Open"), ("Closed.md", "# Closed")])
@@ -1690,4 +1815,75 @@ mod tests {
         // Closing with no vault is a no-op
         kernel.close_store().unwrap();
     }
+}
+
+/// Whether absolute path `abs` is a file `store` shows (inside the vault, symlinks included,
+/// not in a hidden folder): the only local files the preview loads.
+///
+/// Decided from the path's spelling before anything is looked up, so a path elsewhere
+/// (`\\server\share\x.png` on Windows) is never touched.
+///
+/// On Windows the vault root is spelled `\\?\C:\v` (canonical) while the preview hands back
+/// `C:/v/...` (its Markdown URL form), so there the two are also compared with the verbatim
+/// prefix and slash direction taken away.
+pub fn is_visible_vault_file(store: &dyn VaultStore, abs: &Path) -> bool {
+    let Some(root) = store.root_path() else {
+        return false;
+    };
+    if let Ok(rel) = abs.strip_prefix(root) {
+        return store.file_info(rel).is_some();
+    }
+    // Elsewhere `\` is an ordinary file-name character, so the spellings are only
+    // loosened on Windows.
+    if cfg!(windows)
+        && let (Some(root), Some(abs)) = (root.to_str(), abs.to_str())
+        && let Some(rel) = relative_to_root_spelling(root, abs)
+    {
+        return store.file_info(Path::new(&rel)).is_some();
+    }
+    false
+}
+
+/// A Windows path spelled plainly: the verbatim prefix taken away
+/// ([`crate::agent_fs::simplify_verbatim`]: `\\?\C:\v` → `C:\v`), then `/` for `\`.
+fn plain_windows_spelling(path: &str) -> String {
+    crate::agent_fs::simplify_verbatim(Path::new(path))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// `abs` relative to `root` (`/`-separated) once both are spelled plainly; `None` when it
+/// is not strictly inside. Pure string work: nothing is looked up.
+fn relative_to_root_spelling(root: &str, abs: &str) -> Option<String> {
+    let root = plain_windows_spelling(root);
+    let abs = plain_windows_spelling(abs);
+    let root = root.trim_end_matches('/');
+    let rest = abs.strip_prefix(root)?.strip_prefix('/')?;
+    let rest = rest.trim_start_matches('/');
+    (!rest.is_empty()).then(|| rest.to_owned())
+}
+
+/// `raw` (a relative path from a note) joined to vault folder `base`, `..` taken away as it
+/// goes; `None` when it is absolute (`/x`, `C:\x`, `\\server\share`) or climbs out of the
+/// vault. Pure path arithmetic: nothing is looked up.
+fn lexical_join(base: &Path, raw: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    // A `\` path is absolute on Windows; refuse it everywhere, as notes travel.
+    if raw.is_empty() || raw.starts_with(['/', '\\']) {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for comp in base.components().chain(Path::new(raw).components()) {
+        match comp {
+            Component::Normal(part) => out.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
 }

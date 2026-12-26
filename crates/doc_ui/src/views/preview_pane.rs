@@ -534,6 +534,7 @@ fn chunk_el(
     let style = theme.markdown_style(scale, col_width);
     let img_cache = s.preview.images.clone();
     let retained_images = s.preview.retained_images.clone();
+    let image_store = s.kernel.store.clone();
     let seg_md_for_task = markdown.to_owned();
     let task_map_for_click = task_map.to_vec();
 
@@ -562,7 +563,9 @@ fn chunk_el(
                 return Some(existing);
             }
             let path = std::path::Path::new(src);
-            if path.exists() {
+            // Only files the vault shows: a note can't make the preview read elsewhere.
+            let store = image_store.as_deref()?;
+            if doc_kernel::is_visible_vault_file(store, path) {
                 // A drawing is drawn at the size it's shown (it fills the column); other
                 // pictures decode at their own size.
                 let size_pt = if is_drawing(path) {

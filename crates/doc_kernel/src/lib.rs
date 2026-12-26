@@ -39,4 +39,4 @@ pub use search::{
     rank_vault_roots, search_vault_fulltext, search_vault_fulltext_with,
 };
 pub use slots::{RegisteredSlot, SlotRegistry};
-pub use workspace::{AutosaveOutcome, DiskSyncOutcome, WorkspaceKernel};
+pub use workspace::{AutosaveOutcome, DiskSyncOutcome, WorkspaceKernel, is_visible_vault_file};

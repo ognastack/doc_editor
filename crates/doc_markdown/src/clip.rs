@@ -124,6 +124,8 @@ fn nested_deeper_than(html: &str, limit: usize) -> bool {
     };
     let b = html.as_bytes();
     let mut open: Vec<String> = Vec::new();
+    // Where in `open` the outermost `<svg>` or `<math>` is, inside which `/>` closes.
+    let mut foreign_at: Option<usize> = None;
     let mut i = 0usize;
     while let Some(off) = b[i..].iter().position(|&c| c == b'<') {
         i += off;
@@ -133,25 +135,24 @@ fn nested_deeper_than(html: &str, limit: usize) -> bool {
         }
         let closing = b.get(i + 1) == Some(&b'/');
         let name_start = i + 1 + usize::from(closing);
-        let name_len = b[name_start..]
-            .iter()
-            .take_while(|c| c.is_ascii_alphanumeric())
-            .count();
-        if name_len == 0 || !b[name_start].is_ascii_alphabetic() {
+        if !b.get(name_start).is_some_and(u8::is_ascii_alphabetic) {
             i += 1;
             continue;
         }
-        let name = html[name_start..name_start + name_len].to_ascii_lowercase();
-        let end = b[name_start..]
+        // As HTML reads a tag name: up to a space, `/` or `>` (so `x-a` and `x-b` differ).
+        let name_len = b[name_start..]
             .iter()
-            .position(|&c| c == b'>')
-            .map_or(b.len(), |p| name_start + p);
+            .take_while(|c| !c.is_ascii_whitespace() && **c != b'/' && **c != b'>')
+            .count();
+        let name = html[name_start..name_start + name_len].to_ascii_lowercase();
+        let end = tag_end(b, name_start + name_len);
         i = (end + 1).min(b.len());
         if closing {
             // Close up to the nearest open element of that name (looking a little way down).
             let top = open.len();
             if let Some(at) = open.iter().rev().take(64).position(|n| *n == name) {
                 open.truncate(top - at - 1);
+                foreign_at = foreign_at.filter(|&f| f < open.len());
             }
             continue;
         }
@@ -160,7 +161,13 @@ fn nested_deeper_than(html: &str, limit: usize) -> bool {
             i = lower_find(b, i, close.as_bytes()).unwrap_or(b.len());
             continue;
         }
-        let self_closed = end > 0 && b.get(end - 1) == Some(&b'/');
+        // `/>` closes an element only in SVG and MathML; `<div/>` is an open `<div>`.
+        let foreign_tag = name == "svg" || name == "math";
+        let slash = end > 0 && b.get(end - 1) == Some(&b'/');
+        let self_closed = slash && (foreign_tag || foreign_at.is_some());
+        if foreign_tag && !self_closed && foreign_at.is_none() {
+            foreign_at = Some(open.len());
+        }
         if self_closed || SELF_CLOSING.contains(&name.as_str()) {
             continue;
         }
@@ -170,6 +177,32 @@ fn nested_deeper_than(html: &str, limit: usize) -> bool {
         }
     }
     false
+}
+
+/// Where the tag whose attributes start at `from` ends (its `>`, or the end of `b`), with
+/// attribute values read as HTML reads them: a `>` inside `title="a>b"` doesn't end it.
+fn tag_end(b: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < b.len() {
+        match b[i] {
+            b'>' => return i,
+            b'=' => {
+                i += 1;
+                while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+                    i += 1;
+                }
+                if let Some(&q @ (b'"' | b'\'')) = b.get(i) {
+                    i = b[i + 1..]
+                        .iter()
+                        .position(|&c| c == q)
+                        .map_or(b.len(), |p| i + 1 + p + 1);
+                    continue;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    b.len()
 }
 
 fn clip(html: &str, url: Option<&str>, whole: bool) -> Result<Clipping, ClipError> {
@@ -910,6 +943,26 @@ mod tests {
         assert!(nested_deeper_than(&sneaky, MAX_CLIP_DEPTH));
         let ok = format!("{}x{}", "<div>".repeat(300), "</div>".repeat(300));
         assert!(clip_page(&ok, None).is_ok());
+        // Tricks that hide nesting: `/>` on an HTML element (it stays open), a `>` or `<!--`
+        // inside a quoted attribute, names that differ after a hyphen.
+        for sneaky in [
+            "<div/>".repeat(10_000),
+            "<div title=\"/>\">".repeat(10_000),
+            format!("<a title=\"><!--\">{}", "<div>".repeat(10_000)),
+            "<x-a></x-b>".repeat(10_000),
+            "<div class='a>b'/>".repeat(10_000),
+        ] {
+            assert!(
+                nested_deeper_than(&sneaky, MAX_CLIP_DEPTH),
+                "{}",
+                &sneaky[..30]
+            );
+        }
+        // SVG's self-closed shapes and hyphenated elements that are closed don't count.
+        let svg = format!("<svg>{}</svg>", "<path d=\"M0 0\"/>".repeat(5000));
+        assert!(!nested_deeper_than(&svg, MAX_CLIP_DEPTH));
+        let custom = "<my-el a=\"x>y\"></my-el>".repeat(5000);
+        assert!(!nested_deeper_than(&custom, MAX_CLIP_DEPTH));
     }
 
     #[test]

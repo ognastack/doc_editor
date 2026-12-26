@@ -23,9 +23,11 @@ fn demo_vault_tree_index_search_and_markdown_bridge() {
     assert_eq!(welcome_backlinks.len(), 3);
 
     let (welcome_src, _) = vault.read_note(Path::new("Welcome.md")).unwrap();
-    let prepared = prepare_for_preview(&welcome_src, vault.root(), vault.root(), |target| {
-        index.resolve_wikilink(target)
-    });
+    let prepared = prepare_for_preview(
+        &welcome_src,
+        |target| index.resolve_wikilink(target),
+        |_| None,
+    );
 
     assert!(
         prepared
