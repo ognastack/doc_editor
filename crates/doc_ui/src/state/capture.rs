@@ -10,6 +10,8 @@ use crate::windows::WindowContent;
 impl AppState {
     /// Show the capture window (or bring it forward), keeping any unsent draft.
     pub fn open_quick_capture(&mut self) {
+        // The window names the vault a capture goes to from this list, every frame.
+        self.refresh_recent_vaults();
         self.capture.error = None;
         self.capture.draft.focused = true;
         self.windows
@@ -26,6 +28,14 @@ impl AppState {
             .clone()
             .filter(|p| p.is_dir())
             .or_else(|| config.existing_recent_vaults().into_iter().next())
+    }
+
+    /// [`Self::capture_fallback_vault`] as of the last [`Self::refresh_recent_vaults`], for
+    /// views: no look at the disk (a vault on an offline share can block a `stat`).
+    pub fn capture_fallback_vault_cached(&self) -> Option<&std::path::Path> {
+        let last = self.kernel.config.last_vault.as_deref();
+        last.filter(|l| self.recent_vaults.iter().any(|r| r == l))
+            .or_else(|| self.recent_vaults.first().map(|p| p.as_path()))
     }
 
     /// Add the draft to the capture note and close the capture window. With no vault open,
@@ -72,6 +82,13 @@ impl AppState {
                 {
                     self.close_window(&key);
                 }
+            }
+            Err(doc_storage::StorageError::UnsavedChanges(paths)) if !paths.is_empty() => {
+                self.capture.error = Some(format!(
+                    "Not captured: {} changed on disk while it had unsaved edits. Reload it or \
+                     Keep Mine first; your text is kept here.",
+                    doc_storage::normalize_slash_path(&paths[0])
+                ));
             }
             Err(e) => self.capture.error = Some(format!("Not captured: {e}")),
         }
@@ -169,6 +186,25 @@ mod tests {
         let buf = s.active_buffer().unwrap();
         assert_eq!(buf.content, "# Inbox\n\n- 14:32 idea\n");
         assert_eq!(s.tab_views["Inbox.md"].edit.text, buf.content);
+    }
+
+    #[test]
+    fn a_capture_waits_while_the_inbox_is_in_conflict_with_disk() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("Inbox.md"), "# Inbox\n").unwrap();
+        let mut s = state();
+        s.open_vault_path(dir.path().to_path_buf());
+        s.open_note(std::path::Path::new("Inbox.md"), None);
+        let idx = s.kernel.buffers.active_index.unwrap();
+        s.kernel.buffers.buffers[idx].conflict_on_disk = true;
+        s.open_quick_capture();
+        let key = capture_key(&s).unwrap();
+        s.capture.draft = TextEdit::new("idea");
+        in_window(&mut s, &key, |s, tx| s.submit_capture(tx));
+        assert_eq!(s.active_buffer().unwrap().content, "# Inbox\n");
+        assert!(s.capture.error.as_deref().unwrap().contains("Inbox.md"));
+        assert_eq!(s.capture.draft.text, "idea", "the draft is kept");
+        assert!(capture_key(&s).is_some(), "the window stays open");
     }
 
     #[test]

@@ -221,8 +221,7 @@ fn quick_capture_view(s: &AppState, key: &str, theme: &EditorTheme) -> El {
     let vault = if s.has_vault() {
         Some(s.kernel.vault_name())
     } else {
-        s.capture_fallback_vault()
-            .as_deref()
+        s.capture_fallback_vault_cached()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
     };
