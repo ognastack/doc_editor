@@ -1,6 +1,7 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use doc_plugin_host::PluginManager;
+use doc_storage::VaultStore;
 use doc_storage::config::{ThemeMode, ViewMode};
 use doc_ui::state::clip::{ClipDialog, ClipMode};
 use doc_ui::{
@@ -21,6 +22,78 @@ fn load_demo_vault_with_trust(s: &mut AppState, trust_plugins: bool) {
             s.kernel.config.set_vault_trusted(&canonical, trust_plugins);
         }
         s.open_vault_path(dir);
+        // Scenes run on `fixtures/` in place: nothing they do (an autosave, a diagram window
+        // writing its draft) may reach it.
+        if let Some(inner) = s.kernel.store.take() {
+            s.kernel.store = Some(std::sync::Arc::new(ReadOnlyStore(inner)));
+        }
+    }
+}
+
+/// The demo vault as scenes see it: read as usual, while every write "succeeds" without
+/// touching the disk, so the app behaves (and looks) as it would after saving.
+struct ReadOnlyStore(std::sync::Arc<dyn VaultStore>);
+
+impl VaultStore for ReadOnlyStore {
+    fn root_name(&self) -> String {
+        self.0.root_name()
+    }
+    fn root_path(&self) -> Option<&Path> {
+        self.0.root_path()
+    }
+    fn resolve_safe(&self, rel: &Path) -> doc_storage::Result<PathBuf> {
+        self.0.resolve_safe(rel)
+    }
+    fn relativize(&self, abs: &Path) -> Option<PathBuf> {
+        self.0.relativize(abs)
+    }
+    fn scan_tree(&self) -> doc_storage::Result<Vec<doc_storage::VaultNode>> {
+        self.0.scan_tree()
+    }
+    fn list_markdown_files(&self) -> doc_storage::Result<Vec<PathBuf>> {
+        self.0.list_markdown_files()
+    }
+    fn read_note(&self, rel: &Path) -> doc_storage::Result<(String, [u8; 32])> {
+        self.0.read_note(rel)
+    }
+    fn modified_time(&self, rel: &Path) -> Option<std::time::SystemTime> {
+        self.0.modified_time(rel)
+    }
+    fn list_attachment_files(&self) -> doc_storage::Result<Vec<PathBuf>> {
+        self.0.list_attachment_files()
+    }
+    fn read_file_bytes(&self, rel: &Path, limit: u64) -> doc_storage::Result<(Vec<u8>, u64)> {
+        self.0.read_file_bytes(rel, limit)
+    }
+    fn file_info(&self, rel: &Path) -> Option<doc_storage::FileInfo> {
+        self.0.file_info(rel)
+    }
+    // Writes: nothing reaches the disk.
+    fn write_note(&self, _rel: &Path, content: &str) -> doc_storage::Result<[u8; 32]> {
+        Ok(doc_storage::content_hash(content))
+    }
+    fn create_note(&self, rel: &Path, _initial: &str) -> doc_storage::Result<PathBuf> {
+        Ok(rel.with_extension("md"))
+    }
+    fn create_folder(&self, rel: &Path) -> doc_storage::Result<PathBuf> {
+        Ok(rel.to_path_buf())
+    }
+    fn rename_entry(&self, _old: &Path, new: &Path) -> doc_storage::Result<PathBuf> {
+        Ok(new.to_path_buf())
+    }
+    fn trash_entry(&self, _rel: &Path) -> doc_storage::Result<()> {
+        Ok(())
+    }
+    fn create_file_bytes(&self, rel: &Path, _bytes: &[u8]) -> doc_storage::Result<PathBuf> {
+        Ok(rel.to_path_buf())
+    }
+    fn write_file_bytes(
+        &self,
+        rel: &Path,
+        _bytes: &[u8],
+        _create_new: bool,
+    ) -> doc_storage::Result<PathBuf> {
+        Ok(rel.to_path_buf())
     }
 }
 
