@@ -4,11 +4,11 @@
 //! passes them to the app through a channel (waking it), and writes the answer back. The app
 //! answers on its own thread, so requests see and change exactly what the user sees.
 
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{ListenerOptions, Stream};
@@ -19,7 +19,8 @@ use crate::protocol::{RpcError, codes, read_line, read_line_within, response_lin
 
 /// How long a connection waits for the app to answer a request.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long a new connection has to say `hello` (where the platform has read timeouts).
+/// How long a new connection has to say `hello`, in all (where the platform has read
+/// timeouts).
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest line read before `hello` succeeds.
 const MAX_HELLO: usize = 4096;
@@ -104,22 +105,23 @@ impl Server {
                         if stop.load(Ordering::Acquire) {
                             break;
                         }
-                        let Ok(conn) = conn else { continue };
+                        let Ok(conn) = conn else {
+                            // A lasting failure (out of file descriptors) mustn't spin.
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        };
                         if open.load(Ordering::Acquire) >= MAX_CONNECTIONS {
                             continue;
                         }
-                        open.fetch_add(1, Ordering::AcqRel);
-                        let (tx, token, wake, done) =
-                            (tx.clone(), token.clone(), wake.clone(), open.clone());
-                        let spawned = std::thread::Builder::new()
+                        // Frees the slot when the connection ends, even by a panic.
+                        let slot = Slot::take(&open);
+                        let (tx, token, wake) = (tx.clone(), token.clone(), wake.clone());
+                        let _ = std::thread::Builder::new()
                             .name("doc-api-conn".into())
                             .spawn(move || {
+                                let _slot = slot;
                                 let _ = serve(conn, &tx, &token, &wake);
-                                done.fetch_sub(1, Ordering::AcqRel);
                             });
-                        if spawned.is_err() {
-                            open.fetch_sub(1, Ordering::AcqRel);
-                        }
                     }
                 })?;
         }
@@ -156,13 +158,52 @@ impl Drop for Server {
     }
 }
 
+/// One of the [`MAX_CONNECTIONS`] slots, given back when dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(open: &Arc<AtomicUsize>) -> Slot {
+        open.fetch_add(1, Ordering::AcqRel);
+        Slot(open.clone())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Reads a connection. With a deadline (before `hello`), every read must end by then, so a
+/// client can't hold a slot by sending a byte now and then.
+struct ConnReader<'a> {
+    conn: &'a Stream,
+    deadline: Option<Instant>,
+}
+
+impl Read for ConnReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "no hello in time"));
+            }
+            let _ = self.conn.set_recv_timeout(Some(left));
+        }
+        let mut conn = self.conn;
+        conn.read(buf)
+    }
+}
+
 /// Serve one connection until it closes.
 fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Result<()> {
-    let mut reader = BufReader::new(&conn);
+    // Until `hello`, a connection gets a short line and (where possible) a few seconds.
+    let mut reader = BufReader::new(ConnReader {
+        conn: &conn,
+        deadline: Some(Instant::now() + HELLO_TIMEOUT),
+    });
     let mut send = &conn;
     let mut authorized = false;
-    // Until `hello`, a connection gets a short line and (where possible) a few seconds.
-    let _ = conn.set_recv_timeout(Some(HELLO_TIMEOUT));
     loop {
         let line = if authorized {
             read_line(&mut reader)?
@@ -178,6 +219,9 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
             Err(e) => {
                 let err = RpcError::new(codes::PARSE_ERROR, format!("not JSON: {e}"));
                 send.write_all(response_line(&Value::Null, &Err(err)).as_bytes())?;
+                if !authorized {
+                    break;
+                }
                 continue;
             }
         };
@@ -191,6 +235,7 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
             let given = params.get("token").and_then(Value::as_str).unwrap_or("");
             if authorized || tokens_match(given, token) {
                 if !authorized {
+                    reader.get_mut().deadline = None;
                     let _ = conn.set_recv_timeout(None);
                 }
                 authorized = true;

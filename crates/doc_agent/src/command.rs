@@ -26,18 +26,26 @@ impl AgentCommand {
     }
 
     /// Human-readable command line, e.g. `gemini --acp` (for display only; never re-parsed).
+    /// The user may paste it into a shell (a sign-in command), so an argument with characters a
+    /// shell treats specially is quoted: in double quotes when that is enough, otherwise in
+    /// single quotes, where nothing is expanded.
     pub fn display(&self) -> String {
         std::iter::once(self.program.as_str())
             .chain(self.args.iter().map(String::as_str))
-            .map(|part| {
-                if part.is_empty() || part.contains(char::is_whitespace) {
-                    format!("\"{part}\"")
-                } else {
-                    part.to_string()
-                }
-            })
+            .map(shell_quote)
             .collect::<Vec<_>>()
             .join(" ")
+    }
+}
+
+fn shell_quote(part: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "-_./=:,+@%^".contains(c);
+    if !part.is_empty() && part.chars().all(plain) {
+        part.to_string()
+    } else if !part.contains(['"', '$', '`', '\\', '!']) {
+        format!("\"{part}\"")
+    } else {
+        format!("'{}'", part.replace('\'', r"'\''"))
     }
 }
 
@@ -255,6 +263,11 @@ mod tests {
     fn display_quotes_arguments_with_spaces() {
         let cmd = AgentCommand::new("/opt/my agent/bin", ["--acp", "two words"]);
         assert_eq!(cmd.display(), "\"/opt/my agent/bin\" --acp \"two words\"");
+        let cmd = AgentCommand::new("agent", ["login", "$(touch x)", "a'b\"c", "", "x;y"]);
+        assert_eq!(
+            cmd.display(),
+            r#"agent login '$(touch x)' 'a'\''b"c' "" "x;y""#
+        );
         assert_eq!(
             preset_by_id("gemini").unwrap().command().display(),
             "gemini --acp"

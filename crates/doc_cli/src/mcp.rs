@@ -56,7 +56,8 @@ fn handle(line: &str, client: &mut Option<Client>) -> Option<Value> {
         }
     };
     // Notifications (`notifications/initialized`, cancellations) need no answer.
-    let id = msg.get("id").cloned()?;
+    // `"id": null` is no request id either (JSON-RPC requests' ids are strings or numbers).
+    let id = msg.get("id").filter(|v| !v.is_null()).cloned()?;
     let params = msg.get("params").cloned().unwrap_or(json!({}));
     let result = match msg.get("method").and_then(Value::as_str).unwrap_or("") {
         "initialize" => {
@@ -132,7 +133,11 @@ fn call_tool(params: &Value, client: &mut Option<Client>) -> Value {
     let Some(m) = METHODS.iter().find(|m| m.tool_name() == name) else {
         return tool_error(&format!("no tool {name}"));
     };
-    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    let args = params
+        .get("arguments")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .unwrap_or(json!({}));
     // One reconnect when the connection broke before the editor took the request. A request
     // the editor may have taken is not sent again: a write would happen twice.
     for attempt in 0..2 {
@@ -191,6 +196,10 @@ mod tests {
                 .contains("doc link")
         );
         assert!(ask(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
+        assert!(
+            ask(json!({"jsonrpc":"2.0","id":null,"method":"notifications/initialized"})).is_none(),
+            "a null id is a notification's"
+        );
         let tools = ask(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
         let tools = tools["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), METHODS.len());
