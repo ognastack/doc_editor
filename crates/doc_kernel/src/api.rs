@@ -1108,8 +1108,11 @@ mod tests {
     #[test]
     fn a_case_only_rename_keeps_the_folder_as_it_is_on_disk() {
         let (dir, mut k) = kernel_with(&[("notes/old.md", "")]);
-        // On a disk that ignores case `NOTES` is `notes`; a link to it stands in for that here.
-        std::os::unix::fs::symlink(dir.path().join("notes"), dir.path().join("NOTES")).unwrap();
+        // On a disk that ignores case (macOS, Windows) `NOTES` already is `notes`; elsewhere a
+        // link to it stands in for that.
+        if !dir.path().join("NOTES").exists() {
+            std::os::unix::fs::symlink(dir.path().join("notes"), dir.path().join("NOTES")).unwrap();
+        }
         let r = k.api_rename("notes/old.md", "NOTES/Old.md").unwrap();
         assert_eq!(r.to, p("notes/Old.md"));
         assert!(dir.path().join("notes/Old.md").exists());
