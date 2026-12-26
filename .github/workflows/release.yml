@@ -95,11 +95,6 @@ jobs:
             platform: macos
             target: aarch64-apple-darwin
             arch: arm64
-          - name: macos-x86_64
-            os: macos-latest
-            platform: macos
-            target: x86_64-apple-darwin
-            arch: x86_64
           - name: linux-x86_64
             os: ubuntu-22.04
             platform: linux
@@ -140,7 +135,7 @@ jobs:
           cache-on-failure: true
 
       - name: Run workspace tests (native targets)
-        if: matrix.cross != true && matrix.target != 'x86_64-apple-darwin'
+        if: matrix.cross != true
         run: cargo test --locked --workspace
 
       - name: Build release binary
