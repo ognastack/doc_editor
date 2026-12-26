@@ -383,9 +383,14 @@ fn legacy_ipv4(host: &str) -> Option<Ipv4Addr> {
 }
 
 /// Refuses `url` (a [`normalize_url`] result) when its host names a non-public address
-/// directly: an IP literal in any notation, or `localhost`. Host names are checked again on
-/// what they resolve to ([`PublicOnly`]); this covers requests sent through a proxy, which
-/// resolves them itself.
+/// directly: an IP literal in any notation, or `localhost` / `*.localhost` (in any case,
+/// with or without the root's trailing dot). Host names are checked again on what they
+/// resolve to ([`PublicOnly`]); this covers requests sent through a proxy, which resolves
+/// them itself.
+///
+/// Through a proxy only literal IPs and localhost names are refused: a name that the
+/// proxy resolves to a private address is not looked up here, because company proxies
+/// often stand where there is no local DNS, and looking up would break clipping there.
 fn check_host(url: &str, allow: Option<IpAddr>) -> Result<(), FetchError> {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
@@ -394,14 +399,16 @@ fn check_host(url: &str, allow: Option<IpAddr>) -> Result<(), FetchError> {
     } else {
         authority.rsplit_once(':').map_or(authority, |(h, _)| h)
     };
-    let ip = host
+    // `localhost.` and `127.0.0.1.` are the same hosts, spelled from the DNS root.
+    let name = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let ip = name
         .parse::<Ipv6Addr>()
         .map(IpAddr::V6)
         .ok()
-        .or_else(|| legacy_ipv4(host).map(IpAddr::V4));
+        .or_else(|| legacy_ipv4(&name).map(IpAddr::V4));
     let blocked = match ip {
         Some(ip) => !is_public(ip) && Some(ip) != allow,
-        None => host == "localhost" || host.ends_with(".localhost"),
+        None => name == "localhost" || name.ends_with(".localhost"),
     };
     if blocked {
         return Err(FetchError::Private(host.to_owned()));
@@ -1219,6 +1226,10 @@ mod tests {
             "http://0/",
             "http://localhost/",
             "http://app.localhost:8080/",
+            "http://localhost./",
+            "http://LocalHost./x",
+            "http://app.localhost.:8080/",
+            "http://127.0.0.1./",
             "http://[::1]/",
             "http://[::ffff:127.0.0.1]/",
             "http://[::ffff:a9fe:a9fe]/",
@@ -1248,6 +1259,17 @@ mod tests {
                 assert!(matches!(local(&base), Err(FetchError::Private(_))), "{url}");
             }
         }
+        // Refused from the spelling alone, as through a proxy nothing here looks names up.
+        for url in [
+            "https://localhost./",
+            "https://LOCALHOST/",
+            "https://a.b.localhost./",
+            "https://127.0.0.1./",
+        ] {
+            assert!(check_host(url, None).is_err(), "{url}");
+        }
+        assert!(check_host("https://example.com./", None).is_ok());
+        assert!(check_host("https://localhost.example.com/", None).is_ok());
         // A name that resolves to a private address is refused at the lookup itself, the
         // address connected to.
         let resolver = PublicOnly { allow: None };
