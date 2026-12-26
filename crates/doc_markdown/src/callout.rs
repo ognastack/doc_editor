@@ -83,6 +83,10 @@ fn callout_header(rest: &str) -> Option<(CalloutKind, Option<bool>, String)> {
         return None;
     }
     let mut after = &inner[close + 1..];
+    // `[!note](url)` and `[!note][ref]` are links, `[!note]: url` a link definition.
+    if after.starts_with(['(', '[', ':']) {
+        return None;
+    }
     let fold = match after.chars().next() {
         Some('-') => Some(false),
         Some('+') => Some(true),
@@ -673,6 +677,14 @@ pub fn insert_footnote(text: &str, sel: Selection, definition: Option<&str>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_with_bang_text_is_not_a_callout() {
+        assert!(find_callouts("> [!note](https://x.y) more\n").is_empty());
+        assert!(find_callouts("> [!note][ref]\n").is_empty());
+        assert_eq!(find_callouts("> [!note] Title\n> body\n").len(), 1);
+        assert_eq!(find_callouts("> [!tip]- (folded)\n> body\n").len(), 1);
+    }
 
     #[test]
     fn next_footnote_label_does_not_overflow() {
