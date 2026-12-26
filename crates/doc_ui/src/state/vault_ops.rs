@@ -186,7 +186,7 @@ impl AppState {
         self.vault_change_confirm = None;
         // Terminals run in the vault they were opened in.
         self.terminal.clear();
-        self.palette = None;
+        self.palette.mode = None;
         self.find.matches.clear();
         self.sidebar_mode = SidebarMode::Files;
         self.tags_panel = Default::default();

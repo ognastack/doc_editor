@@ -323,7 +323,7 @@ impl AppState {
 
     /// Source notes matching the picker's query, best first.
     pub fn source_picker_items(&self) -> Vec<SourceEntry> {
-        let query = self.palette_query.text.trim();
+        let query = self.palette.query.text.trim();
         // Read the vault once while the picker is open, not on every frame and key.
         let sources = self
             .source_picker_cache
@@ -372,7 +372,7 @@ impl AppState {
     /// "Cite Source as Footnote…": as Cite Source, with the link going in a new footnote.
     pub fn open_source_footnote_picker(&mut self, tx: &mut Tx) {
         self.open_source_picker(tx);
-        if self.palette.is_some() {
+        if self.palette.mode.is_some() {
             self.cite_as_footnote = true;
         }
     }
@@ -712,7 +712,7 @@ mod tests {
             .map(|e| e.title)
             .collect();
         assert_eq!(titles, ["Beta launches", "Acme raises prices"]);
-        s.palette_query = TextEdit::new("acme");
+        s.palette.query = TextEdit::new("acme");
         let picked = s.source_picker_items().remove(0);
         let edit = s.active_edit_mut().unwrap();
         edit.anchor = 8;

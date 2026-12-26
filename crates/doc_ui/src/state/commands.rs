@@ -9,21 +9,21 @@ use crate::windows::MAIN_WINDOW;
 
 impl AppState {
     pub fn open_palette(&mut self, mode: PaletteMode, tx: &mut Tx) {
-        self.palette = Some(mode);
-        self.palette_query = TextEdit::new("");
-        self.palette_query.focused = true;
-        self.palette_selected = 0;
+        self.palette.mode = Some(mode);
+        self.palette.query = TextEdit::new("");
+        self.palette.query.focused = true;
+        self.palette.selected = 0;
         tx.focus("palette-input", false);
     }
 
     pub fn close_palette(&mut self) {
-        self.palette = None;
+        self.palette.mode = None;
         self.source_picker_cache.replace(None);
-        self.palette_selected = 0;
+        self.palette.selected = 0;
     }
 
     pub fn quick_switcher_items(&self) -> Vec<QuickSwitchItem> {
-        self.kernel.quick_switch(&self.palette_query.text)
+        self.kernel.quick_switch(&self.palette.query.text)
     }
 
     /// Run a command in the window whose `Tx` this is.
@@ -108,7 +108,7 @@ impl AppState {
                         .first()
                         .is_some_and(|r| self.is_current_vault(r))
                 {
-                    self.palette_selected = 1;
+                    self.palette.selected = 1;
                 }
             }
             core_commands::CLOSE_VAULT => self.request_close_vault(),
@@ -261,6 +261,23 @@ impl AppState {
                     self.apply_plugin_response(owner.as_deref(), resp, tx);
                 }
             }
+        }
+    }
+}
+
+/// The command palette and its other modes (quick switcher, template picker...), while open.
+pub struct PaletteState {
+    pub mode: Option<PaletteMode>,
+    pub query: TextEdit,
+    pub selected: usize,
+}
+
+impl Default for PaletteState {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            query: TextEdit::new(""),
+            selected: 0,
         }
     }
 }

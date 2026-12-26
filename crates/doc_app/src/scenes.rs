@@ -278,9 +278,9 @@ pub fn scene_quick_switcher(s: &mut AppState) {
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
     s.open_note(Path::new("Welcome.md"), None);
-    s.palette = Some(PaletteMode::QuickSwitcher);
-    s.palette_query = TextEdit::new("rend");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::QuickSwitcher);
+    s.palette.query = TextEdit::new("rend");
+    s.palette.selected = 0;
 }
 
 pub fn scene_command_palette(s: &mut AppState) {
@@ -288,9 +288,9 @@ pub fn scene_command_palette(s: &mut AppState) {
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
     s.open_note(Path::new("Welcome.md"), None);
-    s.palette = Some(PaletteMode::CommandPalette);
-    s.palette_query = TextEdit::new("reading");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::CommandPalette);
+    s.palette.query = TextEdit::new("reading");
+    s.palette.selected = 0;
 }
 
 pub fn scene_vault_search(s: &mut AppState) {
@@ -632,16 +632,16 @@ pub fn scene_vault_menu(s: &mut AppState) {
 
 pub fn scene_vault_switcher(s: &mut AppState) {
     vault_scene_base(s);
-    s.palette = Some(PaletteMode::VaultSwitcher);
-    s.palette_query = TextEdit::new("");
-    s.palette_selected = 1;
+    s.palette.mode = Some(PaletteMode::VaultSwitcher);
+    s.palette.query = TextEdit::new("");
+    s.palette.selected = 1;
 }
 
 pub fn scene_vault_switcher_filtered(s: &mut AppState) {
     vault_scene_base(s);
-    s.palette = Some(PaletteMode::VaultSwitcher);
-    s.palette_query = TextEdit::new("ex");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::VaultSwitcher);
+    s.palette.query = TextEdit::new("ex");
+    s.palette.selected = 0;
 }
 
 pub fn scene_vault_change_confirm(s: &mut AppState) {
@@ -677,9 +677,9 @@ pub fn scene_window_probe_modal(s: &mut AppState) {
 /// The probe window with the command palette open; capture small with `--window win-1`.
 pub fn scene_window_probe_palette(s: &mut AppState) {
     scene_window_probe(s);
-    s.palette = Some(PaletteMode::CommandPalette);
-    s.palette_query = TextEdit::new("");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::CommandPalette);
+    s.palette.query = TextEdit::new("");
+    s.palette.selected = 0;
 }
 
 /// The probe window with the New Vault dialog open; capture small with `--window win-1`.
@@ -967,9 +967,9 @@ pub fn scene_template_picker(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.palette = Some(PaletteMode::TemplatePicker);
-    s.palette_query = TextEdit::new("");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::TemplatePicker);
+    s.palette.query = TextEdit::new("");
+    s.palette.selected = 0;
 }
 
 /// The name prompt for a note from a template.
@@ -1241,9 +1241,9 @@ pub fn scene_cite_source(s: &mut AppState) {
     index_demo_sources(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
-    s.palette = Some(PaletteMode::SourcePicker);
-    s.palette_query = TextEdit::new("");
-    s.palette_selected = 0;
+    s.palette.mode = Some(PaletteMode::SourcePicker);
+    s.palette.query = TextEdit::new("");
+    s.palette.selected = 0;
 }
 
 /// A sources note: a live table of the clipped pages.

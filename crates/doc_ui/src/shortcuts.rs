@@ -63,7 +63,7 @@ pub(crate) use {alt_primary, primary, shift_primary};
 /// Whether a dialog or palette that owns the keyboard is open over the window.
 fn app_overlay_open(s: &AppState) -> bool {
     s.plugin_manager_open
-        || s.palette.is_some()
+        || s.palette.mode.is_some()
         || s.delete_confirm.is_some()
         || s.vault_change_confirm.is_some()
 }
@@ -117,7 +117,7 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.plugin_manager_open = false;
             return true;
         }
-        if s.palette.is_some() {
+        if s.palette.mode.is_some() {
             s.close_palette();
             return true;
         }

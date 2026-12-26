@@ -24,7 +24,7 @@ impl AppState {
 
     /// Templates matching the picker's query, best first.
     pub fn template_picker_items(&self) -> Vec<PathBuf> {
-        let query = self.palette_query.text.trim();
+        let query = self.palette.query.text.trim();
         let mut scored: Vec<(i64, PathBuf)> = self
             .kernel
             .list_templates()
@@ -234,7 +234,7 @@ mod tests {
         ]);
         let mut s = state_in(&dir);
         in_main(&mut s, |s, tx| s.open_template_picker(None, tx));
-        s.palette_query = TextEdit::new("comp");
+        s.palette.query = TextEdit::new("comp");
         assert_eq!(
             s.template_picker_items(),
             vec![PathBuf::from("Templates/Competitor.md")]
@@ -242,7 +242,7 @@ mod tests {
         in_main(&mut s, |s, tx| {
             s.pick_template(Path::new("Templates/Competitor.md"), tx)
         });
-        assert!(s.palette.is_none());
+        assert!(s.palette.mode.is_none());
         let prompt = s.new_item_dialog.as_ref().unwrap();
         assert_eq!(
             s.template_destination(prompt),
@@ -271,7 +271,7 @@ mod tests {
         assert!(s.template_picker_items().is_empty());
         in_main(&mut s, |s, tx| s.create_example_templates(tx));
         assert_eq!(s.template_picker_items().len(), EXAMPLE_TEMPLATES.len());
-        assert_eq!(s.palette, Some(PaletteMode::TemplatePicker));
+        assert_eq!(s.palette.mode, Some(PaletteMode::TemplatePicker));
         // Running it again changes nothing.
         std::fs::write(dir.path().join("Templates/Meeting.md"), "# mine").unwrap();
         in_main(&mut s, |s, tx| s.create_example_templates(tx));

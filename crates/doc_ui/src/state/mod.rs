@@ -228,9 +228,8 @@ pub struct AppState {
     pub vault_search: vault_ops::VaultSearch,
 
     // Overlays
-    pub palette: Option<PaletteMode>,
-    pub palette_query: TextEdit,
-    pub palette_selected: usize,
+    /// The command palette and its other modes (quick switcher, template picker...), while open.
+    pub palette: commands::PaletteState,
     pub plugin_manager_open: bool,
     /// The vault switcher menu under the vault name in the sidebar.
     pub vault_menu_open: bool,
@@ -364,9 +363,7 @@ impl AppState {
             pdf_text: doc_kernel::files::extract_pdf_text,
             find: Default::default(),
             vault_search: Default::default(),
-            palette: None,
-            palette_query: TextEdit::new(""),
-            palette_selected: 0,
+            palette: Default::default(),
             plugin_manager_open: false,
             vault_menu_open: false,
             vault_change_confirm: None,

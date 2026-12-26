@@ -629,11 +629,11 @@ mod hook_tests {
         let mut s = state();
         let key = s.open_window(probe());
         in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
-        s.palette = Some(PaletteMode::CommandPalette);
+        s.palette.mode = Some(PaletteMode::CommandPalette);
         s.plugin_manager_open = true;
         // The app is deactivated: the window blurs and no window gains focus.
         in_window(&mut s, &key, |s, tx| s.window_focus_changed(false, tx));
-        assert!(s.palette.is_some());
+        assert!(s.palette.mode.is_some());
         assert!(s.shows_overlays_in(&key));
         assert!(!s.shows_overlays_in(MAIN_WINDOW));
     }
@@ -643,14 +643,14 @@ mod hook_tests {
         let mut s = state();
         let key = s.open_window(probe());
         in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
-        s.palette = Some(PaletteMode::CommandPalette);
+        s.palette.mode = Some(PaletteMode::CommandPalette);
         s.plugin_manager_open = true;
         in_window(&mut s, &key, |s, tx| {
             s.execute_command(core_commands::CLOSE_ACTIVE_TAB, tx)
         });
         assert!(s.windows.is_empty());
         assert!(
-            s.palette.is_none(),
+            s.palette.mode.is_none(),
             "the palette belonged to the closed window"
         );
         // A modal is not tied to a window: it moves to the main window.
