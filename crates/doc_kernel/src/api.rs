@@ -566,6 +566,14 @@ impl WorkspaceKernel {
         // Only the case changes: on a case-insensitive disk `to` *is* `from`, so it moves
         // through a temporary name.
         let case_only = lower(&requested) == lower(&from) && requested != from;
+        // The folder keeps its name on disk where it is the same folder (`NOTES/` for
+        // `notes/` on macOS and Windows): only the note's own name changes case.
+        let requested = match (requested.parent(), from.parent(), requested.file_name()) {
+            (Some(rp), Some(fp), Some(name)) if case_only && rp != fp && self.same_dir(rp, fp) => {
+                fp.join(name)
+            }
+            _ => requested,
+        };
         let to = if case_only { requested } else { confined };
         if to == from {
             return Ok(NoteRename {
@@ -595,6 +603,19 @@ impl WorkspaceKernel {
             .flat_map(|w| self.index.backlinks_for(w))
             .map(|b| b.source_path)
             .collect();
+        // Backlinks leave out embeds (`![[Note]]`), which must follow the note too.
+        sources.extend(
+            self.index
+                .note_connections()
+                .filter(|c| {
+                    c.embeds.iter().any(|t| {
+                        self.index
+                            .resolve_wikilink(t)
+                            .is_some_and(|m| watched.contains(&m))
+                    })
+                })
+                .map(|c| c.rel_path.to_path_buf()),
+        );
         sources.insert(from.clone());
         let mut retarget: Vec<(PathBuf, Vec<(Range<usize>, PathBuf)>)> = Vec::new();
         for source in &sources {
@@ -683,6 +704,42 @@ impl WorkspaceKernel {
             updated,
             failed,
         })
+    }
+
+    /// Whether two vault folders are one folder on disk (names differing only in case on a
+    /// file system that ignores case). `false` when unsure.
+    fn same_dir(&self, a: &Path, b: &Path) -> bool {
+        let Some(store) = self.store.as_ref() else {
+            return false;
+        };
+        let Some(root) = store.root_path() else {
+            return false;
+        };
+        let abs = |p: &Path| -> Option<PathBuf> {
+            if p.as_os_str().is_empty() {
+                Some(root.to_path_buf())
+            } else {
+                store.resolve_safe(p).ok()
+            }
+        };
+        let (Some(a), Some(b)) = (abs(a), abs(b)) else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            match (std::fs::metadata(a), std::fs::metadata(b)) {
+                (Ok(ma), Ok(mb)) => ma.is_dir() && ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+                _ => false,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+                (Ok(x), Ok(y)) => x == y,
+                _ => false,
+            }
+        }
     }
 
     /// The shortest chain of links between two notes, following links either way
@@ -1031,6 +1088,29 @@ mod tests {
             assert!(k.index.resolve_wikilink(&l.target).is_some());
         }
         assert_eq!(k.index.resolve_wikilink("Deep/Foo"), Some(p("Deep/Foo.md")));
+    }
+
+    #[test]
+    fn a_rename_rewrites_embeds_in_notes_with_no_other_link() {
+        let (dir, mut k) = kernel_with(&[("Ideas.md", "# Ideas\n"), ("B.md", "![[Ideas]]\n")]);
+        let r = k.api_rename("Ideas", "Archive/Old").unwrap();
+        assert_eq!(r.to, p("Archive/Old.md"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("B.md")).unwrap(),
+            "![[Old]]\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_case_only_rename_keeps_the_folder_as_it_is_on_disk() {
+        let (dir, mut k) = kernel_with(&[("notes/old.md", "")]);
+        // On a disk that ignores case `NOTES` is `notes`; a link to it stands in for that here.
+        std::os::unix::fs::symlink(dir.path().join("notes"), dir.path().join("NOTES")).unwrap();
+        let r = k.api_rename("notes/old.md", "NOTES/Old.md").unwrap();
+        assert_eq!(r.to, p("notes/Old.md"));
+        assert!(dir.path().join("notes/Old.md").exists());
+        assert!(k.index.contains_note(&p("notes/Old.md")));
     }
 
     #[test]
