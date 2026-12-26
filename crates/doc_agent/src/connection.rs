@@ -308,6 +308,26 @@ fn agent_command(program: &std::path::Path, opts: &SpawnOptions) -> Command {
     cmd
 }
 
+/// `true` once the agent has exited, without reaping it. Until it is reaped its process id,
+/// and so its process group id, cannot be reused, so the group can still be signalled safely.
+#[cfg(unix)]
+fn exited_unreaped(pid: u32) -> bool {
+    #[allow(clippy::unnecessary_cast)] // `id_t` is `u32` on Linux and macOS.
+    let id = pid as libc::id_t;
+    // SAFETY: `siginfo_t` is plain data, valid when zeroed; `waitid` only writes into it.
+    // `WNOWAIT` leaves the child waitable, so `Child::try_wait` still reaps it.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let rc = libc::waitid(
+            libc::P_PID,
+            id,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        );
+        rc == 0 && info.si_pid() != 0
+    }
+}
+
 /// A running ACP agent. Dropping the handle kills the process.
 pub struct AgentHandle {
     shared: Arc<Shared>,
@@ -618,6 +638,12 @@ fn reap(child: &Mutex<Option<Child>>, pid: u32) -> Option<std::process::ExitStat
         {
             let mut guard = lock(child);
             let c = guard.as_mut()?;
+            // Once the agent has exited, stop what it left running in its group (MCP servers,
+            // language servers…) before reaping it: after that, `kill` can no longer reach them.
+            #[cfg(unix)]
+            if exited_unreaped(pid) {
+                kill_tree(pid);
+            }
             match c.try_wait() {
                 Ok(Some(status)) => {
                     // Reaped: its id is free for reuse, so `kill` must not signal it any more.
@@ -992,6 +1018,64 @@ mod tests {
                 Some(&None),
                 "{name} is not removed from the agent's environment"
             );
+        }
+    }
+
+    #[cfg(unix)]
+    fn process_is_gone(pid: &str) -> bool {
+        // A killed process that nobody reaps yet (an orphan in a container without an init
+        // that reaps) stays a zombie: that counts as gone.
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+            Err(_) => {
+                // No procfs (macOS): ask the kernel.
+                let Ok(pid) = pid.parse::<i32>() else {
+                    return true;
+                };
+                // SAFETY: signal 0 only checks that the process exists.
+                unsafe { libc::kill(pid, 0) != 0 }
+            }
+        }
+    }
+
+    /// An agent that exits on its own must not leave the helpers it started running: once it
+    /// is reaped its group can no longer be signalled, so a later Stop could not reach them.
+    #[cfg(unix)]
+    #[test]
+    fn helpers_an_agent_started_stop_when_it_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("helper.pid");
+        let script = format!(
+            "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '{}'; exit 0",
+            pid_file.display()
+        );
+        let handle = AgentHandle::spawn(test_options(AgentCommand::new(
+            "sh",
+            ["-c".to_string(), script],
+        )))
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !handle
+            .drain_events()
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Exited { .. }))
+        {
+            assert!(Instant::now() < deadline, "the agent never exited");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let helper = std::fs::read_to_string(&pid_file).unwrap();
+        let helper = helper.trim();
+        assert!(!helper.is_empty());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !process_is_gone(helper) {
+            if Instant::now() >= deadline {
+                // Don't leave it behind for the rest of the test run.
+                let _ = Command::new("kill").args(["-9", helper]).status();
+                panic!("the agent's helper process {helper} outlived the agent");
+            }
+            thread::sleep(Duration::from_millis(20));
         }
     }
 
