@@ -57,7 +57,8 @@ impl AppState {
         }
     }
 
-    /// Open an absolute note path if it lies in the open vault.
+    /// Open an absolute file path if it lies in the open vault: a note in the editor, any
+    /// other file in its viewer (as a note it would be edited and autosaved as Markdown).
     fn open_note_at(&mut self, note: &Path) {
         if let Some(rel) = self
             .kernel
@@ -65,7 +66,7 @@ impl AppState {
             .as_ref()
             .and_then(|st| st.relativize(note))
         {
-            self.open_note(&rel, None);
+            self.open_file(&rel);
         }
     }
 
@@ -1150,6 +1151,16 @@ mod tests {
         assert_eq!(s.kernel.buffers.buffers.len(), open);
         assert_eq!(s.files.main, Some(PathBuf::from("data.csv")));
         assert!(!s.kernel.index.contains_note(Path::new("data.csv")));
+
+        // The same for a file of another folder, opened as its vault.
+        let b = vault(&["B.md"]);
+        std::fs::create_dir(b.path().join(".obsidian")).unwrap();
+        std::fs::write(b.path().join("table.csv"), "x,y\n").unwrap();
+        s.open_paths(&[b.path().join("table.csv")]);
+        assert!(s.kernel.is_open_vault(b.path()));
+        assert_eq!(s.files.main, Some(PathBuf::from("table.csv")));
+        assert!(s.kernel.buffers.position_by_id("table.csv").is_none());
+        assert!(!s.kernel.index.contains_note(Path::new("table.csv")));
     }
 }
 

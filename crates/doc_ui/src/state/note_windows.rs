@@ -470,7 +470,9 @@ impl AppState {
             return;
         };
         if self.kernel.buffers.buffers[idx].conflict_on_disk {
-            self.set_status("This note changed on disk: reload or overwrite it from its tab");
+            self.set_status(
+                "This note changed on disk: Reload from Disk or Keep Mine to resolve it",
+            );
             return;
         }
         if let Err(e) = self.kernel.save_buffer(idx) {

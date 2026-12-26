@@ -273,6 +273,10 @@ impl AppState {
         let Some(entry) = self.windows.registry.get_mut(key) else {
             return;
         };
+        // A link to the window's own note (`[[A#Section]]` in A) keeps its editor.
+        if entry.content == content {
+            return;
+        }
         entry.content = content;
         // Another note, not a rename: the window's editor (its text, cursor and undo
         // history) was the old note's. Kept, the next sync would take the new note's text in
@@ -586,6 +590,27 @@ mod tests {
             std::fs::read_to_string(dir.path().join("A.md")).unwrap(),
             "# A\n[[B]]"
         );
+    }
+
+    #[test]
+    fn a_link_to_the_windows_own_note_keeps_its_editor_and_undo() {
+        let dir = vault(&[("Welcome.md", "# Welcome"), ("A.md", "# A\n[[A#A]]")]);
+        let mut s = state_in(&dir);
+        let a = s.open_note_window(Path::new("A.md")).unwrap();
+        {
+            let edit = s.window_edit_mut(&a).unwrap();
+            let typed = format!("{}!", edit.text);
+            edit.replace_text_recorded(typed);
+        }
+        s.on_window_editor_changed(&a);
+        let url = vault_url_for(&s, "A.md", "A#A");
+        in_window(&mut s, &a, |s, tx| s.handle_viewer_link(&a, &url, tx));
+        assert_eq!(viewer_note(&s, &a), PathBuf::from("A.md"));
+        // The keystroke is still there to undo.
+        s.window_edit_mut(&a).unwrap().undo();
+        s.on_window_editor_changed(&a);
+        let idx = s.kernel.buffers.position_by_id("A.md").unwrap();
+        assert_eq!(s.kernel.buffers.buffers[idx].content, "# A\n[[A#A]]");
     }
 
     /// The URL the preview gives a wikilink to `target` in `from`.

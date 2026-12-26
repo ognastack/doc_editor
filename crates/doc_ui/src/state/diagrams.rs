@@ -564,7 +564,6 @@ impl AppState {
         }
     }
 
-    /// Write every draft with unwritten edits now (before the vault closes or the app quits).
     /// Write every draft that can go into its block now, for a save while the windows stay
     /// open. A draft in conflict with its note, or whose block is gone, waits for the user's
     /// choice in its window (only closing the window adds it to the note's end).
@@ -575,6 +574,8 @@ impl AppState {
         }
     }
 
+    /// Write every draft with unwritten edits now (before the vault closes or the app quits):
+    /// one that can't go into its block is added at its note's end.
     pub fn flush_diagram_windows(&mut self) {
         let keys: Vec<String> = self.windows.diagram_drafts.keys().cloned().collect();
         for key in keys {
