@@ -255,15 +255,15 @@ fn image_view(s: &AppState, view: &FileView, theme: &EditorTheme) -> El {
         .store
         .as_ref()
         .and_then(|st| st.resolve_safe(&view.rel_path).ok());
-    let (Some(cache), Some(abs)) = (s.images.as_ref(), abs) else {
+    let (Some(cache), Some(abs)) = (s.preview.images.as_ref(), abs) else {
         return details_view(s, view, Some("Images can't be shown here."), theme);
     };
     // Kept across frames, as the preview keeps its images, so it doesn't reload each draw.
     let key = format!("file-view:{}:{}", view.version, abs.display());
-    let retained = s.retained_images.borrow_mut().get(&key);
+    let retained = s.preview.retained_images.borrow_mut().get(&key);
     let image = retained.unwrap_or_else(|| {
         let image = cache.file(&abs, 2048.0, 2.0);
-        s.retained_images.borrow_mut().insert(
+        s.preview.retained_images.borrow_mut().insert(
             key,
             image.clone(),
             crate::state::images::ImageSource::File,

@@ -42,7 +42,7 @@ impl AppState {
             return;
         }
         if self.agent_is_running() {
-            self.vault_change_confirm = Some(VaultChange::Open { root, note });
+            self.dialogs.vault_change = Some(VaultChange::Open { root, note });
             return;
         }
         self.open_vault_then_note(root, note);
@@ -76,7 +76,7 @@ impl AppState {
             return;
         }
         if self.agent_is_running() {
-            self.vault_change_confirm = Some(VaultChange::Close);
+            self.dialogs.vault_change = Some(VaultChange::Close);
             return;
         }
         self.close_vault();
@@ -98,7 +98,7 @@ impl AppState {
 
     /// Carry out the vault change the user confirmed in the "stop agent" prompt.
     pub fn confirm_vault_change(&mut self) {
-        match self.vault_change_confirm.take() {
+        match self.dialogs.vault_change.take() {
             Some(VaultChange::Open { root, note }) => self.open_vault_then_note(root, note),
             Some(VaultChange::Close) => self.close_vault(),
             None => {}
@@ -157,7 +157,7 @@ impl AppState {
         // vault; its session was saved before the switch.
         self.windows.pending_main_command = None;
         self.windows.save_due = None;
-        self.retained_images.borrow_mut().clear();
+        self.preview.retained_images.borrow_mut().clear();
         // A search still running in the old vault must not deliver into the new one.
         if let Some(cancel) = self.vault_search.cancel.take() {
             cancel.store(true, Ordering::Relaxed);
@@ -166,13 +166,13 @@ impl AppState {
         self.vault_search.rx = None;
         self.vault_search.in_flight = false;
         // A clip downloading for the old vault must not land in the new one.
-        self.clip_dialog = None;
+        self.dialogs.clip = None;
         self.files.main = None;
         self.files.views.clear();
         self.graph_panel = super::graph::GraphPanel::default();
         self.vault_graph = super::graph::GraphPanel::for_vault();
         self.pending_note_updates.clear();
-        self.source_picker_cache.replace(None);
+        self.dialogs.sources.replace(None);
         // "Clipped to …" and the like name notes of the previous vault.
         self.status_message = None;
         self.vault_search.results.clear();
@@ -183,16 +183,16 @@ impl AppState {
         self.tree.menu = None;
         self.tree.background_menu = None;
         self.tree.new_item = None;
-        self.delete_confirm = None;
+        self.dialogs.delete = None;
         self.vault_menu_open = false;
-        self.vault_change_confirm = None;
+        self.dialogs.vault_change = None;
         // Terminals run in the vault they were opened in.
         self.terminal.clear();
         self.palette.mode = None;
         self.find.matches.clear();
-        self.sidebar_mode = SidebarMode::Files;
+        self.layout.sidebar_mode = SidebarMode::Files;
         self.tags_panel = Default::default();
-        self.inspector_tab = InspectorTab::Backlinks;
+        self.layout.inspector_tab = InspectorTab::Backlinks;
     }
 
     pub fn open_vault_path(&mut self, root: PathBuf) {
@@ -238,7 +238,7 @@ impl AppState {
                 Ok(root) => {
                     self.request_open_vault_with_note(root, Some(path.clone()));
                     // While the agent prompt waits, later files must not replace its target.
-                    if self.vault_change_confirm.is_some() {
+                    if self.dialogs.vault_change.is_some() {
                         return;
                     }
                 }
@@ -272,13 +272,13 @@ impl AppState {
 
         self.reset_vault_ui();
         // Opened callouts were another vault's notes.
-        self.callout_folds.clear();
+        self.preview.callout_folds.clear();
 
-        self.sidebar_open = session.sidebar_open;
-        self.sidebar_ratio = session.sidebar_ratio.clamp(0.14, 0.42);
-        self.split_ratio = session.split_ratio.clamp(0.20, 0.80);
-        self.backlinks_open = session.backlinks_open;
-        self.backlinks_ratio = session.backlinks_ratio.clamp(0.55, 0.86);
+        self.layout.sidebar_open = session.sidebar_open;
+        self.layout.sidebar_ratio = session.sidebar_ratio.clamp(0.14, 0.42);
+        self.layout.split_ratio = session.split_ratio.clamp(0.20, 0.80);
+        self.layout.backlinks_open = session.backlinks_open;
+        self.layout.backlinks_ratio = session.backlinks_ratio.clamp(0.55, 0.86);
         self.terminal.ratio = session.terminal_ratio.clamp(0.25, 0.85);
         let saved_windows = session.windows;
 
@@ -771,7 +771,7 @@ impl AppState {
     }
 
     pub fn confirm_trash_entry(&mut self) {
-        let Some(rel) = self.delete_confirm.take() else {
+        let Some(rel) = self.dialogs.delete.take() else {
             return;
         };
         match self.kernel.trash_entry(&rel) {
@@ -985,7 +985,7 @@ mod tests {
         let mut s = state();
         s.open_vault_path(a.path().to_path_buf());
         s.request_open_vault(b.path().to_path_buf());
-        assert_eq!(s.vault_change_confirm, None);
+        assert_eq!(s.dialogs.vault_change, None);
         assert!(s.kernel.is_open_vault(b.path()));
         assert_eq!(s.kernel.config.existing_recent_vaults().len(), 2);
     }
@@ -997,19 +997,19 @@ mod tests {
         let mut s = state();
         s.open_vault_path(a.path().to_path_buf());
 
-        s.vault_change_confirm = Some(VaultChange::Open {
+        s.dialogs.vault_change = Some(VaultChange::Open {
             root: b.path().to_path_buf(),
             note: Some(b.path().join("B.md")),
         });
         s.confirm_vault_change();
         assert!(s.kernel.is_open_vault(b.path()));
-        assert_eq!(s.vault_change_confirm, None);
+        assert_eq!(s.dialogs.vault_change, None);
         assert_eq!(
             s.active_buffer().map(|b| b.rel_path.clone()),
             Some(PathBuf::from("B.md"))
         );
 
-        s.vault_change_confirm = Some(VaultChange::Close);
+        s.dialogs.vault_change = Some(VaultChange::Close);
         s.confirm_vault_change();
         assert!(!s.has_vault());
     }

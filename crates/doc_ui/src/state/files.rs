@@ -238,7 +238,7 @@ impl AppState {
     pub(crate) fn reload_changed_files(&mut self, changed: &[PathBuf]) {
         if changed.iter().any(|p| self.files.views.contains_key(p)) {
             // A picture edited on disk is decoded again.
-            self.retained_images.borrow_mut().clear_files();
+            self.preview.retained_images.borrow_mut().clear_files();
         }
         for rel in changed {
             if self.files.views.contains_key(rel) {

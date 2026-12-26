@@ -773,7 +773,7 @@ mod hook_tests {
         in_window(&mut s, MAIN_WINDOW, |s, tx| {
             s.window_focus_changed(true, tx)
         });
-        assert!(!s.backlinks_open);
+        assert!(!s.layout.backlinks_open);
 
         // A stale command does not run.
         in_window(&mut s, &key, |s, tx| {
@@ -785,7 +785,7 @@ mod hook_tests {
         in_window(&mut s, MAIN_WINDOW, |s, tx| {
             s.window_focus_changed(true, tx)
         });
-        assert!(!s.backlinks_open);
+        assert!(!s.layout.backlinks_open);
 
         // A fresh one runs in the main window.
         in_window(&mut s, &key, |s, tx| s.window_focus_changed(true, tx));
@@ -796,7 +796,7 @@ mod hook_tests {
             s.window_focus_changed(true, tx)
         });
         assert!(
-            s.backlinks_open,
+            s.layout.backlinks_open,
             "the agent panel opened in the main window"
         );
     }

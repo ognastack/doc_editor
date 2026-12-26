@@ -611,7 +611,7 @@ impl AppState {
             return;
         };
         let abs = root.join(rel);
-        let mut retained = self.retained_images.borrow_mut();
+        let mut retained = self.preview.retained_images.borrow_mut();
         // The preview keys pictures by the path it resolved, which may spell it differently
         // (`Notes/../Drawings/…`): drop every handle that names the same file.
         let target = abs.canonicalize().unwrap_or(abs);
@@ -620,7 +620,7 @@ impl AppState {
             p.canonicalize().map(|c| c == target).unwrap_or(false)
         });
         drop(retained);
-        if let Some(cache) = &self.images {
+        if let Some(cache) = &self.preview.images {
             for img in gone {
                 cache.evict(img.id());
             }

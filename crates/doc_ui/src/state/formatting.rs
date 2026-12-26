@@ -211,8 +211,8 @@ impl AppState {
     /// Open a folded callout in the preview, or fold an open one (its
     /// [`crate::views::preview_pane::callout_fold_key`]).
     pub fn toggle_callout_fold(&mut self, key: &str) {
-        if !self.callout_folds.remove(key) {
-            self.callout_folds.insert(key.to_owned());
+        if !self.preview.callout_folds.remove(key) {
+            self.preview.callout_folds.insert(key.to_owned());
         }
     }
 

@@ -4,12 +4,14 @@ mod capture;
 pub mod clip;
 mod commands;
 pub mod diagrams;
+pub mod dialogs;
 pub mod drawing;
 pub mod files;
 mod find;
 pub mod formatting;
 pub mod graph;
 pub mod images;
+pub mod layout;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 pub mod api;
 mod new_vault;
@@ -17,6 +19,7 @@ pub mod note_windows;
 pub mod paste;
 mod plugin_bridge;
 mod plugin_windows;
+pub mod preview;
 mod scroll;
 pub mod slash;
 mod tables;
@@ -31,10 +34,8 @@ pub use viewer::{ViewerDoc, ViewerSource};
 mod windows;
 pub use windows::{PendingMain, tx_window};
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
@@ -46,7 +47,6 @@ use doc_storage::normalize_slash_path;
 
 use rune::{ImageCache, TextEdit, Waker};
 use rune_kit::code_editor::CodeLayoutHandle;
-use rune_kit::math;
 use rune_kit::shell::TabDragState;
 
 pub const SCROLL_SYNC_LOCKOUT: Duration = Duration::from_millis(160);
@@ -163,14 +163,9 @@ pub struct AppState {
     pub pending_note_updates: Vec<(String, Instant)>,
 
     // Layout & chrome
-    pub sidebar_open: bool,
-    pub sidebar_ratio: f32,
-    pub sidebar_mode: SidebarMode,
+    /// How the main window is laid out: sidebar, split and inspector.
+    pub layout: layout::Layout,
     pub tags_panel: tags::TagsPanel,
-    pub split_ratio: f32,
-    pub backlinks_open: bool,
-    pub backlinks_ratio: f32,
-    pub inspector_tab: InspectorTab,
     /// The local graph tab's state.
     pub graph_panel: graph::GraphPanel,
     /// The whole vault's graph, shown in its own window.
@@ -178,30 +173,18 @@ pub struct AppState {
 
     /// The sidebar's file tree: its nodes, filter, menus and the New Note or Folder prompt.
     pub tree: vault_ops::FileTreeState,
-    /// The "New Vault…" dialog, while open (`state::new_vault`).
-    pub new_vault_dialog: Option<NewVaultDialog>,
-    /// "Clip Web Page…" or "Paste as Clipping", while open (`state::clip`).
-    pub clip_dialog: Option<clip::ClipDialog>,
+    /// The dialogs and confirmations the main window can show.
+    pub dialogs: dialogs::Dialogs,
     /// Downloads a page for Clip Web Page (tests put a stand-in here).
     pub clip_fetch: clip::ClipFetch,
-    /// The source notes, read once while the Cite Source picker is open.
-    pub source_picker_cache: RefCell<Option<Vec<doc_kernel::SourceEntry>>>,
-    pub delete_confirm: Option<PathBuf>,
 
     // Rune per-tab UI adapters keyed by buffer ID (`normalize_slash_path`)
     pub tab_views: HashMap<String, TabViewState>,
     pub tab_drag: TabDragState,
 
     // Preview engines
-    pub math: math::Client,
-    pub images: Option<Arc<ImageCache>>,
-    pub retained_images: Rc<RefCell<images::RetainedImages>>,
-    /// Folding callouts (`[!kind]-` / `+`) the reader opened or closed, as their
-    /// [`crate::views::preview_pane::callout_fold_key`]:
-    /// each is the other way from how its note writes it.
-    pub callout_folds: HashSet<String>,
-    /// The source picker open now puts its pick in a footnote (Cite Source as Footnote…).
-    pub cite_as_footnote: bool,
+    /// What the preview keeps between frames.
+    pub preview: preview::PreviewState,
     /// Vault files that aren't notes, shown in the main area or in file windows.
     pub files: files::FilesState,
 
@@ -217,7 +200,6 @@ pub struct AppState {
     pub plugin_manager_open: bool,
     /// The vault switcher menu under the vault name in the sidebar.
     pub vault_menu_open: bool,
-    pub vault_change_confirm: Option<VaultChange>,
     /// Recent vaults whose folders existed at the last [`AppState::refresh_recent_vaults`].
     /// Views read this instead of touching the disk on every frame (a recent vault on an
     /// offline network share can block a `stat` for seconds).
@@ -282,36 +264,22 @@ impl AppState {
             waker: None,
             autosave_wake_tx: None,
             pending_note_updates: Vec::new(),
-            sidebar_open: true,
-            sidebar_ratio: 0.21,
-            sidebar_mode: SidebarMode::Files,
+            layout: Default::default(),
             tags_panel: Default::default(),
-            split_ratio: 0.50,
-            backlinks_open: false,
-            backlinks_ratio: 0.78,
-            inspector_tab: InspectorTab::Backlinks,
             graph_panel: graph::GraphPanel::default(),
             vault_graph: graph::GraphPanel::for_vault(),
             tree: Default::default(),
-            new_vault_dialog: None,
-            clip_dialog: None,
+            dialogs: Default::default(),
             clip_fetch: doc_kernel::download_clipping_cancellable,
-            source_picker_cache: RefCell::new(None),
-            delete_confirm: None,
             tab_views: HashMap::new(),
             tab_drag: TabDragState::new(),
-            math: math::Client::default(),
-            images: None,
-            retained_images: Rc::new(RefCell::new(images::RetainedImages::default())),
-            callout_folds: HashSet::new(),
-            cite_as_footnote: false,
+            preview: Default::default(),
             files: Default::default(),
             find: Default::default(),
             vault_search: Default::default(),
             palette: Default::default(),
             plugin_manager_open: false,
             vault_menu_open: false,
-            vault_change_confirm: None,
             recent_vaults: Vec::new(),
             agent: AgentPanel::default(),
             terminal: terminal::TerminalPanel::default(),
@@ -357,8 +325,8 @@ impl AppState {
     }
 
     pub fn attach_waker(&mut self, wake: Waker) {
-        self.math.set_waker(wake.clone());
-        self.images = Some(Arc::new(ImageCache::new(wake.clone())));
+        self.preview.math.set_waker(wake.clone());
+        self.preview.images = Some(Arc::new(ImageCache::new(wake.clone())));
         self.plugins.attach_wake(Some(wake.clone()));
 
         let (tx, rx) = mpsc::channel::<Instant>();
@@ -526,7 +494,7 @@ impl AppState {
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
 
-        if self.math.changed() {
+        if self.preview.math.changed() {
             changed = true;
         }
 
@@ -565,7 +533,7 @@ impl AppState {
             changed = true;
         }
 
-        if self.retained_images.borrow_mut().begin_frame() {
+        if self.preview.retained_images.borrow_mut().begin_frame() {
             changed = true;
         }
 
@@ -611,7 +579,9 @@ impl AppState {
         if self.refresh_property_tables() {
             changed = true;
         }
-        if self.sidebar_open && self.sidebar_mode == SidebarMode::Tags && self.refresh_tags_panel()
+        if self.layout.sidebar_open
+            && self.layout.sidebar_mode == SidebarMode::Tags
+            && self.refresh_tags_panel()
         {
             changed = true;
         }
@@ -665,7 +635,7 @@ impl AppState {
             }
             if outcome.tree_changed {
                 // Images may have been added, replaced or removed on disk.
-                self.retained_images.borrow_mut().clear_files();
+                self.preview.retained_images.borrow_mut().clear_files();
                 self.rebuild_file_tree();
                 self.refresh_all_previews();
             }
@@ -705,11 +675,11 @@ impl AppState {
                     .map(|b| b.rel_path.clone())
                     .collect(),
                 active_tab: self.active_buffer().map(|b| b.rel_path.clone()),
-                sidebar_open: self.sidebar_open,
-                sidebar_ratio: self.sidebar_ratio,
-                split_ratio: self.split_ratio,
-                backlinks_open: self.backlinks_open,
-                backlinks_ratio: self.backlinks_ratio,
+                sidebar_open: self.layout.sidebar_open,
+                sidebar_ratio: self.layout.sidebar_ratio,
+                split_ratio: self.layout.split_ratio,
+                backlinks_open: self.layout.backlinks_open,
+                backlinks_ratio: self.layout.backlinks_ratio,
                 terminal_ratio: self.terminal.ratio,
                 windows: self.saved_windows_json(),
             };

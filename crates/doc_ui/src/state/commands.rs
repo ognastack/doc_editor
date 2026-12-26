@@ -18,7 +18,7 @@ impl AppState {
 
     pub fn close_palette(&mut self) {
         self.palette.mode = None;
-        self.source_picker_cache.replace(None);
+        self.dialogs.sources.replace(None);
         self.palette.selected = 0;
     }
 
@@ -162,12 +162,12 @@ impl AppState {
                 self.persist_config();
             }
             core_commands::TOGGLE_SIDEBAR => {
-                self.sidebar_open = !self.sidebar_open;
+                self.layout.sidebar_open = !self.layout.sidebar_open;
                 self.save_current_session();
             }
             core_commands::TOGGLE_AGENT_PANEL => {
-                if self.backlinks_open && self.inspector_tab == InspectorTab::Agent {
-                    self.backlinks_open = false;
+                if self.layout.backlinks_open && self.layout.inspector_tab == InspectorTab::Agent {
+                    self.layout.backlinks_open = false;
                     self.save_current_session();
                 } else {
                     self.open_agent_panel();
@@ -191,12 +191,12 @@ impl AppState {
             core_commands::SHOW_OUTLINE => self.show_outline(),
             core_commands::SHOW_TAGS => self.show_tags_panel(tx),
             core_commands::TOGGLE_BACKLINKS => {
-                self.backlinks_open = !self.backlinks_open;
+                self.layout.backlinks_open = !self.layout.backlinks_open;
                 self.save_current_session();
             }
             core_commands::FOCUS_VAULT_SEARCH => {
-                self.sidebar_open = true;
-                self.sidebar_mode = SidebarMode::Search;
+                self.layout.sidebar_open = true;
+                self.layout.sidebar_mode = SidebarMode::Search;
                 self.vault_search.query.focused = true;
                 tx.focus("vault-search-input", false);
                 self.save_current_session();

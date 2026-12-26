@@ -26,16 +26,16 @@ pub fn push_overlays(s: &AppState, theme: &EditorTheme, window: (f32, f32), laye
     if s.tree.new_item.is_some() {
         layer.push(new_item_modal(s, theme));
     }
-    if s.new_vault_dialog.is_some() {
+    if s.dialogs.new_vault.is_some() {
         layer.push(crate::views::new_vault::new_vault_modal(s, theme, window_h));
     }
-    if s.clip_dialog.is_some() {
+    if s.dialogs.clip.is_some() {
         layer.push(crate::views::clip::clip_modal(s, theme));
     }
-    if s.delete_confirm.is_some() {
+    if s.dialogs.delete.is_some() {
         layer.push(delete_confirm_modal(s, theme));
     }
-    if s.vault_change_confirm.is_some() {
+    if s.dialogs.vault_change.is_some() {
         layer.push(vault_change_confirm_modal(s, theme));
     }
 }
@@ -843,7 +843,7 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
 fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(target) = &s.delete_confirm else {
+    let Some(target) = &s.dialogs.delete else {
         return col();
     };
     let name = Path::new(target).display().to_string();
@@ -886,7 +886,7 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
                         Button::new("Cancel")
                             .variant(ButtonVariant::Ghost)
                             .control_size(ControlSize::Regular)
-                            .on_press(|s: &mut AppState| s.delete_confirm = None)
+                            .on_press(|s: &mut AppState| s.dialogs.delete = None)
                             .build(k)
                             .key("delete-cancel"),
                     )
@@ -911,7 +911,7 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
         .center()
         .fill(c.scrim)
         .modal_trap()
-        .on_press(|s: &mut AppState| s.delete_confirm = None)
+        .on_press(|s: &mut AppState| s.dialogs.delete = None)
         .child(card)
 }
 
@@ -919,7 +919,7 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
 fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(change) = &s.vault_change_confirm else {
+    let Some(change) = &s.dialogs.vault_change else {
         return col();
     };
     // What leaving would stop: the agent, the terminal's programs, or both.
@@ -980,7 +980,7 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
                         Button::new("Cancel")
                             .variant(ButtonVariant::Ghost)
                             .control_size(ControlSize::Regular)
-                            .on_press(|s: &mut AppState| s.vault_change_confirm = None)
+                            .on_press(|s: &mut AppState| s.dialogs.vault_change = None)
                             .build(k)
                             .key("vault-change-cancel"),
                     )
@@ -1005,7 +1005,7 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
         .center()
         .fill(c.scrim)
         .modal_trap()
-        .on_press(|s: &mut AppState| s.vault_change_confirm = None)
+        .on_press(|s: &mut AppState| s.dialogs.vault_change = None)
         .child(card)
 }
 
@@ -1346,9 +1346,9 @@ mod tests {
         assert_eq!(s.palette.selected, 1);
         s = press(s, Key::Enter);
         assert!(s.palette.mode.is_none());
-        assert!(s.new_vault_dialog.is_some());
+        assert!(s.dialogs.new_vault.is_some());
         // Then "Open folder as vault…", then back to the top.
-        s.new_vault_dialog = None;
+        s.dialogs.new_vault = None;
         s.palette.mode = Some(PaletteMode::VaultSwitcher);
         s.palette.selected = 1;
         s = press(s, Key::Down);

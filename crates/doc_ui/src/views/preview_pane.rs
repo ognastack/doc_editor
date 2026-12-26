@@ -166,8 +166,8 @@ pub fn note_preview_view(
                             &output,
                             plugin_id,
                             block_id,
-                            s.images.as_ref(),
-                            &s.retained_images,
+                            s.preview.images.as_ref(),
+                            &s.preview.retained_images,
                             scale,
                             theme,
                         )
@@ -484,6 +484,7 @@ pub fn callout_fold_key(note: &str, parent: &str, title: &str, nth: usize) -> St
 fn callout_folds_of(s: &AppState, note: &str) -> Vec<String> {
     let prefix = format!("{note}\u{1f}");
     let mut keys: Vec<String> = s
+        .preview
         .callout_folds
         .iter()
         .filter(|k| k.starts_with(&prefix))
@@ -531,8 +532,8 @@ fn chunk_el(
 ) -> El {
     let k = &theme.kit;
     let style = theme.markdown_style(scale, col_width);
-    let img_cache = s.images.clone();
-    let retained_images = s.retained_images.clone();
+    let img_cache = s.preview.images.clone();
+    let retained_images = s.preview.retained_images.clone();
     let seg_md_for_task = markdown.to_owned();
     let task_map_for_click = task_map.to_vec();
 
@@ -665,7 +666,7 @@ fn callout_el(
     let child_parent = format!("{base}#{nth}");
     let open = match fold {
         None => true,
-        Some(open_by_default) => open_by_default != s.callout_folds.contains(&fold_key),
+        Some(open_by_default) => open_by_default != s.preview.callout_folds.contains(&fold_key),
     };
     let mut header = row()
         .key(format!("callout-title-{id}-{path}"))

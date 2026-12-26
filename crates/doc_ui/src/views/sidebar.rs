@@ -21,7 +21,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
     let vault_name = s.kernel.vault_name();
     let plugin_tabs = s.kernel.slots.by_location(SlotLocation::SidebarTab);
 
-    let mode_idx = match &s.sidebar_mode {
+    let mode_idx = match &s.layout.sidebar_mode {
         SidebarMode::Files => Some(0),
         SidebarMode::Search => Some(1),
         SidebarMode::Tags => Some(2),
@@ -35,9 +35,9 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
         .segment_key(2, "sidebar-mode-tags")
         .width(None)
         .on_pick(|s: &mut AppState, idx, tx| match idx {
-            0 => s.sidebar_mode = SidebarMode::Files,
+            0 => s.layout.sidebar_mode = SidebarMode::Files,
             1 => {
-                s.sidebar_mode = SidebarMode::Search;
+                s.layout.sidebar_mode = SidebarMode::Search;
                 s.vault_search.query.focused = true;
                 tx.focus("vault-search-input", false);
             }
@@ -83,7 +83,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
                 .child(new_folder_btn),
         );
 
-    let body = match &s.sidebar_mode {
+    let body = match &s.layout.sidebar_mode {
         SidebarMode::Files => files_panel(s, theme, layer),
         SidebarMode::Search => search_panel(s, theme),
         SidebarMode::Tags => crate::views::tags_pane::tags_panel(s, theme),
@@ -129,7 +129,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
             let pid = slot.plugin_id.clone();
             let sid = slot.slot_id.clone();
             let active = matches!(
-                &s.sidebar_mode,
+                &s.layout.sidebar_mode,
                 SidebarMode::PluginSlot { plugin_id, slot_id }
                     if plugin_id == &pid && slot_id == &sid
             );
@@ -150,7 +150,7 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
                         c.icon_muted
                     }))
                     .on_press(move |s: &mut AppState| {
-                        s.sidebar_mode = SidebarMode::PluginSlot {
+                        s.layout.sidebar_mode = SidebarMode::PluginSlot {
                             plugin_id: pid_cb.clone(),
                             slot_id: sid_cb.clone(),
                         };
@@ -317,7 +317,7 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
         .item(
             MenuItem::new("Move to Trash").on_select_tx(move |s: &mut AppState, _| {
                 s.tree.menu = None;
-                s.delete_confirm = Some(PathBuf::from(&trash_id));
+                s.dialogs.delete = Some(PathBuf::from(&trash_id));
             }),
         )
         .on_close(|s: &mut AppState| s.tree.menu = None)

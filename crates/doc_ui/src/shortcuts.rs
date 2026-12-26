@@ -64,21 +64,21 @@ pub(crate) use {alt_primary, primary, shift_primary};
 fn app_overlay_open(s: &AppState) -> bool {
     s.plugin_manager_open
         || s.palette.mode.is_some()
-        || s.delete_confirm.is_some()
-        || s.vault_change_confirm.is_some()
+        || s.dialogs.delete.is_some()
+        || s.dialogs.vault_change.is_some()
 }
 
 pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // A form dialog (New Vault, New Note) owns the keyboard while it is open: app shortcuts
     // would open other UI under it and take its field's focus. Escape closes it (New Vault
     // first: it is drawn on top); every other key goes to the dialog.
-    if s.new_vault_dialog.is_some() || s.tree.new_item.is_some() || s.clip_dialog.is_some() {
+    if s.dialogs.new_vault.is_some() || s.tree.new_item.is_some() || s.dialogs.clip.is_some() {
         if ev.key == Key::Escape && ev.mods.is_empty() {
             // The clip dialog is drawn above New Vault, so it closes first.
-            if s.clip_dialog.is_some() {
+            if s.dialogs.clip.is_some() {
                 s.close_clip_dialog();
-            } else if s.new_vault_dialog.is_some() {
-                s.new_vault_dialog = None;
+            } else if s.dialogs.new_vault.is_some() {
+                s.dialogs.new_vault = None;
             } else {
                 s.tree.new_item = None;
             }
@@ -125,16 +125,16 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.tree.new_item = None;
             return true;
         }
-        if s.new_vault_dialog.is_some() {
-            s.new_vault_dialog = None;
+        if s.dialogs.new_vault.is_some() {
+            s.dialogs.new_vault = None;
             return true;
         }
-        if s.delete_confirm.is_some() {
-            s.delete_confirm = None;
+        if s.dialogs.delete.is_some() {
+            s.dialogs.delete = None;
             return true;
         }
-        if s.vault_change_confirm.is_some() {
-            s.vault_change_confirm = None;
+        if s.dialogs.vault_change.is_some() {
+            s.dialogs.vault_change = None;
             return true;
         }
         // The vault menu and the find bar are main-window UI: Escape in an extra window
