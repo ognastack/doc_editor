@@ -214,7 +214,7 @@ impl TerminalSession {
         let event_loop = EventLoop::new(term.clone(), listener.clone(), pty)?;
         let sender = event_loop.channel();
         let _ = listener.sender.set(sender.clone());
-        event_loop.spawn();
+        event_loop.spawn()?;
         Ok(TerminalSession {
             term,
             sender: Some(sender),

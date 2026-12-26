@@ -162,7 +162,12 @@ pub fn encode_wheel(lines: i32, col: u16, row: u16, modes: Modes) -> Option<Vec<
         for _ in 0..count {
             if modes.sgr_mouse {
                 out.extend_from_slice(
-                    format!("\x1b[<{button};{};{}M", col + 1, row + 1).as_bytes(),
+                    format!(
+                        "\x1b[<{button};{};{}M",
+                        u32::from(col) + 1,
+                        u32::from(row) + 1
+                    )
+                    .as_bytes(),
                 );
             } else {
                 // The legacy encoding can't go past column or row 223.
@@ -328,6 +333,10 @@ mod tests {
             ..Modes::default()
         };
         assert_eq!(encode_wheel(1, 4, 2, sgr).unwrap(), b"\x1b[<64;5;3M");
+        assert_eq!(
+            encode_wheel(1, u16::MAX, u16::MAX, sgr).unwrap(),
+            b"\x1b[<64;65536;65536M"
+        );
         assert_eq!(
             encode_wheel(-2, 0, 0, sgr).unwrap(),
             b"\x1b[<65;1;1M\x1b[<65;1;1M"
