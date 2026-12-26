@@ -99,7 +99,9 @@ const BASE_HASH: &str = "The hash from when you read the note; the change is ref
 /// - `vault.info`, `editor.active`: `Read`. They change nothing, but they tell what the user
 ///   has open (and `editor.active` the selected text), so they need read access.
 /// - `editor.open`: `Ui`. It shows a note in a tab and moves the cursor, which changes no file
-///   and nothing the note says; a read-only caller may point the user at a note.
+///   and nothing the note says; a read-only caller may point the user at a note. Opening a
+///   note runs the user's plugins' on-open hooks, which may do what those plugins do; the
+///   editor answers at most one a frame, and none for the note already in front.
 /// - `capture`: `Write`. It adds to the inbox or today's daily note (and may create it).
 /// - `note.rename`: `Write`. It moves the note and rewrites the links to it in other notes.
 /// - `links.check`, `link.resolve`, `link.to`, `graph.*`, `search.*`, `tags.*`,
