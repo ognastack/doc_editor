@@ -380,11 +380,24 @@ impl AppState {
         }
     }
 
-    /// Open a vault file in the system's app for it.
+    /// Open a vault file in the system's app for it. A file that would run as a program
+    /// (a script, an app, a shortcut: a vault may come from anyone) is shown in its folder
+    /// instead, so it runs only if the user starts it there.
     pub fn open_file_externally(&mut self, rel_path: &Path, tx: &mut Tx) {
         let Some(abs) = self.file_abs_path(rel_path) else {
             return;
         };
+        if runs_as_program(&abs) {
+            let name = rel_path.file_name().unwrap_or(rel_path.as_os_str());
+            match tx.reveal_path(&abs) {
+                Ok(()) => self.set_status(format!(
+                    "“{}” can run as a program, so it's shown in its folder instead of opened",
+                    name.to_string_lossy()
+                )),
+                Err(e) => self.set_status(format!("Couldn't show it: {e}")),
+            }
+            return;
+        }
         if let Err(e) = tx.open_path(&abs) {
             self.set_status(format!("Couldn't open it: {e}"));
         }
@@ -407,8 +420,10 @@ impl AppState {
         self.set_status("Link copied: paste it into a note");
     }
 
+    /// Where vault file `rel_path` is, if it's one the file tree shows (never one in a hidden
+    /// folder such as `.git`).
     fn file_abs_path(&self, rel_path: &Path) -> Option<PathBuf> {
-        self.kernel.store.as_ref()?.resolve_safe(rel_path).ok()
+        self.kernel.visible_file(rel_path)
     }
 }
 
@@ -494,6 +509,93 @@ impl Default for FilesState {
             pdf_text: doc_kernel::files::extract_pdf_text,
         }
     }
+}
+
+/// Whether opening `path` in its default app would run it as a program: scripts, apps,
+/// installers and shortcuts by their extension (on any system, as vaults travel), and on
+/// Unix a file marked executable.
+fn runs_as_program(path: &Path) -> bool {
+    const RUNNABLE: &[&str] = &[
+        // macOS
+        "app",
+        "command",
+        "tool",
+        "terminal",
+        "workflow",
+        "action",
+        "scpt",
+        "scptd",
+        "applescript",
+        "pkg",
+        "mpkg",
+        "webloc",
+        "inetloc",
+        "fileloc",
+        "prefpane",
+        "saver",
+        // Windows
+        "exe",
+        "com",
+        "bat",
+        "cmd",
+        "ps1",
+        "psm1",
+        "psd1",
+        "vbs",
+        "vbe",
+        "js",
+        "jse",
+        "wsf",
+        "wsh",
+        "msi",
+        "msp",
+        "mst",
+        "scr",
+        "lnk",
+        "pif",
+        "cpl",
+        "hta",
+        "reg",
+        "url",
+        "inf",
+        "scf",
+        "appref-ms",
+        "application",
+        "gadget",
+        "msc",
+        "jnlp",
+        "library-ms",
+        "settingcontent-ms",
+        // Linux and anywhere
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "csh",
+        "ksh",
+        "desktop",
+        "run",
+        "bin",
+        "appimage",
+        "jar",
+        "py",
+        "pyw",
+        "pyz",
+        "pl",
+        "rb",
+    ];
+    let by_extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| RUNNABLE.iter().any(|r| r.eq_ignore_ascii_case(e)));
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    };
+    #[cfg(not(unix))]
+    let executable = false;
+    by_extension || executable
 }
 
 #[cfg(test)]
@@ -784,6 +886,56 @@ mod tests {
         assert_eq!(
             file_link(Path::new("papers/[draft].pdf")),
             "[\\[draft\\].pdf](<papers/[draft].pdf>)"
+        );
+    }
+
+    #[test]
+    fn programs_in_the_vault_are_shown_in_their_folder_not_run() {
+        let (dir, mut rt) = app();
+        for name in [
+            "install.command",
+            "setup.sh",
+            "Run.EXE",
+            "report.pdf",
+            ".git/hook.png",
+        ] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let tool = dir.path().join("tool");
+            std::fs::write(&tool, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        rt.state.rebuild_file_tree();
+        let root = rt.state.kernel.vault_root().unwrap().to_path_buf();
+        let mut cases = vec![
+            ("install.command", rune::PathAction::Reveal),
+            ("setup.sh", rune::PathAction::Reveal),
+            ("Run.EXE", rune::PathAction::Reveal),
+            ("report.pdf", rune::PathAction::Open),
+        ];
+        if cfg!(unix) {
+            cases.push(("tool", rune::PathAction::Reveal));
+        }
+        for (name, action) in cases {
+            rt.state.open_file(Path::new(name));
+            rt.frame(0.0);
+            rt.click("file-open-external");
+            rt.frame(0.0);
+            let asked = rt.take_path_requests();
+            assert_eq!(asked.len(), 1, "{name}");
+            assert_eq!(asked[0].action, action, "{name}");
+            assert_eq!(asked[0].path, root.join(name), "{name}");
+        }
+        // A file in a hidden folder is never handed to the system.
+        assert_eq!(rt.state.file_abs_path(Path::new(".git/hook.png")), None);
+        assert_eq!(
+            rt.state.file_abs_path(Path::new("report.pdf")),
+            Some(root.join("report.pdf"))
         );
     }
 }
