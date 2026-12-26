@@ -827,10 +827,11 @@ mod timer_tests {
     #[test]
     fn typing_wakes_once_after_the_last_key_not_once_per_key() {
         let (tx, wakes, timer) = counting_timer();
-        let start = Instant::now();
-        // Twenty keys 5 ms apart, each pushing the note's autosave 150 ms on.
-        for i in 0..20u64 {
-            tx.send((WakeKind::Note, start + Duration::from_millis(5 * i + 150)))
+        // Twenty keys about 5 ms apart, each pushing the note's autosave 150 ms past itself, as
+        // typing does. The deadline follows each key, so a slow machine that oversleeps still
+        // types faster than the autosave delay.
+        for _ in 0..20 {
+            tx.send((WakeKind::Note, Instant::now() + Duration::from_millis(150)))
                 .unwrap();
             thread::sleep(Duration::from_millis(5));
         }
