@@ -1,6 +1,7 @@
 pub mod agent_fs;
 pub mod api;
 pub mod buffers;
+pub mod chart;
 pub mod clip;
 pub mod commands;
 pub mod events;

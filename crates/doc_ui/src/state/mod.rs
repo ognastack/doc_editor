@@ -282,7 +282,7 @@ pub struct AppState {
     pub clock_override: Option<chrono::NaiveDateTime>,
     /// The index's `(properties_generation, modified_generation)` that open property tables
     /// were last drawn from.
-    pub tables_generation: (u64, u64),
+    pub tables_generation: (u64, u64, u64),
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
     /// Each editor window's own view of its note, by window key.
@@ -399,7 +399,7 @@ impl AppState {
             capture_error: None,
             template_parent_dir: None,
             clock_override: None,
-            tables_generation: (0, 0),
+            tables_generation: (0, 0, 0),
             viewer_docs: HashMap::new(),
             window_editors: HashMap::new(),
             diagram_drafts: HashMap::new(),

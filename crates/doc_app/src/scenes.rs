@@ -804,6 +804,45 @@ Cheapest, and small teams love it.
     s.inspector_tab = InspectorTab::Outline;
 }
 
+/// Charts from notes' properties and from a CSV file in the vault, in Split view.
+pub fn scene_data_charts(s: &mut AppState) {
+    scene_property_table(s);
+    let board = "\
+# Market Charts
+
+```chart
+type: bar
+title: Price by competitor
+from: #competitor
+where: pricing exists
+x: name
+y: pricing
+sort: pricing desc
+```
+
+```chart
+type: pie
+title: Competitors by segment
+from: Competitors
+x: segment
+```
+
+```chart
+type: line
+title: Signups and churn
+data: Research/signups.csv
+x: month
+```
+";
+    if let Some(edit) = s.active_edit_mut() {
+        edit.replace_text(board);
+    }
+    s.on_active_buffer_changed();
+    if let Some(buf) = s.kernel.buffers.active_mut() {
+        buf.dirty = false;
+    }
+}
+
 /// The quick-capture window with a draft typed in; capture with `--window win-1`.
 pub fn scene_quick_capture(s: &mut AppState) {
     load_demo_vault(s);
@@ -980,6 +1019,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("quick-capture", scene_quick_capture),
     ("property-table", scene_property_table),
     ("outline-tags", scene_outline_tags),
+    ("data-charts", scene_data_charts),
     ("new-vault", scene_new_vault),
     ("new-vault-error", scene_new_vault_error),
     ("clip-web-page", scene_clip_web_page),

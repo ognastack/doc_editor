@@ -39,6 +39,7 @@ pub mod core_commands {
     pub const FORMAT_INLINE_CODE: &str = "core.edit.format_inline_code";
     pub const FORMAT_LINK: &str = "core.edit.format_link";
     pub const INSERT_PROPERTY_TABLE: &str = "core.edit.insert_table";
+    pub const INSERT_CHART: &str = "core.edit.insert_chart";
     pub const FORMAT_STRIKETHROUGH: &str = "core.edit.format_strikethrough";
     pub const FORMAT_HEADING_1: &str = "core.edit.format_heading_1";
     pub const FORMAT_HEADING_2: &str = "core.edit.format_heading_2";
@@ -422,6 +423,7 @@ impl CommandRegistry {
                 "Edit",
                 "",
             ),
+            (core_commands::INSERT_CHART, "Insert Chart", "Edit", ""),
             (
                 core_commands::TABLE_ROW_ABOVE,
                 "Table: Add Row Above",
