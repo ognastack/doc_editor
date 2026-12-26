@@ -56,8 +56,17 @@ impl WorkspaceKernel {
     /// The preview's built-in fenced blocks (today only ```` ```table ````). Runs before
     /// plugins' renderers, so a plugin can't take over a built-in block.
     pub fn builtin_block(&self, block: &FencedCodeBlock) -> Option<BlockReplacement> {
-        (block.lang == TABLE_BLOCK_LANG)
-            .then(|| BlockReplacement::Markdown(self.table_block_markdown(&block.body)))
+        if block.lang == TABLE_BLOCK_LANG {
+            Some(BlockReplacement::Markdown(
+                self.table_block_markdown(&block.body),
+            ))
+        } else if block.lang == doc_markdown::chart::CHART_BLOCK_LANG {
+            Some(BlockReplacement::Markdown(
+                self.chart_block_markdown(&block.body),
+            ))
+        } else {
+            None
+        }
     }
 
     /// The Markdown a ```` ```table ```` block with this body shows: its table, or what is
@@ -102,6 +111,53 @@ impl WorkspaceKernel {
     /// folder holds it, so templates' example properties don't show up as real notes (not
     /// even through a tag they share with real ones).
     pub fn run_table_query(&self, query: &TableQuery) -> TableRows {
+        let mut notes = self.select_notes(query);
+        // From the notes in path order, so headers don't change with `sort:` or the data's order.
+        let columns = query.columns.clone().unwrap_or_else(|| {
+            let mut columns = vec!["name".to_owned()];
+            for (_, n) in &notes {
+                for key in n.frontmatter.keys() {
+                    if !is_builtin(key) && !columns.iter().any(|c| c.eq_ignore_ascii_case(key)) {
+                        columns.push(key.clone());
+                    }
+                }
+            }
+            columns
+        });
+        if let Some(sort) = &query.sort {
+            self.sort_notes(&mut notes, &sort.field, sort.descending);
+        }
+
+        let limit = query.limit.unwrap_or(DEFAULT_ROW_LIMIT);
+        let hidden = notes.len().saturating_sub(limit);
+        let rows = notes
+            .iter()
+            .take(limit)
+            .map(|(slash, n)| {
+                columns
+                    .iter()
+                    .map(|col| {
+                        if col.eq_ignore_ascii_case("name") {
+                            note_link_cell(slash, n.title)
+                        } else {
+                            self.field_value(n, col)
+                                .map(|v| table_cell(&value_text(&v)))
+                                .unwrap_or_default()
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        TableRows {
+            columns,
+            rows,
+            hidden,
+        }
+    }
+
+    /// The notes a query's `from:` and `where:` pick, in path order (`/`-separated path and
+    /// the note).
+    pub(crate) fn select_notes(&self, query: &TableQuery) -> Vec<(String, NoteProperties<'_>)> {
         let templates = normalize_slash_path(&self.config.notes.templates_folder);
         let templates = templates.trim_start_matches("./").trim_matches('/');
         let templates = if templates == "." { "" } else { templates };
@@ -153,73 +209,42 @@ impl WorkspaceKernel {
             .collect();
 
         notes.sort_by_cached_key(|(slash, _)| slash.to_lowercase());
-        // From the notes in path order, so headers don't change with `sort:` or the data's order.
-        let columns = query.columns.clone().unwrap_or_else(|| {
-            let mut columns = vec!["name".to_owned()];
-            for (_, n) in &notes {
-                for key in n.frontmatter.keys() {
-                    if !is_builtin(key) && !columns.iter().any(|c| c.eq_ignore_ascii_case(key)) {
-                        columns.push(key.clone());
-                    }
-                }
-            }
-            columns
-        });
+        notes
+    }
 
-        if let Some(sort) = &query.sort {
-            let mut keyed: Vec<(Option<String>, (String, NoteProperties<'_>))> = notes
-                .into_iter()
-                .map(|n| {
-                    let key = self
-                        .field_value(&n.1, &sort.field)
-                        .map(|v| value_text(&v))
-                        .filter(|t| !t.trim().is_empty());
-                    (key, n)
-                })
-                .collect();
-            // Notes without the property go last either way.
-            keyed.sort_by(|(a, _), (b, _)| match (a, b) {
-                (Some(a), Some(b)) => {
-                    let ord = compare_text(a, b);
-                    if sort.descending { ord.reverse() } else { ord }
-                }
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            });
-            notes = keyed.into_iter().map(|(_, n)| n).collect();
-        }
-
-        let limit = query.limit.unwrap_or(DEFAULT_ROW_LIMIT);
-        let hidden = notes.len().saturating_sub(limit);
-        let rows = notes
-            .iter()
-            .take(limit)
-            .map(|(slash, n)| {
-                columns
-                    .iter()
-                    .map(|col| {
-                        if col.eq_ignore_ascii_case("name") {
-                            note_link_cell(slash, n.title)
-                        } else {
-                            self.field_value(n, col)
-                                .map(|v| table_cell(&value_text(&v)))
-                                .unwrap_or_default()
-                        }
-                    })
-                    .collect()
+    /// Order notes by `field` (notes without it last either way).
+    pub(crate) fn sort_notes(
+        &self,
+        notes: &mut Vec<(String, NoteProperties<'_>)>,
+        field: &str,
+        descending: bool,
+    ) {
+        let taken = std::mem::take(notes);
+        let mut keyed: Vec<(Option<String>, (String, NoteProperties<'_>))> = taken
+            .into_iter()
+            .map(|n| {
+                let key = self
+                    .field_value(&n.1, field)
+                    .map(|v| value_text(&v))
+                    .filter(|t| !t.trim().is_empty());
+                (key, n)
             })
             .collect();
-        TableRows {
-            columns,
-            rows,
-            hidden,
-        }
+        keyed.sort_by(|(a, _), (b, _)| match (a, b) {
+            (Some(a), Some(b)) => {
+                let ord = compare_text(a, b);
+                if descending { ord.reverse() } else { ord }
+            }
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        });
+        *notes = keyed.into_iter().map(|(_, n)| n).collect();
     }
 
     /// A note's value for a column or condition: a built-in column, else its property (an
     /// exact name first, then one differing only in case).
-    fn field_value(&self, note: &NoteProperties<'_>, field: &str) -> Option<Value> {
+    pub(crate) fn field_value(&self, note: &NoteProperties<'_>, field: &str) -> Option<Value> {
         match field.to_ascii_lowercase().as_str() {
             "name" => Some(Value::String(note.title.to_owned())),
             "folder" => Some(Value::String(
