@@ -607,14 +607,18 @@ pub fn insert_callout(text: &str, sel: Selection) -> EditResult {
 
 /// The next unused numeric footnote label in `text`.
 pub fn next_footnote_label(text: &str) -> String {
-    let used = footnote_defs(text)
+    let used: std::collections::HashSet<usize> = footnote_defs(text)
         .into_iter()
         .map(|d| d.label)
         .chain(footnote_refs(text).into_iter().map(|(_, l)| l.to_owned()))
         .filter_map(|l| l.parse::<usize>().ok())
-        .max()
-        .unwrap_or(0);
-    (used + 1).to_string()
+        .collect();
+    let max = used.iter().copied().max().unwrap_or(0);
+    // Past the largest number used, or, when that is `usize::MAX`, the smallest one unused.
+    let next = max
+        .checked_add(1)
+        .unwrap_or_else(|| (1..).find(|n| !used.contains(n)).unwrap_or(1));
+    next.to_string()
 }
 
 /// Add a footnote: `[^n]` after the selection and `[^n]: definition` at the note's end. With
@@ -686,6 +690,17 @@ pub fn insert_footnote(text: &str, sel: Selection, definition: Option<&str>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_footnote_label_does_not_overflow() {
+        assert_eq!(next_footnote_label("a[^18446744073709551615]"), "1");
+        assert_eq!(
+            next_footnote_label("a[^1] b[^18446744073709551615]\n\n[^2]: x\n"),
+            "3"
+        );
+        assert_eq!(next_footnote_label("a[^1] b[^4]"), "5");
+        assert_eq!(next_footnote_label("plain"), "1");
+    }
 
     #[test]
     fn footnote_defs_keep_offsets_past_blank_and_whitespace_lines() {
