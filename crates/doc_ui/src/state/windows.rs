@@ -285,7 +285,7 @@ impl AppState {
     }
 
     /// An extra window could not be opened. It stays in the vault's session (see
-    /// `failed_windows`), so a passing failure (at launch, say) does not drop it for good.
+    /// `windows.failed`), so a passing failure (at launch, say) does not drop it for good.
     pub fn window_open_failed(&mut self, reason: &str, tx: &mut Tx) {
         let key = tx_window(tx).to_owned();
         let Some(entry) = self.forget_window(&key) else {

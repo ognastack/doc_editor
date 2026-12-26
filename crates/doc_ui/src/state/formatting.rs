@@ -1,5 +1,5 @@
 //! The formatting toolbar's commands: each edits the note being edited (the main window's
-//! tab, or a note window's editor while `editing_window` names it) through the pure
+//! tab, or a note window's editor while `windows.editing` names it) through the pure
 //! transforms in `doc_markdown`, as one undoable change.
 
 use doc_kernel::core_commands;

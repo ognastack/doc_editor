@@ -33,6 +33,12 @@ mod viewer;
 pub use viewer::{ViewerDoc, ViewerSource};
 mod windows;
 pub use windows::{PendingMain, tx_window};
+// The group types of `AppState`'s fields, nameable from outside the crate.
+pub use capture::CaptureState;
+pub use commands::PaletteState;
+pub use find::FindState;
+pub use vault_ops::{FileTreeState, VaultSearch};
+pub use windows::WindowsState;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -401,7 +407,7 @@ impl AppState {
 
     /// The text edit being edited: the active tab's, or an editor window's while one runs an
     /// editing helper (see [`Self::in_window_editor`]).
-    /// The editor that editing commands act on: a note window's while `editing_window`
+    /// The editor that editing commands act on: a note window's while `windows.editing`
     /// names it, else the main window's active tab.
     pub fn active_edit(&self) -> Option<&TextEdit> {
         if let Some(key) = &self.windows.editing {

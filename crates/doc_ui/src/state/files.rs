@@ -1,6 +1,6 @@
 //! Viewing vault files that aren't notes: images, PDFs, tables, text and code.
 //!
-//! A file is shown in the main area in place of the editor ([`AppState::main_file`]) or in a
+//! A file is shown in the main area in place of the editor (`s.files.main`) or in a
 //! window of its own ([`WindowContent::FileViewer`]). Each shown file has a [`FileView`],
 //! loaded on a worker thread (parsing a big PDF takes a while) and picked up by
 //! [`AppState::poll_files`]. What to show comes from `doc_kernel::files`.
