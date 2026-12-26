@@ -106,12 +106,13 @@ where
         },
     };
 
-    let mut out = serde_json::to_vec(&response)
+    let out = serde_json::to_vec(&response)
         .unwrap_or_else(|_| br#"{"status":"error","message":"serialization failed"}"#.to_vec());
-    out.shrink_to_fit();
-    let ptr = out.as_ptr() as usize;
+    // The host frees this buffer with `doc_dealloc(ptr, len)`, which rebuilds it with capacity
+    // `len`. `Vec::shrink_to_fit` does not guarantee `capacity == len`; a boxed slice does.
+    let out: Box<[u8]> = out.into_boxed_slice();
     let len = out.len();
-    std::mem::forget(out);
+    let ptr = Box::into_raw(out) as *mut u8 as usize;
     pack_ptr_len(ptr, len)
 }
 
