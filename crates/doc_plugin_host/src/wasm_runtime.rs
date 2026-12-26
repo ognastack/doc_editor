@@ -15,9 +15,16 @@ pub const HOST_CALL_BASE_FUEL: u64 = 10_000;
 /// Hard cap on `host_call`s within one plugin invocation.
 pub const MAX_HOST_CALLS_PER_INVOCATION: u32 = 512;
 
+/// Most tables a module may declare (Rust guests use one).
+pub const MAX_TABLES: usize = 4;
+
 struct WasmHostState {
     limits: StoreLimits,
     bridge: Option<HostCallBridge>,
+    /// `host_call` is accepted only while `doc_handle` runs and no host call is in progress.
+    /// From `doc_alloc` (called by the host to write a request or a host response) or
+    /// `doc_dealloc` it would re-enter the host, nesting native frames until the stack overflows.
+    host_calls_open: bool,
 }
 
 /// Fuel-metered, memory-capped `wasmi` WebAssembly plugin sandbox instance.
@@ -48,6 +55,24 @@ impl WasmPluginInstance {
         fuel_budget: u64,
         max_memory_bytes: usize,
     ) -> Result<Self> {
+        let mut inst = Self::compile_with_limits(wasm_bytes, fuel_budget, max_memory_bytes)?;
+        // Eagerly instantiate once to catch invalid imports / missing exports on load
+        inst.ensure_instance()?;
+        Ok(inst)
+    }
+
+    /// Compile and check the module without instantiating it: no memory is allocated and no
+    /// guest code (such as a `start` function) runs until the first call. For plugins that
+    /// are installed but disabled.
+    pub fn compile(wasm_bytes: &[u8]) -> Result<Self> {
+        Self::compile_with_limits(wasm_bytes, DEFAULT_FUEL_BUDGET, DEFAULT_MAX_MEMORY_BYTES)
+    }
+
+    fn compile_with_limits(
+        wasm_bytes: &[u8],
+        fuel_budget: u64,
+        max_memory_bytes: usize,
+    ) -> Result<Self> {
         let mut cfg = Config::default();
         cfg.consume_fuel(true);
         cfg.set_max_recursion_depth(256);
@@ -58,25 +83,43 @@ impl WasmPluginInstance {
         let module = Module::new(&engine, wasm_bytes)
             .map_err(|e| PluginHostError::WasmCompile(e.to_string()))?;
 
-        let mut inst = Self {
+        for (name, missing) in [
+            ("memory", PluginHostError::MissingExport("memory")),
+            ("doc_alloc", PluginHostError::MissingExport("doc_alloc")),
+            ("doc_handle", PluginHostError::MissingExport("doc_handle")),
+        ] {
+            let found = module.exports().any(|e| {
+                e.name() == name
+                    && match e.ty() {
+                        wasmi::ExternType::Memory(_) => name == "memory",
+                        wasmi::ExternType::Func(_) => name != "memory",
+                        _ => false,
+                    }
+            });
+            if !found {
+                return Err(missing);
+            }
+        }
+
+        Ok(Self {
             engine,
             module,
             slot: None,
             fuel_budget,
             max_memory_bytes,
-        };
-        // Eagerly instantiate once to catch invalid imports / missing exports on load
-        inst.ensure_instance()?;
-        Ok(inst)
+        })
     }
 
-    fn ensure_instance(&mut self) -> Result<()> {
+    /// Instantiate the module now (running its `start` function) unless it already is. An
+    /// error means the plugin cannot run.
+    pub fn ensure_instance(&mut self) -> Result<()> {
         if self.slot.is_some() {
             return Ok(());
         }
         let limits = StoreLimitsBuilder::new()
             .memory_size(self.max_memory_bytes)
             .table_elements(2048)
+            .tables(MAX_TABLES)
             .instances(1)
             .memories(1)
             .build();
@@ -85,6 +128,7 @@ impl WasmPluginInstance {
             WasmHostState {
                 limits,
                 bridge: None,
+                host_calls_open: false,
             },
         );
         store.limiter(|s| &mut s.limits);
@@ -136,6 +180,47 @@ impl WasmPluginInstance {
         request: &PluginRequest,
         bridge: HostCallBridge,
     ) -> Result<(PluginResponse, HostCallMutations)> {
+        let (result, mutations) = self.invoke_collecting(request, bridge);
+        result.map(|resp| (resp, mutations))
+    }
+
+    /// Like [`Self::invoke`], but also returns the call's mutations when it fails. After a
+    /// failure they hold only the notes already written to disk (`written_paths`), which the
+    /// host must still re-index; queued effects and KV writes are discarded.
+    pub fn invoke_collecting(
+        &mut self,
+        request: &PluginRequest,
+        bridge: HostCallBridge,
+    ) -> (Result<PluginResponse>, HostCallMutations) {
+        let scope = bridge.mutations.kv_scope.clone();
+        let result = self.invoke_attempt(request, bridge);
+        match result {
+            Ok((resp, muts)) => (Ok(resp), muts),
+            Err(err) => {
+                // The bridge (and the writes it recorded) is still in the store after a trap.
+                let written_paths = self
+                    .slot
+                    .as_mut()
+                    .and_then(|(store, _)| store.data_mut().bridge.take())
+                    .map(|b| b.mutations.written_paths)
+                    .unwrap_or_default();
+                // Reset potentially poisoned guest linear memory after any trap or fuel exhaustion
+                self.slot = None;
+                let muts = HostCallMutations {
+                    written_paths,
+                    kv_scope: scope,
+                    ..Default::default()
+                };
+                (Err(err), muts)
+            }
+        }
+    }
+
+    fn invoke_attempt(
+        &mut self,
+        request: &PluginRequest,
+        bridge: HostCallBridge,
+    ) -> Result<(PluginResponse, HostCallMutations)> {
         self.ensure_instance()?;
 
         let req_bytes = serde_json::to_vec(request)
@@ -146,12 +231,7 @@ impl WasmPluginInstance {
             ));
         }
 
-        let result = self.invoke_inner(&req_bytes, bridge);
-        if result.is_err() {
-            // Reset potentially poisoned guest linear memory after any trap or fuel exhaustion
-            self.slot = None;
-        }
-        result
+        self.invoke_inner(&req_bytes, bridge)
     }
 
     fn invoke_inner(
@@ -192,12 +272,16 @@ impl WasmPluginInstance {
             .write(&mut *store, req_ptr as usize, req_bytes)
             .map_err(|e| PluginHostError::MemoryBounds(e.to_string()))?;
 
-        let packed = handle
-            .call(&mut *store, (req_ptr, req_len))
-            .map_err(classify_wasmi_error)?;
+        store.data_mut().host_calls_open = true;
+        let packed = handle.call(&mut *store, (req_ptr, req_len));
+        store.data_mut().host_calls_open = false;
+        let packed = packed.map_err(classify_wasmi_error)?;
 
+        // A trapping `doc_dealloc` leaves the guest heap in an unknown state: a fault like any
+        // other, so the instance is thrown away.
         if let Some(ref d) = dealloc {
-            let _ = d.call(&mut *store, (req_ptr, req_len));
+            d.call(&mut *store, (req_ptr, req_len))
+                .map_err(classify_wasmi_error)?;
         }
 
         let (resp_ptr, resp_len) = unpack_ptr_len(packed);
@@ -213,8 +297,14 @@ impl WasmPluginInstance {
             .map_err(|e| PluginHostError::MemoryBounds(e.to_string()))?;
 
         if let Some(ref d) = dealloc {
-            let _ = d.call(&mut *store, (resp_ptr as i32, resp_len as i32));
+            d.call(&mut *store, (resp_ptr as i32, resp_len as i32))
+                .map_err(classify_wasmi_error)?;
         }
+
+        // Parsed before the bridge is taken: on an invalid response the bridge stays in the
+        // store, so `invoke_collecting` still reports the notes this call already wrote.
+        let response: PluginResponse = serde_json::from_slice(&resp_buf)
+            .map_err(|e| PluginHostError::InvalidResponse(e.to_string()))?;
 
         let mutations = store
             .data_mut()
@@ -222,9 +312,6 @@ impl WasmPluginInstance {
             .take()
             .map(|b| b.mutations)
             .unwrap_or_default();
-
-        let response: PluginResponse = serde_json::from_slice(&resp_buf)
-            .map_err(|e| PluginHostError::InvalidResponse(e.to_string()))?;
 
         Ok((response, mutations))
     }
@@ -248,6 +335,11 @@ fn handle_host_call(
     req_ptr: i32,
     req_len: i32,
 ) -> std::result::Result<i64, wasmi::Error> {
+    if !caller.data().host_calls_open {
+        return Err(wasmi::Error::new(
+            "host_call is only allowed from doc_handle, outside another host call",
+        ));
+    }
     // Bound the number of host calls and charge for host-side work (base + bytes moved), so a
     // tight guest loop cannot turn a small fuel budget into unbounded host CPU or memory.
     if let Some(bridge) = caller.data_mut().bridge.as_mut() {
@@ -321,7 +413,10 @@ fn write_host_response(
     let Ok(alloc) = alloc_fn.typed::<i32, i32>(&*caller) else {
         return Ok(0);
     };
-    let ptr = alloc.call(&mut *caller, bytes.len() as i32)?;
+    caller.data_mut().host_calls_open = false;
+    let ptr = alloc.call(&mut *caller, bytes.len() as i32);
+    caller.data_mut().host_calls_open = true;
+    let ptr = ptr?;
     if ptr < 0 {
         return Ok(0);
     }
@@ -424,7 +519,7 @@ pub(crate) mod tests {
     }
 
     /// Minimal hand-encoded Wasm binary that returns `{"status":"ok"}` stored in a data segment.
-    fn wasm_ok_module() -> Vec<u8> {
+    pub(crate) fn wasm_ok_module() -> Vec<u8> {
         let resp = br#"{"status":"ok"}"#;
         let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
         let type_sec = vec![
@@ -493,6 +588,283 @@ pub(crate) mod tests {
         data.extend_from_slice(resp);
         push_section(&mut w, 11, &data);
         w
+    }
+
+    /// Wasm module whose `doc_handle` makes one `doc_host::host_call` with the JSON `req`,
+    /// then either answers `{"status":"ok"}` or, with `trap_after`, traps. With `only_op`, it
+    /// does so only for requests whose `op` starts with that letter (`{"op":"e…` is byte 7)
+    /// and just answers ok to the rest.
+    pub(crate) fn wasm_host_call_once_module(
+        req: &[u8],
+        trap_after: bool,
+        only_op: Option<u8>,
+    ) -> Vec<u8> {
+        wasm_host_call_once_module_responding(req, trap_after, only_op, OK)
+    }
+
+    const OK: &[u8] = br#"{"status":"ok"}"#;
+
+    /// [`wasm_host_call_once_module`] whose `doc_handle` returns `resp` (under 100 bytes).
+    pub(crate) fn wasm_host_call_once_module_responding(
+        req: &[u8],
+        trap_after: bool,
+        only_op: Option<u8>,
+        resp: &[u8],
+    ) -> Vec<u8> {
+        assert!(resp.len() < 100);
+        assert!(req.len() < 100);
+        let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let type_sec = vec![
+            0x02, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7E,
+        ];
+        push_section(&mut w, 1, &type_sec);
+        let mut imp = vec![0x01];
+        push_vec(&mut imp, b"doc_host");
+        push_vec(&mut imp, b"host_call");
+        imp.extend_from_slice(&[0x00, 0x01]);
+        push_section(&mut w, 2, &imp);
+        push_section(&mut w, 3, &[0x02, 0x00, 0x01]);
+        push_section(&mut w, 5, &[0x01, 0x00, 0x01]);
+        let mut exp = vec![0x03];
+        push_export(&mut exp, "memory", 0x02, 0);
+        push_export(&mut exp, "doc_alloc", 0x00, 1);
+        push_export(&mut exp, "doc_handle", 0x00, 2);
+        push_section(&mut w, 7, &exp);
+        let body0 = vec![0x00, 0x41, 0x80, 0x10, 0x0B]; // i32.const 2048
+        let mut body1 = vec![0x00];
+        if let Some(op) = only_op {
+            // local.get 0; i32.load8_u offset=7; i32.const op; i32.ne; if; return ok; end
+            body1.extend_from_slice(&[0x20, 0x00, 0x2D, 0x00, 0x07, 0x41]);
+            encode_sleb128(&mut body1, op as i64);
+            body1.extend_from_slice(&[0x47, 0x04, 0x40, 0x42]);
+            encode_sleb128(&mut body1, pack_ptr_len(768, OK.len()));
+            body1.extend_from_slice(&[0x0F, 0x0B]);
+        }
+        // i32.const 16; i32.const len; call 0; drop; then trap or return packed response
+        body1.extend_from_slice(&[0x41, 16, 0x41, req.len() as u8, 0x10, 0x00, 0x1A]);
+        if trap_after {
+            body1.extend_from_slice(&[0x00, 0x0B]);
+        } else {
+            body1.push(0x42);
+            encode_sleb128(&mut body1, pack_ptr_len(512, resp.len()));
+            body1.push(0x0B);
+        }
+        let mut code = vec![0x02];
+        push_vec(&mut code, &body0);
+        push_vec(&mut code, &body1);
+        push_section(&mut w, 10, &code);
+        // Three active segments: the request at 16, the response at 512, and the plain
+        // `ok` answer to other requests at 768.
+        let mut data = vec![0x03, 0x00, 0x41, 16, 0x0B];
+        data.push(req.len() as u8);
+        data.extend_from_slice(req);
+        data.extend_from_slice(&[0x00, 0x41]);
+        encode_sleb128(&mut data, 512);
+        data.push(0x0B);
+        data.push(resp.len() as u8);
+        data.extend_from_slice(resp);
+        data.extend_from_slice(&[0x00, 0x41]);
+        encode_sleb128(&mut data, 768);
+        data.push(0x0B);
+        data.push(OK.len() as u8);
+        data.extend_from_slice(OK);
+        push_section(&mut w, 11, &data);
+        w
+    }
+
+    /// Wasm module whose `doc_alloc` itself calls `doc_host::host_call(0, 0)`, so every host
+    /// response the host allocates for re-enters the host.
+    fn wasm_reentrant_alloc_module() -> Vec<u8> {
+        let resp = br#"{"status":"ok"}"#;
+        let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let type_sec = vec![
+            0x02, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7E,
+        ];
+        push_section(&mut w, 1, &type_sec);
+        let mut imp = vec![0x01];
+        push_vec(&mut imp, b"doc_host");
+        push_vec(&mut imp, b"host_call");
+        imp.extend_from_slice(&[0x00, 0x01]);
+        push_section(&mut w, 2, &imp);
+        push_section(&mut w, 3, &[0x02, 0x00, 0x01]);
+        push_section(&mut w, 5, &[0x01, 0x00, 0x01]);
+        let mut exp = vec![0x03];
+        push_export(&mut exp, "memory", 0x02, 0);
+        push_export(&mut exp, "doc_alloc", 0x00, 1);
+        push_export(&mut exp, "doc_handle", 0x00, 2);
+        push_section(&mut w, 7, &exp);
+        // i32.const 0; i32.const 0; call 0; drop; i32.const 2048; end
+        let body0 = vec![
+            0x00, 0x41, 0x00, 0x41, 0x00, 0x10, 0x00, 0x1A, 0x41, 0x80, 0x10, 0x0B,
+        ];
+        let mut body1 = vec![0x00, 0x42];
+        encode_sleb128(&mut body1, pack_ptr_len(512, resp.len()));
+        body1.push(0x0B);
+        let mut code = vec![0x02];
+        push_vec(&mut code, &body0);
+        push_vec(&mut code, &body1);
+        push_section(&mut w, 10, &code);
+        let mut data = vec![0x01, 0x00, 0x41];
+        encode_sleb128(&mut data, 512);
+        data.push(0x0B);
+        data.push(resp.len() as u8);
+        data.extend_from_slice(resp);
+        push_section(&mut w, 11, &data);
+        w
+    }
+
+    /// Wasm module that declares `count` one-element `funcref` tables.
+    fn wasm_many_tables_module(count: u8) -> Vec<u8> {
+        let resp = br#"{"status":"ok"}"#;
+        let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let type_sec = vec![
+            0x02, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7E,
+        ];
+        push_section(&mut w, 1, &type_sec);
+        push_section(&mut w, 3, &[0x02, 0x00, 0x01]);
+        // Table section (id=4): `count` x (funcref, min=1)
+        let mut tables = vec![count];
+        for _ in 0..count {
+            tables.extend_from_slice(&[0x70, 0x00, 0x01]);
+        }
+        push_section(&mut w, 4, &tables);
+        push_section(&mut w, 5, &[0x01, 0x00, 0x01]);
+        let mut exp = vec![0x03];
+        push_export(&mut exp, "memory", 0x02, 0);
+        push_export(&mut exp, "doc_alloc", 0x00, 0);
+        push_export(&mut exp, "doc_handle", 0x00, 1);
+        push_section(&mut w, 7, &exp);
+        let body0 = vec![0x00, 0x41, 0x80, 0x08, 0x0B];
+        let mut body1 = vec![0x00, 0x42];
+        encode_sleb128(&mut body1, pack_ptr_len(32, resp.len()));
+        body1.push(0x0B);
+        let mut code = vec![0x02];
+        push_vec(&mut code, &body0);
+        push_vec(&mut code, &body1);
+        push_section(&mut w, 10, &code);
+        let mut data = vec![0x01, 0x00, 0x41, 32, 0x0B];
+        data.push(resp.len() as u8);
+        data.extend_from_slice(resp);
+        push_section(&mut w, 11, &data);
+        w
+    }
+
+    #[test]
+    fn a_host_call_from_inside_doc_alloc_is_refused_instead_of_recursing() {
+        // Run on a stack the size of the plugin worker's.
+        let handle = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let cfg = AppConfig::default();
+                let mut inst =
+                    WasmPluginInstance::from_bytes(&wasm_reentrant_alloc_module()).unwrap();
+                let bridge = HostCallBridge::new("re", HashSet::new(), None, None, &cfg);
+                inst.invoke(&PluginRequest::Init { vault_name: None }, bridge)
+                    .map(|_| ())
+            })
+            .unwrap();
+        let err = handle.join().unwrap().unwrap_err();
+        assert!(
+            matches!(err, PluginHostError::WasmTrap(ref m) if m.contains("doc_handle")),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn a_module_may_not_declare_many_tables() {
+        assert!(WasmPluginInstance::from_bytes(&wasm_many_tables_module(1)).is_ok());
+        assert!(WasmPluginInstance::from_bytes(&wasm_many_tables_module(64)).is_err());
+    }
+
+    /// Wasm module whose `start` function traps (so instantiating it fails).
+    pub(crate) fn wasm_start_trap_module() -> Vec<u8> {
+        let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let type_sec = vec![
+            0x03, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7E, 0x60, 0x00,
+            0x00,
+        ];
+        push_section(&mut w, 1, &type_sec);
+        push_section(&mut w, 3, &[0x03, 0x00, 0x01, 0x02]);
+        push_section(&mut w, 5, &[0x01, 0x00, 0x01]);
+        let mut exp = vec![0x03];
+        push_export(&mut exp, "memory", 0x02, 0);
+        push_export(&mut exp, "doc_alloc", 0x00, 0);
+        push_export(&mut exp, "doc_handle", 0x00, 1);
+        push_section(&mut w, 7, &exp);
+        push_section(&mut w, 8, &[0x02]); // start = func 2
+        let body0 = vec![0x00, 0x41, 0x80, 0x08, 0x0B];
+        let body1 = vec![0x00, 0x42, 0x00, 0x0B];
+        let body2 = vec![0x00, 0x00, 0x0B]; // unreachable
+        let mut code = vec![0x03];
+        push_vec(&mut code, &body0);
+        push_vec(&mut code, &body1);
+        push_vec(&mut code, &body2);
+        push_section(&mut w, 10, &code);
+        w
+    }
+
+    #[test]
+    fn compiling_a_module_runs_none_of_its_code() {
+        assert!(WasmPluginInstance::from_bytes(&wasm_start_trap_module()).is_err());
+        let mut inst = WasmPluginInstance::compile(&wasm_start_trap_module()).unwrap();
+        assert!(inst.slot.is_none());
+        // Its start function runs (and traps) on the first call.
+        let cfg = AppConfig::default();
+        let bridge = HostCallBridge::new("s", HashSet::new(), None, None, &cfg);
+        assert!(
+            inst.invoke(&PluginRequest::Init { vault_name: None }, bridge)
+                .is_err()
+        );
+        assert!(matches!(
+            WasmPluginInstance::compile(&wasm_many_tables_module(1)[..20]),
+            Err(PluginHostError::WasmCompile(_))
+        ));
+    }
+
+    /// [`wasm_ok_module`] plus a `doc_dealloc` export that traps.
+    fn wasm_dealloc_trap_module() -> Vec<u8> {
+        let resp = br#"{"status":"ok"}"#;
+        let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let type_sec = vec![
+            0x03, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7E, 0x60, 0x02,
+            0x7F, 0x7F, 0x00,
+        ];
+        push_section(&mut w, 1, &type_sec);
+        push_section(&mut w, 3, &[0x03, 0x00, 0x01, 0x02]);
+        push_section(&mut w, 5, &[0x01, 0x00, 0x01]);
+        let mut exp = vec![0x04];
+        push_export(&mut exp, "memory", 0x02, 0);
+        push_export(&mut exp, "doc_alloc", 0x00, 0);
+        push_export(&mut exp, "doc_handle", 0x00, 1);
+        push_export(&mut exp, "doc_dealloc", 0x00, 2);
+        push_section(&mut w, 7, &exp);
+        let body0 = vec![0x00, 0x41, 0x80, 0x08, 0x0B];
+        let mut body1 = vec![0x00, 0x42];
+        encode_sleb128(&mut body1, pack_ptr_len(32, resp.len()));
+        body1.push(0x0B);
+        let body2 = vec![0x00, 0x00, 0x0B]; // unreachable
+        let mut code = vec![0x03];
+        push_vec(&mut code, &body0);
+        push_vec(&mut code, &body1);
+        push_vec(&mut code, &body2);
+        push_section(&mut w, 10, &code);
+        let mut data = vec![0x01, 0x00, 0x41, 32, 0x0B];
+        data.push(resp.len() as u8);
+        data.extend_from_slice(resp);
+        push_section(&mut w, 11, &data);
+        w
+    }
+
+    #[test]
+    fn a_trap_in_doc_dealloc_is_a_fault() {
+        let cfg = AppConfig::default();
+        let mut inst = WasmPluginInstance::from_bytes(&wasm_dealloc_trap_module()).unwrap();
+        let bridge = HostCallBridge::new("d", HashSet::new(), None, None, &cfg);
+        let err = inst
+            .invoke(&PluginRequest::Init { vault_name: None }, bridge)
+            .unwrap_err();
+        assert!(matches!(err, PluginHostError::WasmTrap(_)), "got {err:?}");
+        assert!(inst.slot.is_none(), "the faulted instance is discarded");
     }
 
     /// Wasm module whose `doc_handle` calls `doc_host::host_call(ShowToast)` in an endless loop.

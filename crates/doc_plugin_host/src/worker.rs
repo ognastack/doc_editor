@@ -1,9 +1,12 @@
-use crate::manager::{DetachedMutations, KernelSnapshot, PluginManager, RegistrationSnapshot};
+use crate::manager::{
+    DetachedMutations, KernelSnapshot, KvApplied, PluginManager, RegistrationSnapshot,
+};
 use doc_kernel::{PluginRuntime, WorkspaceKernel};
 use doc_markdown::{BlockReplacement, FencedCodeBlock};
 use doc_plugin_api::{PluginEvent, PluginInfo, PluginResponse, UiNode};
 use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -101,6 +104,9 @@ enum SyncJob {
 
 struct AsyncSyncResult {
     generation: u64,
+    /// Vault the batch's snapshot came from. Results from another vault (the user switched
+    /// vaults while the batch ran) must not touch the current vault's index or slots.
+    vault_root: Option<PathBuf>,
     slot_updates: Vec<(String, String, Option<UiNode>)>,
     mutations: DetachedMutations,
 }
@@ -169,6 +175,9 @@ pub struct ThreadedPluginRuntime {
     seen_status_revision: u64,
     cached_block_langs: HashSet<String>,
     has_markdown_transformers: bool,
+    /// The newest KV write applied per key, so a late background result never reverts a
+    /// newer write.
+    kv_applied: KvApplied,
 }
 
 impl ThreadedPluginRuntime {
@@ -209,6 +218,7 @@ impl ThreadedPluginRuntime {
             seen_status_revision: 0,
             cached_block_langs: HashSet::new(),
             has_markdown_transformers: false,
+            kv_applied: KvApplied::new(),
         }
     }
 
@@ -219,9 +229,42 @@ impl ThreadedPluginRuntime {
 
     /// A call that waited for its reply has seen the plugin list as the worker left it; only
     /// changes nobody waited for are reported by `poll_async_updates`.
-    fn mark_status_seen(&mut self) {
-        let (lock, _) = &*self.shared;
-        self.seen_status_revision = lock_shared(lock).status.revision;
+    fn mark_status_seen(&mut self, kernel: &mut WorkspaceKernel) {
+        let (revision, plugins) = {
+            let (lock, _) = &*self.shared;
+            let guard = lock_shared(lock);
+            (guard.status.revision, guard.status.plugins.clone())
+        };
+        if revision != self.seen_status_revision {
+            self.drop_inactive_registrations(&plugins, kernel);
+        }
+        self.seen_status_revision = revision;
+    }
+
+    /// A plugin that faulted during any call stops being active on the worker. Take its
+    /// commands and slots out of the kernel, and its blocks and transforms out of the UI
+    /// thread's fast-path caches, leaving the other plugins' registrations as they are.
+    fn drop_inactive_registrations(
+        &mut self,
+        plugins: &[PluginInfo],
+        kernel: &mut WorkspaceKernel,
+    ) {
+        use doc_plugin_api::{Capability, PluginStatus};
+        let inactive: Vec<String> = plugins
+            .iter()
+            .filter(|p| p.status != PluginStatus::Active)
+            .map(|p| p.manifest.id.clone())
+            .collect();
+        crate::manager::drop_registrations_of(kernel, &inactive);
+        let active = || plugins.iter().filter(|p| p.status == PluginStatus::Active);
+        let active_langs: HashSet<String> = active()
+            .filter(|p| p.manifest.has_capability(Capability::MarkdownBlock))
+            .flat_map(|p| p.manifest.contributes.markdown_blocks.iter())
+            .map(|l| l.to_ascii_lowercase())
+            .collect();
+        self.cached_block_langs.retain(|l| active_langs.contains(l));
+        self.has_markdown_transformers &=
+            active().any(|p| p.manifest.has_capability(Capability::MarkdownTransform));
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -284,15 +327,22 @@ impl PluginRuntime for ThreadedPluginRuntime {
                 kernel.slots.set_rendered(&pid, &sid, node);
             }
             self.applied_generation = self.applied_generation.max(generation);
-            muts.apply_to_kernel(kernel);
+            muts.apply_to_kernel(kernel, &mut self.kv_applied);
         }
-        self.mark_status_seen();
+        self.mark_status_seen(kernel);
     }
 
     fn reload_plugins(&mut self, kernel: &mut WorkspaceKernel) {
-        // Queued background events still get delivered and completed results keep their side
-        // effects; generations alone keep their (older) slot renders from being shown.
+        // A reload replaces the plugin set (often for another vault). A background batch still
+        // waiting for its debounce carries the old vault's store and active note, so it must
+        // never reach the new plugins: drop it. A batch already running stops at its next
+        // plugin call (see `run_background_batch`). Completed results keep their side effects;
+        // generations alone keep their (older) slot renders from being shown.
         let generation = self.next_generation();
+        {
+            let (lock, _) = &*self.shared;
+            lock_shared(lock).pending_bg = None;
+        }
 
         let (tx, rx) = mpsc::sync_channel(1);
         self.enqueue_sync(SyncJob::Reload {
@@ -306,9 +356,9 @@ impl PluginRuntime for ThreadedPluginRuntime {
                 kernel.slots.set_rendered(&pid, &sid, node);
             }
             self.applied_generation = self.applied_generation.max(generation);
-            muts.apply_to_kernel(kernel);
+            muts.apply_to_kernel(kernel, &mut self.kv_applied);
         }
-        self.mark_status_seen();
+        self.mark_status_seen(kernel);
     }
 
     fn execute_command(
@@ -323,9 +373,9 @@ impl PluginRuntime for ThreadedPluginRuntime {
             reply: tx,
         });
         let reply = rx.recv().ok();
-        self.mark_status_seen();
+        self.mark_status_seen(kernel);
         let (resp, muts, updated_reg) = reply??;
-        muts.apply_to_kernel(kernel);
+        muts.apply_to_kernel(kernel, &mut self.kv_applied);
         if let Some(reg) = updated_reg {
             self.apply_registration_cache(&reg);
             reg.apply_to_kernel(kernel);
@@ -397,9 +447,9 @@ impl PluginRuntime for ThreadedPluginRuntime {
                 kernel.slots.set_rendered(&pid, &sid, node);
             }
             self.applied_generation = self.applied_generation.max(generation);
-            muts.apply_to_kernel(kernel);
+            muts.apply_to_kernel(kernel, &mut self.kv_applied);
         }
-        self.mark_status_seen();
+        self.mark_status_seen(kernel);
     }
 
     fn handle_ui_action(
@@ -428,13 +478,13 @@ impl PluginRuntime for ThreadedPluginRuntime {
             reply: tx,
         });
         let reply = rx.recv().ok();
-        self.mark_status_seen();
+        self.mark_status_seen(kernel);
         let (resp, updates, muts) = reply??;
         for (pid, sid, node) in updates {
             kernel.slots.set_rendered(&pid, &sid, node);
         }
         self.applied_generation = self.applied_generation.max(generation);
-        muts.apply_to_kernel(kernel);
+        muts.apply_to_kernel(kernel, &mut self.kv_applied);
         Some(resp)
     }
 
@@ -450,9 +500,9 @@ impl PluginRuntime for ThreadedPluginRuntime {
             reply: tx,
         });
         if let Ok(muts) = rx.recv() {
-            muts.apply_to_kernel(kernel);
+            muts.apply_to_kernel(kernel, &mut self.kv_applied);
         }
-        self.mark_status_seen();
+        self.mark_status_seen(kernel);
     }
 
     fn schedule_background_sync(&mut self, kernel: &mut WorkspaceKernel) -> bool {
@@ -505,15 +555,20 @@ impl PluginRuntime for ThreadedPluginRuntime {
 
         // A plugin's status changed on the worker (a fault in any call): callers must look.
         let mut changed = status_revision != self.seen_status_revision;
-        self.seen_status_revision = status_revision;
-        for res in results {
+        self.mark_status_seen(kernel);
+        for mut res in results {
+            let same_vault = res.vault_root.as_deref() == kernel.vault_root();
+            if !same_vault {
+                // The notes were written to another vault: nothing here to re-index.
+                res.mutations.written_paths.clear();
+            }
             // Plugin side effects already happened on the worker: always reflect them.
-            if res.mutations.apply_to_kernel(kernel) {
+            if res.mutations.apply_to_kernel(kernel, &mut self.kv_applied) {
                 changed = true;
             }
             // UI state only moves forward: a render from an older snapshot than one already
             // applied (e.g. a background batch overtaken by a sync refresh or reload) is stale.
-            if res.generation <= self.applied_generation {
+            if !same_vault || res.generation <= self.applied_generation {
                 continue;
             }
             self.applied_generation = res.generation;
@@ -650,7 +705,13 @@ fn run_sync_job(manager: &mut PluginManager, lock: &Mutex<SharedState>, job: Syn
 /// keystroke never waits for a whole background batch — at most for one plugin call.
 fn service_sync_jobs(manager: &mut PluginManager, lock: &Mutex<SharedState>) {
     loop {
-        let job = lock_shared(lock).sync_queue.pop_front();
+        let job = {
+            let mut guard = lock_shared(lock);
+            if guard.shutdown {
+                return;
+            }
+            guard.sync_queue.pop_front()
+        };
         match job {
             Some(job) => run_sync_job(manager, lock, job),
             None => return,
@@ -665,12 +726,24 @@ fn run_background_batch(
 ) -> (Vec<(String, String, Option<UiNode>)>, DetachedMutations) {
     let mut mutations = DetachedMutations::default();
     let mut slot_updates = Vec::with_capacity(bg.slot_keys.len());
-    for ev in bg.events {
+    let epoch = manager.load_epoch();
+    // A sync job run between two plugin calls may have reloaded the plugins (possibly for
+    // another vault): the rest of this batch's snapshot then belongs to plugins that are gone,
+    // and must not be handed to the new ones.
+    let reloaded = |manager: &mut PluginManager| {
         service_sync_jobs(manager, lock);
+        manager.load_epoch() != epoch || lock_shared(lock).shutdown
+    };
+    for ev in bg.events {
+        if reloaded(manager) {
+            return (Vec::new(), mutations);
+        }
         mutations.extend(manager.dispatch_events_detached(vec![ev], &bg.snap));
     }
     for key in &bg.slot_keys {
-        service_sync_jobs(manager, lock);
+        if reloaded(manager) {
+            return (Vec::new(), mutations);
+        }
         let (updates, muts) = manager.refresh_slots_detached(std::slice::from_ref(key), &bg.snap);
         slot_updates.extend(updates);
         mutations.extend(muts);
@@ -692,11 +765,13 @@ fn worker_loop(mut manager: PluginManager, shared: Arc<(Mutex<SharedState>, Cond
         let action = {
             let mut guard = lock_shared(lock);
             loop {
-                if let Some(job) = guard.sync_queue.pop_front() {
-                    break Action::Sync(job);
-                }
+                // Shutdown first: queued jobs are dropped (their callers get no reply) instead
+                // of keeping the app waiting on exit until every one of them has run.
                 if guard.shutdown {
                     break Action::Exit;
+                }
+                if let Some(job) = guard.sync_queue.pop_front() {
+                    break Action::Sync(job);
                 }
                 if let Some(bg) = guard.pending_bg.as_ref() {
                     let now = Instant::now();
@@ -719,6 +794,7 @@ fn worker_loop(mut manager: PluginManager, shared: Arc<(Mutex<SharedState>, Cond
             Action::Sync(job) => run_sync_job(&mut manager, lock, job),
             Action::Bg(bg) => {
                 let generation = bg.generation;
+                let vault_root = bg.snap.vault_root.clone();
                 let batch = catch_unwind(AssertUnwindSafe(|| {
                     run_background_batch(&mut manager, lock, bg)
                 }));
@@ -734,6 +810,7 @@ fn worker_loop(mut manager: PluginManager, shared: Arc<(Mutex<SharedState>, Cond
                     let mut guard = lock_shared(lock);
                     guard.completed_bg.push(AsyncSyncResult {
                         generation,
+                        vault_root,
                         slot_updates,
                         mutations,
                     });
@@ -1043,11 +1120,13 @@ mod tests {
         stale_muts.kv_updates.push((
             "kvcount".into(),
             HashMap::from([("late".to_string(), serde_json::json!(true))]),
+            0,
         ));
         lock_shared(&runtime.shared.0)
             .completed_bg
             .push(AsyncSyncResult {
                 generation: 0,
+                vault_root: kernel.vault_root().map(Path::to_path_buf),
                 slot_updates: vec![(
                     "kvcount".into(),
                     "count".into(),
@@ -1172,6 +1251,54 @@ mod tests {
     }
 
     #[test]
+    fn a_block_falls_to_the_next_owner_when_its_plugin_faults_on_the_worker() {
+        use crate::manager::tests::write_vault_plugin;
+        use crate::wasm_runtime::tests::{
+            wasm_host_call_once_module, wasm_host_call_once_module_responding,
+        };
+        let vault = tempfile::tempdir().unwrap();
+        std::fs::write(vault.path().join("Note.md"), "# Note\n").unwrap();
+        let caps = r#""markdown:block""#;
+        let blocks = r#""markdown_blocks":["x"]"#;
+        // `aaa` owns the block (it sorts first) but traps when asked to render it.
+        let trap = wasm_host_call_once_module(br#"{"call":"list_notes"}"#, true, Some(b'r'));
+        write_vault_plugin(vault.path(), "aaa", caps, blocks, &trap);
+        let render = wasm_host_call_once_module_responding(
+            br#"{"call":"list_notes"}"#,
+            false,
+            Some(b'r'),
+            br#"{"status":"block_output","output":{"kind":"markdown","content":"B"}}"#,
+        );
+        write_vault_plugin(vault.path(), "bbb", caps, blocks, &render);
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_local_vault(vault.path(), None).unwrap();
+        let root = kernel.vault_root().unwrap().to_path_buf();
+        kernel.config.set_vault_trusted(&root, true);
+
+        let mut runtime = ThreadedPluginRuntime::new(PluginManager::new());
+        runtime.reload_plugins(&mut kernel);
+        let block = doc_markdown::parse_fenced_blocks("```x\nhi\n```\n").remove(0);
+        // Wait out the typing-path timeout on a slow machine: the render is what matters.
+        let render_once = |runtime: &mut ThreadedPluginRuntime, kernel: &WorkspaceKernel| {
+            let out = runtime.render_block(&block, "Note.md", kernel);
+            thread::sleep(Duration::from_millis(50));
+            out
+        };
+        assert_eq!(render_once(&mut runtime, &kernel), None);
+        let aaa = runtime
+            .list_plugins()
+            .into_iter()
+            .find(|p| p.manifest.id == "aaa")
+            .unwrap();
+        assert!(matches!(aaa.status, PluginStatus::Faulted(_)));
+        assert_eq!(
+            render_once(&mut runtime, &kernel),
+            Some(BlockReplacement::Markdown("B".into())),
+            "the worker kept routing the block to the faulted plugin"
+        );
+    }
+
+    #[test]
     fn a_wasm_fault_during_a_ui_action_reaches_the_plugin_list() {
         let dir = tempfile::tempdir().unwrap();
         let plugin_dir = dir.path().join(".doc-editor/plugins/trap-ui");
@@ -1206,9 +1333,14 @@ mod tests {
         };
         assert_eq!(status(&runtime), Some(PluginStatus::Active));
 
+        assert!(kernel.slots.find("trap-ui", "panel").is_some());
         let resp = runtime.handle_ui_action("trap-ui", "panel", "click", None, &mut kernel);
         assert!(matches!(resp, Some(PluginResponse::Error { .. })));
         assert!(matches!(status(&runtime), Some(PluginStatus::Faulted(_))));
+        assert!(
+            kernel.slots.find("trap-ui", "panel").is_none(),
+            "a faulted plugin's slots are unregistered"
+        );
 
         // A later background batch must not report the plugin as active again.
         kernel.open_note(Path::new("Note.md")).unwrap();
@@ -1219,5 +1351,228 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert!(matches!(status(&runtime), Some(PluginStatus::Faulted(_))));
+    }
+
+    /// Records which vault's notes it sees from every event, optionally stalling first.
+    struct VaultSpyPlugin {
+        seen: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        stall: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl NativePlugin for VaultSpyPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: "spy".into(),
+                name: "Spy".into(),
+                version: "0.1.0".into(),
+                api_version: doc_plugin_api::API_VERSION,
+                entry: "builtin".into(),
+                description: String::new(),
+                capabilities: vec![Capability::VaultRead],
+                contributes: PluginContributions {
+                    events: vec![PluginEventKind::NoteChanged, PluginEventKind::NoteOpened],
+                    ..Default::default()
+                },
+            }
+        }
+
+        fn handle(&mut self, req: PluginRequest, host: &mut HostCallBridge) -> PluginResponse {
+            use doc_plugin_api::{HostRequest, HostResponse};
+            if let PluginRequest::OnEvent { .. } = req {
+                if self.stall.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(200));
+                }
+                if let HostResponse::Notes { paths } = host.handle(HostRequest::ListNotes) {
+                    self.seen.lock().unwrap().push(paths);
+                }
+            }
+            PluginResponse::Ok
+        }
+    }
+
+    fn spy_runtime(
+        debounce: Duration,
+    ) -> (
+        ThreadedPluginRuntime,
+        Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stall = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut mgr = PluginManager::new();
+        let (seen_f, stall_f) = (Arc::clone(&seen), Arc::clone(&stall));
+        mgr.register_native_factory(move || {
+            Box::new(VaultSpyPlugin {
+                seen: Arc::clone(&seen_f),
+                stall: Arc::clone(&stall_f),
+            })
+        });
+        (
+            ThreadedPluginRuntime::with_debounce(mgr, debounce),
+            seen,
+            stall,
+        )
+    }
+
+    fn open_vault(kernel: &mut WorkspaceKernel, note: &str) {
+        let store = Arc::new(MemoryStore::with_notes(note, [(note, "text")]).unwrap());
+        kernel.open_store(store, None).unwrap();
+        kernel.open_note(Path::new(note)).unwrap();
+    }
+
+    #[test]
+    fn a_pending_background_batch_never_reaches_the_next_vaults_plugins() {
+        let (mut runtime, seen, _) = spy_runtime(Duration::from_millis(150));
+        let mut kernel = WorkspaceKernel::default();
+        open_vault(&mut kernel, "A.md");
+        runtime.reload_plugins(&mut kernel);
+        let _ = kernel.events.drain();
+
+        // Type in vault A, then switch to vault B within the debounce window.
+        kernel.update_active_content_with("edited".into(), 0, 0, |_| None);
+        assert!(runtime.schedule_background_sync(&mut kernel));
+        open_vault(&mut kernel, "B.md");
+        let _ = kernel.events.drain();
+        runtime.reload_plugins(&mut kernel);
+
+        thread::sleep(Duration::from_millis(400));
+        runtime.poll_async_updates(&mut kernel);
+        let seen = seen.lock().unwrap();
+        assert!(
+            !seen.iter().any(|paths| paths.contains(&"A.md".to_string())),
+            "vault A's snapshot reached the reloaded plugins: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_running_background_batch_stops_when_plugins_reload() {
+        let (mut runtime, seen, stall) = spy_runtime(Duration::from_millis(5));
+        let mut kernel = WorkspaceKernel::default();
+        open_vault(&mut kernel, "A.md");
+        runtime.reload_plugins(&mut kernel);
+        let _ = kernel.events.drain();
+
+        // Two events: the first stalls inside the plugin while the vault switches.
+        stall.store(true, Ordering::SeqCst);
+        kernel.update_active_content_with("edited".into(), 0, 0, |_| None);
+        kernel.open_note(Path::new("A.md")).unwrap();
+        kernel.events.emit(PluginEvent::NoteOpened {
+            rel_path: "A.md".into(),
+            title: "A".into(),
+        });
+        assert!(runtime.schedule_background_sync(&mut kernel));
+        thread::sleep(Duration::from_millis(60));
+        stall.store(false, Ordering::SeqCst);
+        open_vault(&mut kernel, "B.md");
+        let _ = kernel.events.drain();
+        runtime.reload_plugins(&mut kernel);
+
+        thread::sleep(Duration::from_millis(300));
+        runtime.poll_async_updates(&mut kernel);
+        let seen = seen.lock().unwrap();
+        let a_calls = seen
+            .iter()
+            .filter(|paths| paths.contains(&"A.md".to_string()))
+            .count();
+        assert_eq!(
+            a_calls, 1,
+            "only the call already running sees vault A: {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_late_background_kv_write_never_reverts_a_newer_one() {
+        let store = Arc::new(MemoryStore::with_notes("V", [("Note.md", "one")]).unwrap());
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store, None).unwrap();
+        kernel.open_note(Path::new("Note.md")).unwrap();
+        let mut mgr = PluginManager::new();
+        mgr.register_native_factory(|| Box::new(KvCounterPlugin));
+        let mut runtime = ThreadedPluginRuntime::with_debounce(mgr, Duration::from_millis(5));
+        runtime.reload_plugins(&mut kernel);
+        let _ = kernel.events.drain();
+
+        // Background event handler writes count=1; its result waits to be polled...
+        kernel.update_active_content_with("edit".into(), 0, 0, |_| None);
+        assert!(runtime.schedule_background_sync(&mut kernel));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while lock_shared(&runtime.shared.0).completed_bg.is_empty() {
+            assert!(Instant::now() < deadline, "background batch did not run");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // ...while a synchronous dispatch writes count=2 and is applied at once.
+        kernel.events.emit(PluginEvent::NoteChanged {
+            rel_path: "Note.md".into(),
+            word_count: 1,
+            char_count: 4,
+        });
+        runtime.dispatch_events(&mut kernel);
+        assert_eq!(
+            kernel.config.plugin_kv_get("kvcount", "count"),
+            Some(&serde_json::json!(2))
+        );
+
+        runtime.poll_async_updates(&mut kernel);
+        assert_eq!(
+            kernel.config.plugin_kv_get("kvcount", "count"),
+            Some(&serde_json::json!(2)),
+            "the older background write must not win"
+        );
+    }
+
+    struct SlowBlockPlugin;
+
+    impl NativePlugin for SlowBlockPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: "slow".into(),
+                name: "Slow".into(),
+                version: "0.1.0".into(),
+                api_version: doc_plugin_api::API_VERSION,
+                entry: "builtin".into(),
+                description: String::new(),
+                capabilities: vec![Capability::MarkdownBlock],
+                contributes: PluginContributions {
+                    markdown_blocks: vec!["slow".into()],
+                    ..Default::default()
+                },
+            }
+        }
+
+        fn handle(&mut self, req: PluginRequest, _host: &mut HostCallBridge) -> PluginResponse {
+            if let PluginRequest::RenderBlock { .. } = req {
+                thread::sleep(Duration::from_millis(100));
+            }
+            PluginResponse::Ok
+        }
+    }
+
+    #[test]
+    fn dropping_the_runtime_does_not_wait_for_queued_jobs() {
+        let mut mgr = PluginManager::new();
+        mgr.register_native_factory(|| Box::new(SlowBlockPlugin));
+        let mut runtime = ThreadedPluginRuntime::new(mgr);
+        let mut kernel = WorkspaceKernel::default();
+        runtime.reload_plugins(&mut kernel);
+        let block = doc_markdown::parse_fenced_blocks("```slow\nx\n```\n").remove(0);
+        let mut replies = Vec::new();
+        for _ in 0..20 {
+            let (tx, rx) = mpsc::sync_channel(1);
+            runtime.enqueue_sync(SyncJob::RenderBlock {
+                block: block.clone(),
+                note_path: "N.md".into(),
+                snap: KernelSnapshot::from_kernel(&kernel),
+                reply: tx,
+            });
+            replies.push(rx);
+        }
+        thread::sleep(Duration::from_millis(30));
+        let start = Instant::now();
+        drop(runtime);
+        assert!(
+            start.elapsed() < Duration::from_millis(800),
+            "drop waited {:?}",
+            start.elapsed()
+        );
     }
 }

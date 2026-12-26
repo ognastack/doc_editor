@@ -1,5 +1,5 @@
 use crate::capability::{CallScope, HostCallBridge, HostCallMutations};
-use crate::loader::discover_plugins;
+use crate::loader::discover_plugins_with;
 use crate::native::NativePlugin;
 use crate::wasm_runtime::WasmPluginInstance;
 use doc_kernel::{PluginRuntime, WorkspaceKernel};
@@ -62,18 +62,24 @@ impl RegistrationSnapshot {
     }
 }
 
+/// One plugin call's KV writes: `(kv scope, values, sequence number)`.
+pub(crate) type KvUpdate = (String, HashMap<String, serde_json::Value>, u64);
+
 /// Aggregated host-side mutations returned from off-thread plugin calls.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct DetachedMutations {
-    pub kv_updates: Vec<(String, HashMap<String, serde_json::Value>)>,
+    pub kv_updates: Vec<KvUpdate>,
     pub written_paths: Vec<PathBuf>,
 }
 
+/// Sequence number of the newest write applied to each `(kv scope, key)`.
+pub(crate) type KvApplied = HashMap<(String, String), u64>;
+
 impl DetachedMutations {
-    pub(crate) fn merge(&mut self, plugin_id: &str, muts: HostCallMutations) {
+    pub(crate) fn merge(&mut self, muts: HostCallMutations) {
         if !muts.kv_updates.is_empty() {
             self.kv_updates
-                .push((plugin_id.to_string(), muts.kv_updates));
+                .push((muts.kv_scope, muts.kv_updates, muts.kv_seq));
         }
         self.written_paths.extend(muts.written_paths);
     }
@@ -83,11 +89,22 @@ impl DetachedMutations {
         self.written_paths.extend(other.written_paths);
     }
 
-    pub(crate) fn apply_to_kernel(&self, kernel: &mut WorkspaceKernel) -> bool {
+    /// Apply to the kernel. A KV write older than one already applied to the same key (a
+    /// background result that arrived after a later command's) is skipped.
+    pub(crate) fn apply_to_kernel(
+        &self,
+        kernel: &mut WorkspaceKernel,
+        kv_applied: &mut KvApplied,
+    ) -> bool {
         let mut changed = false;
-        for (pid, updates) in &self.kv_updates {
+        for (scope, updates, seq) in &self.kv_updates {
             for (k, v) in updates {
-                kernel.config.plugin_kv_set(pid, k.clone(), v.clone());
+                let last = kv_applied.entry((scope.clone(), k.clone())).or_insert(0);
+                if *seq < *last {
+                    continue;
+                }
+                *last = *seq;
+                kernel.config.plugin_kv_set(scope, k.clone(), v.clone());
                 changed = true;
             }
         }
@@ -132,8 +149,27 @@ enum LoadedBackend {
 struct ManagedPlugin {
     manifest: PluginManifest,
     source_label: String,
+    /// Where the plugin's KV store lives in the config (see [`kv_scope_for`]).
+    kv_scope: String,
     status: PluginStatus,
     backend: LoadedBackend,
+}
+
+impl ManagedPlugin {
+    /// Mark the plugin enabled or disabled. A Wasm plugin is instantiated as it is enabled
+    /// (a disabled one is only compiled), so a module that cannot start shows as Faulted
+    /// rather than Active. Broken and untrusted plugins keep their status.
+    fn set_enabled(&mut self, enabled: bool) {
+        self.status = match &mut self.backend {
+            LoadedBackend::Broken | LoadedBackend::UntrustedWasm => return,
+            _ if !enabled => PluginStatus::Disabled,
+            LoadedBackend::Wasm(wasm) => match wasm.ensure_instance() {
+                Ok(()) => PluginStatus::Active,
+                Err(err) => PluginStatus::Faulted(err.to_string()),
+            },
+            LoadedBackend::Native(_) => PluginStatus::Active,
+        };
+    }
 }
 
 /// Layer 4 Plugin Manager implementing [`doc_kernel::PluginRuntime`].
@@ -150,6 +186,14 @@ pub struct PluginManager {
     /// config snapshot each call receives. Without it, a call made before the UI applied an
     /// earlier call's `KvSet` would read a stale value and overwrite it (lost update).
     kv_overlay: HashMap<String, HashMap<String, serde_json::Value>>,
+    /// Stamps each call's KV writes in the order they happened (see
+    /// [`HostCallMutations::kv_seq`]).
+    kv_seq: u64,
+    /// The newest KV write applied per key on the synchronous path.
+    kv_applied: KvApplied,
+    /// Bumped on every reload, so work prepared for the previous plugin set can tell it is
+    /// stale.
+    load_epoch: u64,
 }
 
 impl Default for PluginManager {
@@ -167,6 +211,9 @@ impl PluginManager {
             command_owners: HashMap::new(),
             block_owners: HashMap::new(),
             kv_overlay: HashMap::new(),
+            kv_seq: 0,
+            kv_applied: KvApplied::new(),
+            load_epoch: 0,
         }
     }
 
@@ -193,7 +240,12 @@ impl PluginManager {
     ) {
         let id = manifest.id.clone();
         let enabled = kernel.config.is_plugin_enabled(&id);
-        let (status, backend) = match WasmPluginInstance::from_bytes(wasm_bytes) {
+        let loaded = if enabled {
+            WasmPluginInstance::from_bytes(wasm_bytes)
+        } else {
+            WasmPluginInstance::compile(wasm_bytes)
+        };
+        let (status, backend) = match loaded {
             Ok(inst) => (
                 if enabled {
                     PluginStatus::Active
@@ -204,14 +256,21 @@ impl PluginManager {
             ),
             Err(e) => (PluginStatus::Faulted(e.to_string()), LoadedBackend::Broken),
         };
+        let source_label = source_label.into();
         self.plugins.retain(|p| p.manifest.id != id);
         self.plugins.push(ManagedPlugin {
+            kv_scope: kv_scope_for(&id, &source_label, kernel.vault_root()),
             manifest,
-            source_label: source_label.into(),
+            source_label,
             status,
             backend,
         });
         self.sync_registrations(kernel);
+    }
+
+    /// Changes every time the plugin set is reloaded.
+    pub(crate) fn load_epoch(&self) -> u64 {
+        self.load_epoch
     }
 
     fn search_roots_for(&self, vault_root: Option<&Path>) -> Vec<(String, PathBuf)> {
@@ -261,8 +320,12 @@ impl PluginManager {
 
             if plugin.manifest.has_capability(Capability::MarkdownBlock) {
                 for lang in &plugin.manifest.contributes.markdown_blocks {
+                    // First wins: built-in plugins come first, then installed, then vault
+                    // plugins, so a vault plugin can never take over an installed one's block.
                     let lower = lang.to_ascii_lowercase();
-                    self.block_owners.insert(lower.clone(), pid.clone());
+                    self.block_owners
+                        .entry(lower.clone())
+                        .or_insert_with(|| pid.clone());
                     snap.block_langs.insert(lower);
                 }
             }
@@ -292,30 +355,39 @@ impl PluginManager {
     fn invoke_with_bridge(
         &mut self,
         idx: usize,
-        req: PluginRequest,
+        mut req: PluginRequest,
         mut bridge: HostCallBridge,
     ) -> Option<(PluginResponse, HostCallMutations)> {
         let plugin = self.plugins.get_mut(idx)?;
         if plugin.status != PluginStatus::Active {
             return None;
         }
+        let caps = plugin.manifest.capability_set();
+        if !caps.contains(&Capability::EditorRead) {
+            // The open note's text is what `editor:read` grants, however it is delivered.
+            redact_active_note(&mut req);
+            bridge.active_note = None;
+        }
         bridge.scope = CallScope::for_request(&req);
-        let pid = plugin.manifest.id.clone();
-        if let Some(overlay) = self.kv_overlay.get(&pid) {
+        let kv_scope = plugin.kv_scope.clone();
+        if let Some(overlay) = self.kv_overlay.get(&kv_scope) {
             bridge
                 .kv_snapshot
                 .extend(overlay.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
-        let result = match &mut plugin.backend {
-            LoadedBackend::Wasm(wasm) => match wasm.invoke(&req, bridge) {
-                Ok(res) => Some(res),
-                Err(err) => {
+        let mut faulted = false;
+        let mut result = match &mut plugin.backend {
+            LoadedBackend::Wasm(wasm) => match wasm.invoke_collecting(&req, bridge) {
+                (Ok(resp), muts) => Some((resp, muts)),
+                (Err(err), muts) => {
+                    // `muts` keeps only the notes the plugin wrote before it failed.
                     plugin.status = PluginStatus::Faulted(err.to_string());
+                    faulted = true;
                     Some((
                         PluginResponse::Error {
                             message: err.to_string(),
                         },
-                        HostCallMutations::default(),
+                        muts,
                     ))
                 }
             },
@@ -325,11 +397,22 @@ impl PluginManager {
             }
             LoadedBackend::UntrustedWasm | LoadedBackend::Broken => None,
         };
-        if let Some((_, muts)) = &result
+        if faulted {
+            // Rebuild the owner maps at once, whichever path made the call (a detached
+            // render on the worker included), so another plugin claiming the same block or
+            // command takes over instead of it routing to a plugin that no longer runs.
+            let _ = self.build_registration_snapshot();
+        }
+        if let Some((resp, _)) = &mut result {
+            sanitize_response(resp, &caps);
+        }
+        if let Some((_, muts)) = &mut result
             && !muts.kv_updates.is_empty()
         {
+            self.kv_seq += 1;
+            muts.kv_seq = self.kv_seq;
             self.kv_overlay
-                .entry(pid)
+                .entry(kv_scope)
                 .or_default()
                 .extend(muts.kv_updates.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
@@ -346,8 +429,9 @@ impl PluginManager {
         if plugin.status != PluginStatus::Active {
             return None;
         }
-        let bridge = HostCallBridge::new(
+        let bridge = HostCallBridge::new_with_kv_scope(
             &plugin.manifest.id,
+            &plugin.kv_scope,
             plugin.manifest.capability_set(),
             kernel.store.clone(),
             kernel.active_note_snapshot(),
@@ -366,8 +450,9 @@ impl PluginManager {
         if plugin.status != PluginStatus::Active {
             return None;
         }
-        let bridge = HostCallBridge::new(
+        let bridge = HostCallBridge::new_with_kv_scope(
             &plugin.manifest.id,
+            &plugin.kv_scope,
             plugin.manifest.capability_set(),
             snap.store.clone(),
             snap.active_note.clone(),
@@ -384,6 +469,7 @@ impl PluginManager {
         Vec<(String, String, Option<UiNode>)>,
         DetachedMutations,
     ) {
+        self.load_epoch += 1;
         self.plugins.clear();
         let mut mutations = DetachedMutations::default();
 
@@ -393,6 +479,7 @@ impl PluginManager {
             let manifest = native.manifest();
             let enabled = snap.config.is_plugin_enabled(&manifest.id);
             self.plugins.push(ManagedPlugin {
+                kv_scope: manifest.id.clone(),
                 manifest,
                 source_label: "Built-in".into(),
                 status: if enabled {
@@ -406,7 +493,32 @@ impl PluginManager {
 
         // 2. Discover Wasm plugins from global, extra, and vault directories
         let roots = self.search_roots_for(snap.vault_root.as_deref());
-        let discovered = discover_plugins(&roots);
+        // An unapproved vault plugin's module is never read, let alone compiled. An approved
+        // one is checked against the exact bytes read (manifest and module), so a file swapped
+        // after the check cannot run. Each verdict is remembered for the status below.
+        let verdicts = std::cell::RefCell::new(HashMap::<PathBuf, bool>::new());
+        let may_read = |label: &str, dir: &Path| {
+            label != "Vault"
+                || snap
+                    .vault_root
+                    .as_deref()
+                    .is_some_and(|r| snap.config.has_vault_plugin_approval(r, dir))
+        };
+        let accept = |label: &str, dir: &Path, loaded: &[(&str, &[u8])]| {
+            if label != "Vault" {
+                return true;
+            }
+            let ok = snap
+                .vault_root
+                .as_deref()
+                .is_some_and(|r| snap.config.is_vault_plugin_trusted_with(r, dir, loaded));
+            verdicts.borrow_mut().insert(dir.to_path_buf(), ok);
+            ok
+        };
+        let discovered = discover_plugins_with(&roots, may_read, accept);
+        let vault_trusted = |label: &str, dir: &Path| {
+            label != "Vault" || verdicts.borrow().get(dir).copied().unwrap_or(false)
+        };
         for (pkg, load_err) in discovered {
             let id = pkg.manifest.id.clone();
             if self.plugin_index(&id).is_some() {
@@ -419,18 +531,27 @@ impl PluginManager {
             }
             let enabled = snap.config.is_plugin_enabled(&id);
             // Restricted Mode: vault plugins run only if their exact contents were approved.
-            let requires_trust = pkg.source_label == "Vault"
-                && !snap
-                    .vault_root
-                    .as_deref()
-                    .is_some_and(|r| snap.config.is_vault_plugin_trusted(r, &pkg.plugin_dir));
-            let (status, backend) = if let Some(err) = load_err {
+            let requires_trust = !vault_trusted(&pkg.source_label, &pkg.plugin_dir);
+            let (status, backend) = if requires_trust && pkg.wasm_bytes.is_empty() {
+                // Restricted Mode: a broken manifest still shows as an error.
+                match load_err {
+                    Some(err) => (PluginStatus::Faulted(err), LoadedBackend::Broken),
+                    None => (PluginStatus::PendingTrust, LoadedBackend::UntrustedWasm),
+                }
+            } else if let Some(err) = load_err {
                 (PluginStatus::Faulted(err), LoadedBackend::Broken)
             } else if requires_trust {
                 // Restricted Mode: never compile or execute untrusted vault Wasm binaries
                 (PluginStatus::PendingTrust, LoadedBackend::UntrustedWasm)
             } else {
-                match WasmPluginInstance::from_bytes(&pkg.wasm_bytes) {
+                // A disabled plugin is only compiled: its guest code (a `start` function) must
+                // not run until it is enabled.
+                let loaded = if enabled {
+                    WasmPluginInstance::from_bytes(&pkg.wasm_bytes)
+                } else {
+                    WasmPluginInstance::compile(&pkg.wasm_bytes)
+                };
+                match loaded {
                     Ok(inst) => (
                         if enabled {
                             PluginStatus::Active
@@ -443,6 +564,7 @@ impl PluginManager {
                 }
             };
             self.plugins.push(ManagedPlugin {
+                kv_scope: kv_scope_for(&id, &pkg.source_label, snap.vault_root.as_deref()),
                 manifest: pkg.manifest,
                 source_label: pkg.source_label,
                 status,
@@ -455,7 +577,6 @@ impl PluginManager {
         // Send Init lifecycle hook to each active plugin
         for i in 0..self.plugins.len() {
             if self.plugins[i].status == PluginStatus::Active {
-                let pid = self.plugins[i].manifest.id.clone();
                 if let Some((_, muts)) = self.invoke_plugin_detached(
                     i,
                     PluginRequest::Init {
@@ -463,7 +584,7 @@ impl PluginManager {
                     },
                     snap,
                 ) {
-                    mutations.merge(&pid, muts);
+                    mutations.merge(muts);
                 }
             }
         }
@@ -491,17 +612,7 @@ impl PluginManager {
         DetachedMutations,
     ) {
         if let Some(idx) = self.plugin_index(plugin_id) {
-            let plugin = &mut self.plugins[idx];
-            if !matches!(
-                plugin.backend,
-                LoadedBackend::Broken | LoadedBackend::UntrustedWasm
-            ) {
-                plugin.status = if enabled {
-                    PluginStatus::Active
-                } else {
-                    PluginStatus::Disabled
-                };
-            }
+            self.plugins[idx].set_enabled(enabled);
         }
         let reg = self.build_registration_snapshot();
         let slot_keys: Vec<(String, String)> = reg
@@ -530,10 +641,14 @@ impl PluginManager {
             active_note: snap.active_note.clone(),
         };
         let (mut resp, muts) = self.invoke_plugin_detached(idx, req, snap)?;
-        forward_host_effects(&mut resp, &muts);
+        forward_host_effects(
+            &mut resp,
+            &muts,
+            &self.plugins[idx].manifest.capability_set(),
+        );
 
         let mut dm = DetachedMutations::default();
-        dm.merge(&plugin_id, muts);
+        dm.merge(muts);
         let updated_reg = matches!(self.plugins[idx].status, PluginStatus::Faulted(_))
             .then(|| self.build_registration_snapshot());
         Some((resp, dm, updated_reg))
@@ -609,7 +724,7 @@ impl PluginManager {
                 self.invoke_plugin_detached(idx, req, snap)
             {
                 updates.push((plugin_id.clone(), slot_id.clone(), node));
-                mutations.merge(plugin_id, muts);
+                mutations.merge(muts);
             }
         }
         (updates, mutations)
@@ -636,10 +751,14 @@ impl PluginManager {
             active_note: snap.active_note.clone(),
         };
         let (mut resp, muts) = self.invoke_plugin_detached(idx, req, snap)?;
-        forward_host_effects(&mut resp, &muts);
+        forward_host_effects(
+            &mut resp,
+            &muts,
+            &self.plugins[idx].manifest.capability_set(),
+        );
 
         let mut dm = DetachedMutations::default();
-        dm.merge(plugin_id, muts);
+        dm.merge(muts);
         let (slot_updates, slot_muts) = self.refresh_slots_detached(slot_keys, snap);
         dm.extend(slot_muts);
         Some((resp, slot_updates, dm))
@@ -662,13 +781,12 @@ impl PluginManager {
                 {
                     continue;
                 }
-                let pid = self.plugins[i].manifest.id.clone();
                 if let Some((_, muts)) = self.invoke_plugin_detached(
                     i,
                     PluginRequest::OnEvent { event: ev.clone() },
                     snap,
                 ) {
-                    mutations.merge(&pid, muts);
+                    mutations.merge(muts);
                 }
             }
         }
@@ -677,14 +795,38 @@ impl PluginManager {
 
     fn apply_mutations(
         &mut self,
-        plugin_id: &str,
+        _plugin_id: &str,
         mutations: HostCallMutations,
         kernel: &mut WorkspaceKernel,
     ) {
-        for (k, v) in mutations.kv_updates {
-            kernel.config.plugin_kv_set(plugin_id, k, v);
+        let mut dm = DetachedMutations::default();
+        dm.merge(mutations);
+        dm.apply_to_kernel(kernel, &mut self.kv_applied);
+    }
+
+    /// Take the commands and slots of plugins that are no longer active (one faulted during a
+    /// call) out of the kernel, leaving every other registration, and its rendered slot
+    /// content, as it is.
+    fn drop_inactive_registrations(&mut self, kernel: &mut WorkspaceKernel) {
+        let inactive: Vec<String> = self
+            .plugins
+            .iter()
+            .filter(|p| p.status != PluginStatus::Active)
+            .map(|p| p.manifest.id.clone())
+            .collect();
+        let registered =
+            |pid: &String| {
+                kernel.slots.all().iter().any(|s| &s.plugin_id == pid)
+                    || kernel.commands.all().iter().any(
+                        |c| matches!(&c.owner, doc_kernel::CommandOwner::Plugin(p) if p == pid),
+                    )
+            };
+        if !inactive.iter().any(registered) {
+            return;
         }
-        apply_vault_writes(kernel, &mutations.written_paths);
+        drop_registrations_of(kernel, &inactive);
+        // Rebuild the owner maps, so another plugin claiming the same block can take over.
+        let _ = self.build_registration_snapshot();
     }
 
     fn plugin_index(&self, plugin_id: &str) -> Option<usize> {
@@ -707,17 +849,7 @@ impl PluginRuntime for PluginManager {
     fn set_plugin_enabled(&mut self, plugin_id: &str, enabled: bool, kernel: &mut WorkspaceKernel) {
         kernel.config.set_plugin_enabled(plugin_id, enabled);
         if let Some(idx) = self.plugin_index(plugin_id) {
-            let plugin = &mut self.plugins[idx];
-            if !matches!(
-                plugin.backend,
-                LoadedBackend::Broken | LoadedBackend::UntrustedWasm
-            ) {
-                plugin.status = if enabled {
-                    PluginStatus::Active
-                } else {
-                    PluginStatus::Disabled
-                };
-            }
+            self.plugins[idx].set_enabled(enabled);
         }
         self.sync_registrations(kernel);
         self.refresh_slots(kernel);
@@ -730,7 +862,7 @@ impl PluginRuntime for PluginManager {
         for (pid, sid, node) in slot_renders {
             kernel.slots.set_rendered(&pid, &sid, node);
         }
-        muts.apply_to_kernel(kernel);
+        muts.apply_to_kernel(kernel, &mut self.kv_applied);
     }
 
     fn execute_command(
@@ -745,12 +877,14 @@ impl PluginRuntime for PluginManager {
             active_note: kernel.active_note_snapshot(),
         };
         let (mut resp, muts) = self.invoke_plugin_by_index(idx, req, kernel)?;
-        forward_host_effects(&mut resp, &muts);
+        forward_host_effects(
+            &mut resp,
+            &muts,
+            &self.plugins[idx].manifest.capability_set(),
+        );
 
         self.apply_mutations(&plugin_id, muts, kernel);
-        if matches!(self.plugins[idx].status, PluginStatus::Faulted(_)) {
-            self.sync_registrations(kernel);
-        }
+        self.drop_inactive_registrations(kernel);
         Some(resp)
     }
 
@@ -829,6 +963,7 @@ impl PluginRuntime for PluginManager {
                 self.apply_mutations(&plugin_id, muts, kernel);
             }
         }
+        self.drop_inactive_registrations(kernel);
     }
 
     fn handle_ui_action(
@@ -846,8 +981,14 @@ impl PluginRuntime for PluginManager {
             payload,
             active_note: kernel.active_note_snapshot(),
         };
-        let (resp, muts) = self.invoke_plugin_by_index(idx, req, kernel)?;
+        let (mut resp, muts) = self.invoke_plugin_by_index(idx, req, kernel)?;
+        forward_host_effects(
+            &mut resp,
+            &muts,
+            &self.plugins[idx].manifest.capability_set(),
+        );
         self.apply_mutations(plugin_id, muts, kernel);
+        self.drop_inactive_registrations(kernel);
         self.refresh_slots(kernel);
         Some(resp)
     }
@@ -875,10 +1016,97 @@ impl PluginRuntime for PluginManager {
                 }
             }
         }
+        self.drop_inactive_registrations(kernel);
     }
 }
 
-fn forward_host_effects(resp: &mut PluginResponse, muts: &HostCallMutations) {
+/// Remove `plugin_ids`' commands and slots from the kernel.
+pub(crate) fn drop_registrations_of(kernel: &mut WorkspaceKernel, plugin_ids: &[String]) {
+    for pid in plugin_ids {
+        kernel.commands.unregister_plugin_commands(pid);
+        kernel.slots.unregister_plugin(pid);
+    }
+}
+
+fn redact_active_note(req: &mut PluginRequest) {
+    match req {
+        PluginRequest::ExecuteCommand { active_note, .. }
+        | PluginRequest::RenderBlock { active_note, .. }
+        | PluginRequest::RenderSlot { active_note, .. }
+        | PluginRequest::UiAction { active_note, .. } => *active_note = None,
+        PluginRequest::Init { .. }
+        | PluginRequest::TransformMarkdown { .. }
+        | PluginRequest::OnEvent { .. } => {}
+    }
+}
+
+/// Most effects one response may carry.
+pub const MAX_EFFECTS_PER_RESPONSE: usize = 64;
+
+/// Hold a plugin's returned effects to the same rules as its host calls: inserting text needs
+/// `editor:write`, opening a note needs `vault:read` (an opened note becomes the active note,
+/// readable with `editor:read`), and inserts, notifications and slot refreshes are bounded.
+fn sanitize_response(resp: &mut PluginResponse, caps: &HashSet<Capability>) {
+    use crate::capability::{MAX_EDITOR_INSERT_BYTES, MAX_TOAST_CHARS, MAX_TOASTS_PER_CALL};
+    use doc_plugin_api::PluginEffect;
+    let PluginResponse::CommandResult { message, effects } = resp else {
+        return;
+    };
+    if let Some(msg) = message
+        && msg.chars().count() > MAX_TOAST_CHARS
+    {
+        *msg = msg.chars().take(MAX_TOAST_CHARS).collect();
+    }
+    let mut inserted = 0usize;
+    let mut notices = 0usize;
+    let mut refresh = false;
+    let mut kept = Vec::new();
+    for mut effect in std::mem::take(effects) {
+        if kept.len() >= MAX_EFFECTS_PER_RESPONSE {
+            break;
+        }
+        let keep = match &mut effect {
+            PluginEffect::InsertText { text } => {
+                inserted += text.len();
+                caps.contains(&Capability::EditorWrite) && inserted <= MAX_EDITOR_INSERT_BYTES
+            }
+            PluginEffect::OpenNote { .. } => caps.contains(&Capability::VaultRead),
+            PluginEffect::Notify { message } => {
+                notices += 1;
+                if message.chars().count() > MAX_TOAST_CHARS {
+                    *message = message.chars().take(MAX_TOAST_CHARS).collect();
+                }
+                notices <= MAX_TOASTS_PER_CALL
+            }
+            PluginEffect::RefreshSlots => !std::mem::replace(&mut refresh, true),
+            PluginEffect::OpenWindow { .. } => true,
+        };
+        if keep {
+            kept.push(effect);
+        }
+    }
+    *effects = kept;
+}
+
+/// Where a plugin's KV store lives in the config. Installed and built-in plugins keep their
+/// bare ID; a vault plugin's store is per vault, so a plugin in one vault can never read or
+/// overwrite what a same-ID plugin stored for another vault (or an installed plugin).
+fn kv_scope_for(plugin_id: &str, source_label: &str, vault_root: Option<&Path>) -> String {
+    match (source_label, vault_root) {
+        ("Vault", Some(root)) => format!("{plugin_id}@vault:{}", root.to_string_lossy()),
+        ("Vault", None) => format!("{plugin_id}@vault:"),
+        _ => plugin_id.to_string(),
+    }
+}
+
+/// Add the editor inserts and toasts the plugin made through host calls to its response's
+/// effects, then hold the combined list to the same caps as returned effects alone, so host
+/// calls and returned effects together cannot exceed them.
+fn forward_host_effects(
+    resp: &mut PluginResponse,
+    muts: &HostCallMutations,
+    caps: &HashSet<Capability>,
+) {
     if muts.editor_inserts.is_empty() && muts.toasts.is_empty() {
         return;
     }
@@ -903,6 +1131,7 @@ fn forward_host_effects(resp: &mut PluginResponse, muts: &HostCallMutations) {
         }
         _ => {}
     }
+    sanitize_response(resp, caps);
 }
 
 fn block_response_to_replacement(
@@ -943,7 +1172,7 @@ fn event_kind(ev: &PluginEvent) -> PluginEventKind {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use doc_plugin_api::{
         BadgeTone, HostRequest, HostResponse, PluginCommandContribution, PluginContributions,
@@ -1143,5 +1372,393 @@ mod tests {
         mgr.set_plugin_enabled("demo-stats", false, &mut kernel);
         assert!(kernel.commands.get("demo-stats.try-write").is_none());
         assert!(kernel.slots.all().is_empty());
+    }
+
+    /// Write `<vault>/.doc-editor/plugins/<id>/` with the given manifest parts and module.
+    pub(crate) fn write_vault_plugin(
+        vault: &Path,
+        id: &str,
+        caps: &str,
+        contributes: &str,
+        wasm: &[u8],
+    ) -> PathBuf {
+        let dir = AppConfig::vault_plugins_dir(vault).join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            format!(
+                r#"{{"id":"{id}","name":"{id}","version":"0.1.0","api_version":1,
+                    "entry":"plugin.wasm","capabilities":[{caps}],"contributes":{{{contributes}}}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("plugin.wasm"), wasm).unwrap();
+        dir
+    }
+
+    fn trusted_vault_kernel(vault: &Path) -> WorkspaceKernel {
+        std::fs::write(vault.join("Note.md"), "# Note\n").unwrap();
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_local_vault(vault, None).unwrap();
+        let root = kernel.vault_root().unwrap().to_path_buf();
+        kernel.config.set_vault_trusted(&root, true);
+        kernel
+    }
+
+    #[test]
+    fn same_id_vault_plugins_get_separate_kv_stores_per_vault() {
+        let kv_set = crate::wasm_runtime::tests::wasm_host_call_once_module(
+            br#"{"call":"kv_set","key":"k","value":1}"#,
+            false,
+            None,
+        );
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        write_vault_plugin(a.path(), "helper", r#""storage:kv""#, "", &kv_set);
+        let mut kernel = trusted_vault_kernel(a.path());
+        let mut mgr = PluginManager::new();
+        mgr.reload_plugins(&mut kernel); // Init writes k=1
+
+        let root_a = kernel.vault_root().unwrap().to_path_buf();
+        let scope_a = kv_scope_for("helper", "Vault", Some(&root_a));
+        assert_eq!(
+            kernel.config.plugin_kv_get(&scope_a, "k"),
+            Some(&serde_json::json!(1))
+        );
+        assert!(
+            kernel.config.plugin_kv_get("helper", "k").is_none(),
+            "a vault plugin must not write the store an installed plugin with its ID would use"
+        );
+
+        // The same plugin ID in another vault starts with an empty store.
+        let mut config = kernel.config.clone();
+        let root_b = std::fs::canonicalize(b.path()).unwrap();
+        config.set_vault_trusted(&root_b, true);
+        let bridge = HostCallBridge::new_with_kv_scope(
+            "helper",
+            &kv_scope_for("helper", "Vault", Some(&root_b)),
+            HashSet::from([Capability::StorageKv]),
+            None,
+            None,
+            &config,
+        );
+        assert!(bridge.kv_snapshot.is_empty());
+    }
+
+    #[test]
+    fn notes_written_before_a_plugin_faults_are_still_indexed() {
+        let write_then_trap = crate::wasm_runtime::tests::wasm_host_call_once_module(
+            br#"{"call":"write_note","rel_path":"Late.md","content":"x"}"#,
+            true,
+            Some(b'e'),
+        );
+        let vault = tempfile::tempdir().unwrap();
+        write_vault_plugin(
+            vault.path(),
+            "writer",
+            r#""vault:write","commands:register""#,
+            r#""commands":[{"id":"writer.go","title":"Go","category":"T"}]"#,
+            &write_then_trap,
+        );
+        let mut kernel = trusted_vault_kernel(vault.path());
+        let mut mgr = PluginManager::new();
+        mgr.reload_plugins(&mut kernel);
+        let resp = mgr.execute_command("writer.go", &mut kernel);
+        assert!(matches!(resp, Some(PluginResponse::Error { .. })));
+        assert!(vault.path().join("Late.md").is_file());
+        assert!(kernel.vault_files.contains(&PathBuf::from("Late.md")));
+    }
+
+    #[test]
+    fn notes_written_before_an_invalid_response_are_still_indexed() {
+        let write_then_garbage = crate::wasm_runtime::tests::wasm_host_call_once_module_responding(
+            br#"{"call":"write_note","rel_path":"Late.md","content":"x"}"#,
+            false,
+            Some(b'e'),
+            b"not json",
+        );
+        let vault = tempfile::tempdir().unwrap();
+        write_vault_plugin(
+            vault.path(),
+            "writer",
+            r#""vault:write","commands:register""#,
+            r#""commands":[{"id":"writer.go","title":"Go","category":"T"}]"#,
+            &write_then_garbage,
+        );
+        let mut kernel = trusted_vault_kernel(vault.path());
+        let mut mgr = PluginManager::new();
+        mgr.reload_plugins(&mut kernel);
+        let resp = mgr.execute_command("writer.go", &mut kernel);
+        assert!(matches!(resp, Some(PluginResponse::Error { .. })));
+        assert!(vault.path().join("Late.md").is_file());
+        assert!(kernel.vault_files.contains(&PathBuf::from("Late.md")));
+    }
+
+    /// Has no `editor:*` or `vault:read`, yet returns effects that would need them.
+    struct OverreachPlugin {
+        saw_note: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl NativePlugin for OverreachPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: "over".into(),
+                name: "Over".into(),
+                version: "0.1.0".into(),
+                api_version: doc_plugin_api::API_VERSION,
+                entry: "builtin".into(),
+                description: String::new(),
+                capabilities: vec![Capability::CommandsRegister],
+                contributes: PluginContributions {
+                    commands: vec![PluginCommandContribution {
+                        id: "over.go".into(),
+                        title: "Go".into(),
+                        category: "T".into(),
+                        shortcut: String::new(),
+                    }],
+                    ..Default::default()
+                },
+            }
+        }
+
+        fn handle(&mut self, req: PluginRequest, _host: &mut HostCallBridge) -> PluginResponse {
+            if let PluginRequest::ExecuteCommand { active_note, .. } = req {
+                self.saw_note
+                    .store(active_note.is_some(), std::sync::atomic::Ordering::SeqCst);
+            }
+            let mut effects = vec![
+                PluginEffect::InsertText { text: "x".into() },
+                PluginEffect::OpenNote {
+                    rel_path: "Secret.md".into(),
+                    line: None,
+                },
+                PluginEffect::Notify {
+                    message: "n".repeat(10_000),
+                },
+            ];
+            effects.extend(std::iter::repeat_n(PluginEffect::RefreshSlots, 50_000));
+            PluginResponse::CommandResult {
+                message: None,
+                effects,
+            }
+        }
+    }
+
+    #[test]
+    fn plugins_only_see_and_do_what_their_capabilities_allow() {
+        let store = Arc::new(
+            MemoryStore::with_notes("V", [("Welcome.md", "private text"), ("Secret.md", "s")])
+                .unwrap(),
+        );
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store, None).unwrap();
+        kernel.open_note(Path::new("Welcome.md")).unwrap();
+        let saw_note = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let saw = Arc::clone(&saw_note);
+        let mut mgr = PluginManager::new();
+        mgr.register_native_factory(move || {
+            Box::new(OverreachPlugin {
+                saw_note: Arc::clone(&saw),
+            })
+        });
+        mgr.reload_plugins(&mut kernel);
+
+        let resp = mgr.execute_command("over.go", &mut kernel).unwrap();
+        assert!(!saw_note.load(std::sync::atomic::Ordering::SeqCst));
+        let PluginResponse::CommandResult { effects, .. } = resp else {
+            panic!("unexpected {resp:?}");
+        };
+        assert_eq!(effects.len(), 2, "{effects:?}");
+        assert!(matches!(&effects[0], PluginEffect::Notify { message } if message.len() == 500));
+        assert_eq!(effects[1], PluginEffect::RefreshSlots);
+    }
+
+    #[test]
+    fn a_disabled_wasm_plugin_runs_no_code_until_enabled() {
+        let manifest = PluginManifest {
+            id: "starter".into(),
+            name: "Starter".into(),
+            version: "0.1.0".into(),
+            api_version: doc_plugin_api::API_VERSION,
+            entry: "plugin.wasm".into(),
+            description: String::new(),
+            capabilities: Vec::new(),
+            contributes: Default::default(),
+        };
+        let wasm = crate::wasm_runtime::tests::wasm_start_trap_module();
+        let mut kernel = WorkspaceKernel::default();
+        kernel.config.set_plugin_enabled("starter", false);
+        let mut mgr = PluginManager::new();
+        mgr.load_wasm_in_memory(manifest, "User", &wasm, &mut kernel);
+        let status = |mgr: &PluginManager| mgr.list_plugins()[0].status.clone();
+        // Disabled: the trapping `start` function has not run, or it would show as Faulted.
+        assert_eq!(status(&mgr), PluginStatus::Disabled);
+        mgr.set_plugin_enabled("starter", true, &mut kernel);
+        // Enabling instantiates it, so the trap shows at once rather than an Active plugin.
+        assert!(
+            matches!(status(&mgr), PluginStatus::Faulted(_)),
+            "got {:?}",
+            status(&mgr)
+        );
+        // Disabling again runs nothing and reads as Disabled.
+        mgr.set_plugin_enabled("starter", false, &mut kernel);
+        assert_eq!(status(&mgr), PluginStatus::Disabled);
+    }
+
+    #[test]
+    fn a_vault_plugin_cannot_take_over_an_installed_plugins_block() {
+        let ok = crate::wasm_runtime::tests::wasm_ok_module();
+        let user = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let blocks = r#""markdown_blocks":["callout","chart2"]"#;
+        // One vault plugin sorts after the installed one by ID, one before it.
+        for (root, id) in [
+            (user.path(), "mmm-user"),
+            (vault.path(), "zzz-vault"),
+            (vault.path(), "aaa-vault"),
+        ] {
+            let dir = if root == user.path() {
+                let d = root.join(id);
+                std::fs::create_dir_all(&d).unwrap();
+                d
+            } else {
+                AppConfig::vault_plugins_dir(root).join(id)
+            };
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("plugin.json"),
+                format!(
+                    r#"{{"id":"{id}","name":"{id}","version":"0.1.0","api_version":1,
+                        "capabilities":["markdown:block"],"contributes":{{{blocks}}}}}"#
+                ),
+            )
+            .unwrap();
+            std::fs::write(dir.join("plugin.wasm"), &ok).unwrap();
+        }
+        let mut kernel = trusted_vault_kernel(vault.path());
+        let mut mgr = PluginManager::new();
+        mgr.add_search_dir("Extra", user.path().to_path_buf());
+        mgr.reload_plugins(&mut kernel);
+        assert!(
+            mgr.list_plugins()
+                .iter()
+                .all(|p| p.status == PluginStatus::Active)
+        );
+        assert_eq!(mgr.block_owners.get("callout").unwrap(), "mmm-user");
+        assert_eq!(mgr.block_owners.get("chart2").unwrap(), "mmm-user");
+    }
+
+    /// Inserts editor text through a host call while handling a UI action.
+    struct HostInsertPlugin;
+
+    impl NativePlugin for HostInsertPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: "ins".into(),
+                name: "Ins".into(),
+                version: "0.1.0".into(),
+                api_version: doc_plugin_api::API_VERSION,
+                entry: "builtin".into(),
+                description: String::new(),
+                capabilities: vec![Capability::UiSlot, Capability::EditorWrite],
+                contributes: PluginContributions {
+                    ui_slots: vec![PluginSlotContribution {
+                        id: "panel".into(),
+                        location: SlotLocation::InspectorTab,
+                        title: "Panel".into(),
+                    }],
+                    ..Default::default()
+                },
+            }
+        }
+
+        fn handle(&mut self, req: PluginRequest, host: &mut HostCallBridge) -> PluginResponse {
+            if let PluginRequest::UiAction { .. } = req {
+                host.handle(HostRequest::InsertEditorText { text: "hi".into() });
+            }
+            PluginResponse::Ok
+        }
+    }
+
+    #[test]
+    fn host_call_inserts_from_a_ui_action_reach_the_response() {
+        let mut kernel = WorkspaceKernel::default();
+        let mut mgr = PluginManager::new();
+        mgr.register_native_factory(|| Box::new(HostInsertPlugin));
+        mgr.reload_plugins(&mut kernel);
+        let resp = mgr
+            .handle_ui_action("ins", "panel", "click", None, &mut kernel)
+            .unwrap();
+        assert!(matches!(
+            resp,
+            PluginResponse::CommandResult { ref effects, .. }
+                if effects == &vec![PluginEffect::InsertText { text: "hi".into() }]
+        ));
+    }
+
+    /// Fills every cap through host calls, then returns as many effects again.
+    struct DoubleDipPlugin;
+
+    impl NativePlugin for DoubleDipPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: "dip".into(),
+                capabilities: vec![Capability::UiSlot, Capability::EditorWrite],
+                ..HostInsertPlugin.manifest()
+            }
+        }
+
+        fn handle(&mut self, req: PluginRequest, host: &mut HostCallBridge) -> PluginResponse {
+            use crate::capability::{MAX_EDITOR_INSERT_BYTES, MAX_TOASTS_PER_CALL};
+            if !matches!(req, PluginRequest::UiAction { .. }) {
+                return PluginResponse::Ok;
+            }
+            let big = "x".repeat(MAX_EDITOR_INSERT_BYTES);
+            host.handle(HostRequest::InsertEditorText { text: big.clone() });
+            let mut effects = vec![PluginEffect::InsertText { text: big }];
+            for i in 0..MAX_TOASTS_PER_CALL {
+                host.handle(HostRequest::ShowToast {
+                    message: format!("host {i}"),
+                });
+                effects.push(PluginEffect::Notify {
+                    message: format!("returned {i}"),
+                });
+            }
+            PluginResponse::CommandResult {
+                message: None,
+                effects,
+            }
+        }
+    }
+
+    #[test]
+    fn host_call_effects_count_against_the_response_caps() {
+        use crate::capability::{MAX_EDITOR_INSERT_BYTES, MAX_TOASTS_PER_CALL};
+        let mut kernel = WorkspaceKernel::default();
+        let mut mgr = PluginManager::new();
+        mgr.register_native_factory(|| Box::new(DoubleDipPlugin));
+        mgr.reload_plugins(&mut kernel);
+        let resp = mgr
+            .handle_ui_action("dip", "panel", "click", None, &mut kernel)
+            .unwrap();
+        let PluginResponse::CommandResult { effects, .. } = resp else {
+            panic!("expected effects, got {resp:?}");
+        };
+        let inserted: usize = effects
+            .iter()
+            .map(|e| match e {
+                PluginEffect::InsertText { text } => text.len(),
+                _ => 0,
+            })
+            .sum();
+        let notices = effects
+            .iter()
+            .filter(|e| matches!(e, PluginEffect::Notify { .. }))
+            .count();
+        assert!(
+            inserted > 0 && inserted <= MAX_EDITOR_INSERT_BYTES,
+            "{inserted}"
+        );
+        assert_eq!(notices, MAX_TOASTS_PER_CALL);
     }
 }
