@@ -246,11 +246,8 @@ pub struct AppState {
     pub tables_generation: (u64, u64, u64),
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
-    /// The slash menu, while one is open (see `slash.rs`).
-    pub slash_menu: Option<slash::SlashMenu>,
-    /// The `/query` a slash pick is replacing, for the formatting edit it runs to take out in
-    /// the same undo step.
-    pub pending_slash_removal: Option<std::ops::Range<usize>>,
+    /// The slash menu, while open, and the `/query` a pick replaces.
+    pub slash: slash::SlashState,
 
     // Status message
     pub status_message: Option<(String, Instant)>,
@@ -327,8 +324,7 @@ impl AppState {
             clock_override: None,
             tables_generation: (0, 0, 0),
             viewer_docs: HashMap::new(),
-            slash_menu: None,
-            pending_slash_removal: None,
+            slash: Default::default(),
             status_message: None,
             persist_enabled: true,
         };

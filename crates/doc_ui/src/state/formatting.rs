@@ -217,7 +217,7 @@ impl AppState {
     }
 
     pub(crate) fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {
-        let removal = self.pending_slash_removal.take();
+        let removal = self.slash.pending_removal.take();
         let Some(edit) = self.active_edit_mut() else {
             return;
         };
