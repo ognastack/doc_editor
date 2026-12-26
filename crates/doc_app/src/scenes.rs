@@ -978,7 +978,7 @@ pub fn scene_note_from_template(s: &mut AppState) {
     s.kernel.config.theme = ThemeMode::Dark;
     s.open_note(Path::new("Welcome.md"), None);
     s.open_new_item_dialog(doc_ui::NewItemKind::Note, Some("Research".into()));
-    if let Some(prompt) = &mut s.new_item_dialog {
+    if let Some(prompt) = &mut s.tree.new_item {
         prompt.template = Some("Templates/Competitor.md".into());
         prompt.template_folder = Some("Competitors".into());
         prompt.input = TextEdit::new("Acme Corp");

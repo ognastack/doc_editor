@@ -368,7 +368,7 @@ mod tests {
             rune::Key::Text("o".into()),
             rune::Mods::CMD.union(rune::Mods::SHIFT),
         );
-        assert!(s.new_item_dialog.is_none());
+        assert!(s.tree.new_item.is_none());
         assert!(s.palette.mode.is_none());
         assert!(s.new_vault_dialog.is_some());
         s = press(s, rune::Key::Escape, rune::Mods::NONE);

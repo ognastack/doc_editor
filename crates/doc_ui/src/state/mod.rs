@@ -44,10 +44,10 @@ use doc_kernel::{DocumentBuffer, NoopPluginRuntime, PluginRuntime, WorkspaceKern
 use doc_storage::config::{AppConfig, ThemeMode, VaultSession, ViewMode};
 use doc_storage::normalize_slash_path;
 
-use rune::{ImageCache, PointerPress, TextEdit, Waker};
+use rune::{ImageCache, TextEdit, Waker};
 use rune_kit::code_editor::CodeLayoutHandle;
+use rune_kit::math;
 use rune_kit::shell::TabDragState;
-use rune_kit::{FileNode, TreeModel, math};
 
 pub const SCROLL_SYNC_LOCKOUT: Duration = Duration::from_millis(160);
 
@@ -176,14 +176,8 @@ pub struct AppState {
     /// The whole vault's graph, shown in its own window.
     pub vault_graph: graph::GraphPanel,
 
-    // File tree
-    pub file_tree: TreeModel<FileNode<()>>,
-    /// `kernel.vault_files_rev` the file tree was last built from.
-    pub file_tree_rev: u64,
-    pub tree_filter: TextEdit,
-    pub tree_menu: Option<(String, PointerPress)>,
-    pub tree_bg_menu: Option<PointerPress>,
-    pub new_item_dialog: Option<NewItemPrompt>,
+    /// The sidebar's file tree: its nodes, filter, menus and the New Note or Folder prompt.
+    pub tree: vault_ops::FileTreeState,
     /// The "New Vault…" dialog, while open (`state::new_vault`).
     pub new_vault_dialog: Option<NewVaultDialog>,
     /// "Clip Web Page…" or "Paste as Clipping", while open (`state::clip`).
@@ -337,12 +331,7 @@ impl AppState {
             inspector_tab: InspectorTab::Backlinks,
             graph_panel: graph::GraphPanel::default(),
             vault_graph: graph::GraphPanel::for_vault(),
-            file_tree: TreeModel::new().key("vault-tree"),
-            file_tree_rev: 0,
-            tree_filter: TextEdit::new(""),
-            tree_menu: None,
-            tree_bg_menu: None,
-            new_item_dialog: None,
+            tree: Default::default(),
             new_vault_dialog: None,
             clip_dialog: None,
             clip_fetch: doc_kernel::download_clipping_cancellable,
@@ -626,7 +615,7 @@ impl AppState {
         }
         // Notes created or removed by plugin host calls change the file list without a
         // watcher-driven tree event.
-        if self.kernel.vault_files_rev != self.file_tree_rev {
+        if self.kernel.vault_files_rev != self.tree.rev {
             self.rebuild_file_tree();
             changed = true;
         }

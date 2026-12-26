@@ -102,8 +102,8 @@ impl AppState {
         }
         self.main_file = Some(rel_path.to_path_buf());
         let id = doc_storage::normalize_slash_path(rel_path);
-        if self.file_tree.contains(&id) {
-            self.file_tree.select(&id);
+        if self.tree.model.contains(&id) {
+            self.tree.model.select(&id);
         }
         self.load_file_view(rel_path);
     }
@@ -112,9 +112,9 @@ impl AppState {
     pub fn close_main_file(&mut self) {
         self.main_file = None;
         if let Some(id) = self.active_buffer().map(|b| b.id.clone())
-            && self.file_tree.contains(&id)
+            && self.tree.model.contains(&id)
         {
-            self.file_tree.select(&id);
+            self.tree.model.select(&id);
         }
     }
 
@@ -527,7 +527,7 @@ mod tests {
                 "talk.mp4"
             ]
         );
-        assert!(rt.state.file_tree.get("data/prices.csv").is_some());
+        assert!(rt.state.tree.model.get("data/prices.csv").is_some());
 
         rt.update(|s, _| s.open_file(Path::new("data/prices.csv")));
         rt.frame(0.1);

@@ -253,8 +253,8 @@ impl AppState {
     pub(crate) fn close_transient_overlays(&mut self) {
         self.close_palette();
         self.vault_menu_open = false;
-        self.tree_menu = None;
-        self.tree_bg_menu = None;
+        self.tree.menu = None;
+        self.tree.background_menu = None;
     }
 
     /// Whether overlays (palette, dialogs) are drawn in `window`: they follow keyboard focus.

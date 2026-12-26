@@ -131,7 +131,7 @@ mod tests {
         );
         assert!(capture_key(&s).is_none());
         assert!(s.capture_text.text.is_empty());
-        assert!(s.file_tree.contains("Inbox.md"));
+        assert!(s.tree.model.contains("Inbox.md"));
     }
 
     #[test]

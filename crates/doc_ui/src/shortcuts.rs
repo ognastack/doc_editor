@@ -72,7 +72,7 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // A form dialog (New Vault, New Note) owns the keyboard while it is open: app shortcuts
     // would open other UI under it and take its field's focus. Escape closes it (New Vault
     // first: it is drawn on top); every other key goes to the dialog.
-    if s.new_vault_dialog.is_some() || s.new_item_dialog.is_some() || s.clip_dialog.is_some() {
+    if s.new_vault_dialog.is_some() || s.tree.new_item.is_some() || s.clip_dialog.is_some() {
         if ev.key == Key::Escape && ev.mods.is_empty() {
             // The clip dialog is drawn above New Vault, so it closes first.
             if s.clip_dialog.is_some() {
@@ -80,7 +80,7 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             } else if s.new_vault_dialog.is_some() {
                 s.new_vault_dialog = None;
             } else {
-                s.new_item_dialog = None;
+                s.tree.new_item = None;
             }
             return true;
         }
@@ -121,8 +121,8 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.close_palette();
             return true;
         }
-        if s.new_item_dialog.is_some() {
-            s.new_item_dialog = None;
+        if s.tree.new_item.is_some() {
+            s.tree.new_item = None;
             return true;
         }
         if s.new_vault_dialog.is_some() {

@@ -21,6 +21,8 @@ use super::{
     TabViewState, VaultChange,
 };
 use doc_kernel::FileSearchResult;
+use rune::PointerPress;
+use rune_kit::FileNode;
 
 impl AppState {
     /// Open `root` from a user action (switcher, menu, folder dialog). Asks first while an agent
@@ -175,12 +177,12 @@ impl AppState {
         self.status_message = None;
         self.vault_search.results.clear();
         self.vault_search.query = TextEdit::new("");
-        self.tree_filter = TextEdit::new("");
+        self.tree.filter = TextEdit::new("");
         self.find.open = false;
         self.find.replace_open = false;
-        self.tree_menu = None;
-        self.tree_bg_menu = None;
-        self.new_item_dialog = None;
+        self.tree.menu = None;
+        self.tree.background_menu = None;
+        self.tree.new_item = None;
         self.delete_confirm = None;
         self.vault_menu_open = false;
         self.vault_change_confirm = None;
@@ -305,8 +307,8 @@ impl AppState {
 
         if let Some(active) = self.active_buffer() {
             let id = active.id.clone();
-            if self.file_tree.contains(&id) {
-                self.file_tree.select(&id);
+            if self.tree.model.contains(&id) {
+                self.tree.model.select(&id);
             }
         }
 
@@ -320,22 +322,23 @@ impl AppState {
 
     pub fn rebuild_file_tree(&mut self) {
         if self.kernel.store.is_none() {
-            self.file_tree = TreeModel::new().key("vault-tree");
+            self.tree.model = TreeModel::new().key("vault-tree");
             return;
         }
 
         let prev_expanded: HashSet<String> = self
-            .file_tree
+            .tree
+            .model
             .children(None)
             .collect::<Vec<_>>()
             .into_iter()
-            .filter(|id| self.file_tree.is_expanded(id))
+            .filter(|id| self.tree.model.is_expanded(id))
             .map(str::to_owned)
             .collect();
-        let prev_cursor = self.file_tree.cursor().map(str::to_owned);
+        let prev_cursor = self.tree.model.cursor().map(str::to_owned);
 
         let _ = self.kernel.refresh_file_list();
-        self.file_tree_rev = self.kernel.vault_files_rev;
+        self.tree.rev = self.kernel.vault_files_rev;
         let mut files = self.kernel.vault_files.clone();
         files.extend(self.kernel.attachment_files.iter().cloned());
         let mut dirs = Vec::new();
@@ -371,12 +374,12 @@ impl AppState {
             model.select(&active.id);
         }
 
-        let q = self.tree_filter.text.trim().to_lowercase();
+        let q = self.tree.filter.text.trim().to_lowercase();
         if !q.is_empty() {
             model.filter(move |n| n.name.to_lowercase().contains(&q));
         }
 
-        self.file_tree = model;
+        self.tree.model = model;
     }
 
     /// Open `rel_path` in a tab (or switch to its tab) and make it active. Returns whether
@@ -402,8 +405,8 @@ impl AppState {
                 let view = TabViewState::new(&self.kernel.buffers.buffers[pos].content);
                 self.tab_views.insert(id.clone(), view);
             }
-            if self.file_tree.contains(&id) {
-                self.file_tree.select(&id);
+            if self.tree.model.contains(&id) {
+                self.tree.model.select(&id);
             }
             self.apply_note_jump(&id, heading_or_line);
             self.recompute_find_matches();
@@ -431,8 +434,8 @@ impl AppState {
         self.tab_views.insert(id.clone(), tab_view);
         self.kernel.buffers.push_and_activate(buf);
 
-        if self.file_tree.contains(&id) {
-            self.file_tree.select(&id);
+        if self.tree.model.contains(&id) {
+            self.tree.model.select(&id);
         }
         self.apply_note_jump(&id, heading_or_line);
         self.recompute_find_matches();
@@ -490,8 +493,8 @@ impl AppState {
         self.flush_active_if_dirty();
         if self.kernel.buffers.select_by_id(id) {
             self.main_file = None;
-            if self.file_tree.contains(id) {
-                self.file_tree.select(id);
+            if self.tree.model.contains(id) {
+                self.tree.model.select(id);
             }
             self.recompute_find_matches();
             self.kernel.events.emit(PluginEvent::ActiveNoteChanged {
@@ -645,7 +648,7 @@ impl AppState {
     pub fn open_new_item_dialog(&mut self, kind: NewItemKind, parent_dir: Option<PathBuf>) {
         let mut input = TextEdit::new("");
         input.focused = true;
-        self.new_item_dialog = Some(NewItemPrompt {
+        self.tree.new_item = Some(NewItemPrompt {
             kind,
             parent_dir,
             input,
@@ -656,7 +659,7 @@ impl AppState {
     }
 
     pub fn submit_new_item_dialog(&mut self) {
-        let Some(prompt) = self.new_item_dialog.as_mut() else {
+        let Some(prompt) = self.tree.new_item.as_mut() else {
             return;
         };
         let raw_name = prompt.input.text.trim().to_string();
@@ -680,14 +683,14 @@ impl AppState {
                 let initial = format!("# {}\n\n", note_title(Path::new(&raw_name)));
                 match self.kernel.create_note(&rel, &initial) {
                     Ok(created) => {
-                        self.new_item_dialog = None;
+                        self.tree.new_item = None;
                         self.rebuild_file_tree();
                         self.refresh_all_previews();
                         self.open_note(&created, None);
                         self.set_status(format!("Created {}", created.display()));
                     }
                     Err(e) => {
-                        if let Some(p) = self.new_item_dialog.as_mut() {
+                        if let Some(p) = self.tree.new_item.as_mut() {
                             p.error = Some(e.to_string());
                         }
                     }
@@ -695,12 +698,12 @@ impl AppState {
             }
             NewItemKind::Folder => match self.kernel.create_folder(&rel) {
                 Ok(created) => {
-                    self.new_item_dialog = None;
+                    self.tree.new_item = None;
                     self.rebuild_file_tree();
                     self.set_status(format!("Created folder {}", created.display()));
                 }
                 Err(e) => {
-                    if let Some(p) = self.new_item_dialog.as_mut() {
+                    if let Some(p) = self.tree.new_item.as_mut() {
                         p.error = Some(e.to_string());
                     }
                 }
@@ -1111,6 +1114,30 @@ impl Default for VaultSearch {
             generation: 0,
             rx: None,
             cancel: None,
+        }
+    }
+}
+
+/// The sidebar's file tree: its nodes, filter, menus and the New Note or Folder prompt.
+pub struct FileTreeState {
+    pub model: TreeModel<FileNode<()>>,
+    /// `kernel.vault_files_rev` the file tree was last built from.
+    pub rev: u64,
+    pub filter: TextEdit,
+    pub menu: Option<(String, PointerPress)>,
+    pub background_menu: Option<PointerPress>,
+    pub new_item: Option<NewItemPrompt>,
+}
+
+impl Default for FileTreeState {
+    fn default() -> Self {
+        Self {
+            model: TreeModel::new().key("vault-tree"),
+            rev: 0,
+            filter: TextEdit::new(""),
+            menu: None,
+            background_menu: None,
+            new_item: None,
         }
     }
 }

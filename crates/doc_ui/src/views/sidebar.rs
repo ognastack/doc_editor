@@ -171,19 +171,20 @@ fn node_label(n: &FileNode<()>) -> &str {
 
 fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     let k = &theme.kit;
-    let row_query = s.tree_filter.text.trim().to_lowercase();
+    let row_query = s.tree.filter.text.trim().to_lowercase();
 
-    let filter = TextInput::new(&s.tree_filter)
+    let filter = TextInput::new(&s.tree.filter)
         .placeholder("Filter files…")
         .leading_icon(k.glyph.search)
         .clear_button()
-        .on_edit(|s: &mut AppState| &mut s.tree_filter)
+        .on_edit(|s: &mut AppState| &mut s.tree.filter)
         .on_change(|s: &mut AppState, _| {
-            let q = s.tree_filter.text.trim().to_lowercase();
+            let q = s.tree.filter.text.trim().to_lowercase();
             if q.is_empty() {
-                s.file_tree.clear_filter();
+                s.tree.model.clear_filter();
             } else {
-                s.file_tree
+                s.tree
+                    .model
                     .filter(move |n| n.name.to_lowercase().contains(&q));
             }
         })
@@ -191,8 +192,8 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
         .key("tree-filter-input");
 
     let tree = Tree::new(
-        |s: &AppState| &s.file_tree,
-        |s: &mut AppState| &mut s.file_tree,
+        |s: &AppState| &s.tree.model,
+        |s: &mut AppState| &mut s.tree.model,
         node_label,
     )
     .name("Vault Files")
@@ -200,7 +201,7 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     .row(move |n, r| TreeItem::file(n, r).highlight(row_query.clone()))
     .scroll_bar(true)
     .on_open(|s: &mut AppState, id, _| {
-        let is_dir = s.file_tree.get(id).map(|n| n.dir).unwrap_or(false);
+        let is_dir = s.tree.model.get(id).map(|n| n.dir).unwrap_or(false);
         if !is_dir {
             // Notes open in the editor; other files show in its place.
             s.open_file(&PathBuf::from(id));
@@ -210,12 +211,12 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
         s.commit_tree_rename(id, new_name);
     })
     .on_menu(|s: &mut AppState, id, point, _| {
-        s.tree_bg_menu = None;
-        s.tree_menu = Some((id.to_owned(), point));
+        s.tree.background_menu = None;
+        s.tree.menu = Some((id.to_owned(), point));
     })
     .on_background_menu(|s: &mut AppState, point, _| {
-        s.tree_menu = None;
-        s.tree_bg_menu = Some(point);
+        s.tree.menu = None;
+        s.tree.background_menu = Some(point);
     })
     .build(s, k)
     .grow(1.0)
@@ -234,11 +235,12 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
         .child(tree);
 
     let target_id = s
-        .tree_menu
+        .tree
+        .menu
         .as_ref()
         .map(|(id, _)| id.clone())
         .unwrap_or_default();
-    let is_dir = s.file_tree.get(&target_id).map(|n| n.dir).unwrap_or(false);
+    let is_dir = s.tree.model.get(&target_id).map(|n| n.dir).unwrap_or(false);
     let parent_for_new = if is_dir {
         Some(PathBuf::from(&target_id))
     } else {
@@ -259,13 +261,13 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     let mut item_menu = context_menu(
         "vault-tree-item-menu",
         panel,
-        s.tree_menu.as_ref().map(|(_, p)| *p),
+        s.tree.menu.as_ref().map(|(_, p)| *p),
     );
     if !is_dir {
         item_menu = item_menu
             .item(MenuItem::new("Open in New Window").on_select_tx(
                 move |s: &mut AppState, _: &mut Tx| {
-                    s.tree_menu = None;
+                    s.tree.menu = None;
                     s.open_file_window(&PathBuf::from(&window_id));
                 },
             ))
@@ -274,33 +276,33 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     let panel = item_menu
         .item(
             MenuItem::new("New Note Here").on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
-                s.tree_menu = None;
+                s.tree.menu = None;
                 s.open_new_item_dialog(NewItemKind::Note, new_note_parent.clone());
                 tx.focus("new-item-input", false);
             }),
         )
         .item(MenuItem::new("New Note from Template…").on_select_tx(
             move |s: &mut AppState, tx: &mut Tx| {
-                s.tree_menu = None;
+                s.tree.menu = None;
                 s.open_template_picker(template_parent.clone(), tx);
             },
         ))
         .item(MenuItem::new("New Folder Here").on_select_tx(
             move |s: &mut AppState, tx: &mut Tx| {
-                s.tree_menu = None;
+                s.tree.menu = None;
                 s.open_new_item_dialog(NewItemKind::Folder, new_folder_parent.clone());
                 tx.focus("new-item-input", false);
             },
         ))
         .item(
             MenuItem::new("Rename").on_select_tx(move |s: &mut AppState, _| {
-                s.tree_menu = None;
-                if let Some(node) = s.file_tree.get(&rename_id) {
+                s.tree.menu = None;
+                if let Some(node) = s.tree.model.get(&rename_id) {
                     let name = node.name.clone();
                     if node.dir {
-                        s.file_tree.begin_edit(&rename_id, name);
+                        s.tree.model.begin_edit(&rename_id, name);
                     } else {
-                        s.file_tree.begin_edit_stem(&rename_id, name);
+                        s.tree.model.begin_edit_stem(&rename_id, name);
                     }
                 }
             }),
@@ -308,45 +310,45 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
         .item(MenuItem::new("Copy Relative Path").on_select_tx(
             move |s: &mut AppState, tx: &mut Tx| {
                 tx.copy(&copy_id);
-                s.tree_menu = None;
+                s.tree.menu = None;
                 s.set_status(format!("Copied {copy_id}"));
             },
         ))
         .item(
             MenuItem::new("Move to Trash").on_select_tx(move |s: &mut AppState, _| {
-                s.tree_menu = None;
+                s.tree.menu = None;
                 s.delete_confirm = Some(PathBuf::from(&trash_id));
             }),
         )
-        .on_close(|s: &mut AppState| s.tree_menu = None)
+        .on_close(|s: &mut AppState| s.tree.menu = None)
         .build(k, layer)
         .w_full()
         .h_full()
         .grow(1.0)
         .min_h(0.0);
 
-    context_menu("vault-tree-bg-menu", panel, s.tree_bg_menu)
+    context_menu("vault-tree-bg-menu", panel, s.tree.background_menu)
         .item(
             MenuItem::new("New Note").on_select_tx(|s: &mut AppState, tx: &mut Tx| {
-                s.tree_bg_menu = None;
+                s.tree.background_menu = None;
                 s.open_new_item_dialog(NewItemKind::Note, None);
                 tx.focus("new-item-input", false);
             }),
         )
         .item(MenuItem::new("New Note from Template…").on_select_tx(
             |s: &mut AppState, tx: &mut Tx| {
-                s.tree_bg_menu = None;
+                s.tree.background_menu = None;
                 s.open_template_picker(None, tx);
             },
         ))
         .item(
             MenuItem::new("New Folder").on_select_tx(|s: &mut AppState, tx: &mut Tx| {
-                s.tree_bg_menu = None;
+                s.tree.background_menu = None;
                 s.open_new_item_dialog(NewItemKind::Folder, None);
                 tx.focus("new-item-input", false);
             }),
         )
-        .on_close(|s: &mut AppState| s.tree_bg_menu = None)
+        .on_close(|s: &mut AppState| s.tree.background_menu = None)
         .build(k, layer)
         .w_full()
         .grow(1.0)

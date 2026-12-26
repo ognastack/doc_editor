@@ -23,7 +23,7 @@ pub fn push_overlays(s: &AppState, theme: &EditorTheme, window: (f32, f32), laye
     if s.plugin_manager_open {
         layer.push(plugin_manager_modal(s, theme, window_w, window_h));
     }
-    if s.new_item_dialog.is_some() {
+    if s.tree.new_item.is_some() {
         layer.push(new_item_modal(s, theme));
     }
     if s.new_vault_dialog.is_some() {
@@ -737,7 +737,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
 fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let Some(prompt) = &s.new_item_dialog else {
+    let Some(prompt) = &s.tree.new_item else {
         return col();
     };
 
@@ -765,14 +765,14 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
 
     let input = TextInput::new(&prompt.input)
         .placeholder(placeholder)
-        .on_edit_opt(|s: &mut AppState| s.new_item_dialog.as_mut().map(|p| &mut p.input))
+        .on_edit_opt(|s: &mut AppState| s.tree.new_item.as_mut().map(|p| &mut p.input))
         .on_key_preview(|s: &mut AppState, ev: &KeyEvent, _| match ev.key {
             Key::Enter => {
                 s.submit_new_item_dialog();
                 true
             }
             Key::Escape => {
-                s.new_item_dialog = None;
+                s.tree.new_item = None;
                 true
             }
             _ => false,
@@ -811,7 +811,7 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
-                        .on_press(|s: &mut AppState| s.new_item_dialog = None)
+                        .on_press(|s: &mut AppState| s.tree.new_item = None)
                         .build(k)
                         .key("new-item-cancel"),
                 )
@@ -836,7 +836,7 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
         .center()
         .fill(c.scrim)
         .modal_trap()
-        .on_press(|s: &mut AppState| s.new_item_dialog = None)
+        .on_press(|s: &mut AppState| s.tree.new_item = None)
         .child(card)
 }
 

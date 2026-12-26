@@ -63,7 +63,7 @@ impl AppState {
         let parent = self.template_parent_dir.take();
         self.open_new_item_dialog(NewItemKind::Note, parent);
         let folder = self.kernel.template_folder(template).map(PathBuf::from);
-        if let Some(prompt) = &mut self.new_item_dialog {
+        if let Some(prompt) = &mut self.tree.new_item {
             prompt.template = Some(template.to_path_buf());
             prompt.template_folder = folder;
         }
@@ -108,7 +108,8 @@ impl AppState {
     /// The name prompt was submitted for a note from a template.
     pub(super) fn submit_note_from_template(&mut self, template: &Path, name: &str) {
         let parent = self
-            .new_item_dialog
+            .tree
+            .new_item
             .as_ref()
             .and_then(|p| p.parent_dir.clone());
         let now = self.now();
@@ -117,7 +118,7 @@ impl AppState {
             .create_note_from_template(template, name, parent.as_deref(), now)
         {
             Ok(made) => {
-                self.new_item_dialog = None;
+                self.tree.new_item = None;
                 self.rebuild_file_tree();
                 self.refresh_all_previews();
                 self.open_note(&made.path, None);
@@ -125,7 +126,7 @@ impl AppState {
                 self.set_status(format!("Created {}", made.path.display()));
             }
             Err(e) => {
-                if let Some(p) = self.new_item_dialog.as_mut() {
+                if let Some(p) = self.tree.new_item.as_mut() {
                     p.error = Some(e.to_string());
                 }
             }
@@ -142,7 +143,8 @@ impl AppState {
             Ok(made) => {
                 if made.cursor.is_some()
                     || !self
-                        .file_tree
+                        .tree
+                        .model
                         .contains(&doc_storage::normalize_slash_path(&made.path))
                 {
                     self.rebuild_file_tree();
@@ -243,15 +245,15 @@ mod tests {
             s.pick_template(Path::new("Templates/Competitor.md"), tx)
         });
         assert!(s.palette.mode.is_none());
-        let prompt = s.new_item_dialog.as_ref().unwrap();
+        let prompt = s.tree.new_item.as_ref().unwrap();
         assert_eq!(
             s.template_destination(prompt),
             Some(PathBuf::from("Competitors"))
         );
 
-        s.new_item_dialog.as_mut().unwrap().input = TextEdit::new("Acme");
+        s.tree.new_item.as_mut().unwrap().input = TextEdit::new("Acme");
         s.submit_new_item_dialog();
-        assert!(s.new_item_dialog.is_none());
+        assert!(s.tree.new_item.is_none());
         let text = std::fs::read_to_string(dir.path().join("Competitors/Acme.md")).unwrap();
         assert_eq!(text, "# Acme\n\n\n\nAdded 2026-12-20");
         let buf = s.active_buffer().unwrap();
@@ -293,7 +295,7 @@ mod tests {
         assert_eq!(buf.id, "Daily/2026-12-20.md");
         assert_eq!(buf.content, "# Sunday\n\n- ");
         assert_eq!(buf.cursor_byte, buf.content.len());
-        assert!(s.file_tree.contains("Daily/2026-12-20.md"));
+        assert!(s.tree.model.contains("Daily/2026-12-20.md"));
 
         s.open_note(Path::new("Welcome.md"), None);
         s.open_daily_note();
