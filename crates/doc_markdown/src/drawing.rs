@@ -312,9 +312,22 @@ fn xml_unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// The marker around the shapes' data in the SVG.
-const DATA_OPEN: &str = "<doc-drawing version=\"1\">";
-const DATA_CLOSE: &str = "</doc-drawing>";
+/// The marker around the shapes' data in the SVG, at its very end: `<metadata>`, then this
+/// with the fingerprint of everything before it, the data, and the close.
+const DATA_OPEN: &str = "<metadata><doc-drawing version=\"1\" body=\"";
+const DATA_CLOSE: &str = "</doc-drawing></metadata>";
+const SVG_CLOSE: &str = "</svg>";
+
+/// A fingerprint of the drawn part of the SVG (FNV-1a): a file edited in another app no
+/// longer matches it, so the editor won't redraw it from stale data and overwrite the edit.
+fn fingerprint(body: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in body.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
 
 /// The drawing as an SVG file: a white page, its shapes, and their data so it can be
 /// edited again.
@@ -411,8 +424,9 @@ pub fn to_svg(d: &Drawing) -> String {
         }
     }
     let data = serde_json::to_string(d).unwrap_or_default();
+    let hash = fingerprint(&out);
     out.push_str(&format!(
-        "<metadata>{DATA_OPEN}{}{DATA_CLOSE}</metadata>\n</svg>\n",
+        "{DATA_OPEN}{hash:016x}\">{}{DATA_CLOSE}\n{SVG_CLOSE}\n",
         xml_escape(&data)
     ));
     out
@@ -420,11 +434,25 @@ pub fn to_svg(d: &Drawing) -> String {
 
 /// A drawing the editor wrote, read back from its SVG. `None` for any other SVG (the editor
 /// doesn't open pictures it can't redraw exactly).
+///
+/// The data must close the file, and what's drawn must be exactly what the editor wrote: an
+/// SVG with the marker elsewhere (in a comment), or a drawing changed in another app, is not
+/// one.
 pub fn from_svg(svg: &str) -> Option<Drawing> {
-    let start = svg.find(DATA_OPEN)? + DATA_OPEN.len();
-    let end = start + svg[start..].find(DATA_CLOSE)?;
-    let data = xml_unescape(&svg[start..end]);
-    serde_json::from_str::<Drawing>(&data).ok()?.sanitized()
+    let open = svg.rfind(DATA_OPEN)?;
+    let body = &svg[..open];
+    let rest = &svg[open + DATA_OPEN.len()..];
+    let (hash, rest) = rest.split_once("\">")?;
+    if hash.len() != 16 || u64::from_str_radix(hash, 16).ok()? != fingerprint(body) {
+        return None;
+    }
+    let (data, tail) = rest.split_once(DATA_CLOSE)?;
+    if tail.trim() != SVG_CLOSE {
+        return None;
+    }
+    serde_json::from_str::<Drawing>(&xml_unescape(data))
+        .ok()?
+        .sanitized()
 }
 
 /// A vault file name for a new drawing: `Drawing-<stamp>.svg`, or `Drawing-<stamp>-<n>.svg`
@@ -480,10 +508,16 @@ pub fn drawing_link_at(text: &str, at: usize) -> Option<String> {
 
 /// `![…](….svg)` pictures on one line: where each is, and its path.
 fn svg_links(line: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let skipped = literal_spans(line);
     let mut out = Vec::new();
     let mut from = 0usize;
     while let Some(rel) = line[from..].find("![") {
         let start = from + rel;
+        // In `code` or an HTML comment it isn't a picture.
+        if let Some(span) = skipped.iter().find(|r| r.contains(&start)) {
+            from = span.end.max(start + 2);
+            continue;
+        }
         let Some(close) = line[start..].find("](") else {
             break;
         };
@@ -498,12 +532,17 @@ fn svg_links(line: &str) -> Vec<(std::ops::Range<usize>, String)> {
                 }
             }
         } else {
-            match rest.find(')') {
+            // The first `)` that isn't escaped (`a\(1\).svg`).
+            let b = rest.as_bytes();
+            let close = (0..b.len()).find(|&i| b[i] == b')' && (i == 0 || b[i - 1] != b'\\'));
+            match close {
                 Some(e) => (rest[..e].split_whitespace().next().unwrap_or(""), e + 1),
                 None => break,
             }
         };
         let end = target_start + len;
+        let target = target.replace("\\(", "(").replace("\\)", ")");
+        let target = target.as_str();
         if target.to_ascii_lowercase().ends_with(".svg")
             && !target.contains("://")
             && !target.is_empty()
@@ -515,60 +554,112 @@ fn svg_links(line: &str) -> Vec<(std::ops::Range<usize>, String)> {
     out
 }
 
+/// Inline code spans and HTML comments on one line.
+fn literal_spans(line: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let b = line.as_bytes();
+    let mut i = 0usize;
+    let mut open: Option<(usize, usize)> = None;
+    while i < b.len() {
+        if open.is_none() && line[i..].starts_with("<!--") {
+            let end = line[i + 4..]
+                .find("-->")
+                .map_or(line.len(), |e| i + 4 + e + 3);
+            out.push(i..end);
+            i = end;
+            continue;
+        }
+        if b[i] == b'`' {
+            let s = i;
+            while i < b.len() && b[i] == b'`' {
+                i += 1;
+            }
+            match open {
+                None => open = Some((s, i - s)),
+                Some((os, run)) if run == i - s => {
+                    out.push(os..i);
+                    open = None;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Put `link` on a line of its own at the cursor (after the cursor's line when it has text),
 /// with blank lines around it as a paragraph needs. `None` inside a code block.
 pub fn insert_drawing_link(text: &str, sel: Selection, link: &str) -> Option<EditResult> {
     let sel = sel.normalized(text);
     let at = sel.end;
-    let mut fences = FenceTracker::new();
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    // Lines as (start, end without the line break, end with it).
+    let mut lines: Vec<(usize, usize, usize)> = Vec::new();
     let mut pos = 0usize;
     for raw in text.split_inclusive('\n') {
-        let line = raw.trim_end_matches(['\r', '\n']);
-        let kind = fences.classify(line);
-        if at >= pos && at <= pos + line.len() && kind != FenceLine::Outside {
-            return None;
-        }
+        let content = raw.trim_end_matches(['\r', '\n']).len();
+        lines.push((pos, pos + content, pos + raw.len()));
         pos += raw.len();
     }
-    let line_start = text[..at].rfind('\n').map_or(0, |p| p + 1);
-    let line_end = text[at..].find('\n').map_or(text.len(), |p| at + p);
-    let line = &text[line_start..line_end];
-    let (insert_at, mut before) = if line.trim().is_empty() {
-        (line_start, String::new())
-    } else {
-        (line_end, "\n".to_owned())
-    };
-    // A blank line between it and text above.
-    let above = &text[..insert_at];
-    let above_trim = above.trim_end_matches(['\n', '\r']);
-    if !above_trim.is_empty() {
-        let newlines = above.len() - above_trim.len() + before.len();
-        for _ in newlines..2 {
-            before.push('\n');
+    if lines.is_empty() || text.ends_with('\n') {
+        lines.push((text.len(), text.len(), text.len()));
+    }
+    let line_text = |i: usize| &text[lines[i].0..lines[i].1];
+    let mut cur = lines
+        .iter()
+        .position(|&(s, e, _)| at >= s && at <= e)
+        .unwrap_or(lines.len() - 1);
+    // Not in code.
+    let mut fences = FenceTracker::new();
+    for i in 0..=cur {
+        if fences.classify(line_text(i)) != FenceLine::Outside && i == cur {
+            return None;
         }
     }
-    let after_text = if line.trim().is_empty() {
-        &text[line_end..]
-    } else {
-        &text[insert_at..]
-    };
-    let mut after = String::new();
-    let rest = after_text.trim_start_matches(['\n', '\r']);
-    if !rest.is_empty() {
-        let newlines = after_text.len() - rest.len();
-        for _ in newlines..2 {
-            after.push('\n');
-        }
-    } else if after_text.is_empty() {
-        after.push('\n');
+    // In front matter: below it.
+    if line_text(0).trim_end() == "---"
+        && let Some(close) =
+            (1..lines.len()).find(|&i| matches!(line_text(i).trim_end(), "---" | "..."))
+        && cur <= close
+    {
+        cur = close;
     }
-    let mut out = String::with_capacity(text.len() + link.len() + 4);
-    out.push_str(&text[..insert_at]);
-    out.push_str(&before);
+    // In a table: below it.
+    let is_row = |i: usize| line_text(i).trim_start().starts_with('|');
+    if is_row(cur) {
+        while cur + 1 < lines.len() && is_row(cur + 1) {
+            cur += 1;
+        }
+    }
+    let (head_end, rest_start) = if line_text(cur).trim().is_empty() {
+        // An empty line: the link takes its place.
+        (lines[cur].0, lines[cur].2)
+    } else {
+        (lines[cur].2, lines[cur].2)
+    };
+    let head = &text[..head_end];
+    let rest = &text[rest_start..];
+    let mut out = String::with_capacity(text.len() + link.len() + 6);
+    out.push_str(head);
+    if !head.trim().is_empty() {
+        // A blank line above it.
+        let breaks = head.len() - head.trim_end_matches(['\r', '\n']).len();
+        let breaks = head[head.len() - breaks..].matches('\n').count();
+        for _ in breaks..2 {
+            out.push_str(nl);
+        }
+    }
     out.push_str(link);
     let cursor = out.len();
-    out.push_str(&after);
-    out.push_str(after_text);
+    out.push_str(nl);
+    // And one below it, unless the rest starts with one.
+    let rest_first_blank = rest.split('\n').next().is_some_and(|l| l.trim().is_empty());
+    if !rest.is_empty() && !rest_first_blank {
+        out.push_str(nl);
+    }
+    out.push_str(rest);
     Some(EditResult {
         text: out,
         selection: Selection {
@@ -615,6 +706,17 @@ mod tests {
         assert!(svg.contains("<ellipse cx=\"550\" cy=\"130\" rx=\"50\" ry=\"30\""));
         assert!(!svg.contains("NaN"));
         assert_eq!(from_svg(&svg), Some(d.clone()));
+        assert_eq!(
+            from_svg(&format!("{svg}\n\n")),
+            Some(d.clone()),
+            "a trailing newline"
+        );
+        // Changed in another app: not the editor's drawing any more.
+        let touched = svg.replacen("<line ", "<text>hi</text><line ", 1);
+        assert_eq!(from_svg(&touched), None);
+        // The marker in a comment of another picture.
+        let commented = format!("<svg><circle r=\"9\"/><!-- {svg} --></svg>");
+        assert_eq!(from_svg(&commented), None);
         // A line can't be filled.
         assert!(!d.items[4].fill);
         // Any other SVG isn't a drawing.
@@ -624,8 +726,10 @@ mod tests {
 
     #[test]
     fn read_drawings_are_kept_sane() {
+        let body = "<svg>";
         let svg = format!(
-            "<svg>{DATA_OPEN}{}{DATA_CLOSE}</svg>",
+            "{body}{DATA_OPEN}{:016x}\">{}{DATA_CLOSE}{SVG_CLOSE}",
+            fingerprint(body),
             xml_escape(
                 r##"{"width":1e9,"height":-5,"items":[
                 {"tool":"pen","points":[[1,2],[1e30,3]],"color":"red\"/><script>","width":1e9},
@@ -700,6 +804,13 @@ mod tests {
         assert_eq!(drawing_link_at(t, 2), None);
         assert_eq!(drawing_link_at(t, t.find("![z]").unwrap()), None, "in code");
         assert_eq!(drawing_link_at("![](https://x.example/a.svg)", 3), None);
+        // In code or a comment it isn't a picture; escaped brackets are the name's.
+        assert_eq!(drawing_link_at("see `![a](code.svg)` here", 6), None);
+        assert_eq!(drawing_link_at("<!-- ![a](c.svg) --> x", 6), None);
+        assert_eq!(
+            drawing_link_at(r"![a](a\(1\).svg)", 2).as_deref(),
+            Some("a(1).svg")
+        );
     }
 
     #[test]
@@ -724,6 +835,22 @@ mod tests {
         let r = insert_drawing_link("A\nB\n", sel(0), &link).unwrap();
         assert_eq!(r.text, format!("A\n\n{link}\n\nB\n"));
         assert!(insert_drawing_link("```\n\n```\n", sel(4), &link).is_none());
+        // Front matter and tables stay whole: it goes below them.
+        let fm = "---\ntitle: t\ntags: [a]\n---\nbody\n";
+        let r = insert_drawing_link(fm, sel(5), &link).unwrap();
+        assert_eq!(
+            r.text,
+            format!("---\ntitle: t\ntags: [a]\n---\n\n{link}\n\nbody\n")
+        );
+        let table = "| a | b |\n|---|---|\n| 1 | 2 |\nafter\n";
+        let r = insert_drawing_link(table, sel(12), &link).unwrap();
+        assert_eq!(
+            r.text,
+            format!("| a | b |\n|---|---|\n| 1 | 2 |\n\n{link}\n\nafter\n")
+        );
+        // CRLF notes stay CRLF.
+        let r = insert_drawing_link("A\r\nB\r\n", sel(0), &link).unwrap();
+        assert_eq!(r.text, format!("A\r\n\r\n{link}\r\n\r\nB\r\n"));
         assert_eq!(
             drawing_file_name("20261226-010203", 1),
             "Drawing-20261226-010203.svg"

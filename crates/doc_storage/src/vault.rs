@@ -337,8 +337,19 @@ impl LocalFsStore {
             return Err(StorageError::InvalidName(normalized.display().to_string()));
         }
         let abs = self.resolve_visible(&normalized)?;
+        // Where a link leads counts: a link to a note is a note.
+        if is_markdown_path(&abs) {
+            return Err(StorageError::InvalidName(normalized.display().to_string()));
+        }
         if let Some(parent) = abs.parent() {
             fs::create_dir_all(parent)?;
+        }
+        // A link could point anywhere (a note, a file outside the vault): never write through it.
+        if fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(StorageError::PermissionDenied(format!(
+                "{} is a link",
+                normalized.display()
+            )));
         }
         if !create_new {
             atomic_write(&abs, bytes)?;
@@ -740,6 +751,18 @@ mod tests {
                 .is_err()
         );
         assert!(!dir.path().join("../out.svg").exists());
+        #[cfg(unix)]
+        {
+            fs::write(dir.path().join("n.md"), "note").unwrap();
+            std::os::unix::fs::symlink(dir.path().join("n.md"), dir.path().join("Drawings/l.svg"))
+                .unwrap();
+            assert!(
+                store
+                    .write_file_bytes(Path::new("Drawings/l.svg"), b"x", false)
+                    .is_err()
+            );
+            assert_eq!(fs::read_to_string(dir.path().join("n.md")).unwrap(), "note");
+        }
     }
 
     #[test]

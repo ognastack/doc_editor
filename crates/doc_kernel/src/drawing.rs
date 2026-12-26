@@ -35,6 +35,12 @@ impl WorkspaceKernel {
     /// The drawing saved at vault path `rel`. An error for a file that isn't one of the
     /// editor's drawings.
     pub fn read_drawing(&self, rel: &Path) -> Result<Drawing, String> {
+        self.read_drawing_file(rel).map(|(d, _)| d)
+    }
+
+    /// The drawing at `rel` and the file's text as read, to save against (see
+    /// [`Self::save_drawing`]).
+    pub fn read_drawing_file(&self, rel: &Path) -> Result<(Drawing, String), String> {
         let store = self.store.as_ref().ok_or("No vault is open")?;
         let (bytes, size) = store
             .read_file_bytes(rel, MAX_DRAWING_BYTES)
@@ -42,31 +48,75 @@ impl WorkspaceKernel {
         if size > MAX_DRAWING_BYTES {
             return Err(format!("{} is too large to draw in", rel.display()));
         }
-        let text = String::from_utf8_lossy(&bytes);
-        from_svg(&text).ok_or_else(|| {
-            format!(
-                "{} wasn't made with the drawing tool, so it can't be edited here",
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        match from_svg(&text) {
+            Some(d) => Ok((d, text)),
+            None => Err(format!(
+                "{} wasn't made with the drawing tool (or was changed in another app), so it can't be edited here",
                 rel.display()
-            )
-        })
+            )),
+        }
     }
 
-    /// Replace the drawing at `rel`. Refused when the file there is some other picture.
-    pub fn save_drawing(&mut self, rel: &Path, drawing: &Drawing) -> Result<(), String> {
-        let store = self.store.clone().ok_or("No vault is open")?;
-        if store.file_info(rel).is_some() {
-            self.read_drawing(rel)?;
+    /// Replace the drawing at `rel`, which must still be `expected` (what was last read from
+    /// or written to it): a file changed or removed meanwhile is never overwritten or made
+    /// again. Returns the text written, to save against next time.
+    pub fn save_drawing(
+        &mut self,
+        rel: &Path,
+        drawing: &Drawing,
+        expected: &str,
+    ) -> Result<String, DrawingSaveError> {
+        let store = self
+            .store
+            .clone()
+            .ok_or(DrawingSaveError::Failed("No vault is open".into()))?;
+        let (bytes, size) = match store.read_file_bytes(rel, MAX_DRAWING_BYTES) {
+            Ok(read) => read,
+            Err(StorageError::NotFound(_)) => return Err(DrawingSaveError::Missing),
+            Err(StorageError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(DrawingSaveError::Missing);
+            }
+            Err(e) => {
+                return Err(DrawingSaveError::Failed(format!(
+                    "Could not save {}: {e}",
+                    rel.display()
+                )));
+            }
+        };
+        if size > MAX_DRAWING_BYTES || bytes != expected.as_bytes() {
+            return Err(DrawingSaveError::Changed);
+        }
+        // Only ever over one of the editor's drawings.
+        if from_svg(&String::from_utf8_lossy(&bytes)).is_none() {
+            return Err(DrawingSaveError::Failed(format!(
+                "{} isn't a drawing made here, so it isn't overwritten",
+                rel.display()
+            )));
         }
         let svg = to_svg(drawing);
         if svg.len() as u64 > MAX_DRAWING_BYTES {
-            return Err("The drawing is too large to save".to_owned());
+            return Err(DrawingSaveError::Failed(
+                "The drawing is too large to save".to_owned(),
+            ));
         }
         store
             .write_file_bytes(rel, svg.as_bytes(), false)
-            .map_err(|e| format!("Could not save {}: {e}", rel.display()))?;
-        let _ = self.refresh_file_list();
-        Ok(())
+            .map_err(|e| {
+                DrawingSaveError::Failed(format!("Could not save {}: {e}", rel.display()))
+            })?;
+        Ok(svg)
     }
+}
+
+/// Why a drawing wasn't saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DrawingSaveError {
+    /// The file is gone (deleted or moved outside the app).
+    Missing,
+    /// The file changed since it was read (another app, a sync).
+    Changed,
+    Failed(String),
 }
 
 #[cfg(test)]
@@ -98,16 +148,34 @@ mod tests {
         let mut item = Item::new(Tool::Line, [1.0, 2.0], "#e5484d", 4.0, false);
         item.extend([50.0, 60.0]);
         d.items.push(item);
-        k.save_drawing(&a, &d).unwrap();
+        let (_, on_disk) = k.read_drawing_file(&a).unwrap();
+        let on_disk = k.save_drawing(&a, &d, &on_disk).unwrap();
         assert_eq!(k.read_drawing(&a).unwrap(), d);
+
+        // Changed on disk since: refused, and the change is kept.
+        let theirs = to_svg(&Drawing::default());
+        fs::write(dir.path().join(&a), &theirs).unwrap();
+        assert_eq!(
+            k.save_drawing(&a, &d, &on_disk),
+            Err(DrawingSaveError::Changed)
+        );
+        assert_eq!(fs::read_to_string(dir.path().join(&a)).unwrap(), theirs);
+        // Gone: refused, and not made again.
+        fs::remove_file(dir.path().join(&a)).unwrap();
+        assert_eq!(
+            k.save_drawing(&a, &d, &theirs),
+            Err(DrawingSaveError::Missing)
+        );
+        assert!(!dir.path().join(&a).exists());
 
         let logo = Path::new("logo.svg");
         assert!(k.read_drawing(logo).is_err());
-        assert!(k.save_drawing(logo, &d).is_err());
+        assert!(k.save_drawing(logo, &d, "<svg/>").is_err());
         assert_eq!(
             fs::read_to_string(dir.path().join("logo.svg")).unwrap(),
             "<svg/>"
         );
-        assert!(k.save_drawing(Path::new("Note.md"), &d).is_err());
+        assert!(k.save_drawing(Path::new("Note.md"), &d, "x").is_err());
+        assert_eq!(fs::read_to_string(dir.path().join("Note.md")).unwrap(), "x");
     }
 }

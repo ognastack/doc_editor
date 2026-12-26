@@ -698,7 +698,8 @@ pub fn scene_drawing_in_note(s: &mut AppState) {
     let Some(src) = find_demo_vault_dir() else {
         return;
     };
-    let copy = std::env::temp_dir().join(format!("doc-editor-scene-{}", std::process::id()));
+    // One fixed folder, emptied first, so runs leave one copy behind at most.
+    let copy = std::env::temp_dir().join("doc-editor-drawing-scene");
     let _ = std::fs::remove_dir_all(&copy);
     if copy_dir(&src, &copy).is_err() {
         return;
@@ -732,7 +733,11 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
             copy_dir(&entry.path(), &target)?;
         } else {
             std::fs::copy(entry.path(), target)?;

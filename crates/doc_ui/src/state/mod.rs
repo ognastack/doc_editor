@@ -718,6 +718,7 @@ impl AppState {
             || !outcome.attachments_changed.is_empty()
         {
             self.reload_changed_files(&outcome.attachments_changed);
+            self.reload_changed_drawings(&outcome.attachments_changed);
             // A tree change re-prepares every preview below; only refresh the text here then.
             self.reload_viewer_docs(&outcome.changed_paths, !outcome.tree_changed);
             self.follow_outside_renames(

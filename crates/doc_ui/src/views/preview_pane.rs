@@ -132,9 +132,9 @@ pub fn note_preview_view(
                             }
                             let path = std::path::Path::new(src);
                             if path.exists() {
-                                // An SVG is drawn at the size it's shown (a drawing fills the
+                                // A drawing is drawn at the size it's shown (it fills the
                                 // column); other pictures decode at their own size.
-                                let size_pt = if is_svg(path) {
+                                let size_pt = if is_drawing(path) {
                                     col_width.unwrap_or(740.0).clamp(260.0, 1400.0)
                                 } else {
                                     260.0
@@ -507,7 +507,12 @@ mod tests {
 }
 
 /// Whether `path` names an SVG picture.
-fn is_svg(path: &std::path::Path) -> bool {
+/// A picture from the drawing tool: an SVG in a `Drawings` folder.
+fn is_drawing(path: &std::path::Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+        && path
+            .parent()
+            .and_then(|d| d.file_name())
+            .is_some_and(|d| d == doc_markdown::drawing::DRAWINGS_FOLDER)
 }

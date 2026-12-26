@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use doc_markdown::drawing::{drawing_link_at, drawing_markdown, insert_drawing_link};
 // The model, for the app's scenes (the app reaches Markdown only through the UI).
+use doc_kernel::drawing::DrawingSaveError;
 pub use doc_markdown::drawing::{Drawing, Item, PALETTE, Tool, WIDTHS};
 use doc_markdown::editor_ops::Selection;
 use rune::LiveRev;
@@ -54,7 +55,15 @@ pub struct DrawingPad {
     erase_from: Option<Vec<Item>>,
     /// Why the drawing couldn't be opened or saved.
     pub error: Option<String>,
+    /// The file's text as last read or written: a save checks it's still that, so a change
+    /// made outside the app is never overwritten.
+    on_disk: String,
+    /// The vault's file list as last checked (to notice the file going).
+    files_rev: u64,
 }
+
+/// Undo steps kept per window.
+const UNDO_STEPS: usize = 100;
 
 pub type DrawingPads = HashMap<String, DrawingPad>;
 
@@ -75,7 +84,7 @@ pub fn page_fit(size: [f32; 2], page: (f32, f32)) -> (f32, [f32; 2]) {
 }
 
 impl DrawingPad {
-    fn new(file: PathBuf, drawing: Drawing) -> Self {
+    fn new(file: PathBuf, drawing: Drawing, on_disk: String) -> Self {
         Self {
             file,
             canvas: Rc::new(RefCell::new(PadCanvas {
@@ -92,6 +101,8 @@ impl DrawingPad {
             fill: false,
             erase_from: None,
             error: None,
+            on_disk,
+            files_rev: 0,
         }
     }
 
@@ -114,6 +125,25 @@ impl DrawingPad {
         !self.redo.is_empty()
     }
 
+    /// A stroke or erase is under way.
+    fn busy(&self) -> bool {
+        self.erase_from.is_some() || self.canvas.borrow().current.is_some()
+    }
+
+    /// Show `drawing`, just read from disk as `text`: earlier steps no longer apply.
+    fn replace_from_disk(&mut self, drawing: Drawing, text: String) {
+        let mut c = self.canvas.borrow_mut();
+        c.drawing = drawing;
+        c.current = None;
+        drop(c);
+        self.erase_from = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.on_disk = text;
+        self.error = None;
+        self.rev.bump();
+    }
+
     pub fn is_empty(&self) -> bool {
         self.canvas.borrow().drawing.items.is_empty()
     }
@@ -122,7 +152,7 @@ impl DrawingPad {
     fn checkpoint(&mut self, before: Vec<Item>) {
         self.undo.push(before);
         // A long session keeps the most recent steps.
-        if self.undo.len() > 500 {
+        if self.undo.len() > UNDO_STEPS {
             self.undo.remove(0);
         }
         self.redo.clear();
@@ -146,13 +176,22 @@ impl DrawingPad {
 impl AppState {
     /// Open the drawing at vault path `file` in its window, or focus the window showing it.
     pub fn open_drawing_window(&mut self, file: &Path) -> Option<String> {
-        if let Err(e) = self.kernel.read_drawing(file) {
-            self.set_status(e);
-            return None;
-        }
+        let (drawing, text) = match self.kernel.read_drawing_file(file) {
+            Ok(read) => read,
+            Err(e) => {
+                self.set_status(e);
+                return None;
+            }
+        };
         let key = self.open_window(WindowContent::Drawing {
             file: file.to_path_buf(),
         });
+        // A new window gets its pad from what was just read; one already open keeps its own.
+        if !self.drawing_pads.contains_key(&key) {
+            let mut pad = DrawingPad::new(file.to_path_buf(), drawing, text);
+            pad.files_rev = self.kernel.vault_files_rev;
+            self.drawing_pads.insert(key.clone(), pad);
+        }
         self.sync_drawing_windows();
         Some(key)
     }
@@ -164,8 +203,10 @@ impl AppState {
         let key = self.open_window(WindowContent::Drawing {
             file: file.to_path_buf(),
         });
-        self.drawing_pads
-            .insert(key.clone(), DrawingPad::new(file.to_path_buf(), drawing));
+        self.drawing_pads.insert(
+            key.clone(),
+            DrawingPad::new(file.to_path_buf(), drawing, String::new()),
+        );
         key
     }
 
@@ -298,20 +339,79 @@ impl AppState {
                     changed = true;
                 }
                 None => {
-                    let pad = match self.kernel.read_drawing(&file) {
-                        Ok(d) => DrawingPad::new(file, d),
+                    let mut pad = match self.kernel.read_drawing_file(&file) {
+                        Ok((d, text)) => DrawingPad::new(file, d, text),
                         Err(e) => {
-                            let mut pad = DrawingPad::new(file, Drawing::default());
+                            let mut pad = DrawingPad::new(file, Drawing::default(), String::new());
                             pad.error = Some(e);
                             pad
                         }
                     };
+                    pad.files_rev = self.kernel.vault_files_rev;
                     self.drawing_pads.insert(key, pad);
                     changed = true;
                 }
             }
         }
+        // A drawing deleted or moved outside the app: its window closes (the app's own
+        // renames have moved the window along already).
+        let rev = self.kernel.vault_files_rev;
+        let gone: Vec<PathBuf> = self
+            .drawing_pads
+            .values_mut()
+            .filter(|pad| pad.files_rev != rev)
+            .filter_map(|pad| {
+                pad.files_rev = rev;
+                (!self.kernel.attachment_files.contains(&pad.file)).then(|| pad.file.clone())
+            })
+            .collect();
+        for path in gone {
+            self.set_status(format!(
+                "{} was moved or deleted outside the app, so its window closed",
+                path.display()
+            ));
+            self.notify_windows(crate::windows::WindowEvent::Removed { path });
+            changed = true;
+        }
         changed
+    }
+
+    /// Drawings that changed on disk (another app, a sync): their windows show the new
+    /// picture. Windows mid-stroke wait for the save, which notices it.
+    pub(crate) fn reload_changed_drawings(&mut self, changed: &[PathBuf]) {
+        let keys: Vec<String> = self
+            .drawing_pads
+            .iter()
+            .filter(|(_, pad)| changed.contains(&pad.file) && !pad.busy())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            self.reload_drawing_pad(&key);
+        }
+    }
+
+    /// Read window `key`'s drawing again if the file isn't what the window last saw. Returns
+    /// whether it was different.
+    fn reload_drawing_pad(&mut self, key: &str) -> bool {
+        let Some(file) = self.drawing_pads.get(key).map(|p| p.file.clone()) else {
+            return false;
+        };
+        let read = self.kernel.read_drawing_file(&file);
+        let Some(pad) = self.drawing_pads.get_mut(key) else {
+            return false;
+        };
+        match read {
+            Ok((_, text)) if text == pad.on_disk => false,
+            Ok((drawing, text)) => {
+                pad.replace_from_disk(drawing, text);
+                true
+            }
+            Err(e) => {
+                pad.error = Some(e);
+                pad.rev.bump();
+                true
+            }
+        }
     }
 
     pub fn set_drawing_tool(&mut self, key: &str, tool: PadTool) {
@@ -348,6 +448,14 @@ impl AppState {
             return;
         };
         if pad.error.is_some() {
+            return;
+        }
+        if matches!(pad.tool, PadTool::Draw(_))
+            && pad.canvas.borrow().drawing.items.len() >= doc_markdown::drawing::MAX_ITEMS
+        {
+            self.set_status(
+                "This drawing is full: erase or clear some shapes, or start a new drawing",
+            );
             return;
         }
         pad.canvas_size.set(size);
@@ -414,6 +522,9 @@ impl AppState {
         let Some(pad) = self.drawing_pads.get_mut(key) else {
             return;
         };
+        if pad.busy() || pad.error.is_some() {
+            return;
+        }
         let Some(items) = pad.undo.pop() else {
             return;
         };
@@ -427,6 +538,9 @@ impl AppState {
         let Some(pad) = self.drawing_pads.get_mut(key) else {
             return;
         };
+        if pad.busy() || pad.error.is_some() {
+            return;
+        }
         let Some(items) = pad.redo.pop() else {
             return;
         };
@@ -441,7 +555,7 @@ impl AppState {
         let Some(pad) = self.drawing_pads.get_mut(key) else {
             return;
         };
-        if pad.is_empty() {
+        if pad.is_empty() || pad.busy() || pad.error.is_some() {
             return;
         }
         let before = std::mem::take(&mut pad.canvas.borrow_mut().drawing.items);
@@ -458,14 +572,40 @@ impl AppState {
         };
         let file = pad.file.clone();
         let drawing = pad.canvas.borrow().drawing.clone();
-        if let Err(e) = self.kernel.save_drawing(&file, &drawing) {
-            self.set_status(e.clone());
-            if let Some(pad) = self.drawing_pads.get_mut(key) {
-                pad.error = Some(e);
+        let expected = pad.on_disk.clone();
+        match self.kernel.save_drawing(&file, &drawing, &expected) {
+            Ok(text) => {
+                if let Some(pad) = self.drawing_pads.get_mut(key) {
+                    pad.on_disk = text;
+                }
+                self.forget_preview_image(&file);
             }
-            return;
+            // Changed outside the app: theirs is kept and shown, ours isn't saved over it.
+            Err(DrawingSaveError::Changed) => {
+                self.reload_drawing_pad(key);
+                self.set_status(format!(
+                    "{} changed outside the app: showing that version (the last change here wasn't saved)",
+                    file.display()
+                ));
+                self.forget_preview_image(&file);
+            }
+            Err(DrawingSaveError::Missing) => {
+                let e = format!(
+                    "{} was moved or deleted outside the app: this drawing isn't saved",
+                    file.display()
+                );
+                self.set_status(e.clone());
+                if let Some(pad) = self.drawing_pads.get_mut(key) {
+                    pad.error = Some(e);
+                }
+            }
+            Err(DrawingSaveError::Failed(e)) => {
+                self.set_status(e.clone());
+                if let Some(pad) = self.drawing_pads.get_mut(key) {
+                    pad.error = Some(e);
+                }
+            }
         }
-        self.forget_preview_image(&file);
     }
 
     /// The preview decoded vault file `rel` before it changed: decode it again.
@@ -488,9 +628,23 @@ impl AppState {
                 cache.evict(img.id());
             }
         }
-        // A file window showing it reads it again too.
+        // A file window showing it reads it again too, and so do the previews that show it.
         self.reload_changed_files(&[rel.to_path_buf()]);
-        self.refresh_all_previews();
+        let name = rel
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let encoded = name.replace(' ', "%20");
+        let showing: Vec<usize> = (0..self.kernel.buffers.buffers.len())
+            .filter(|&i| {
+                let text = &self.kernel.buffers.buffers[i].content;
+                text.contains(&name) || text.contains(&encoded)
+            })
+            .collect();
+        for i in showing {
+            self.prepare_buffer_at(i);
+        }
+        self.reprepare_viewer_docs();
     }
 
     /// Commands run in drawing window `key`. Returns whether it handled `command_id`.
@@ -573,6 +727,13 @@ mod tests {
         let (x, y) = page_point(rt, key, *path.last().unwrap());
         rt.pointer_up(x, y);
         frames(rt, t);
+    }
+
+    fn status(s: &AppState) -> String {
+        s.status_message
+            .as_ref()
+            .map(|(m, _)| m.clone())
+            .unwrap_or_default()
     }
 
     fn on_disk(dir: &tempfile::TempDir, rel: &Path) -> Drawing {
@@ -802,6 +963,101 @@ mod tests {
         s.run_format_command(core_commands::EDIT_DRAWING);
         assert!(s.drawing_pads.is_empty());
         assert!(s.kernel.attachment_files.is_empty(), "no file made");
+    }
+
+    /// A drawing changed or removed outside the app is never written over or made again.
+    /// Strokes past the limit and Undo mid-stroke are refused rather than lost.
+    #[test]
+    fn changes_from_outside_win_and_nothing_is_lost_silently() {
+        use doc_markdown::drawing::{MAX_ITEMS, to_svg};
+        let (dir, mut s) = vault(&[("Plan.md", "# Plan\n")], "Plan.md");
+        let file = s.kernel.create_drawing(&Drawing::default()).unwrap();
+        let key = s.open_drawing_window(&file).expect("opens");
+        let mut t = 0.0;
+        let mut rt = Runtime::new(s, secondary_window_view, (1080.0, 780.0), Env::default());
+        rt.set_window_key(Some(&key));
+        frames(&mut rt, &mut t);
+        drag(&mut rt, &key, &[[100.0, 100.0], [300.0, 300.0]], &mut t);
+        assert_eq!(on_disk(&dir, &file).items.len(), 1);
+
+        // Another app adds shapes: the next stroke doesn't wipe them; the window shows them.
+        let mut theirs = Drawing::default();
+        for i in 0..3 {
+            let mut it = Item::new(Tool::Line, [10.0 * i as f32, 10.0], "#0090ff", 4.0, false);
+            it.extend([10.0 * i as f32 + 50.0, 80.0]);
+            theirs.items.push(it);
+        }
+        std::fs::write(dir.path().join(&file), to_svg(&theirs)).unwrap();
+        drag(&mut rt, &key, &[[500.0, 100.0], [600.0, 300.0]], &mut t);
+        assert_eq!(on_disk(&dir, &file), theirs, "the outside change is kept");
+        assert_eq!(rt.state.drawing_pads[&key].canvas.borrow().drawing, theirs);
+        assert!(
+            !rt.state.drawing_pads[&key].can_undo(),
+            "old steps don't apply"
+        );
+        assert!(status(&rt.state).contains("changed outside the app"));
+        // And drawing goes on from there.
+        drag(&mut rt, &key, &[[500.0, 100.0], [600.0, 300.0]], &mut t);
+        assert_eq!(on_disk(&dir, &file).items.len(), 4);
+
+        // The disk watcher's report of a change shows it at once.
+        std::fs::write(dir.path().join(&file), to_svg(&theirs)).unwrap();
+        rt.update(|s, _| s.reload_changed_drawings(std::slice::from_ref(&file)));
+        assert_eq!(rt.state.drawing_pads[&key].canvas.borrow().drawing, theirs);
+
+        // Undo in the middle of a stroke waits for it.
+        let (x, y) = page_point(&rt, &key, [100.0, 400.0]);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        let (x2, y2) = page_point(&rt, &key, [200.0, 500.0]);
+        rt.pointer_move(x2, y2);
+        rt.frame(t + 0.016);
+        rt.update(|s, _| s.drawing_undo(&key));
+        rt.pointer_up(x2, y2);
+        frames(&mut rt, &mut t);
+        assert_eq!(
+            on_disk(&dir, &file).items.len(),
+            4,
+            "the stroke landed, nothing undone"
+        );
+
+        // A full drawing says so instead of dropping strokes.
+        rt.update(|s, _| {
+            let pad = &s.drawing_pads[&key];
+            let one = pad.canvas.borrow().drawing.items[0].clone();
+            pad.canvas.borrow_mut().drawing.items = vec![one; MAX_ITEMS];
+        });
+        drag(&mut rt, &key, &[[100.0, 100.0], [300.0, 300.0]], &mut t);
+        assert_eq!(
+            rt.state.drawing_pads[&key]
+                .canvas
+                .borrow()
+                .drawing
+                .items
+                .len(),
+            MAX_ITEMS
+        );
+        assert!(status(&rt.state).contains("full"));
+
+        // Deleted outside the app: the window closes, and the file isn't made again.
+        std::fs::remove_file(dir.path().join(&file)).unwrap();
+        rt.update(|s, _| {
+            s.kernel.refresh_file_list().unwrap();
+            s.sync_drawing_windows();
+        });
+        assert!(
+            !rt.state
+                .windows
+                .entries()
+                .iter()
+                .any(|e| matches!(e.content, WindowContent::Drawing { .. })),
+            "its window closed"
+        );
+        rt.update(|s, _| {
+            s.sync_drawing_windows();
+        });
+        assert!(rt.state.drawing_pads.is_empty());
+        assert!(!dir.path().join(&file).exists());
     }
 
     #[test]
