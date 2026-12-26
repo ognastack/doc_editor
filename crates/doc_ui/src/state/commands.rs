@@ -191,6 +191,7 @@ impl AppState {
                 self.set_status("Open a vault to change what agents can do in it");
             }
             core_commands::AGENT_SETTINGS => self.open_agent_settings(),
+            core_commands::AGENT_ACTIVITY => self.open_agent_activity(),
             core_commands::AGENT_ACCESS_OFF => self.set_api_access(ApiAccess::Off),
             core_commands::AGENT_ACCESS_READ_ONLY => self.set_api_access(ApiAccess::ReadOnly),
             core_commands::AGENT_ACCESS_READ_WRITE => self.set_api_access(ApiAccess::ReadWrite),

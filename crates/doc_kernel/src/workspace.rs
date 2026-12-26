@@ -88,6 +88,9 @@ pub struct WorkspaceKernel {
     /// Bumped when a vault file that isn't a note changes, appears or goes (or another vault
     /// opens): charts that read a CSV file are drawn again.
     pub data_generation: u64,
+    /// The open vault's agent activity log (`activity.rs`): kept in memory until the app
+    /// gives it a folder with [`crate::ActivityLog::set_dir`].
+    pub activity: crate::activity::ActivityLog,
 }
 
 impl Default for WorkspaceKernel {
@@ -116,6 +119,7 @@ impl WorkspaceKernel {
             vault_files_rev: 0,
             unsaved_copies: Default::default(),
             disk_stats: Default::default(),
+            activity: Default::default(),
         }
     }
 
@@ -180,6 +184,8 @@ impl WorkspaceKernel {
         self.unsaved_copies.clear();
         self.disk_stats = disk_stats;
         self.buffers.clear();
+        let root = self.vault_root().map(Path::to_path_buf);
+        self.activity.set_vault(root.as_deref());
 
         self.events.emit(PluginEvent::VaultOpened {
             vault_name,
@@ -234,6 +240,7 @@ impl WorkspaceKernel {
         self.unsaved_copies.clear();
         self.disk_stats.clear();
         self.buffers.clear();
+        self.activity.set_vault(None);
         self.config.clear_last_vault();
         Ok(())
     }

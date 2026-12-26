@@ -436,6 +436,15 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
                 .build(k)
                 .key("agent-access-toggle"),
         );
+        actions = actions.child(
+            Button::new("Activity")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .help("Agent activity: what agents changed in this vault, and what was refused")
+                .on_press(|s: &mut AppState| s.open_agent_activity())
+                .build(k)
+                .key("agent-activity-open"),
+        );
     }
     if running || !s.agent.log.is_empty() {
         actions = actions.child(

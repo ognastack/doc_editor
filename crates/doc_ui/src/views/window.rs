@@ -193,6 +193,16 @@ pub(crate) fn graph_content(
     crate::views::graph_pane::vault_graph_view(s, theme)
 }
 
+pub(crate) fn activity_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    _key: &str,
+    _content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    crate::views::activity_window::activity_window_view(s, theme)
+}
+
 pub(crate) fn probe_content(
     s: &AppState,
     _cx: &mut Cx<AppState>,

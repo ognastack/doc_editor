@@ -197,6 +197,16 @@ pub struct NoteWrite {
     pub link_issues: Vec<LinkIssue>,
 }
 
+/// What a capture through the API did: the note, whether it was created, and its text
+/// before (`None` if it was created) and after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteCapture {
+    pub path: PathBuf,
+    pub created: bool,
+    pub before: Option<String>,
+    pub after: String,
+}
+
 /// What a rename did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteRename {
@@ -581,17 +591,23 @@ impl WorkspaceKernel {
 
     /// Quick capture for an API caller: [`Self::append_capture`], refused when the capture note
     /// is outside the vault's allowed folders.
-    pub fn api_capture(
-        &mut self,
-        text: &str,
-        now: NaiveDateTime,
-    ) -> Result<crate::notes::CaptureOutcome, ApiError> {
+    pub fn api_capture(&mut self, text: &str, now: NaiveDateTime) -> Result<NoteCapture, ApiError> {
+        let path = self.capture_note_path(now)?;
         if self.agent_writes_limited() {
-            let path = self.capture_note_path(now)?;
             let rel = self.api_note_path(&path)?;
             self.api_check_write(&rel)?;
         }
-        Ok(self.append_capture(text, now)?)
+        let before = self
+            .existing_note(&path)
+            .and_then(|p| self.current_text(&p).ok());
+        let outcome = self.append_capture(text, now)?;
+        let after = self.current_text(&outcome.path).unwrap_or_default();
+        Ok(NoteCapture {
+            before: if outcome.created { None } else { before },
+            path: outcome.path,
+            created: outcome.created,
+            after,
+        })
     }
 
     /// Move a note to `to` (a vault path; a bare name keeps the folder) and rewrite every

@@ -55,7 +55,7 @@ impl WorkspaceKernel {
 
     /// The note already at `path`, if the index has it (ignoring case, as macOS and Windows
     /// do).
-    fn existing_note(&self, path: &Path) -> Option<PathBuf> {
+    pub(crate) fn existing_note(&self, path: &Path) -> Option<PathBuf> {
         self.index.find_note_ignoring_case(path)
     }
 

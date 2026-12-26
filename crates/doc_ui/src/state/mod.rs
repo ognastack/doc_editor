@@ -1,3 +1,4 @@
+pub mod activity;
 mod agent;
 pub mod agent_access;
 mod callouts;
@@ -215,6 +216,8 @@ pub struct AppState {
 
     // Coding agent (ACP)
     pub agent: AgentPanel,
+    /// The Agent Activity window's list and filters (`state::activity`).
+    pub activity: activity::ActivityWindow,
     /// The terminal panel under the editor.
     pub terminal: terminal::TerminalPanel,
     /// The editor API's server, started with the first terminal (see `state::api`).
@@ -264,6 +267,12 @@ impl AppState {
     /// The app's state: the user's saved config, reopening the vault that was open last.
     pub fn with_plugin_runtime(plugins: Box<dyn PluginRuntime>) -> Self {
         let mut state = Self::with_config(AppConfig::load_default(), plugins);
+        // The agent activity log goes to the app's data folder (`with_config` keeps it in
+        // memory, for tests and tools).
+        state
+            .kernel
+            .activity
+            .set_dir(doc_storage::activity::default_activity_dir());
         if let Some(last) = state.kernel.config.last_vault.clone()
             && last.is_dir()
         {
@@ -300,6 +309,7 @@ impl AppState {
             vault_menu_open: false,
             recent_vaults: Vec::new(),
             agent: AgentPanel::default(),
+            activity: Default::default(),
             terminal: terminal::TerminalPanel::default(),
             api: None,
             api_deferred: None,

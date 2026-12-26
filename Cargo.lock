@@ -514,6 +514,7 @@ dependencies = [
 name = "doc_app"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "doc_agent",
  "doc_kernel",
  "doc_plugin_api",

@@ -224,6 +224,189 @@ pub fn scene_agent_refused_write(s: &mut AppState) {
     ));
 }
 
+/// A day of agent activity in the demo vault: the Agent panel's agent and terminal tools,
+/// refusals, a rename, a note that is gone, and the user's revert and Keep all.
+fn activity_scene_base(s: &mut AppState) {
+    use doc_kernel::{ActivityAction as A, ActivityEntry as E, ActivitySource};
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.windows.registry = WindowRegistry::default();
+    let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 26)
+        .unwrap()
+        .and_hms_opt(16, 40, 0)
+        .unwrap();
+    s.clock_override = Some(now);
+    let at = |days: i64, h: u32, m: u32| {
+        use chrono::TimeZone;
+        let day = now.date() - chrono::Duration::days(days);
+        chrono::Utc.from_utc_datetime(&day.and_hms_opt(h, m, 0).unwrap())
+    };
+    let gemini = || ActivitySource::Panel {
+        name: "Gemini CLI".into(),
+    };
+    let doc = || ActivitySource::Api {
+        client: Some("doc".into()),
+    };
+    let mcp = || ActivitySource::Api {
+        client: Some("doc mcp".into()),
+    };
+    let p = Path::new;
+    let welcome = "# Welcome\n\nStart here.\n";
+    let welcome_todo = "# Welcome\n\nStart here.\n\n## TODO\n- Read the guide\n- Try the graph\n";
+    let entries = vec![
+        E::change(
+            at(2, 11, 5),
+            doc(),
+            A::Created,
+            p("Research/Pricing.md"),
+            None,
+            Some("# Pricing\n\n- $8 a month\n"),
+        ),
+        E::change(
+            at(2, 11, 6),
+            doc(),
+            A::Appended,
+            p("Tasks.md"),
+            Some("# Tasks\n"),
+            Some("# Tasks\n- [ ] Pricing page\n"),
+        ),
+        E::change(
+            at(1, 9, 12),
+            gemini(),
+            A::Edited,
+            p("Welcome.md"),
+            Some(welcome),
+            Some(welcome_todo),
+        ),
+        E::refused(
+            at(1, 9, 14),
+            gemini(),
+            "Architecture.md",
+            "write",
+            "read only",
+        ),
+        E::change(
+            at(1, 9, 20),
+            ActivitySource::User,
+            A::Reverted,
+            p("Research/Pricing.md"),
+            Some("# Pricing\n\n- $8 a month\n"),
+            None,
+        ),
+        E::renamed(
+            at(0, 14, 2),
+            mcp(),
+            p("Design/Render.md"),
+            p("Design/Renderer.md"),
+        ),
+        {
+            let mut e = E::change(
+                at(0, 14, 2),
+                mcp(),
+                A::LinksUpdated,
+                p("Architecture.md"),
+                Some("[[Render]]\n"),
+                Some("[[Renderer]]\n"),
+            );
+            e.from = Some("Design/Render.md".into());
+            e.to = Some("Design/Renderer.md".into());
+            e
+        },
+        E::refused(
+            at(0, 15, 30),
+            mcp(),
+            "Tasks.md",
+            "note.edit",
+            "outside allowed folders",
+        ),
+        E::change(
+            at(0, 15, 31),
+            mcp(),
+            A::Edited,
+            p("Design/Renderer.md"),
+            Some("# Renderer\n"),
+            Some("# Renderer\n\nGPU first.\n"),
+        ),
+        E::refused(
+            at(0, 16, 1),
+            ActivitySource::Api { client: None },
+            "Welcome",
+            "note.write",
+            "access is off",
+        ),
+        E::change(
+            at(0, 16, 20),
+            doc(),
+            A::Captured,
+            p("Inbox.md"),
+            Some("# Inbox\n"),
+            Some("# Inbox\n- 16:20 Call the printer\n"),
+        ),
+        E::change(
+            at(0, 16, 35),
+            ActivitySource::User,
+            A::Kept,
+            p("Welcome.md"),
+            Some(welcome),
+            Some(welcome_todo),
+        ),
+    ];
+    for e in entries {
+        s.kernel.activity.record(e);
+    }
+    s.open_note(Path::new("Welcome.md"), None);
+}
+
+/// The Agent Activity window with a mix of changes and refusals (capture with
+/// `--window win-1`).
+pub fn scene_agent_activity(s: &mut AppState) {
+    activity_scene_base(s);
+    s.open_agent_activity();
+}
+
+/// The window filtered: terminal tools' refusals only.
+pub fn scene_agent_activity_filtered(s: &mut AppState) {
+    activity_scene_base(s);
+    s.open_agent_activity();
+    s.activity.source = doc_kernel::SourceFilter::Terminal;
+    s.activity.refusals_only = true;
+}
+
+/// The window asking before it clears the log.
+pub fn scene_agent_activity_clear(s: &mut AppState) {
+    activity_scene_base(s);
+    s.open_agent_activity();
+    s.activity.confirm_clear = true;
+}
+
+/// The window for a vault where no agent did anything yet.
+pub fn scene_agent_activity_empty(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.windows.registry = WindowRegistry::default();
+    s.open_note(Path::new("Welcome.md"), None);
+    s.open_agent_activity();
+}
+
+/// The main window after refused writes: the status bar counts them beside the access
+/// chip, and the Agent panel has its Activity button.
+pub fn scene_agent_activity_status(s: &mut AppState) {
+    agent_scene_base(s);
+    s.windows.registry = WindowRegistry::default();
+    let now = chrono::Utc::now();
+    for note in ["Architecture.md", "Tasks.md"] {
+        s.kernel.activity.record(doc_kernel::ActivityEntry::refused(
+            now,
+            doc_kernel::ActivitySource::Api {
+                client: Some("doc".into()),
+            },
+            note,
+            "note.edit",
+            "read only",
+        ));
+    }
+}
+
 pub(super) const SCENES: &[Scene] = &[
     ("agent-setup", scene_agent_setup),
     ("agent-session", scene_agent_session),
@@ -237,4 +420,9 @@ pub(super) const SCENES: &[Scene] = &[
     ("agent-access-nested", scene_agent_access_nested),
     ("agent-setup-folders", scene_agent_setup_folders),
     ("agent-refused-write", scene_agent_refused_write),
+    ("agent-activity", scene_agent_activity),
+    ("agent-activity-filtered", scene_agent_activity_filtered),
+    ("agent-activity-clear", scene_agent_activity_clear),
+    ("agent-activity-empty", scene_agent_activity_empty),
+    ("agent-activity-status", scene_agent_activity_status),
 ];

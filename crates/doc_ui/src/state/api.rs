@@ -13,7 +13,10 @@ use std::sync::atomic::AtomicBool;
 
 use doc_api::{MethodKind, RpcError, codes, method};
 use doc_kernel::api::{ApiError, LinkIssue, LinkProblem, NoteWrite, text_hash};
-use doc_kernel::{AccessRefusal, AgentOp, GraphFilter, GraphNodeKind};
+use doc_kernel::{
+    AccessRefusal, ActivityAction, ActivityEntry, ActivitySource, AgentOp, GraphFilter,
+    GraphNodeKind,
+};
 use doc_storage::config::ApiAccess;
 use doc_storage::normalize_slash_path;
 use serde_json::{Value, json};
@@ -101,12 +104,15 @@ impl AppState {
                 }
                 opened = true;
             }
-            let result = self.api_call(&call.method, &call.params);
+            let result = self.api_call_as(call.client.as_deref(), &call.method, &call.params);
             if result.is_ok() && method(&call.method).is_some_and(|m| m.kind != MethodKind::Read) {
                 changed = true;
             }
             call.reply(result);
         }
+        // What the calls did goes to the activity log once per poll; a failure to write it
+        // never changes their answers.
+        self.flush_activity();
         changed
     }
 
@@ -185,8 +191,68 @@ impl AppState {
         Ok(())
     }
 
-    /// Answer one request.
+    /// Answer one request from a caller that gave no name.
     pub fn api_call(&mut self, name: &str, params: &Value) -> Result<Value, RpcError> {
+        self.api_call_as(None, name, params)
+    }
+
+    /// Answer one request from `client` (the name its connection gave in `hello`). Its
+    /// changes, and writes the access settings refused, go to the agent activity log.
+    pub fn api_call_as(
+        &mut self,
+        client: Option<&str>,
+        name: &str,
+        params: &Value,
+    ) -> Result<Value, RpcError> {
+        let source = ActivitySource::Api {
+            client: client.map(str::to_owned),
+        };
+        let result = self.answer_api_call(&source, name, params);
+        if let Err(e) = &result
+            && e.code == codes::FORBIDDEN
+            && method(name).is_some_and(|m| m.kind == MethodKind::Write)
+        {
+            self.log_api_refusal(source, name, params, e);
+        }
+        result
+    }
+
+    /// Record a write the access settings refused: the note it named and why.
+    fn log_api_refusal(
+        &mut self,
+        source: ActivitySource,
+        name: &str,
+        params: &Value,
+        e: &RpcError,
+    ) {
+        let data = e.data.as_ref();
+        let named = data
+            .and_then(|d| d.get("path"))
+            .or_else(|| params.get("note"))
+            .or_else(|| params.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let reason = if data.is_some_and(|d| d.get("notes").is_some()) {
+            "links outside allowed folders"
+        } else if let Some(folders) = data.and_then(|d| d.get("allowed_folders")) {
+            if folders.as_array().is_some_and(|f| f.is_empty()) {
+                "no folders allowed"
+            } else {
+                "outside allowed folders"
+            }
+        } else {
+            doc_kernel::activity::reason_for_access(self.kernel.api_access()).unwrap_or("refused")
+        };
+        let entry = ActivityEntry::refused(self.activity_now(), source, named, name, reason);
+        self.log_activity(entry);
+    }
+
+    fn answer_api_call(
+        &mut self,
+        source: &ActivitySource,
+        name: &str,
+        params: &Value,
+    ) -> Result<Value, RpcError> {
         self.api_check(name, params)?;
         let p = Params(params);
         let k = &self.kernel;
@@ -247,6 +313,7 @@ impl AppState {
                     )
                     .map_err(api_error)?;
                 self.after_api_write(&w);
+                self.log_api_write(source, ActivityAction::Created, &w);
                 self.write_json(&w)
             }
             "note.append" => {
@@ -260,6 +327,7 @@ impl AppState {
                     )
                     .map_err(api_error)?;
                 self.after_api_write(&w);
+                self.log_api_write(source, ActivityAction::Appended, &w);
                 self.write_json(&w)
             }
             "note.edit" => {
@@ -273,6 +341,7 @@ impl AppState {
                     )
                     .map_err(api_error)?;
                 self.after_api_write(&w);
+                self.log_api_write(source, ActivityAction::Edited, &w);
                 self.write_json(&w)
             }
             "note.write" => {
@@ -281,6 +350,7 @@ impl AppState {
                     .api_write(p.str("note")?, p.str("content")?, Some(p.str("base_hash")?))
                     .map_err(api_error)?;
                 self.after_api_write(&w);
+                self.log_api_write(source, ActivityAction::Replaced, &w);
                 self.write_json(&w)
             }
             "note.rename" => {
@@ -290,9 +360,16 @@ impl AppState {
                     .map_err(api_error)?;
                 if r.from != r.to {
                     self.after_api_rename(&r.from, &r.to);
+                    let entry =
+                        ActivityEntry::renamed(self.activity_now(), source.clone(), &r.from, &r.to);
+                    self.log_activity(entry);
                 }
                 for w in &r.updated {
                     self.after_api_write(w);
+                    let mut entry = self.write_entry(source, ActivityAction::LinksUpdated, w);
+                    entry.from = Some(normalize_slash_path(&r.from));
+                    entry.to = Some(normalize_slash_path(&r.to));
+                    self.log_activity(entry);
                 }
                 json!({
                     "from": normalize_slash_path(&r.from),
@@ -427,6 +504,15 @@ impl AppState {
                     .kernel
                     .api_capture(text, chrono::Local::now().naive_local())
                     .map_err(api_error)?;
+                let entry = ActivityEntry::change(
+                    self.activity_now(),
+                    source.clone(),
+                    ActivityAction::Captured,
+                    &outcome.path,
+                    outcome.before.as_deref(),
+                    Some(&outcome.after),
+                );
+                self.log_activity(entry);
                 if let Some(idx) = self.kernel.buffers.position_by_path(&outcome.path) {
                     self.sync_buffer_view(idx);
                 }
@@ -513,6 +599,28 @@ impl AppState {
             self.refresh_all_previews();
             self.rebuild_file_tree();
         }
+    }
+
+    /// The log's entry for a write: its note, line counts and hashes.
+    fn write_entry(
+        &self,
+        source: &ActivitySource,
+        action: ActivityAction,
+        w: &NoteWrite,
+    ) -> ActivityEntry {
+        ActivityEntry::change(
+            self.activity_now(),
+            source.clone(),
+            action,
+            &w.rel_path,
+            w.before.as_deref(),
+            Some(&w.after),
+        )
+    }
+
+    fn log_api_write(&mut self, source: &ActivitySource, action: ActivityAction, w: &NoteWrite) {
+        let entry = self.write_entry(source, action, w);
+        self.log_activity(entry);
     }
 
     fn after_api_rename(&mut self, from: &Path, to: &Path) {
@@ -657,9 +765,19 @@ mod tests {
         s: &mut AppState,
         client: impl FnOnce(Client) -> T + Send + 'static,
     ) -> T {
+        with_named_client(s, None, client)
+    }
+
+    /// [`with_client`] for a client that gives `name` in `hello`.
+    fn with_named_client<T: Send + 'static>(
+        s: &mut AppState,
+        name: Option<&'static str>,
+        client: impl FnOnce(Client) -> T + Send + 'static,
+    ) -> T {
         let (endpoint, token) = s.api_endpoint().unwrap();
-        let handle =
-            std::thread::spawn(move || client(Client::connect(&endpoint, &token).unwrap()));
+        let handle = std::thread::spawn(move || {
+            client(Client::connect_as(&endpoint, &token, name).unwrap())
+        });
         let deadline = Instant::now() + Duration::from_secs(20);
         while !handle.is_finished() {
             s.poll_api();
@@ -1440,5 +1558,207 @@ mod tests {
         let (_, err, code) = run_doc(&mut s, &bin, &["append", "Drafts/A", "x"], "");
         assert_eq!(code, 4, "{err}");
         assert!(err.contains("can only read this vault"), "{err}");
+    }
+
+    /// The activity log's entries as written to the vault's file, oldest first.
+    fn logged(s: &AppState) -> Vec<doc_kernel::ActivityEntry> {
+        let file = s.kernel.activity.file().expect("the log has a file");
+        doc_kernel::activity::parse_log(&file.read_current().unwrap()).entries
+    }
+
+    #[test]
+    fn api_writes_renames_captures_and_refusals_are_logged_with_the_client_name() {
+        use doc_kernel::{ActivityAction, ActivitySource};
+        let (dir, mut s) = state_with_writable_vault(&[
+            ("Research/Competitors.md", "# Competitors\n"),
+            ("Roadmap.md", "Plan: [[Competitors]]\n"),
+        ]);
+        let logs = tempfile::tempdir().unwrap();
+        s.kernel.activity.set_dir(Some(logs.path().to_path_buf()));
+        with_named_client(&mut s, Some("doc"), |mut c| {
+            let created = c
+                .call(
+                    "note.create",
+                    json!({"name": "Pricing", "folder": "Research", "content": "one\n"}),
+                )
+                .unwrap();
+            c.call("note.append", json!({"note": "Pricing", "text": "two"}))
+                .unwrap();
+            c.call(
+                "note.edit",
+                json!({"note": "Pricing", "old": "one", "new": "uno"}),
+            )
+            .unwrap();
+            let read = c.call("note.read", json!({"note": "Pricing"})).unwrap();
+            assert_ne!(read["hash"], created["hash"]);
+            c.call(
+                "note.write",
+                json!({"note": "Pricing", "content": "all new\n", "base_hash": read["hash"]}),
+            )
+            .unwrap();
+            c.call(
+                "note.rename",
+                json!({"note": "Competitors", "to": "Rivals"}),
+            )
+            .unwrap();
+            c.call("capture", json!({"text": "an idea"})).unwrap();
+        });
+        let entries = logged(&s);
+        let actions: Vec<(ActivityAction, &str)> = entries
+            .iter()
+            .map(|e| (e.action, e.note.as_str()))
+            .collect();
+        assert_eq!(
+            actions,
+            vec![
+                (ActivityAction::Created, "Research/Pricing.md"),
+                (ActivityAction::Appended, "Research/Pricing.md"),
+                (ActivityAction::Edited, "Research/Pricing.md"),
+                (ActivityAction::Replaced, "Research/Pricing.md"),
+                (ActivityAction::Renamed, "Research/Rivals.md"),
+                (ActivityAction::LinksUpdated, "Roadmap.md"),
+                (ActivityAction::Captured, "Inbox.md"),
+            ]
+        );
+        let doc = ActivitySource::Api {
+            client: Some("doc".into()),
+        };
+        assert!(entries.iter().all(|e| e.source == doc));
+        let created = &entries[0];
+        assert_eq!((created.added, created.removed), (1, 0));
+        assert_eq!(created.before, None);
+        let replaced = &entries[3];
+        assert_eq!((replaced.added, replaced.removed), (1, 2));
+        assert_eq!(
+            replaced.after.as_deref(),
+            Some(&text_hash("all new\n")[..doc_kernel::activity::SHORT_HASH])
+        );
+        assert_eq!(entries[2].after, replaced.before, "the hashes chain");
+        assert_eq!(entries[4].from.as_deref(), Some("Research/Competitors.md"));
+        assert_eq!(entries[5].to.as_deref(), Some("Research/Rivals.md"));
+        assert_eq!((entries[5].added, entries[5].removed), (1, 1));
+        assert!(entries[6].added >= 1);
+
+        // Reads are not logged.
+        with_named_client(&mut s, Some("doc"), |mut c| {
+            c.call("note.read", json!({"note": "Roadmap"})).unwrap();
+            c.call("notes.list", json!({})).unwrap();
+            c.call("search.text", json!({"query": "plan"})).unwrap();
+            c.call("links.back", json!({"note": "Rivals"})).unwrap();
+            c.call("editor.open", json!({"note": "Roadmap"})).unwrap();
+        });
+        assert_eq!(logged(&s).len(), 7);
+
+        // Refusals: read only, then outside the allowed folders; an older client gives no name.
+        s.set_api_access(ApiAccess::ReadOnly);
+        with_named_client(&mut s, Some("doc mcp"), |mut c| {
+            c.call(
+                "note.edit",
+                json!({"note": "Roadmap", "old": "Plan", "new": "X"}),
+            )
+            .unwrap_err();
+            // Reading still works, and is not logged.
+            s_is_readable(&mut c);
+        });
+        s.set_api_access(ApiAccess::ReadWrite);
+        assert!(s.agent_add_write_folder("Research"));
+        with_client(&mut s, |mut c| {
+            c.call("note.append", json!({"note": "Roadmap", "text": "x"}))
+                .unwrap_err();
+            c.call("note.rename", json!({"note": "Rivals", "to": "Rivals2"}))
+                .unwrap_err();
+        });
+        let entries = logged(&s);
+        let refusals: Vec<_> = entries[7..]
+            .iter()
+            .map(|e| {
+                (
+                    e.action,
+                    e.source.label(),
+                    e.note.as_str(),
+                    e.attempted.as_deref().unwrap(),
+                    e.reason.as_deref().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            refusals,
+            vec![
+                (
+                    ActivityAction::Refused,
+                    "doc mcp".to_owned(),
+                    "Roadmap",
+                    "note.edit",
+                    "read only"
+                ),
+                (
+                    ActivityAction::Refused,
+                    "Terminal tool".to_owned(),
+                    "Roadmap.md",
+                    "note.append",
+                    "outside allowed folders"
+                ),
+                (
+                    ActivityAction::Refused,
+                    "Terminal tool".to_owned(),
+                    "Rivals",
+                    "note.rename",
+                    "links outside allowed folders"
+                ),
+            ]
+        );
+        assert_eq!(s.unseen_agent_refusals(), 3);
+        s.open_agent_activity();
+        assert_eq!(s.unseen_agent_refusals(), 0);
+        // The window lists them, newest first.
+        assert_eq!(s.activity.entries.len(), 10);
+        assert_eq!(
+            s.activity.entries[0].attempted.as_deref(),
+            Some("note.rename")
+        );
+        // Nothing of the log is in the vault.
+        assert!(
+            !std::fs::read_dir(dir.path()).unwrap().any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("jsonl"))
+        );
+    }
+
+    fn s_is_readable(c: &mut Client) {
+        c.call("note.read", json!({"note": "Roadmap"})).unwrap();
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_written_never_fails_the_write() {
+        let (_dir, mut s) = state_with_writable_vault(&[("A.md", "a\n")]);
+        let blocker = tempfile::tempdir().unwrap();
+        let file = blocker.path().join("not-a-folder");
+        std::fs::write(&file, "x").unwrap();
+        s.kernel.activity.set_dir(Some(file.join("logs")));
+        let answers = with_client(&mut s, |mut c| {
+            (
+                c.call("note.append", json!({"note": "A", "text": "b"})),
+                c.call("note.append", json!({"note": "A", "text": "c"})),
+            )
+        });
+        assert!(answers.0.is_ok() && answers.1.is_ok());
+        assert_eq!(s.kernel.api_read(Path::new("A.md")).unwrap(), "a\nb\nc\n");
+        let status = s.status_message.as_ref().map(|(m, _)| m.clone());
+        assert!(
+            status
+                .as_deref()
+                .is_some_and(|m| m.contains("couldn't be saved")),
+            "{status:?}"
+        );
+        // Said once; the entries are kept and still shown.
+        s.status_message = None;
+        with_client(&mut s, |mut c| {
+            c.call("note.append", json!({"note": "A", "text": "d"}))
+                .unwrap();
+        });
+        assert!(s.status_message.is_none());
+        assert_eq!(s.kernel.activity.load_current().entries.len(), 3);
     }
 }

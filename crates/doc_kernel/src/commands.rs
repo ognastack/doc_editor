@@ -93,6 +93,7 @@ pub mod core_commands {
     pub const STOP_AGENT: &str = "core.agent.stop";
     pub const NEW_AGENT_CONVERSATION: &str = "core.agent.new_conversation";
     pub const AGENT_SETTINGS: &str = "core.agent.settings";
+    pub const AGENT_ACTIVITY: &str = "core.agent.activity";
     pub const AGENT_ACCESS_OFF: &str = "core.agent.access_off";
     pub const AGENT_ACCESS_READ_ONLY: &str = "core.agent.access_read_only";
     pub const AGENT_ACCESS_READ_WRITE: &str = "core.agent.access_read_write";
@@ -356,6 +357,12 @@ impl CommandRegistry {
             (
                 core_commands::AGENT_SETTINGS,
                 "Agent Access: Settings for This Vault",
+                "Agent",
+                "",
+            ),
+            (
+                core_commands::AGENT_ACTIVITY,
+                "Agent: Show Activity",
                 "Agent",
                 "",
             ),

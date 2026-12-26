@@ -63,6 +63,8 @@ fn load_demo_vault(s: &mut AppState) {
 
 fn load_demo_vault_with_trust(s: &mut AppState, trust_plugins: bool) {
     s.persist_enabled = false;
+    // The agent activity log stays in memory: a scene never writes the user's data folder.
+    s.kernel.activity.set_dir(None);
     s.plugins = Box::new(PluginManager::new());
     if let Some(dir) = find_demo_vault_dir() {
         if let Ok(canonical) = std::fs::canonicalize(&dir) {
