@@ -15,6 +15,7 @@ pub mod note_windows;
 mod plugin_bridge;
 mod plugin_windows;
 mod scroll;
+pub mod slash;
 mod tables;
 mod templates;
 pub mod terminal;
@@ -279,6 +280,11 @@ pub struct AppState {
     pub window_editors: note_windows::WindowEditors,
     /// Each diagram window's draft, by window key.
     pub diagram_drafts: diagrams::DiagramDrafts,
+    /// The slash menu, while one is open (see `slash.rs`).
+    pub slash_menu: Option<slash::SlashMenu>,
+    /// The `/query` a slash pick is replacing, for the formatting edit it runs to take out in
+    /// the same undo step.
+    pub pending_slash_removal: Option<std::ops::Range<usize>>,
     /// The editor window an editing helper is running for (see `in_window_editor`); `None`
     /// means the main window's active tab.
     pub editing_window: Option<String>,
@@ -387,6 +393,8 @@ impl AppState {
             viewer_docs: HashMap::new(),
             window_editors: HashMap::new(),
             diagram_drafts: HashMap::new(),
+            slash_menu: None,
+            pending_slash_removal: None,
             editing_window: None,
             status_message: None,
             persist_enabled: true,

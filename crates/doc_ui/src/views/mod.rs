@@ -11,6 +11,7 @@ pub mod overlays;
 pub mod preview_pane;
 pub mod shell;
 pub mod sidebar;
+pub mod slash_menu;
 pub mod terminal_pane;
 pub mod welcome;
 pub mod window;

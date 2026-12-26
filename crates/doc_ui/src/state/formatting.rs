@@ -194,14 +194,26 @@ impl AppState {
 
     /// Apply a text transform to the note being edited, as one undoable change.
     fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {
+        let removal = self.pending_slash_removal.take();
         let Some(edit) = self.active_edit_mut() else {
             return;
         };
-        let sel = Selection {
-            start: edit.anchor,
-            end: edit.focus,
+        let (base, sel) = match removal {
+            // A slash pick: the block goes where the `/query` was, in the same step.
+            Some(r) if r.end <= edit.text.len() && edit.text.is_char_boundary(r.start) => {
+                let mut t = edit.text.clone();
+                t.replace_range(r.clone(), "");
+                (t, Selection::cursor(r.start))
+            }
+            _ => (
+                edit.text.clone(),
+                Selection {
+                    start: edit.anchor,
+                    end: edit.focus,
+                },
+            ),
         };
-        let res = f(&edit.text, sel);
+        let res = f(&base, sel);
         // Keep the selection inside the new text, on character boundaries.
         let clamp = |p: usize| doc_markdown::editor_ops::snap_char_boundary(&res.text, p);
         let (anchor, focus) = (clamp(res.selection.start), clamp(res.selection.end));

@@ -47,6 +47,12 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let top = top_bar_view(s, cx, &theme, &mut layer);
     let body = workspace_body_view(s, cx, &theme, &mut layer);
     let status = status_bar_view(s, &theme);
+    if s.view_mode() != ViewMode::Preview
+        && let Some(menu) =
+            crate::views::slash_menu::slash_menu_view(s, &theme, None, cx.window_size())
+    {
+        layer.push(menu);
+    }
 
     // Overlays are drawn in the window with keyboard focus (`AppState::shows_overlays_in`).
     if s.shows_overlays_in(MAIN_WINDOW) {
