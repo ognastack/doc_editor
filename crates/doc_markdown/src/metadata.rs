@@ -134,7 +134,7 @@ fn parse_yaml_mapping(yaml: &str) -> BTreeMap<String, serde_json::Value> {
         if active_list_key.is_some()
             && let Some(item_raw) = trimmed.strip_prefix("- ")
         {
-            active_list_items.push(parse_yaml_scalar(item_raw.trim()));
+            active_list_items.push(parse_yaml_scalar(strip_inline_comment(item_raw).trim()));
             continue;
         }
         if active_list_key.is_some() && trimmed == "-" {
@@ -171,21 +171,32 @@ fn parse_yaml_mapping(yaml: &str) -> BTreeMap<String, serde_json::Value> {
     map
 }
 
+/// `s` without a trailing YAML comment: one starts at a `#` after whitespace, outside
+/// quotes. At the very start of the value a `#` begins a comment only when a space or the
+/// end follows it (`# note`); `#project` there is a tag, as people write `tags: #project`
+/// and `- #project`.
 fn strip_inline_comment(s: &str) -> &str {
     let bytes = s.as_bytes();
+    let lead = s.len() - s.trim_start().len();
+    if bytes.get(lead) == Some(&b'#') && bytes.get(lead + 1).is_none_or(|c| c.is_ascii_whitespace())
+    {
+        return &s[..lead];
+    }
     let mut in_single = false;
     let mut in_double = false;
-    let mut i = 0usize;
+    let mut i = lead;
     while i < bytes.len() {
         match bytes[i] {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => {
-                if i == 0 || bytes[i - 1] != b'\\' {
+                // Escaped only by an odd number of backslashes (`"C:\\"` closes).
+                let slashes = bytes[..i].iter().rev().take_while(|&&c| c == b'\\').count();
+                if slashes % 2 == 0 {
                     in_double = !in_double;
                 }
             }
             b'#' if !in_single && !in_double => {
-                if i == 0 || bytes[i - 1].is_ascii_whitespace() {
+                if i > lead && bytes[i - 1].is_ascii_whitespace() {
                     return &s[..i];
                 }
             }
@@ -241,6 +252,27 @@ fn unquote_yaml(s: &str) -> &str {
     }
 }
 
+/// A double-quoted YAML string's `\\` and `\"` read as `\` and `"`; other backslashes are
+/// kept as written.
+fn unescape_double_quoted(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.clone().next() {
+                Some(n @ ('\\' | '"')) => {
+                    out.push(n);
+                    chars.next();
+                }
+                _ => out.push(c),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn parse_yaml_scalar(raw: &str) -> serde_json::Value {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "null" || trimmed == "~" {
@@ -254,7 +286,7 @@ fn parse_yaml_scalar(raw: &str) -> serde_json::Value {
         let text = if trimmed.starts_with('\'') {
             inner.replace("''", "'")
         } else {
-            inner.to_string()
+            unescape_double_quoted(inner)
         };
         return serde_json::Value::String(text);
     }
@@ -274,6 +306,25 @@ fn parse_yaml_scalar(raw: &str) -> serde_json::Value {
     serde_json::Value::String(trimmed.to_string())
 }
 
+/// A character a tag may hold after its first: letters, digits, `-`, `_`, `/`, and the
+/// combining marks that letters carry (decomposed `café`, Devanagari vowel signs).
+fn is_tag_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '_' | '/') || is_combining_mark(c)
+}
+
+/// The common combining marks, as std has no general-category lookup: the combining
+/// diacritical blocks, and the vowel signs and viramas of the Indic scripts (U+0900–0DFF)
+/// that aren't letters or digits.
+fn is_combining_mark(c: char) -> bool {
+    matches!(c,
+        '\u{0300}'..='\u{036F}'
+        | '\u{1AB0}'..='\u{1AFF}'
+        | '\u{1DC0}'..='\u{1DFF}'
+        | '\u{20D0}'..='\u{20FF}'
+        | '\u{FE20}'..='\u{FE2F}')
+        || (('\u{0900}'..='\u{0DFF}').contains(&c) && !c.is_alphanumeric())
+}
+
 fn normalize_tag(raw: &str) -> Option<String> {
     let cleaned = raw
         .trim()
@@ -282,15 +333,13 @@ fn normalize_tag(raw: &str) -> Option<String> {
     if cleaned.is_empty() {
         return None;
     }
-    // A letter first, then letters, digits, `-`, `_` and `/` (any script: `café`, `日本`).
+    // A letter first, then letters, digits, marks, `-`, `_` and `/` (any script: `café`,
+    // `日本`).
     let first = cleaned.chars().next()?;
     if !first.is_alphabetic() {
         return None;
     }
-    if cleaned
-        .chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/'))
-    {
+    if cleaned.chars().all(is_tag_char) {
         Some(cleaned.to_lowercase())
     } else {
         None
@@ -343,6 +392,21 @@ fn collect_aliases_from_value(val: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
+/// Whether the `#` at byte `i` of `line` starts an inline tag: a letter follows, and it comes
+/// at the start, after white space or `(`, `[`, `,`, `-`, but not as a link's heading anchor
+/// (`[Jump](#sec)`, `[[#Heading]]`).
+pub(crate) fn starts_inline_tag(line: &str, i: usize) -> bool {
+    let b = line.as_bytes();
+    let prev_ok = i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'(' | b'[' | b',' | b'-');
+    let anchor = i >= 2 && matches!(&b[i - 2..i], b"](" | b"[[");
+    prev_ok
+        && !anchor
+        && line[i + 1..]
+            .chars()
+            .next()
+            .is_some_and(char::is_alphabetic)
+}
+
 fn extract_inline_tags(body: &str, out: &mut BTreeSet<String>) {
     let mut fences = FenceTracker::new();
 
@@ -353,46 +417,32 @@ fn extract_inline_tags(body: &str, out: &mut BTreeSet<String>) {
 
         let bytes = raw_line.as_bytes();
         let mut i = 0usize;
-        let mut inline_code_ticks = 0usize;
+        let spans = crate::fence::code_spans(raw_line);
+        let mut next_span = 0usize;
 
         while i < bytes.len() {
-            if bytes[i] == b'`' {
-                let start = i;
-                while i < bytes.len() && bytes[i] == b'`' {
-                    i += 1;
-                }
-                let run = i - start;
-                if inline_code_ticks == 0 {
-                    inline_code_ticks = run;
-                } else if inline_code_ticks == run {
-                    inline_code_ticks = 0;
-                }
-                continue;
+            // Inline code is skipped whole.
+            while spans.get(next_span).is_some_and(|r| r.start < i) {
+                next_span += 1;
             }
-            if inline_code_ticks > 0 {
-                i += 1;
+            if let Some(span) = spans.get(next_span).filter(|r| r.start == i) {
+                i = span.end;
+                next_span += 1;
                 continue;
             }
 
-            if bytes[i] == b'#' {
-                let prev_ok =
-                    i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'(' | b'[' | b',' | b'-');
-                if prev_ok && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic() {
-                    let start = i + 1;
-                    let mut end = start;
-                    while end < bytes.len()
-                        && (bytes[end].is_ascii_alphanumeric()
-                            || matches!(bytes[end], b'-' | b'_' | b'/'))
-                    {
-                        end += 1;
-                    }
-                    let candidate = raw_line[start..end].trim_end_matches('/');
-                    if let Some(tag) = normalize_tag(candidate) {
-                        out.insert(tag);
-                    }
-                    i = end;
-                    continue;
+            if bytes[i] == b'#' && starts_inline_tag(raw_line, i) {
+                let start = i + 1;
+                // Letters, digits, marks, `-`, `_` and `/` in any script (`#café`, `#日本`).
+                let end = raw_line[start..]
+                    .find(|c: char| !is_tag_char(c))
+                    .map_or(raw_line.len(), |n| start + n);
+                let candidate = raw_line[start..end].trim_end_matches('/');
+                if let Some(tag) = normalize_tag(candidate) {
+                    out.insert(tag);
                 }
+                i = end;
+                continue;
             }
             i += 1;
         }
@@ -402,6 +452,70 @@ fn extract_inline_tags(body: &str, out: &mut BTreeSet<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yaml_comments_after_list_items_and_escaped_backslashes() {
+        let meta = parse_note_metadata(
+            "---\ntags:\n  - rust # the language\n  - 'a # b'\npath: \"C:\\\\\" # where\n---\n",
+        );
+        assert!(meta.tags.contains(&"rust".to_owned()), "{:?}", meta.tags);
+        assert_eq!(meta.frontmatter["tags"][1].as_str(), Some("a # b"));
+        assert_eq!(meta.frontmatter["path"].as_str(), Some("C:\\"));
+        let meta = parse_note_metadata("---\nq: \"say \\\"hi\\\" \\\\ \\d\"\n---\n");
+        assert_eq!(meta.frontmatter["q"].as_str(), Some("say \"hi\" \\ \\d"));
+    }
+
+    #[test]
+    fn hash_tags_in_front_matter_are_values_not_comments() {
+        let meta = parse_note_metadata(
+            "---\ntags:\n  - #project\n  - #idea # why\n  - # only a comment\nother: #draft\n\
+             title: Issue #5\nitems:\n  - Issue #5\n  - a#b\nnote: # nothing\n---\n",
+        );
+        assert!(meta.tags.contains(&"project".to_owned()), "{:?}", meta.tags);
+        assert!(meta.tags.contains(&"idea".to_owned()), "{:?}", meta.tags);
+        assert_eq!(meta.frontmatter["tags"].as_array().unwrap().len(), 3);
+        assert!(meta.frontmatter["tags"][2].is_null());
+        assert_eq!(meta.frontmatter["other"].as_str(), Some("#draft"));
+        // A `#` after a space is a comment in list items as at the top level.
+        assert_eq!(meta.frontmatter["title"].as_str(), Some("Issue"));
+        assert_eq!(meta.frontmatter["items"][0].as_str(), Some("Issue"));
+        assert_eq!(meta.frontmatter["items"][1].as_str(), Some("a#b"));
+        assert!(meta.frontmatter["note"].is_null());
+    }
+
+    #[test]
+    fn tags_keep_their_combining_marks() {
+        let nfd = "cafe\u{301}";
+        let hindi = "हिन्दी";
+        let mut tags = BTreeSet::new();
+        extract_inline_tags(&format!("#{nfd} #{hindi} next\n"), &mut tags);
+        assert_eq!(tags.len(), 2, "{tags:?}");
+        assert!(tags.contains(nfd), "{tags:?}");
+        assert!(tags.contains(hindi), "{tags:?}");
+        assert_eq!(normalize_tag(nfd).as_deref(), Some(nfd));
+        // A mark can't start a tag.
+        assert_eq!(normalize_tag("\u{301}x"), None);
+    }
+
+    #[test]
+    fn unmatched_backticks_do_not_hide_tags() {
+        let mut tags = BTreeSet::new();
+        extract_inline_tags("a ` b #seen\n`#code` \\`x #also\n", &mut tags);
+        assert_eq!(tags.into_iter().collect::<Vec<_>>(), ["also", "seen"]);
+    }
+
+    #[test]
+    fn inline_tags_in_any_script_and_not_link_anchors() {
+        let mut tags = BTreeSet::new();
+        extract_inline_tags(
+            "#café #日本 [Jump](#sec) [[#Heading]] [[Note#Part]] (#paren) [#square]\n",
+            &mut tags,
+        );
+        assert_eq!(
+            tags.into_iter().collect::<Vec<_>>(),
+            ["café", "paren", "square", "日本"]
+        );
+    }
 
     #[test]
     fn parses_yaml_frontmatter_lists_scalars_and_inline_tags() {

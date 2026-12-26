@@ -197,6 +197,7 @@ impl AppState {
         self.api = None;
         self.palette.mode = None;
         self.find.matches.clear();
+        self.find.past_last = None;
         self.layout.sidebar_mode = SidebarMode::Files;
         self.tags_panel = Default::default();
         self.layout.inspector_tab = InspectorTab::Backlinks;
@@ -550,6 +551,7 @@ impl AppState {
                 buf.dirty = false;
                 buf.last_edit_at = None;
                 buf.conflict_on_disk = false;
+                self.follow_tab_cursor(idx);
                 // Its windows take the disk's text now: a keystroke there before the next
                 // sync would otherwise put the dropped edits back.
                 self.sync_note_views(idx, super::note_windows::EditFrom::Tab);

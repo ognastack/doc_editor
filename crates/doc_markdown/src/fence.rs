@@ -30,6 +30,8 @@ pub enum FenceLine<'a> {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FenceTracker {
     open: Option<(char, usize)>,
+    /// How many block-quote markers (`>`) the open fence's lines start with.
+    quote_depth: usize,
 }
 
 impl FenceTracker {
@@ -49,17 +51,24 @@ impl FenceTracker {
 
     /// Classify `line` (without its trailing newline) and advance the state machine.
     pub fn classify<'a>(&mut self, line: &'a str) -> FenceLine<'a> {
-        let body = strip_container_prefix(line);
-
         if let Some((ch, len)) = self.open {
-            let run = body.bytes().take_while(|&b| b as char == ch).count();
-            if run >= len && body[run..].trim().is_empty() {
-                self.open = None;
-                return FenceLine::Close;
+            // A fence in a block quote ends with the quote: a line with fewer `>` markers
+            // than the opening fence's (then read as an ordinary line). Markers beyond the
+            // fence's are its content (`> ```` in a top-level block is code, not a close).
+            match strip_quote_markers(line, self.quote_depth) {
+                Some(body) => {
+                    let run = body.bytes().take_while(|&b| b as char == ch).count();
+                    if run >= len && body[run..].trim().is_empty() {
+                        self.open = None;
+                        return FenceLine::Close;
+                    }
+                    return FenceLine::Inside;
+                }
+                None => self.open = None,
             }
-            return FenceLine::Inside;
         }
 
+        let (body, depth) = strip_container_prefix(line);
         let ch = match body.as_bytes().first() {
             Some(b'`') => '`',
             Some(b'~') => '~',
@@ -74,17 +83,86 @@ impl FenceTracker {
             return FenceLine::Outside;
         }
         self.open = Some((ch, len));
+        self.quote_depth = depth;
         FenceLine::Open { ch, len, info }
     }
 }
 
-/// Strip leading whitespace and block-quote markers (`>`), e.g. `  > > ```rust` → ```` ```rust ````.
-fn strip_container_prefix(line: &str) -> &str {
+/// Strip leading whitespace and block-quote markers (`>`), e.g. `  > > ```rust` → ```` ```rust ````,
+/// and count the markers.
+fn strip_container_prefix(line: &str) -> (&str, usize) {
     let mut rest = line.trim_start();
+    let mut depth = 0;
     while let Some(after) = rest.strip_prefix('>') {
         rest = after.trim_start();
+        depth += 1;
     }
-    rest
+    (rest, depth)
+}
+
+/// `line` after exactly `depth` block-quote markers and the white space around them, or
+/// `None` when it has fewer (the quote has ended).
+fn strip_quote_markers(line: &str, depth: usize) -> Option<&str> {
+    let mut rest = line.trim_start();
+    for _ in 0..depth {
+        rest = rest.strip_prefix('>')?.trim_start();
+    }
+    Some(rest)
+}
+
+/// The inline code spans on one line (outside fenced blocks), as CommonMark reads them: a run
+/// of backticks opens a span only if a run of the same length follows on the line, and a
+/// backtick escaped as `` \` `` opens nothing. An unmatched run is plain text, so it doesn't
+/// hide the rest of the line. Linear in the line's length.
+pub(crate) fn code_spans(line: &str) -> Vec<std::ops::Range<usize>> {
+    let b = line.as_bytes();
+    // Every run of backticks: where it starts, how long it is, and whether a backslash
+    // escapes its first backtick (an odd number of backslashes before it).
+    let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'`' {
+            let start = i;
+            while i < b.len() && b[i] == b'`' {
+                i += 1;
+            }
+            let slashes = b[..start].iter().rev().take_while(|&&c| c == b'\\').count();
+            runs.push((start, i - start, slashes % 2 == 1));
+        } else {
+            i += 1;
+        }
+    }
+    let mut ahead: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for &(_, len, _) in &runs {
+        *ahead.entry(len).or_default() += 1;
+    }
+    let mut out = Vec::new();
+    let mut open: Option<(usize, usize)> = None;
+    for &(start, len, escaped) in &runs {
+        if let Some(n) = ahead.get_mut(&len) {
+            *n -= 1;
+        }
+        match open {
+            // Inside a span backslashes are literal: any run of the same length closes it.
+            Some((at, want)) => {
+                if len == want {
+                    out.push(at..start + len);
+                    open = None;
+                }
+            }
+            None => {
+                let (at, len) = if escaped {
+                    (start + 1, len - 1)
+                } else {
+                    (start, len)
+                };
+                if len > 0 && ahead.get(&len).is_some_and(|&n| n > 0) {
+                    open = Some((at, len));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -118,6 +196,41 @@ mod tests {
     fn closing_fence_must_match_char_and_have_no_trailing_text() {
         let src = "~~~\n```\n~~~ not a close\n~~~~\nafter";
         assert_eq!(kinds(src), ["open", "in", "in", "close", "out"]);
+    }
+
+    #[test]
+    fn code_spans_follow_commonmark() {
+        assert_eq!(code_spans("a `b` c"), [2..5]);
+        // Unmatched or escaped backticks are text.
+        assert_eq!(code_spans("it's ` alone [[L]]"), []);
+        assert_eq!(code_spans("\\`x` y`"), [3..7]);
+        assert_eq!(code_spans("\\\\`x`"), [2..5]);
+        // A run of another length doesn't close; the next of the same length does.
+        assert_eq!(code_spans("``a`b`` `c`"), [0..7, 8..11]);
+        assert_eq!(code_spans("` a `` b"), []);
+        assert_eq!(code_spans("`a\\`b`"), [0..4]);
+    }
+
+    #[test]
+    fn quote_markers_belong_to_the_fence_they_open() {
+        // `> ```` inside a top-level block is code, not its close.
+        assert_eq!(
+            kinds("```md\n> ```\n[[Hidden]]\n```\n[[Seen]]"),
+            ["open", "in", "in", "close", "out"]
+        );
+        // A quoted fence ends with the quote.
+        assert_eq!(
+            kinds("> ```\n> code\n\n[[Seen]]\n```\nx\n```"),
+            ["open", "in", "out", "out", "open", "in", "close"]
+        );
+        assert_eq!(
+            kinds("> > ```\n> > a\n> > > b\n> > ```\n> c"),
+            ["open", "in", "in", "close", "out"]
+        );
+        assert_eq!(
+            kinds("> ```\n> a\n> ```\nz"),
+            ["open", "in", "close", "out"]
+        );
     }
 
     #[test]

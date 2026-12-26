@@ -65,6 +65,9 @@ impl AppState {
             buf.id.clone()
         };
         self.sync_note_views(idx, from);
+        if from != EditFrom::Tab {
+            self.follow_tab_cursor(idx);
+        }
         self.schedule_wake(
             super::WakeKind::Note,
             now + doc_kernel::AUTOSAVE_DEBOUNCE + Duration::from_millis(25),

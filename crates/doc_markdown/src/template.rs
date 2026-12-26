@@ -39,7 +39,12 @@ pub fn render_template(template: &str, cx: &TemplateContext) -> RenderedTemplate
     let mut text = String::with_capacity(body.len());
     let mut cursor = None;
     let mut rest = body.as_str();
-    while let Some(start) = rest.find("{{") {
+    while let Some(mut start) = rest.find("{{") {
+        // In a run of braces the last two open the placeholder; the others are text
+        // (`{{{title}}}` → `{Title}`).
+        while rest[start + 2..].starts_with('{') {
+            start += 1;
+        }
         text.push_str(&rest[..start]);
         let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else {
@@ -263,6 +268,16 @@ mod tests {
         assert_eq!(out.text, "# Acme Corp\nCreated 2026-12-03 at 09:05");
         assert_eq!(out.cursor, None);
         assert_eq!(out.folder, None);
+    }
+
+    #[test]
+    fn extra_braces_around_a_placeholder_stay_text() {
+        assert_eq!(render_template("{{{title}}}", &cx()).text, "{Acme Corp}");
+        assert_eq!(
+            render_template("{{{{title}}}}", &cx()).text,
+            "{{Acme Corp}}"
+        );
+        assert_eq!(render_template("{{nope}} {{", &cx()).text, "{{nope}} {{");
     }
 
     #[test]

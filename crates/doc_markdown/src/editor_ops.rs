@@ -158,6 +158,12 @@ pub fn smart_enter_list(text: &str, cursor: usize) -> Option<EditResult> {
         .find('\n')
         .map(|i| cursor + i)
         .unwrap_or(text.len());
+    // A CRLF line ends before its `\r` (the cursor at the end of the line is before it).
+    let line_end = if line_end > cursor && text.as_bytes()[line_end - 1] == b'\r' {
+        line_end - 1
+    } else {
+        line_end
+    };
     let line = &text[line_start..line_end];
 
     let indent_len = line
@@ -185,7 +191,9 @@ pub fn smart_enter_list(text: &str, cursor: usize) -> Option<EditResult> {
         Some((indent_len + 2, format!("{indent}{marker} ")))
     } else {
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        // An ordered list marker has at most nine digits (CommonMark), so `num + 1` fits.
         if digits > 0
+            && digits <= 9
             && rest.len() >= digits + 2
             && matches!(rest.as_bytes()[digits], b'.' | b')')
             && rest.as_bytes()[digits + 1] == b' '
@@ -241,8 +249,9 @@ pub fn indent_lines(text: &str, sel: Selection, outdent: bool) -> EditResult {
 
     let slice = &text[block_start..block_end];
     let mut transformed = String::with_capacity(slice.len() + 16);
-    let mut first_line_delta: isize = 0;
-    let mut total_delta: isize = 0;
+    // Each line's start in `text` and the bytes it gains (indent) or loses (outdent).
+    let mut lines: Vec<(usize, isize)> = Vec::new();
+    let mut line_start = block_start;
 
     for (idx, line) in slice.split('\n').enumerate() {
         if idx > 0 {
@@ -257,18 +266,13 @@ pub fn indent_lines(text: &str, sel: Selection, outdent: bool) -> EditResult {
                 0
             };
             transformed.push_str(&line[remove..]);
-            if idx == 0 {
-                first_line_delta = -(remove as isize);
-            }
-            total_delta -= remove as isize;
+            lines.push((line_start, -(remove as isize)));
         } else {
             transformed.push_str("  ");
             transformed.push_str(line);
-            if idx == 0 {
-                first_line_delta = 2;
-            }
-            total_delta += 2;
+            lines.push((line_start, 2));
         }
+        line_start += line.len() + 1;
     }
 
     let mut out = String::with_capacity(text.len() + transformed.len());
@@ -276,8 +280,27 @@ pub fn indent_lines(text: &str, sel: Selection, outdent: bool) -> EditResult {
     out.push_str(&transformed);
     out.push_str(&text[block_end..]);
 
-    let new_start = (sel.start as isize + first_line_delta).max(block_start as isize) as usize;
-    let new_end = (sel.end as isize + total_delta).max(new_start as isize) as usize;
+    // Where offset `p` of `text` is in `out`: moved by the lines before its own, and on its
+    // own line by the indent added, or by the removed indent up to `p` (never past the
+    // line's start, which would land on the line before or inside a character).
+    let map = |p: usize| -> usize {
+        let mut shift: isize = 0;
+        for &(start, delta) in &lines {
+            if start > p {
+                break;
+            }
+            let own = if delta < 0 {
+                -((-delta).min((p - start) as isize))
+            } else {
+                delta
+            };
+            // A line before `p`'s own counts in full; `p`'s own line counts up to `p`.
+            shift += own;
+        }
+        (p as isize + shift) as usize
+    };
+    let new_start = map(sel.start);
+    let new_end = map(sel.end).max(new_start);
 
     EditResult {
         text: out,
@@ -453,6 +476,47 @@ pub fn snap_char_boundary(text: &str, idx: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outdent_keeps_the_selection_on_char_boundaries() {
+        let r = indent_lines("é\n b", Selection { start: 0, end: 3 }, true);
+        assert_eq!(r.text, "é\nb");
+        assert!(r.text.is_char_boundary(r.selection.end));
+        assert_eq!((r.selection.start, r.selection.end), (0, 3));
+        // The end at the start of an indented line whose indent goes: stays at that start.
+        let r = indent_lines("  é\n  b", Selection { start: 0, end: 5 }, true);
+        assert_eq!(r.text, "é\nb");
+        assert_eq!((r.selection.start, r.selection.end), (0, 3));
+        // Unchanged: the end after the indent moves back by it.
+        let r = indent_lines("  a\n  bc", Selection { start: 3, end: 8 }, true);
+        assert_eq!(r.text, "a\nbc");
+        assert_eq!((r.selection.start, r.selection.end), (1, 4));
+        let r = indent_lines("a\nb", Selection { start: 0, end: 3 }, false);
+        assert_eq!(r.text, "  a\n  b");
+        assert_eq!((r.selection.start, r.selection.end), (2, 7));
+    }
+
+    #[test]
+    fn smart_enter_on_a_huge_number_is_not_a_list() {
+        let text = "18446744073709551615. item";
+        assert!(smart_enter_list(text, text.len()).is_none());
+        let text = "123456789. item";
+        assert_eq!(
+            smart_enter_list(text, text.len()).unwrap().text,
+            "123456789. item\n123456790. "
+        );
+    }
+
+    #[test]
+    fn smart_enter_ends_an_empty_crlf_list_item() {
+        let text = "- a\r\n- \r\nnext";
+        let r = smart_enter_list(text, 7).unwrap();
+        assert_eq!(r.text, "- a\r\n\r\nnext");
+        assert_eq!(r.selection, Selection::cursor(5));
+        let text = "- a\r\nb";
+        let r = smart_enter_list(text, 3).unwrap();
+        assert_eq!(r.text, "- a\n- \r\nb");
+    }
 
     #[test]
     fn toggle_wrap_and_unwrap() {

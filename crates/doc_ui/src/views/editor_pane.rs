@@ -34,7 +34,7 @@ pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                if i == s.find.current {
+                if i == s.find.current && s.find.past_last.is_none() {
                     let mut h = TextHighlight::new(r.clone(), theme.find_current_bg);
                     h.ring = Some((theme.find_current_ring, 1.0));
                     h
@@ -259,6 +259,8 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
         String::new()
     } else if s.find.matches.is_empty() {
         "0 matches".to_string()
+    } else if s.find.past_last.is_some() {
+        format!("{} found", s.find.matches.len())
     } else {
         format!("{} of {}", s.find.current + 1, s.find.matches.len())
     };

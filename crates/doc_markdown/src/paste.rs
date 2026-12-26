@@ -271,23 +271,77 @@ fn lost_words(plain: &str, md: &str) -> bool {
 }
 
 /// Pictures embedded in the HTML as `data:` URLs would put their bytes in the note: drop them.
+///
+/// Linear in the text: brackets are matched once up front, and a stretch known to hold no
+/// `)` is not searched again (a long line of `![![![…` or `![a](data:` stays fast).
 fn drop_data_images(md: &str) -> String {
+    let closes = bracket_matches(md);
+    // No `)` in `md[no_paren_from..]`.
+    let mut no_paren_from = md.len();
     let mut out = String::with_capacity(md.len());
-    let mut rest = md;
-    while let Some(at) = rest.find("](data:") {
-        let Some(open) = rest[..at].rfind("![") else {
-            out.push_str(&rest[..at + 2]);
-            rest = &rest[at + 2..];
-            continue;
-        };
-        let Some(close) = rest[at..].find(')') else {
-            break;
-        };
-        out.push_str(&rest[..open]);
-        rest = &rest[at + close + 1..];
+    let (mut kept, mut search) = (0, 0);
+    while let Some(off) = md[search..].find("![") {
+        let at = search + off;
+        if let Some(end) = data_image_end(md, at, &closes, &mut no_paren_from) {
+            out.push_str(&md[kept..at]);
+            (kept, search) = (end, end);
+        } else {
+            search = at + 2;
+        }
     }
-    out.push_str(rest);
+    out.push_str(&md[kept..]);
     out
+}
+
+/// Each `[`'s matching `]` on its line, by byte offset (a `\` escapes the next byte).
+fn bracket_matches(md: &str) -> std::collections::HashMap<usize, usize> {
+    let b = md.as_bytes();
+    let mut open = Vec::new();
+    let mut matches = std::collections::HashMap::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            b'[' => open.push(i),
+            b']' => {
+                if let Some(o) = open.pop() {
+                    matches.insert(o, i);
+                }
+            }
+            b'\n' => open.clear(),
+            _ => {}
+        }
+        i += 1;
+    }
+    matches
+}
+
+/// Where the `![alt](data:…)` picture starting at `at` ends, if it is one (the scheme in
+/// any case, the destination bare or in `<…>`; the alt text to its own `]`, nested
+/// brackets and escapes allowed).
+fn data_image_end(
+    md: &str,
+    at: usize,
+    closes: &std::collections::HashMap<usize, usize>,
+    no_paren_from: &mut usize,
+) -> Option<usize> {
+    let alt_end = *closes.get(&(at + 1))?;
+    let dest_at = alt_end + 2;
+    let dest = md.get(alt_end + 1..)?.strip_prefix('(')?;
+    let url = dest.strip_prefix('<').unwrap_or(dest);
+    if !url.get(..5)?.eq_ignore_ascii_case("data:") {
+        return None;
+    }
+    if dest_at >= *no_paren_from {
+        return None;
+    }
+    match md[dest_at..*no_paren_from].find(')') {
+        Some(close) => Some(dest_at + close + 1),
+        None => {
+            *no_paren_from = dest_at;
+            None
+        }
+    }
 }
 
 /// A table copied from a spreadsheet has no header row, so the converter makes an empty
@@ -374,6 +428,43 @@ pub fn image_markdown(rel: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_data_pictures_are_dropped() {
+        assert_eq!(
+            drop_data_images("![Logo](https://a/b.png) Note [x](data:text/plain,1)"),
+            "![Logo](https://a/b.png) Note [x](data:text/plain,1)"
+        );
+        assert_eq!(
+            drop_data_images(
+                "a ![p](data:image/png;base64,AA) b ![Q [1]](DATA:x) c ![r](<data:y>) d"
+            ),
+            "a  b  c  d"
+        );
+        assert_eq!(
+            drop_data_images("![ok](img.png) ![x](data:"),
+            "![ok](img.png) ![x](data:"
+        );
+    }
+
+    #[test]
+    fn data_pictures_are_dropped_in_linear_time() {
+        let started = std::time::Instant::now();
+        for (input, want) in [
+            ("![".repeat(200_000), "![".repeat(200_000)),
+            ("![![x]".repeat(50_000), "![![x]".repeat(50_000)),
+            ("![a](data:".repeat(50_000), "![a](data:".repeat(50_000)),
+            (
+                format!("{}![p](data:x)", "![a ".repeat(50_000)),
+                "![a ".repeat(50_000),
+            ),
+        ] {
+            assert!(drop_data_images(&input) == want, "{}", &input[..20]);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // A picture nested in another's unclosed alt text is still dropped.
+        assert_eq!(drop_data_images("![a ![b](data:x) c"), "![a  c");
+    }
 
     #[test]
     fn a_url_over_selected_text_makes_a_link() {
