@@ -171,11 +171,20 @@ fn parse_yaml_mapping(yaml: &str) -> BTreeMap<String, serde_json::Value> {
     map
 }
 
+/// `s` without a trailing YAML comment: one starts at a `#` after whitespace, outside
+/// quotes. At the very start of the value a `#` begins a comment only when a space or the
+/// end follows it (`# note`); `#project` there is a tag, as people write `tags: #project`
+/// and `- #project`.
 fn strip_inline_comment(s: &str) -> &str {
     let bytes = s.as_bytes();
+    let lead = s.len() - s.trim_start().len();
+    if bytes.get(lead) == Some(&b'#') && bytes.get(lead + 1).is_none_or(|c| c.is_ascii_whitespace())
+    {
+        return &s[..lead];
+    }
     let mut in_single = false;
     let mut in_double = false;
-    let mut i = 0usize;
+    let mut i = lead;
     while i < bytes.len() {
         match bytes[i] {
             b'\'' if !in_double => in_single = !in_single,
@@ -187,7 +196,7 @@ fn strip_inline_comment(s: &str) -> &str {
                 }
             }
             b'#' if !in_single && !in_double => {
-                if i == 0 || bytes[i - 1].is_ascii_whitespace() {
+                if i > lead && bytes[i - 1].is_ascii_whitespace() {
                     return &s[..i];
                 }
             }
@@ -437,6 +446,24 @@ mod tests {
         assert_eq!(meta.frontmatter["path"].as_str(), Some("C:\\"));
         let meta = parse_note_metadata("---\nq: \"say \\\"hi\\\" \\\\ \\d\"\n---\n");
         assert_eq!(meta.frontmatter["q"].as_str(), Some("say \"hi\" \\ \\d"));
+    }
+
+    #[test]
+    fn hash_tags_in_front_matter_are_values_not_comments() {
+        let meta = parse_note_metadata(
+            "---\ntags:\n  - #project\n  - #idea # why\n  - # only a comment\nother: #draft\n\
+             title: Issue #5\nitems:\n  - Issue #5\n  - a#b\nnote: # nothing\n---\n",
+        );
+        assert!(meta.tags.contains(&"project".to_owned()), "{:?}", meta.tags);
+        assert!(meta.tags.contains(&"idea".to_owned()), "{:?}", meta.tags);
+        assert_eq!(meta.frontmatter["tags"].as_array().unwrap().len(), 3);
+        assert!(meta.frontmatter["tags"][2].is_null());
+        assert_eq!(meta.frontmatter["other"].as_str(), Some("#draft"));
+        // A `#` after a space is a comment in list items as at the top level.
+        assert_eq!(meta.frontmatter["title"].as_str(), Some("Issue"));
+        assert_eq!(meta.frontmatter["items"][0].as_str(), Some("Issue"));
+        assert_eq!(meta.frontmatter["items"][1].as_str(), Some("a#b"));
+        assert!(meta.frontmatter["note"].is_null());
     }
 
     #[test]
