@@ -48,6 +48,7 @@ impl AppState {
     /// Answer waiting requests. Returns whether any did something to show.
     pub fn poll_api(&mut self) -> bool {
         let mut changed = false;
+        let mut caught_up = false;
         for _ in 0..CALLS_PER_FRAME {
             let Some(call) = self.api.as_ref().and_then(|s| s.try_recv()) else {
                 break;
@@ -55,6 +56,13 @@ impl AppState {
             // Its caller gave up waiting; running it now could apply a retried write twice.
             if call.is_cancelled() {
                 continue;
+            }
+            // What was typed reaches the index (links, tags, search) before a call reads it,
+            // and before a rename retargets links from it. Once per poll: nothing is typed
+            // between the calls of one poll.
+            if !caught_up {
+                self.poll_note_updates(true);
+                caught_up = true;
             }
             // Full-text search reads every note: on a worker, so the editor stays responsive.
             if call.method == "search.text" {

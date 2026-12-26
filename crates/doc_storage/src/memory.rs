@@ -166,6 +166,16 @@ impl VaultStore for MemoryStore {
         Ok((text.clone(), content_hash(text)))
     }
 
+    fn file_info(&self, rel_path: &Path) -> Option<crate::store::FileInfo> {
+        let key = normalize_slash_path(&normalize_safe_rel_path(rel_path).ok()?);
+        let inner = self.inner.read().unwrap();
+        inner.files.get(&key).map(|text| crate::store::FileInfo {
+            size: text.len() as u64,
+            // Unknown: callers comparing stats read the note to be sure.
+            modified: None,
+        })
+    }
+
     fn write_note(&self, rel_path: &Path, content: &str) -> Result<[u8; 32]> {
         let clean = normalize_safe_rel_path(rel_path)?;
         let key = normalize_slash_path(&clean);

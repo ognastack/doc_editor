@@ -18,5 +18,7 @@ pub use state::{
 pub use theme::EditorTheme;
 pub use views::shell::app_view;
 pub use views::welcome::find_demo_vault_dir;
-pub use views::window::{main_window_focus, main_window_poll};
+pub use views::window::{
+    main_window_close, main_window_focus, main_window_poll, on_quit, on_quit_request,
+};
 pub use windows::{MAIN_WINDOW, WindowContent, WindowEvent, WindowScope};

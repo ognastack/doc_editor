@@ -49,9 +49,8 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         | NEW_VAULT
         | SWITCH_VAULT
         | CLOSE_VAULT
+        // Saves the active tab if it can be saved without asking (never over a conflict).
         | SAVE_ACTIVE_NOTE
-        | OVERWRITE_ACTIVE_TO_DISK
-        | RELOAD_ACTIVE_FROM_DISK
         | CYCLE_VIEW_MODE
         | VIEW_EDITOR
         | VIEW_SPLIT
@@ -72,6 +71,9 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         | QUICK_CAPTURE
         // Opens (or focuses) the graph window.
         | OPEN_VAULT_GRAPH => CommandTarget::Anywhere,
+        // Reload from Disk and Keep Mine drop or overwrite a version of the main window's
+        // active note: from a window that isn't that note's editor (which handles them on its
+        // own note), they run where the note they act on can be seen.
         // The quick switcher, find, new note/folder, formatting, the agent and search panes,
         // closing a tab, and any ID not listed. Plugin commands land here too, but
         // `execute_command` runs them in the window that asked: their effects already reach

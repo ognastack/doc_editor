@@ -57,7 +57,8 @@ impl AppState {
         }
     }
 
-    /// Open an absolute note path if it lies in the open vault.
+    /// Open an absolute file path if it lies in the open vault: a note in the editor, any
+    /// other file in its viewer (as a note it would be edited and autosaved as Markdown).
     fn open_note_at(&mut self, note: &Path) {
         if let Some(rel) = self
             .kernel
@@ -65,7 +66,7 @@ impl AppState {
             .as_ref()
             .and_then(|st| st.relativize(note))
         {
-            self.open_note(&rel, None);
+            self.open_file(&rel);
         }
     }
 
@@ -151,6 +152,9 @@ impl AppState {
         // Drafts were written before the vault closed; their paths could name the next
         // vault's notes.
         self.windows.diagram_drafts.clear();
+        // Drawing pads name files by vault path: a late toolbar click or stroke in a closing
+        // window must not save into the next vault's file of the same name.
+        self.windows.drawing_pads.clear();
         // Viewer documents are keyed by note path, which the next vault can reuse.
         self.viewer_docs.clear();
         // Work handed to the main window, and a pending window save, were for the old
@@ -233,7 +237,9 @@ impl AppState {
                 .as_ref()
                 .and_then(|st| st.relativize(path))
             {
-                self.open_note(&rel, None);
+                // A file of the vault that isn't a note shows in its viewer: as a note it
+                // would be edited and autosaved as Markdown, and indexed as one.
+                self.open_file(&rel);
                 continue;
             }
             let home = doc_storage::user_home_dir();
@@ -515,12 +521,19 @@ impl AppState {
     }
 
     pub fn reload_active_from_disk(&mut self) {
+        if let Some(idx) = self.kernel.buffers.active_index {
+            self.reload_note_from_disk(idx);
+        }
+    }
+
+    /// Replace buffer `idx`'s text with the disk's, dropping its unsaved edits (Reload).
+    pub fn reload_note_from_disk(&mut self, idx: usize) {
         let Some(store) = self.kernel.store.clone() else {
             return;
         };
-        let Some(idx) = self.kernel.buffers.active_index else {
+        if idx >= self.kernel.buffers.buffers.len() {
             return;
-        };
+        }
         let rel = self.kernel.buffers.buffers[idx].rel_path.clone();
         let id = self.kernel.buffers.buffers[idx].id.clone();
         match store.read_note(&rel) {
@@ -537,6 +550,9 @@ impl AppState {
                 buf.dirty = false;
                 buf.last_edit_at = None;
                 buf.conflict_on_disk = false;
+                // Its windows take the disk's text now: a keystroke there before the next
+                // sync would otherwise put the dropped edits back.
+                self.sync_note_views(idx, super::note_windows::EditFrom::Tab);
                 self.recompute_find_matches();
                 self.sync_plugins_after_change();
                 self.set_status("Reloaded from disk");
@@ -633,6 +649,12 @@ impl AppState {
             return;
         };
         let id = buf.id.clone();
+        if self.preview_click_is_stale(&id) {
+            return;
+        }
+        let Some(buf) = self.active_buffer() else {
+            return;
+        };
         let raw = buf.content.clone();
         if let Some((updated, _checked)) =
             toggle_checkbox_in_segment(&raw, segment_markdown, task_map, open_bracket_offset)
@@ -724,6 +746,9 @@ impl AppState {
             Some(p) if !p.as_os_str().is_empty() => p.join(trimmed),
             _ => PathBuf::from(trimmed),
         };
+        // A pending update for what was just typed names the note by its old path: run it
+        // now, so the index the rename works from has the note's latest text and links.
+        self.poll_note_updates(true);
         match self.kernel.rename_entry(&old_rel, &new_rel) {
             Ok(final_rel) => {
                 self.after_rename_in_ui(&old_rel, &final_rel);
@@ -1120,6 +1145,25 @@ mod tests {
             s.active_buffer().map(|b| b.rel_path.clone()),
             Some(PathBuf::from("Second.md"))
         );
+
+        // A file of the vault that isn't a note shows in its viewer, not as a note's tab.
+        std::fs::write(a.path().join("data.csv"), "a,b\n1,2\n").unwrap();
+        s.kernel.refresh_file_list().unwrap();
+        let open = s.kernel.buffers.buffers.len();
+        s.open_paths(&[a.path().join("data.csv")]);
+        assert_eq!(s.kernel.buffers.buffers.len(), open);
+        assert_eq!(s.files.main, Some(PathBuf::from("data.csv")));
+        assert!(!s.kernel.index.contains_note(Path::new("data.csv")));
+
+        // The same for a file of another folder, opened as its vault.
+        let b = vault(&["B.md"]);
+        std::fs::create_dir(b.path().join(".obsidian")).unwrap();
+        std::fs::write(b.path().join("table.csv"), "x,y\n").unwrap();
+        s.open_paths(&[b.path().join("table.csv")]);
+        assert!(s.kernel.is_open_vault(b.path()));
+        assert_eq!(s.files.main, Some(PathBuf::from("table.csv")));
+        assert!(s.kernel.buffers.position_by_id("table.csv").is_none());
+        assert!(!s.kernel.index.contains_note(Path::new("table.csv")));
     }
 }
 

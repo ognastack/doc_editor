@@ -390,9 +390,10 @@ impl AppState {
             word_count: words,
             char_count: chars,
         });
-        if let Some(tx) = &self.autosave_wake_tx {
-            let _ = tx.send(now + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
-        }
+        self.schedule_wake(
+            super::WakeKind::Note,
+            now + AUTOSAVE_DEBOUNCE + Duration::from_millis(25),
+        );
         if self.find.open {
             self.recompute_find_matches();
         }
@@ -437,6 +438,21 @@ impl AppState {
                 self.set_window_mode(key, next);
             }
             SAVE_ACTIVE_NOTE => self.save_window_note(key),
+            // The window's note, not the main window's active tab.
+            RELOAD_ACTIVE_FROM_DISK | OVERWRITE_ACTIVE_TO_DISK => {
+                let idx = self
+                    .windows
+                    .editors
+                    .get(key)
+                    .and_then(|w| self.kernel.buffers.position_by_path(&w.note));
+                if let Some(idx) = idx {
+                    if command_id == RELOAD_ACTIVE_FROM_DISK {
+                        self.reload_note_from_disk(idx);
+                    } else {
+                        self.overwrite_note_to_disk(idx);
+                    }
+                }
+            }
             // Find works on the main window's tab; from a window it would take the keyboard
             // away to another window. Not yet in editor windows.
             OPEN_FIND | OPEN_FIND_REPLACE => {}
@@ -454,7 +470,9 @@ impl AppState {
             return;
         };
         if self.kernel.buffers.buffers[idx].conflict_on_disk {
-            self.set_status("This note changed on disk: reload or overwrite it from its tab");
+            self.set_status(
+                "This note changed on disk: Reload from Disk or Keep Mine to resolve it",
+            );
             return;
         }
         if let Err(e) = self.kernel.save_buffer(idx) {
@@ -836,6 +854,96 @@ mod tests {
             std::fs::read_to_string(dir.path().join("Plan.md")).unwrap(),
             "**word**"
         );
+    }
+
+    /// `name`'s tab typed in, then changed on disk by another app.
+    fn conflicted_tab(s: &mut AppState, dir: &TempDir, name: &str) {
+        s.open_note(Path::new(name), None);
+        type_in_tab(s, 0, "mine ");
+        std::fs::write(dir.path().join(name), "theirs").unwrap();
+        let idx = s.kernel.buffers.position_by_id(name).unwrap();
+        s.kernel.buffers.buffers[idx].conflict_on_disk = true;
+    }
+
+    fn on_disk(dir: &TempDir, name: &str) -> String {
+        std::fs::read_to_string(dir.path().join(name)).unwrap()
+    }
+
+    #[test]
+    fn switching_tabs_or_saving_never_writes_over_a_disk_conflict() {
+        let dir = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "# Plan")]);
+        let mut s = state_in(&dir);
+        conflicted_tab(&mut s, &dir, "Plan.md");
+
+        // Switching away leaves both versions and the conflict.
+        s.select_tab("Welcome.md");
+        assert_eq!(on_disk(&dir, "Plan.md"), "theirs");
+        let idx = s.kernel.buffers.position_by_id("Plan.md").unwrap();
+        assert!(s.kernel.buffers.buffers[idx].conflict_on_disk);
+
+        // Cmd/Ctrl+S refuses; Keep Mine overwrites.
+        s.select_tab("Plan.md");
+        in_window(&mut s, crate::windows::MAIN_WINDOW, |s, tx| {
+            s.execute_command(core_commands::SAVE_ACTIVE_NOTE, tx)
+        });
+        assert_eq!(on_disk(&dir, "Plan.md"), "theirs");
+        assert!(s.kernel.buffers.buffers[idx].conflict_on_disk);
+        in_window(&mut s, crate::windows::MAIN_WINDOW, |s, tx| {
+            s.execute_command(core_commands::OVERWRITE_ACTIVE_TO_DISK, tx)
+        });
+        assert_eq!(on_disk(&dir, "Plan.md"), "mine # Plan");
+        assert!(!s.kernel.buffers.buffers[idx].conflict_on_disk);
+
+        // A note with no conflict still saves on Cmd/Ctrl+S.
+        type_in_tab(&mut s, 0, "more ");
+        in_window(&mut s, crate::windows::MAIN_WINDOW, |s, tx| {
+            s.execute_command(core_commands::SAVE_ACTIVE_NOTE, tx)
+        });
+        assert_eq!(on_disk(&dir, "Plan.md"), "more mine # Plan");
+    }
+
+    #[test]
+    fn reload_and_keep_mine_act_on_the_note_of_the_window_they_run_in() {
+        let dir = vault(&[("Welcome.md", "# Welcome"), ("Plan.md", "# Plan")]);
+        let mut s = state_in(&dir);
+        conflicted_tab(&mut s, &dir, "Welcome.md");
+        let key = s.open_note_window(Path::new("Plan.md")).unwrap();
+        type_in_window(&mut s, &key, " draft");
+        std::fs::write(dir.path().join("Plan.md"), "# Plan from disk").unwrap();
+        let plan = s.kernel.buffers.position_by_id("Plan.md").unwrap();
+        s.kernel.buffers.buffers[plan].conflict_on_disk = true;
+
+        // Reload in Plan's window reloads Plan, not the main window's tab.
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::RELOAD_ACTIVE_FROM_DISK, tx)
+        });
+        assert_eq!(buffer_text(&s, "Plan.md"), "# Plan from disk");
+        assert_eq!(
+            s.windows.editors[&key].view.edit.text, "# Plan from disk",
+            "the window has the disk's text at once"
+        );
+        assert_eq!(buffer_text(&s, "Welcome.md"), "mine # Welcome");
+        let welcome = s.kernel.buffers.position_by_id("Welcome.md").unwrap();
+        assert!(s.kernel.buffers.buffers[welcome].conflict_on_disk);
+
+        // Keep Mine in the window writes Plan only.
+        type_in_window(&mut s, &key, "!");
+        let plan = s.kernel.buffers.position_by_id("Plan.md").unwrap();
+        s.kernel.buffers.buffers[plan].conflict_on_disk = true;
+        in_window(&mut s, &key, |s, tx| {
+            s.execute_command(core_commands::OVERWRITE_ACTIVE_TO_DISK, tx)
+        });
+        assert_eq!(on_disk(&dir, "Plan.md"), "# Plan from disk!");
+        assert_eq!(on_disk(&dir, "Welcome.md"), "theirs");
+
+        // From a window that edits no note they wait for the main window, where the note
+        // they act on is seen.
+        let capture = s.open_window(crate::windows::WindowContent::QuickCapture);
+        in_window(&mut s, &capture, |s, tx| {
+            s.execute_command(core_commands::OVERWRITE_ACTIVE_TO_DISK, tx)
+        });
+        assert_eq!(on_disk(&dir, "Welcome.md"), "theirs");
+        assert!(s.windows.pending_main_command.is_some());
     }
 
     #[test]

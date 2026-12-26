@@ -20,6 +20,7 @@ pub mod paste;
 mod plugin_bridge;
 mod plugin_windows;
 pub mod preview;
+mod quit;
 mod scroll;
 pub mod slash;
 mod tables;
@@ -163,7 +164,7 @@ pub struct AppState {
     pub plugins: Box<dyn PluginRuntime>,
 
     pub waker: Option<Waker>,
-    pub autosave_wake_tx: Option<Sender<Instant>>,
+    pub autosave_wake_tx: Option<Sender<(WakeKind, Instant)>>,
     /// Notes typed in whose index, preview and plugins update once typing pauses, with when
     /// (see `state::typing`).
     pub pending_note_updates: Vec<(String, Instant)>,
@@ -239,6 +240,8 @@ pub struct AppState {
 
     // Status message
     pub status_message: Option<(String, Instant)>,
+    /// When a quit was last held for edits that couldn't be saved (see `state::quit`).
+    pub quit_held_at: Option<Instant>,
 
     // Disable disk config persistence during headless test scenes
     pub persist_enabled: bool,
@@ -300,6 +303,7 @@ impl AppState {
             viewer_docs: HashMap::new(),
             slash: Default::default(),
             status_message: None,
+            quit_held_at: None,
             persist_enabled: true,
         };
         {
@@ -335,30 +339,11 @@ impl AppState {
         self.preview.images = Some(Arc::new(ImageCache::new(wake.clone())));
         self.plugins.attach_wake(Some(wake.clone()));
 
-        let (tx, rx) = mpsc::channel::<Instant>();
+        let (tx, rx) = mpsc::channel::<(WakeKind, Instant)>();
         let timer_wake = wake.clone();
         let _ = thread::Builder::new()
             .name("autosave-timer".into())
-            .spawn(move || {
-                let mut next_deadline: Option<Instant> = None;
-                loop {
-                    let wait = next_deadline.map(|d| d.saturating_duration_since(Instant::now()));
-                    match wait {
-                        Some(dur) => match rx.recv_timeout(dur) {
-                            Ok(new_dl) => next_deadline = Some(new_dl),
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
-                                next_deadline = None;
-                                timer_wake();
-                            }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        },
-                        None => match rx.recv() {
-                            Ok(new_dl) => next_deadline = Some(new_dl),
-                            Err(_) => break,
-                        },
-                    }
-                }
-            });
+            .spawn(move || run_wake_timer(rx, move || timer_wake()));
         self.autosave_wake_tx = Some(tx);
         self.waker = Some(wake.clone());
 
@@ -467,28 +452,74 @@ impl AppState {
         self.reprepare_viewer_docs();
     }
 
+    /// Save the active tab's edits (switching tabs). A tab in conflict with the disk is left
+    /// alone: it waits for Reload or Keep Mine, like autosave does.
     pub fn flush_active_if_dirty(&mut self) {
         if let Some(idx) = self.kernel.buffers.active_index
+            && !self.kernel.buffers.buffers[idx].conflict_on_disk
             && let Err(e) = self.kernel.save_buffer(idx)
         {
             self.set_status(format!("Save failed: {e}"));
         }
     }
 
+    /// Save everything before the windows close (switching or closing the vault, quitting):
+    /// a diagram window's draft that can't go into its block is added at its note's end.
     pub fn flush_all_dirty(&mut self) {
         // Diagram windows' last edits go into their notes first.
         self.flush_diagram_windows();
+        self.flush_dirty_notes();
+    }
+
+    /// Save everything while the windows stay open (before an agent reads the vault): a
+    /// diagram window in conflict with its note keeps its draft and its choice.
+    pub fn flush_all_dirty_keeping_windows(&mut self) {
+        self.write_diagram_windows();
+        self.flush_dirty_notes();
+    }
+
+    fn flush_dirty_notes(&mut self) {
         if let Some((path, err)) = self.kernel.flush_all_dirty().first() {
             self.set_status(format!("Save failed for {}: {err}", path.display()));
         }
     }
 
+    /// Save the active tab now (`Cmd/Ctrl+S`). A tab whose file changed on disk while it had
+    /// unsaved edits is not saved over the other version: that takes Keep Mine.
+    pub fn save_active_note(&mut self) {
+        let Some(idx) = self.kernel.buffers.active_index else {
+            return;
+        };
+        if self.kernel.buffers.buffers[idx].conflict_on_disk {
+            let name = self.kernel.buffers.buffers[idx].id.clone();
+            self.set_status(format!(
+                "{name} changed on disk: Reload from Disk or Keep Mine to resolve it"
+            ));
+            return;
+        }
+        match self.kernel.save_buffer(idx) {
+            Ok(_) => {
+                self.sync_plugins_after_change();
+                self.set_status("Saved");
+            }
+            Err(e) => self.set_status(format!("Save failed: {e}")),
+        }
+    }
+
+    /// Write the active tab to disk, over the disk's version if that changed (Keep Mine).
     pub fn force_save_active(&mut self) {
         let Some(idx) = self.kernel.buffers.active_index else {
             return;
         };
-        self.kernel.buffers.buffers[idx].dirty = true;
-        match self.kernel.save_buffer(idx) {
+        self.overwrite_note_to_disk(idx);
+    }
+
+    /// Write buffer `idx` to disk, over the disk's version if that changed (Keep Mine).
+    pub fn overwrite_note_to_disk(&mut self, idx: usize) {
+        if idx >= self.kernel.buffers.buffers.len() {
+            return;
+        }
+        match self.kernel.keep_mine(idx) {
             Ok(_) => {
                 self.sync_plugins_after_change();
                 self.set_status("Saved");
@@ -698,5 +729,115 @@ impl AppState {
         if self.persist_enabled {
             let _ = self.kernel.config.save_default();
         }
+    }
+}
+
+/// What a wake-up deadline is for: each kind has its own delay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeKind {
+    /// A note's autosave (typing in a tab or a window, an agent's edit).
+    Note,
+    /// A diagram window's draft going into its note.
+    Diagram,
+}
+
+impl AppState {
+    /// Have the UI woken at `at` for an autosave of this kind.
+    pub(crate) fn schedule_wake(&self, kind: WakeKind, at: Instant) {
+        if let Some(tx) = &self.autosave_wake_tx {
+            let _ = tx.send((kind, at));
+        }
+    }
+}
+
+/// Wake the UI at the deadlines sent on `rx` (autosaves of notes and diagram drafts), until
+/// the sender is dropped. Only the latest deadline of each kind is kept: a later one of the
+/// same kind (the next key typed) makes the earlier one moot, since a wake-up saves everything
+/// due, so typing doesn't wake the app once per key. But an earlier deadline of the other kind
+/// (a diagram's shorter delay) never replaces a later one still to come, or that note would
+/// wait for the next key.
+fn run_wake_timer(rx: mpsc::Receiver<(WakeKind, Instant)>, wake: impl Fn()) {
+    let mut deadlines: [Option<Instant>; 2] = [None, None];
+    let slot = |kind: WakeKind| match kind {
+        WakeKind::Note => 0,
+        WakeKind::Diagram => 1,
+    };
+    loop {
+        let next = deadlines.iter().flatten().min().copied();
+        let received = match next {
+            Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        match received {
+            Ok((kind, deadline)) => {
+                let d = &mut deadlines[slot(kind)];
+                *d = Some(d.map_or(deadline, |old| old.max(deadline)));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let now = Instant::now();
+                for d in &mut deadlines {
+                    if d.is_some_and(|d| d <= now) {
+                        *d = None;
+                    }
+                }
+                wake();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    fn counting_timer() -> (
+        mpsc::Sender<(WakeKind, Instant)>,
+        Arc<AtomicUsize>,
+        thread::JoinHandle<()>,
+    ) {
+        let (tx, rx) = mpsc::channel::<(WakeKind, Instant)>();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let timer = thread::spawn(move || {
+            run_wake_timer(rx, move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        (tx, wakes, timer)
+    }
+
+    #[test]
+    fn an_earlier_deadline_does_not_cancel_a_later_one() {
+        let (tx, wakes, timer) = counting_timer();
+        let start = Instant::now();
+        // A note's autosave, then a diagram's shorter one sent just after.
+        tx.send((WakeKind::Note, start + Duration::from_millis(250)))
+            .unwrap();
+        tx.send((WakeKind::Diagram, start + Duration::from_millis(60)))
+            .unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(wakes.load(Ordering::SeqCst), 2, "woken for both deadlines");
+        drop(tx);
+        timer.join().unwrap();
+    }
+
+    #[test]
+    fn typing_wakes_once_after_the_last_key_not_once_per_key() {
+        let (tx, wakes, timer) = counting_timer();
+        // Twenty keys about 5 ms apart, each pushing the note's autosave 150 ms past itself, as
+        // typing does. The deadline follows each key, so a slow machine that oversleeps still
+        // types faster than the autosave delay.
+        for _ in 0..20 {
+            tx.send((WakeKind::Note, Instant::now() + Duration::from_millis(150)))
+                .unwrap();
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        drop(tx);
+        timer.join().unwrap();
     }
 }

@@ -139,9 +139,8 @@ impl AppState {
                     self.close_tab(&id);
                 }
             }
-            core_commands::SAVE_ACTIVE_NOTE | core_commands::OVERWRITE_ACTIVE_TO_DISK => {
-                self.force_save_active();
-            }
+            core_commands::SAVE_ACTIVE_NOTE => self.save_active_note(),
+            core_commands::OVERWRITE_ACTIVE_TO_DISK => self.force_save_active(),
             core_commands::RELOAD_ACTIVE_FROM_DISK => {
                 self.reload_active_from_disk();
             }

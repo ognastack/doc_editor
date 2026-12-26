@@ -48,6 +48,9 @@ pub struct LocalFsStore {
 /// Compatibility alias for local filesystem vaults.
 pub type Vault = LocalFsStore;
 
+/// The largest note read into memory (and so into an editor buffer).
+pub const MAX_NOTE_BYTES: u64 = 64 << 20;
+
 /// `O_NONBLOCK`, for opening a file that might be a pipe without waiting.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const O_NONBLOCK: i32 = 0o4000;
@@ -99,7 +102,9 @@ impl LocalFsStore {
         // The entry itself exists (or is a symlink, possibly dangling): resolve it fully.
         if fs::symlink_metadata(&abs).is_ok() {
             let canonical = fs::canonicalize(&abs).map_err(|_| traversal())?;
-            if !canonical.starts_with(&self.root) {
+            // A link to the vault itself (`self -> .`) names the vault, not an entry in it:
+            // deleting or writing "it" must never reach the root folder.
+            if !canonical.starts_with(&self.root) || canonical == self.root {
                 return Err(traversal());
             }
             return Ok(canonical);
@@ -146,10 +151,35 @@ impl LocalFsStore {
         Ok(abs)
     }
 
+    /// Resolve a path to the entry itself, for removing or renaming it: like
+    /// [`Self::resolve_visible`], except that a symlink in the last component is not followed,
+    /// so deleting or renaming a link acts on the link, never on the file or folder it points
+    /// to.
+    fn resolve_entry(&self, rel_path: &Path) -> Result<PathBuf> {
+        let clean = self.normalize_rel_path(rel_path)?;
+        let Some(name) = clean.file_name() else {
+            return Err(StorageError::InvalidName(rel_path.display().to_string()));
+        };
+        if should_ignore_entry(&name.to_string_lossy()) {
+            return Err(StorageError::PermissionDenied(format!(
+                "hidden or ignored path: {}",
+                rel_path.display()
+            )));
+        }
+        let parent = match clean.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(parent) => self.resolve_visible(parent)?,
+            None => self.root.clone(),
+        };
+        Ok(parent.join(name))
+    }
+
     /// Convert an absolute path inside the vault into a vault-relative path.
     pub fn relativize(&self, abs_path: &Path) -> Option<PathBuf> {
-        if let Ok(stripped) = abs_path.strip_prefix(&self.root) {
-            return Some(stripped.to_path_buf());
+        // `root/../x` is not inside the vault, whatever its first components say.
+        if let Ok(stripped) = abs_path.strip_prefix(&self.root)
+            && let Ok(clean) = normalize_safe_rel_path(stripped)
+        {
+            return Some(clean);
         }
         if let Ok(canonical) = fs::canonicalize(abs_path) {
             if let Ok(stripped) = canonical.strip_prefix(&self.root) {
@@ -174,7 +204,10 @@ impl LocalFsStore {
             let Ok(entry) = entry_res else {
                 continue;
             };
-            let file_name = entry.file_name().to_string_lossy().to_string();
+            // The path keeps the real name (a name that isn't UTF-8 must still open);
+            // only what is shown is made readable.
+            let os_name = entry.file_name();
+            let file_name = os_name.to_string_lossy().to_string();
             if should_ignore_entry(&file_name) {
                 continue;
             }
@@ -182,11 +215,7 @@ impl LocalFsStore {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            let rel_path = if rel_dir.as_os_str().is_empty() {
-                PathBuf::from(&file_name)
-            } else {
-                rel_dir.join(&file_name)
-            };
+            let rel_path = rel_dir.join(&os_name);
 
             if meta.is_dir() {
                 let children = self.scan_dir(&abs_path, &rel_path)?;
@@ -308,7 +337,19 @@ impl LocalFsStore {
         if !abs.exists() {
             return Err(StorageError::NotFound(rel_path.to_path_buf()));
         }
-        let bytes = fs::read(&abs)?;
+        // Like `read_file_bytes`: a pipe or device named `x.md` must not hang the caller, and a
+        // huge file must not be read whole into memory.
+        let (bytes, size) = self.read_file_bytes(rel_path, MAX_NOTE_BYTES + 1)?;
+        if size > MAX_NOTE_BYTES || bytes.len() as u64 > MAX_NOTE_BYTES {
+            return Err(StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "{} is larger than {} MiB",
+                    rel_path.display(),
+                    MAX_NOTE_BYTES >> 20
+                ),
+            )));
+        }
         let text = String::from_utf8(bytes)
             .map_err(|_| StorageError::InvalidUtf8(rel_path.to_path_buf()))?;
         let hash = content_hash(&text);
@@ -344,8 +385,10 @@ impl LocalFsStore {
         if let Some(parent) = abs.parent() {
             fs::create_dir_all(parent)?;
         }
-        // A link could point anywhere (a note, a file outside the vault): never write through it.
-        if fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
+        // A link could point anywhere (a note, another file): never write through it. `abs`
+        // has the link already followed, so look at the entry itself.
+        let entry = self.resolve_entry(&normalized)?;
+        if fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(StorageError::PermissionDenied(format!(
                 "{} is a link",
                 normalized.display()
@@ -402,8 +445,16 @@ impl LocalFsStore {
             }
             Err(e) => return Err(e.into()),
         };
-        file.write_all(initial_content.as_bytes())?;
-        file.sync_all()?;
+        // A note half written (the disk filled up) isn't left behind.
+        if let Err(e) = file
+            .write_all(initial_content.as_bytes())
+            .and_then(|_| file.sync_all())
+        {
+            drop(file);
+            let _ = fs::remove_file(&abs);
+            return Err(e.into());
+        }
+        sync_parent_dir(&abs);
         Ok(normalized)
     }
 
@@ -452,8 +503,9 @@ impl LocalFsStore {
 
     pub fn rename_entry(&self, old_rel: &Path, new_rel: &Path) -> Result<PathBuf> {
         let old_clean = self.normalize_rel_path(old_rel)?;
-        let old_abs = self.resolve_visible(&old_clean)?;
-        if !old_abs.exists() {
+        // A link is renamed itself, not the file it points to.
+        let old_abs = self.resolve_entry(&old_clean)?;
+        if fs::symlink_metadata(&old_abs).is_err() {
             return Err(StorageError::NotFound(old_clean));
         }
 
@@ -466,8 +518,16 @@ impl LocalFsStore {
         if old_clean == new_clean {
             return Ok(new_clean);
         }
-        let new_abs = self.resolve_visible(&new_clean)?;
-        if new_abs.exists() {
+        // A folder can't move into itself (and would leave the new parents behind).
+        if new_clean.starts_with(&old_clean) {
+            return Err(StorageError::InvalidName(format!(
+                "can't move {} into itself",
+                old_clean.display()
+            )));
+        }
+        let new_abs = self.resolve_entry(&new_clean)?;
+        // Not following links: a dangling link at the new name is still in the way.
+        if fs::symlink_metadata(&new_abs).is_ok() && !is_case_only_rename(&old_abs, &new_abs) {
             return Err(StorageError::AlreadyExists(new_clean));
         }
         if let Some(parent) = new_abs.parent() {
@@ -478,11 +538,12 @@ impl LocalFsStore {
     }
 
     pub fn trash_entry(&self, rel_path: &Path) -> Result<()> {
-        let abs = self.resolve_visible(rel_path)?;
-        if !abs.exists() {
+        // A link goes to the trash itself, never the file or folder it points to.
+        let abs = self.resolve_entry(rel_path)?;
+        if fs::symlink_metadata(&abs).is_err() {
             return Err(StorageError::NotFound(rel_path.to_path_buf()));
         }
-        trash::delete(&abs).map_err(|e| StorageError::Trash(e.to_string()))
+        move_to_trash(&abs).map_err(|e| StorageError::Trash(e.to_string()))
     }
 }
 
@@ -496,7 +557,7 @@ impl VaultStore for LocalFsStore {
     }
 
     fn modified_time(&self, rel_path: &Path) -> Option<std::time::SystemTime> {
-        let abs = LocalFsStore::resolve_safe(self, rel_path).ok()?;
+        let abs = LocalFsStore::resolve_visible(self, rel_path).ok()?;
         fs::metadata(abs).ok()?.modified().ok()
     }
 
@@ -533,6 +594,16 @@ impl VaultStore for LocalFsStore {
         })
     }
 
+    fn same_file(&self, a: &Path, b: &Path) -> bool {
+        match (
+            LocalFsStore::resolve_visible(self, a),
+            LocalFsStore::resolve_visible(self, b),
+        ) {
+            (Ok(a), Ok(b)) => same_file::is_same_file(a, b).unwrap_or(false),
+            _ => false,
+        }
+    }
+
     fn read_note(&self, rel_path: &Path) -> Result<(String, [u8; 32])> {
         LocalFsStore::read_note(self, rel_path)
     }
@@ -564,6 +635,47 @@ impl VaultStore for LocalFsStore {
     fn trash_entry(&self, rel_path: &Path) -> Result<()> {
         LocalFsStore::trash_entry(self, rel_path)
     }
+}
+
+/// Whether renaming `old` to `new` only changes the case of its name on a file system that
+/// ignores case (macOS, Windows), where `new` "exists" because it is `old` itself.
+fn is_case_only_rename(old: &Path, new: &Path) -> bool {
+    let (Some(a), Some(b)) = (old.file_name(), new.file_name()) else {
+        return false;
+    };
+    if old.parent() != new.parent()
+        || a == b
+        || a.to_string_lossy().to_lowercase() != b.to_string_lossy().to_lowercase()
+    {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::symlink_metadata(old), fs::symlink_metadata(new)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        // The final path names the real entry, with its real case, on Windows.
+        match (fs::canonicalize(old), fs::canonicalize(new)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Make a new or renamed entry in `path`'s folder durable (best effort, Unix only: Windows
+/// can't open a folder this way).
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        let _ = fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Folders containing these marker directories are explicit vaults.
@@ -644,14 +756,33 @@ pub fn normalize_safe_rel_path(rel_path: &Path) -> Result<PathBuf> {
 /// file. Existing permissions are preserved. The temp name starts with `.` so the vault watcher
 /// and scanners ignore it.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_with(path, bytes, false)
+}
+
+/// [`atomic_write`] for a file only its owner may read (mode `0o600` on Unix), from the
+/// moment its temp file exists.
+pub(crate) fn atomic_write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_with(path, bytes, true)
+}
+
+fn atomic_write_with(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
+    // Only the start of the name: the whole of a long one (up to 255 bytes, the limit) plus the
+    // suffix would be a name too long to create.
+    let name: String = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".into());
+        .unwrap_or_else(|| "file".into())
+        .chars()
+        .scan(0, |len, c| {
+            *len += c.len_utf8();
+            (*len <= 48).then_some(c)
+        })
+        .collect();
+    let existing = fs::metadata(path).ok().filter(|m| m.is_file());
     // `create_new` never follows or reuses an existing entry (a symlink planted at the temp
     // name cannot redirect the write); the name also mixes in the clock so it is not guessable.
     let nanos = std::time::SystemTime::now()
@@ -665,11 +796,19 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             std::process::id(),
             COUNTER.fetch_add(1, AtomicOrdering::Relaxed)
         ));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
+        let mut open = fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            // Never readable by more people than the file it replaces, even while written.
+            if private {
+                open.mode(0o600);
+            } else if let Some(meta) = &existing {
+                open.mode(meta.permissions().mode() & 0o7777);
+            }
+        }
+        match open.open(&tmp) {
             Ok(file) => break (tmp, file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
                 attempt += 1;
@@ -682,13 +821,21 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        if let Ok(meta) = fs::metadata(path) {
+        if private {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+            }
+        } else if let Some(meta) = &existing {
             fs::set_permissions(&tmp, meta.permissions())?;
         }
         fs::rename(&tmp, path)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
+    } else {
+        sync_parent_dir(path);
     }
     result
 }
@@ -744,10 +891,217 @@ pub(crate) fn sort_nodes(nodes: &mut [VaultNode]) {
     });
 }
 
+/// Move `abs` to the system Trash.
+fn move_to_trash(abs: &Path) -> std::result::Result<(), trash::Error> {
+    // macOS trashes through Finder by default, which keeps "Put Back". Finder doesn't answer on
+    // headless machines (CI), so tests move the file to the Trash directly; what they check is
+    // which path is trashed, not how.
+    #[cfg(all(test, target_os = "macos"))]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut ctx = trash::TrashContext::default();
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+        ctx.delete(abs)
+    }
+    #[cfg(not(all(test, target_os = "macos")))]
+    {
+        trash::delete(abs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_vault_itself_is_never_the_vault() {
+        let base = TempDir::new().unwrap();
+        let vault_dir = base.path().join("vault");
+        fs::create_dir_all(&vault_dir).unwrap();
+        fs::write(vault_dir.join("Keep.md"), "keep").unwrap();
+        std::os::unix::fs::symlink(".", vault_dir.join("self_link")).unwrap();
+        std::os::unix::fs::symlink(".", vault_dir.join("self_link.md")).unwrap();
+        let vault = Vault::open(&vault_dir).unwrap();
+
+        assert!(vault.resolve_safe(Path::new("self_link")).is_err());
+        assert!(vault.write_note(Path::new("self_link.md"), "x").is_err());
+        // Trashing the link removes the link, never the vault it points to.
+        vault.trash_entry(Path::new("self_link")).unwrap();
+        assert!(vault_dir.is_dir());
+        assert_eq!(
+            fs::read_to_string(vault_dir.join("Keep.md")).unwrap(),
+            "keep"
+        );
+        assert!(fs::symlink_metadata(vault_dir.join("self_link")).is_err());
+        // No temp file was left next to the vault.
+        let beside: Vec<_> = fs::read_dir(base.path()).unwrap().collect();
+        assert_eq!(beside.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_renamed_trashed_and_replaced_themselves_not_their_targets() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::write(root.join("real.md"), "real").unwrap();
+        fs::create_dir_all(root.join("Drawings")).unwrap();
+        fs::write(root.join("data.csv"), "a,b").unwrap();
+        std::os::unix::fs::symlink(root.join("real.md"), root.join("alias.md")).unwrap();
+        std::os::unix::fs::symlink(root.join("real.md"), root.join("alias2.md")).unwrap();
+        std::os::unix::fs::symlink(root.join("data.csv"), root.join("Drawings/alias.svg")).unwrap();
+        let vault = Vault::open(root).unwrap();
+
+        vault.trash_entry(Path::new("alias.md")).unwrap();
+        assert_eq!(fs::read_to_string(root.join("real.md")).unwrap(), "real");
+        assert!(fs::symlink_metadata(root.join("alias.md")).is_err());
+
+        vault
+            .rename_entry(Path::new("alias2.md"), Path::new("b.md"))
+            .unwrap();
+        assert_eq!(fs::read_to_string(root.join("real.md")).unwrap(), "real");
+        assert!(
+            fs::symlink_metadata(root.join("b.md"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        assert!(matches!(
+            vault.write_file_bytes(Path::new("Drawings/alias.svg"), b"x", false),
+            Err(StorageError::PermissionDenied(_))
+        ));
+        assert_eq!(fs::read_to_string(root.join("data.csv")).unwrap(), "a,b");
+
+        // A dangling link at the new name is in the way, too.
+        fs::write(root.join("c.md"), "c").unwrap();
+        std::os::unix::fs::symlink(root.join("nowhere.md"), root.join("d.md")).unwrap();
+        assert!(matches!(
+            vault.rename_entry(Path::new("c.md"), Path::new("d.md")),
+            Err(StorageError::AlreadyExists(_))
+        ));
+    }
+
+    #[test]
+    fn renames_refuse_a_folder_into_itself_and_names_differing_by_case_stay_apart() {
+        let dir = TempDir::new().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        vault.create_note(Path::new("a/n.md"), "n").unwrap();
+        assert!(matches!(
+            vault.rename_entry(Path::new("a"), Path::new("a/b/c")),
+            Err(StorageError::InvalidName(_))
+        ));
+        assert!(!dir.path().join("a/b").exists());
+
+        // On a file system that tells case apart, `x.md` and `X.md` are two notes.
+        vault.create_note(Path::new("x.md"), "lower").unwrap();
+        if vault.create_note(Path::new("X.md"), "upper").is_ok() {
+            assert!(matches!(
+                vault.rename_entry(Path::new("x.md"), Path::new("X.md")),
+                Err(StorageError::AlreadyExists(_))
+            ));
+            assert_eq!(
+                fs::read_to_string(dir.path().join("X.md")).unwrap(),
+                "upper"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reading_a_note_never_waits_on_a_pipe_or_reads_a_huge_file() {
+        let dir = TempDir::new().unwrap();
+        let fifo = dir.path().join("trap.md");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        let vault = Vault::open(dir.path()).unwrap();
+        if made {
+            assert!(vault.read_note(Path::new("trap.md")).is_err());
+        }
+        let big = fs::File::create(dir.path().join("big.md")).unwrap();
+        big.set_len(MAX_NOTE_BYTES + 1).unwrap();
+        assert!(vault.read_note(Path::new("big.md")).is_err());
+    }
+
+    #[test]
+    fn relativize_never_returns_a_path_out_of_the_vault() {
+        let dir = TempDir::new().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let root = vault.root().to_path_buf();
+        assert_eq!(
+            vault.relativize(&root.join("a/./b.md")),
+            Some(PathBuf::from("a/b.md"))
+        );
+        assert_eq!(vault.relativize(&root.join("../x.md")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_tree_keeps_names_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = TempDir::new().unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"caf\xe9.md");
+        fs::write(dir.path().join(name), "x").unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let tree = vault.scan_tree().unwrap();
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].rel_path(), Path::new(name));
+        assert_eq!(vault.list_markdown_files().unwrap(), [PathBuf::from(name)]);
+    }
+
+    #[test]
+    fn notes_with_long_names_can_be_saved() {
+        let dir = TempDir::new().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        // 250 bytes: a valid name, but too long once a temp suffix is added to all of it.
+        let name = format!("{}.md", "é".repeat(124));
+        assert_eq!(name.len(), 251);
+        vault.create_note(Path::new(&name), "one").unwrap();
+        vault.write_note(Path::new(&name), "two").unwrap();
+        assert_eq!(vault.read_note(Path::new(&name)).unwrap().0, "two");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_writes_never_expose_a_private_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("secret.md");
+        fs::write(&path, "a").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        // Watch the folder from another thread for the temp file and its mode.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = {
+            let (dir, stop) = (dir.path().to_path_buf(), stop.clone());
+            std::thread::spawn(move || {
+                let mut modes = Vec::new();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    for e in fs::read_dir(&dir).unwrap().flatten() {
+                        if e.file_name().to_string_lossy().contains(".tmp-")
+                            && let Ok(m) = e.metadata()
+                        {
+                            modes.push(m.permissions().mode() & 0o777);
+                        }
+                    }
+                }
+                modes
+            })
+        };
+        let big = "x".repeat(4 << 20);
+        for _ in 0..20 {
+            atomic_write(&path, big.as_bytes()).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let modes = seen.join().unwrap();
+        assert!(modes.iter().all(|m| *m == 0o600), "{modes:?}");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 
     #[test]
     fn other_files_are_written_but_never_over_notes_or_out_of_the_vault() {

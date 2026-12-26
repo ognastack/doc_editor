@@ -33,8 +33,10 @@ pub struct CaptureOutcome {
 impl WorkspaceKernel {
     /// The vault's templates: notes in the templates folder (and below it), sorted by path.
     pub fn list_templates(&self) -> Vec<PathBuf> {
-        let folder =
-            normalize_safe_rel_path(&self.config.notes.templates_folder).unwrap_or_default();
+        // No usable folder set: no templates, rather than every note in the vault.
+        let Ok(folder) = normalize_safe_rel_path(&self.config.notes.templates_folder) else {
+            return Vec::new();
+        };
         self.index
             .all_notes()
             .into_iter()
@@ -123,9 +125,7 @@ impl WorkspaceKernel {
         } = render_template(&source, &TemplateContext { title, now });
         let dir = match (&folder, parent_dir) {
             // `template-folder: .` (or `/`) is the vault root.
-            (Some(folder), _) if folder.trim().trim_matches(['.', '/']).is_empty() => {
-                PathBuf::new()
-            }
+            (Some(folder), _) if is_root_folder(folder) => PathBuf::new(),
             (Some(folder), _) => normalize_safe_rel_path(Path::new(folder))?,
             (None, Some(dir)) => dir.to_path_buf(),
             (None, None) => PathBuf::new(),
@@ -203,6 +203,13 @@ impl WorkspaceKernel {
                 }
             }
         };
+        // A note whose file changed on disk while it had unsaved edits waits for the user to
+        // pick a version; an entry added now would be lost to Reload, or hidden behind it.
+        if let Some(idx) = self.buffers.position_by_path(&path)
+            && self.buffers.buffers[idx].conflict_on_disk
+        {
+            return Err(StorageError::UnsavedChanges(vec![path]));
+        }
         let mut content = self.current_text(&path)?;
         // Keep a note's line endings.
         let nl = if content.contains("\r\n") {
@@ -251,6 +258,12 @@ fn capture_entry(text: &str, now: NaiveDateTime) -> String {
     entry
 }
 
+/// `template-folder: .` (or `/`, `./`) names the vault root; `..` and the like don't.
+pub(crate) fn is_root_folder(folder: &str) -> bool {
+    let f = folder.trim();
+    (!f.is_empty() && f.chars().all(|c| c == '/')) || matches!(f, "." | "./" | "/.")
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -292,6 +305,23 @@ mod tests {
                 PathBuf::from("Templates/Meeting.md"),
                 PathBuf::from("Templates/Research/Question.md"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_bad_templates_folder_lists_no_templates_and_dot_dot_is_not_the_root() {
+        let (mut k, _) = kernel(&[
+            ("Welcome.md", "# Hi"),
+            ("T.md", "---\ntemplate-folder: ..\n---\n"),
+        ]);
+        k.config.notes.templates_folder = PathBuf::from("../elsewhere");
+        assert!(k.list_templates().is_empty());
+        assert!(is_root_folder("."));
+        assert!(is_root_folder("/"));
+        assert!(!is_root_folder(".."));
+        assert!(
+            k.create_note_from_template(Path::new("T.md"), "N", None, NaiveDateTime::default())
+                .is_err()
         );
     }
 
@@ -405,6 +435,22 @@ mod tests {
             "# Inbox\n\n- 09:00 old",
             "saved later by autosave"
         );
+    }
+
+    #[test]
+    fn a_capture_is_refused_while_its_note_is_in_conflict_with_disk() {
+        let (mut k, _store) = kernel(&[("Inbox.md", "# Inbox\n")]);
+        k.open_note(Path::new("Inbox.md")).unwrap();
+        k.buffers.buffers[0].conflict_on_disk = true;
+        let err = k.append_capture("new", at(10, 0)).unwrap_err();
+        assert!(
+            matches!(err, StorageError::UnsavedChanges(ref p) if p == &[PathBuf::from("Inbox.md")])
+        );
+        assert_eq!(k.buffers.buffers[0].content, "# Inbox\n");
+        assert!(matches!(
+            crate::api::ApiError::from(err),
+            crate::api::ApiError::DiskConflict(_)
+        ));
     }
 
     #[test]

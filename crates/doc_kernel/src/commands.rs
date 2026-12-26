@@ -547,6 +547,12 @@ impl CommandRegistry {
                 "",
             ),
             (
+                core_commands::OVERWRITE_ACTIVE_TO_DISK,
+                "Keep Mine: Save Active Note over the Disk Version",
+                "File",
+                "",
+            ),
+            (
                 core_commands::OPEN_PLUGIN_MANAGER,
                 "Plugins: Manage Installed Plugins",
                 "Plugins",

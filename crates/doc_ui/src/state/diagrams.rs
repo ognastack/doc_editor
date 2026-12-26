@@ -125,8 +125,13 @@ fn locate(draft: &DiagramDraft, text: &str) -> Option<usize> {
             let sfx = common(&mut old.iter().rev().zip(new.iter().rev()), min);
             (common(&mut old.iter().zip(new), min - sfx), sfx)
         };
+        // A block that ends the note (no newline after its closing fence) is untouched by
+        // text added after it on a new line.
+        let ends_note_untouched = |prefix: usize| {
+            end == prefix && end == old.len() && matches!(new.get(end), Some(b'\n' | b'\r'))
+        };
         for (prefix, suffix) in [prefix_first, suffix_first] {
-            if old == new || end < prefix {
+            if old == new || end < prefix || ends_note_untouched(prefix) {
                 if let Some(i) = at_start(start) {
                     return Some(i);
                 }
@@ -370,9 +375,10 @@ impl AppState {
         if let Some(d) = self.windows.diagram_drafts.get_mut(key) {
             d.pending_since = Some(Instant::now());
         }
-        if let Some(tx) = &self.autosave_wake_tx {
-            let _ = tx.send(Instant::now() + DIAGRAM_WRITE_DELAY + Duration::from_millis(20));
-        }
+        self.schedule_wake(
+            super::WakeKind::Diagram,
+            Instant::now() + DIAGRAM_WRITE_DELAY + Duration::from_millis(20),
+        );
     }
 
     /// Write window `key`'s draft into its note's block, after finding the block again.
@@ -558,7 +564,18 @@ impl AppState {
         }
     }
 
-    /// Write every draft with unwritten edits now (before the vault closes or the app quits).
+    /// Write every draft that can go into its block now, for a save while the windows stay
+    /// open. A draft in conflict with its note, or whose block is gone, waits for the user's
+    /// choice in its window (only closing the window adds it to the note's end).
+    pub(crate) fn write_diagram_windows(&mut self) {
+        let keys: Vec<String> = self.windows.diagram_drafts.keys().cloned().collect();
+        for key in keys {
+            self.write_diagram(&key);
+        }
+    }
+
+    /// Write every draft with unwritten edits now (before the vault closes or the app quits):
+    /// one that can't go into its block is added at its note's end.
     pub fn flush_diagram_windows(&mut self) {
         let keys: Vec<String> = self.windows.diagram_drafts.keys().cloned().collect();
         for key in keys {
@@ -845,6 +862,46 @@ mod tests {
         s.sync_diagram_windows();
         assert!(!s.windows.diagram_drafts[&key].missing);
         assert_eq!(s.windows.diagram_drafts[&key].index, 0);
+    }
+
+    #[test]
+    fn saving_for_the_agent_leaves_a_conflicted_draft_waiting_for_its_choice() {
+        let (_dir, mut s) = state_with(NOTE);
+        let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
+        s.diagram_edit_mut(&key).unwrap().text = "graph TD\nMINE".into();
+        s.on_diagram_typed(&key);
+        edit_tab(&mut s, &NOTE.replace("A-->B", "THEIRS"));
+        assert!(s.windows.diagram_drafts[&key].conflict.is_some());
+
+        // The window stays open: nothing is added, and the choice is still the user's.
+        s.flush_all_dirty_keeping_windows();
+        assert_eq!(buffer(&s), NOTE.replace("A-->B", "THEIRS"));
+        assert!(s.windows.diagram_drafts[&key].conflict.is_some());
+        assert_eq!(s.windows.diagram_drafts[&key].index, 0);
+
+        // A quit is held for it once; quitting anyway keeps the draft at the note's end.
+        assert!(!s.quit_requested(false));
+        assert_eq!(buffer(&s), NOTE.replace("A-->B", "THEIRS"));
+        assert!(s.quit_requested(false));
+        assert!(buffer(&s).contains("THEIRS"));
+        assert!(buffer(&s).contains("graph TD\nMINE"));
+    }
+
+    #[test]
+    fn a_block_at_the_very_end_keeps_its_window_when_a_copy_is_added_below() {
+        let text = "# Plan\n\n```mermaid\nA-->B\n```";
+        let (_dir, mut s) = state_with(text);
+        let key = s.open_diagram_window(Path::new("Plan.md"), 0).unwrap();
+        for added in ["\n\n```mermaid\nA-->B\n```", "\n\n```mermaid\nA-->B\n```\n"] {
+            edit_tab(&mut s, &format!("{text}{added}"));
+            s.sync_diagram_windows();
+            let d = &s.windows.diagram_drafts[&key];
+            assert!(!d.missing, "{added:?}");
+            assert_eq!(d.index, 0, "still the first block: {added:?}");
+            edit_tab(&mut s, text);
+            s.sync_diagram_windows();
+            assert_eq!(s.windows.diagram_drafts[&key].index, 0);
+        }
     }
 
     #[test]

@@ -249,6 +249,8 @@ impl WorkspaceKernel {
         before: Option<&str>,
         expected: &str,
     ) -> Result<Option<usize>, AgentFsError> {
+        // `./Note.md` is the open `Note.md`: its buffer, not the file behind its back.
+        let rel = &self.canonical_note_path(rel);
         let open = self.buffers.position_by_path(rel);
         let current = match open {
             Some(idx) => {
@@ -563,6 +565,11 @@ mod tests {
         ));
         assert!(matches!(
             k.agent_revert(Path::new("Note.md"), Some("v0\n"), "v0\n"),
+            Err(AgentFsError::Conflict(_))
+        ));
+        // The same note under another spelling is still the open, conflicted one.
+        assert!(matches!(
+            k.agent_revert(Path::new("./Note.md"), Some("v0\n"), "v0\n"),
             Err(AgentFsError::Conflict(_))
         ));
 
