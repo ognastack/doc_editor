@@ -208,6 +208,30 @@ mod tests {
     }
 
     #[test]
+    fn a_capture_reaches_a_window_on_the_inbox_at_once() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("Inbox.md"), "# Inbox\n").unwrap();
+        let mut s = state();
+        s.open_vault_path(dir.path().to_path_buf());
+        let window = s
+            .open_note_window(std::path::Path::new("Inbox.md"))
+            .unwrap();
+        s.open_quick_capture();
+        let key = capture_key(&s).unwrap();
+        s.capture.draft = TextEdit::new("idea");
+        in_window(&mut s, &key, |s, tx| s.submit_capture(tx));
+        // A key typed in the window before any poll keeps the capture.
+        let edit = s.window_edit_mut(&window).unwrap();
+        edit.text.push('!');
+        s.on_window_editor_changed(&window);
+        let idx = s.kernel.buffers.position_by_id("Inbox.md").unwrap();
+        assert_eq!(
+            s.kernel.buffers.buffers[idx].content,
+            "# Inbox\n\n- 14:32 idea\n!"
+        );
+    }
+
+    #[test]
     fn with_no_vault_open_the_last_one_is_used() {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("Welcome.md"), "# Welcome").unwrap();

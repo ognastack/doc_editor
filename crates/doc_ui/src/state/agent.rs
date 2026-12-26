@@ -505,6 +505,9 @@ impl AppState {
         {
             view.edit.replace_text_recorded(&content);
         }
+        // Its windows too, now: a key typed there before the next sync would send their old
+        // text back to the buffer, undoing the change.
+        self.sync_note_views(idx, super::note_windows::EditFrom::Tab);
         self.prepare_buffer_at(idx);
         if let Some(tx) = &self.autosave_wake_tx {
             let _ = tx.send(Instant::now() + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
