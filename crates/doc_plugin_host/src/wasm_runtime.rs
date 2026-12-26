@@ -275,8 +275,11 @@ impl WasmPluginInstance {
         store.data_mut().host_calls_open = false;
         let packed = packed.map_err(classify_wasmi_error)?;
 
+        // A trapping `doc_dealloc` leaves the guest heap in an unknown state: a fault like any
+        // other, so the instance is thrown away.
         if let Some(ref d) = dealloc {
-            let _ = d.call(&mut *store, (req_ptr, req_len));
+            d.call(&mut *store, (req_ptr, req_len))
+                .map_err(classify_wasmi_error)?;
         }
 
         let (resp_ptr, resp_len) = unpack_ptr_len(packed);
@@ -292,7 +295,8 @@ impl WasmPluginInstance {
             .map_err(|e| PluginHostError::MemoryBounds(e.to_string()))?;
 
         if let Some(ref d) = dealloc {
-            let _ = d.call(&mut *store, (resp_ptr as i32, resp_len as i32));
+            d.call(&mut *store, (resp_ptr as i32, resp_len as i32))
+                .map_err(classify_wasmi_error)?;
         }
 
         let mutations = store
@@ -511,7 +515,7 @@ pub(crate) mod tests {
     }
 
     /// Minimal hand-encoded Wasm binary that returns `{"status":"ok"}` stored in a data segment.
-    fn wasm_ok_module() -> Vec<u8> {
+    pub(crate) fn wasm_ok_module() -> Vec<u8> {
         let resp = br#"{"status":"ok"}"#;
         let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
         let type_sec = vec![
@@ -793,6 +797,52 @@ pub(crate) mod tests {
             WasmPluginInstance::compile(&wasm_many_tables_module(1)[..20]),
             Err(PluginHostError::WasmCompile(_))
         ));
+    }
+
+    /// [`wasm_ok_module`] plus a `doc_dealloc` export that traps.
+    fn wasm_dealloc_trap_module() -> Vec<u8> {
+        let resp = br#"{"status":"ok"}"#;
+        let mut w = vec![0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
+        let type_sec = vec![
+            0x03, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7E, 0x60, 0x02,
+            0x7F, 0x7F, 0x00,
+        ];
+        push_section(&mut w, 1, &type_sec);
+        push_section(&mut w, 3, &[0x03, 0x00, 0x01, 0x02]);
+        push_section(&mut w, 5, &[0x01, 0x00, 0x01]);
+        let mut exp = vec![0x04];
+        push_export(&mut exp, "memory", 0x02, 0);
+        push_export(&mut exp, "doc_alloc", 0x00, 0);
+        push_export(&mut exp, "doc_handle", 0x00, 1);
+        push_export(&mut exp, "doc_dealloc", 0x00, 2);
+        push_section(&mut w, 7, &exp);
+        let body0 = vec![0x00, 0x41, 0x80, 0x08, 0x0B];
+        let mut body1 = vec![0x00, 0x42];
+        encode_sleb128(&mut body1, pack_ptr_len(32, resp.len()));
+        body1.push(0x0B);
+        let body2 = vec![0x00, 0x00, 0x0B]; // unreachable
+        let mut code = vec![0x03];
+        push_vec(&mut code, &body0);
+        push_vec(&mut code, &body1);
+        push_vec(&mut code, &body2);
+        push_section(&mut w, 10, &code);
+        let mut data = vec![0x01, 0x00, 0x41, 32, 0x0B];
+        data.push(resp.len() as u8);
+        data.extend_from_slice(resp);
+        push_section(&mut w, 11, &data);
+        w
+    }
+
+    #[test]
+    fn a_trap_in_doc_dealloc_is_a_fault() {
+        let cfg = AppConfig::default();
+        let mut inst = WasmPluginInstance::from_bytes(&wasm_dealloc_trap_module()).unwrap();
+        let bridge = HostCallBridge::new("d", HashSet::new(), None, None, &cfg);
+        let err = inst
+            .invoke(&PluginRequest::Init { vault_name: None }, bridge)
+            .unwrap_err();
+        assert!(matches!(err, PluginHostError::WasmTrap(_)), "got {err:?}");
+        assert!(inst.slot.is_none(), "the faulted instance is discarded");
     }
 
     /// Wasm module whose `doc_handle` calls `doc_host::host_call(ShowToast)` in an endless loop.

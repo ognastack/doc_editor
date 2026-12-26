@@ -37,7 +37,10 @@ pub fn discover_plugins_with(
     search_roots: &[(String, PathBuf)],
     load_module: impl Fn(&str, &Path) -> bool,
 ) -> Vec<(DiscoveredPlugin, Option<String>)> {
-    let mut by_id: BTreeMap<String, (DiscoveredPlugin, Option<String>)> = BTreeMap::new();
+    // In search-root order (folder names sorted within a root), so a plugin from an earlier
+    // root comes first wherever order decides between plugins (fenced block ownership).
+    let mut found: Vec<(DiscoveredPlugin, Option<String>)> = Vec::new();
+    let mut by_id: BTreeMap<String, usize> = BTreeMap::new();
 
     for (label, root) in search_roots {
         if !root.is_dir() {
@@ -46,11 +49,11 @@ pub fn discover_plugins_with(
         let Ok(entries) = fs::read_dir(root) else {
             continue;
         };
-        for entry_res in entries {
-            let Ok(entry) = entry_res else {
-                continue;
-            };
-            let plugin_dir = entry.path();
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .collect();
+        dirs.sort();
+        for plugin_dir in dirs {
             if !plugin_dir.is_dir() {
                 continue;
             }
@@ -115,7 +118,7 @@ pub fn discover_plugins_with(
                     (stub, Some(err.to_string()))
                 }
             };
-            if let Some((existing, _)) = by_id.get(&plugin.manifest.id) {
+            if let Some(existing) = by_id.get(&plugin.manifest.id).map(|&i| &found[i].0) {
                 if error.is_none() {
                     eprintln!(
                         "doc-editor: ignoring {} plugin '{}' at {}: ID already provided by {}",
@@ -127,11 +130,12 @@ pub fn discover_plugins_with(
                 }
                 continue;
             }
-            by_id.insert(plugin.manifest.id.clone(), (plugin, error));
+            by_id.insert(plugin.manifest.id.clone(), found.len());
+            found.push((plugin, error));
         }
     }
 
-    by_id.into_values().collect()
+    found
 }
 
 pub fn load_plugin_dir(plugin_dir: &Path, source_label: &str) -> Result<DiscoveredPlugin> {

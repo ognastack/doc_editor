@@ -303,8 +303,12 @@ impl PluginManager {
 
             if plugin.manifest.has_capability(Capability::MarkdownBlock) {
                 for lang in &plugin.manifest.contributes.markdown_blocks {
+                    // First wins: built-in plugins come first, then installed, then vault
+                    // plugins, so a vault plugin can never take over an installed one's block.
                     let lower = lang.to_ascii_lowercase();
-                    self.block_owners.insert(lower.clone(), pid.clone());
+                    self.block_owners
+                        .entry(lower.clone())
+                        .or_insert_with(|| pid.clone());
                     snap.block_langs.insert(lower);
                 }
             }
@@ -768,6 +772,31 @@ impl PluginManager {
         dm.apply_to_kernel(kernel, &mut self.kv_applied);
     }
 
+    /// Take the commands and slots of plugins that are no longer active (one faulted during a
+    /// call) out of the kernel, leaving every other registration, and its rendered slot
+    /// content, as it is.
+    fn drop_inactive_registrations(&mut self, kernel: &mut WorkspaceKernel) {
+        let inactive: Vec<String> = self
+            .plugins
+            .iter()
+            .filter(|p| p.status != PluginStatus::Active)
+            .map(|p| p.manifest.id.clone())
+            .collect();
+        let registered =
+            |pid: &String| {
+                kernel.slots.all().iter().any(|s| &s.plugin_id == pid)
+                    || kernel.commands.all().iter().any(
+                        |c| matches!(&c.owner, doc_kernel::CommandOwner::Plugin(p) if p == pid),
+                    )
+            };
+        if !inactive.iter().any(registered) {
+            return;
+        }
+        drop_registrations_of(kernel, &inactive);
+        // Rebuild the owner maps, so another plugin claiming the same block can take over.
+        let _ = self.build_registration_snapshot();
+    }
+
     fn plugin_index(&self, plugin_id: &str) -> Option<usize> {
         self.plugins.iter().position(|p| p.manifest.id == plugin_id)
     }
@@ -829,9 +858,7 @@ impl PluginRuntime for PluginManager {
         forward_host_effects(&mut resp, &muts);
 
         self.apply_mutations(&plugin_id, muts, kernel);
-        if matches!(self.plugins[idx].status, PluginStatus::Faulted(_)) {
-            self.sync_registrations(kernel);
-        }
+        self.drop_inactive_registrations(kernel);
         Some(resp)
     }
 
@@ -910,6 +937,7 @@ impl PluginRuntime for PluginManager {
                 self.apply_mutations(&plugin_id, muts, kernel);
             }
         }
+        self.drop_inactive_registrations(kernel);
     }
 
     fn handle_ui_action(
@@ -927,8 +955,10 @@ impl PluginRuntime for PluginManager {
             payload,
             active_note: kernel.active_note_snapshot(),
         };
-        let (resp, muts) = self.invoke_plugin_by_index(idx, req, kernel)?;
+        let (mut resp, muts) = self.invoke_plugin_by_index(idx, req, kernel)?;
+        forward_host_effects(&mut resp, &muts);
         self.apply_mutations(plugin_id, muts, kernel);
+        self.drop_inactive_registrations(kernel);
         self.refresh_slots(kernel);
         Some(resp)
     }
@@ -956,6 +986,15 @@ impl PluginRuntime for PluginManager {
                 }
             }
         }
+        self.drop_inactive_registrations(kernel);
+    }
+}
+
+/// Remove `plugin_ids`' commands and slots from the kernel.
+pub(crate) fn drop_registrations_of(kernel: &mut WorkspaceKernel, plugin_ids: &[String]) {
+    for pid in plugin_ids {
+        kernel.commands.unregister_plugin_commands(pid);
+        kernel.slots.unregister_plugin(pid);
     }
 }
 
@@ -1492,5 +1531,96 @@ mod tests {
         assert_eq!(status(&mgr), PluginStatus::Disabled);
         mgr.set_plugin_enabled("starter", true, &mut kernel);
         assert_eq!(status(&mgr), PluginStatus::Active);
+    }
+
+    #[test]
+    fn a_vault_plugin_cannot_take_over_an_installed_plugins_block() {
+        let ok = crate::wasm_runtime::tests::wasm_ok_module();
+        let user = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let blocks = r#""markdown_blocks":["callout","chart2"]"#;
+        // One vault plugin sorts after the installed one by ID, one before it.
+        for (root, id) in [
+            (user.path(), "mmm-user"),
+            (vault.path(), "zzz-vault"),
+            (vault.path(), "aaa-vault"),
+        ] {
+            let dir = if root == user.path() {
+                let d = root.join(id);
+                std::fs::create_dir_all(&d).unwrap();
+                d
+            } else {
+                AppConfig::vault_plugins_dir(root).join(id)
+            };
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("plugin.json"),
+                format!(
+                    r#"{{"id":"{id}","name":"{id}","version":"0.1.0","api_version":1,
+                        "capabilities":["markdown:block"],"contributes":{{{blocks}}}}}"#
+                ),
+            )
+            .unwrap();
+            std::fs::write(dir.join("plugin.wasm"), &ok).unwrap();
+        }
+        let mut kernel = trusted_vault_kernel(vault.path());
+        let mut mgr = PluginManager::new();
+        mgr.add_search_dir("Extra", user.path().to_path_buf());
+        mgr.reload_plugins(&mut kernel);
+        assert!(
+            mgr.list_plugins()
+                .iter()
+                .all(|p| p.status == PluginStatus::Active)
+        );
+        assert_eq!(mgr.block_owners.get("callout").unwrap(), "mmm-user");
+        assert_eq!(mgr.block_owners.get("chart2").unwrap(), "mmm-user");
+    }
+
+    /// Inserts editor text through a host call while handling a UI action.
+    struct HostInsertPlugin;
+
+    impl NativePlugin for HostInsertPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: "ins".into(),
+                name: "Ins".into(),
+                version: "0.1.0".into(),
+                api_version: doc_plugin_api::API_VERSION,
+                entry: "builtin".into(),
+                description: String::new(),
+                capabilities: vec![Capability::UiSlot, Capability::EditorWrite],
+                contributes: PluginContributions {
+                    ui_slots: vec![PluginSlotContribution {
+                        id: "panel".into(),
+                        location: SlotLocation::InspectorTab,
+                        title: "Panel".into(),
+                    }],
+                    ..Default::default()
+                },
+            }
+        }
+
+        fn handle(&mut self, req: PluginRequest, host: &mut HostCallBridge) -> PluginResponse {
+            if let PluginRequest::UiAction { .. } = req {
+                host.handle(HostRequest::InsertEditorText { text: "hi".into() });
+            }
+            PluginResponse::Ok
+        }
+    }
+
+    #[test]
+    fn host_call_inserts_from_a_ui_action_reach_the_response() {
+        let mut kernel = WorkspaceKernel::default();
+        let mut mgr = PluginManager::new();
+        mgr.register_native_factory(|| Box::new(HostInsertPlugin));
+        mgr.reload_plugins(&mut kernel);
+        let resp = mgr
+            .handle_ui_action("ins", "panel", "click", None, &mut kernel)
+            .unwrap();
+        assert!(matches!(
+            resp,
+            PluginResponse::CommandResult { ref effects, .. }
+                if effects == &vec![PluginEffect::InsertText { text: "hi".into() }]
+        ));
     }
 }
