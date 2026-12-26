@@ -7,6 +7,11 @@ fn s(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
+/// A hash's first 16 characters (cut by character: it comes from the editor, unchecked).
+fn short_hash(v: &Value) -> String {
+    s(v).chars().take(16).collect()
+}
+
 fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     v.get(key).and_then(Value::as_array).into_iter().flatten()
 }
@@ -122,7 +127,7 @@ pub fn print(method: &str, v: &Value) {
             eprintln!(
                 "({}  hash {}{})",
                 s(&v["path"]),
-                &s(&v["hash"])[..s(&v["hash"]).len().min(16)],
+                short_hash(&v["hash"]),
                 if v["unsaved"].as_bool() == Some(true) {
                     "  with unsaved edits"
                 } else {
@@ -140,7 +145,7 @@ pub fn print(method: &str, v: &Value) {
                 "{verb} {}  {}  hash {}",
                 s(&v["path"]),
                 s(&v["link"]),
-                &s(&v["hash"])[..s(&v["hash"]).len().min(16)]
+                short_hash(&v["hash"])
             );
             eprint!("{}", issues(v));
         }
@@ -241,5 +246,21 @@ pub fn print(method: &str, v: &Value) {
         },
         "editor.open" => println!("showing {}", s(&v["path"])),
         _ => println!("{}", serde_json::to_string_pretty(v).unwrap_or_default()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hashes_are_shortened_by_character() {
+        assert_eq!(
+            short_hash(&json!("0123456789abcdef0123")),
+            "0123456789abcdef"
+        );
+        assert_eq!(short_hash(&json!("ab")), "ab");
+        assert_eq!(short_hash(&json!("ééééééééééééééééé")), "éééééééééééééééé");
     }
 }
