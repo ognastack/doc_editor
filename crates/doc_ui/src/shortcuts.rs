@@ -185,6 +185,22 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.execute_command(core_commands::CLIP_WEB_PAGE, tx);
             true
         }
+        // Paste as Plain Text, in a note's editor only (fields and the terminal paste as
+        // they do).
+        Key::Command('v') if ev.mods.shift && !ev.mods.alt => {
+            let window = tx
+                .window_key()
+                .filter(|k| *k != MAIN_WINDOW)
+                .map(str::to_owned);
+            match window {
+                None if tx.focus_within("doc-editor") => s.paste_plain_text(tx),
+                Some(w) if tx.focus_within(&format!("window-editor-{w}")) => {
+                    s.in_window_editor(&w, |s| s.paste_plain_text(tx))
+                }
+                _ => return false,
+            }
+            true
+        }
         Key::Command('p') if !ev.mods.alt => {
             s.execute_command(core_commands::OPEN_COMMAND_PALETTE, tx);
             true

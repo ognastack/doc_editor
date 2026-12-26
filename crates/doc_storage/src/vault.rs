@@ -407,6 +407,39 @@ impl LocalFsStore {
         Ok(normalized)
     }
 
+    /// See [`VaultStore::create_file_bytes`]. Notes go through [`Self::create_note`].
+    pub fn create_file_bytes(&self, rel_path: &Path, bytes: &[u8]) -> Result<PathBuf> {
+        let normalized = self.normalize_rel_path(rel_path)?;
+        if is_markdown_path(&normalized) {
+            return Err(StorageError::InvalidName(format!(
+                "{} is a note, not a file",
+                normalized.display()
+            )));
+        }
+        let abs = self.resolve_visible(&normalized)?;
+        if let Some(parent) = abs.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&abs)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(StorageError::AlreadyExists(normalized));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        // A file half written (the disk filled up) isn't left behind.
+        if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&abs);
+            return Err(e.into());
+        }
+        Ok(normalized)
+    }
+
     pub fn create_folder(&self, rel_path: &Path) -> Result<PathBuf> {
         let normalized = self.normalize_rel_path(rel_path)?;
         let abs = self.resolve_visible(&normalized)?;
@@ -518,6 +551,10 @@ impl VaultStore for LocalFsStore {
 
     fn write_file_bytes(&self, rel_path: &Path, bytes: &[u8], create_new: bool) -> Result<PathBuf> {
         LocalFsStore::write_file_bytes(self, rel_path, bytes, create_new)
+    }
+
+    fn create_file_bytes(&self, rel_path: &Path, bytes: &[u8]) -> Result<PathBuf> {
+        LocalFsStore::create_file_bytes(self, rel_path, bytes)
     }
 
     fn rename_entry(&self, old_rel: &Path, new_rel: &Path) -> Result<PathBuf> {
@@ -763,6 +800,39 @@ mod tests {
             );
             assert_eq!(fs::read_to_string(dir.path().join("n.md")).unwrap(), "note");
         }
+    }
+
+    #[test]
+    fn files_are_created_but_never_overwritten() {
+        let dir = TempDir::new().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let p = vault
+            .create_file_bytes(Path::new("Attachments/a.png"), b"png")
+            .unwrap();
+        assert_eq!(p, Path::new("Attachments/a.png"));
+        assert_eq!(
+            fs::read(dir.path().join("Attachments/a.png")).unwrap(),
+            b"png"
+        );
+        assert!(matches!(
+            vault.create_file_bytes(Path::new("Attachments/a.png"), b"new"),
+            Err(StorageError::AlreadyExists(_))
+        ));
+        assert_eq!(
+            fs::read(dir.path().join("Attachments/a.png")).unwrap(),
+            b"png"
+        );
+        assert!(
+            vault
+                .create_file_bytes(Path::new("../out.png"), b"x")
+                .is_err()
+        );
+        assert!(
+            vault
+                .create_file_bytes(Path::new(".git/x.png"), b"x")
+                .is_err()
+        );
+        assert!(vault.create_file_bytes(Path::new("Note.md"), b"x").is_err());
     }
 
     #[test]

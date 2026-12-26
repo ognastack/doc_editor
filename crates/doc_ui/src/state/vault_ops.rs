@@ -188,6 +188,7 @@ impl AppState {
         self.palette = None;
         self.find_matches.clear();
         self.sidebar_mode = SidebarMode::Files;
+        self.tags_panel = Default::default();
         self.inspector_tab = InspectorTab::Backlinks;
     }
 

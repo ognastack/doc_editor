@@ -15,6 +15,7 @@ pub mod core_commands {
     pub const OPEN_VAULT_GRAPH: &str = "core.view.vault_graph";
     pub const CLIP_WEB_PAGE: &str = "core.capture.clip_web_page";
     pub const PASTE_AS_CLIPPING: &str = "core.capture.paste_clipping";
+    pub const PASTE_PLAIN_TEXT: &str = "core.edit.paste_plain";
     pub const CITE_SOURCE: &str = "core.edit.cite_source";
     pub const CLOSE_ACTIVE_TAB: &str = "core.file.close_tab";
     pub const SAVE_ACTIVE_NOTE: &str = "core.file.save";
@@ -26,6 +27,8 @@ pub mod core_commands {
     pub const VIEW_PREVIEW: &str = "core.view.preview";
     pub const TOGGLE_SIDEBAR: &str = "core.view.toggle_sidebar";
     pub const TOGGLE_BACKLINKS: &str = "core.view.toggle_backlinks";
+    pub const SHOW_OUTLINE: &str = "core.view.outline";
+    pub const SHOW_TAGS: &str = "core.view.tags";
     pub const TOGGLE_THEME: &str = "core.appearance.toggle_theme";
     pub const FOCUS_VAULT_SEARCH: &str = "core.search.vault";
     pub const OPEN_QUICK_SWITCHER: &str = "core.nav.quick_switcher";
@@ -37,6 +40,7 @@ pub mod core_commands {
     pub const FORMAT_INLINE_CODE: &str = "core.edit.format_inline_code";
     pub const FORMAT_LINK: &str = "core.edit.format_link";
     pub const INSERT_PROPERTY_TABLE: &str = "core.edit.insert_table";
+    pub const INSERT_CHART: &str = "core.edit.insert_chart";
     pub const FORMAT_STRIKETHROUGH: &str = "core.edit.format_strikethrough";
     pub const FORMAT_HEADING_1: &str = "core.edit.format_heading_1";
     pub const FORMAT_HEADING_2: &str = "core.edit.format_heading_2";
@@ -199,6 +203,12 @@ impl CommandRegistry {
             ),
             (core_commands::CITE_SOURCE, "Cite Source…", "Edit", ""),
             (
+                core_commands::PASTE_PLAIN_TEXT,
+                "Paste as Plain Text",
+                "Edit",
+                shift_primary!("V"),
+            ),
+            (
                 core_commands::SWITCH_VAULT,
                 "Switch Vault…",
                 "Vault",
@@ -284,6 +294,13 @@ impl CommandRegistry {
                 "View",
                 shift_primary!("B"),
             ),
+            (
+                core_commands::SHOW_OUTLINE,
+                "View: Show Outline",
+                "View",
+                "",
+            ),
+            (core_commands::SHOW_TAGS, "View: Show Tags", "View", ""),
             (
                 core_commands::TOGGLE_AGENT_PANEL,
                 "Agent: Toggle Panel",
@@ -420,6 +437,7 @@ impl CommandRegistry {
                 "Edit",
                 "",
             ),
+            (core_commands::INSERT_CHART, "Insert Chart", "Edit", ""),
             (
                 core_commands::TABLE_ROW_ABOVE,
                 "Table: Add Row Above",

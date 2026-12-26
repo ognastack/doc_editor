@@ -1,5 +1,6 @@
 pub mod block_format;
 pub mod bridge;
+pub mod chart;
 pub mod clip;
 pub mod diagram;
 pub mod drawing;
@@ -8,6 +9,7 @@ pub mod fence;
 pub mod links;
 pub mod metadata;
 pub mod note_edit;
+pub mod paste;
 pub mod pipeline;
 pub mod query;
 pub mod table_edit;

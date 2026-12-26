@@ -1,6 +1,7 @@
 pub mod agent_fs;
 pub mod api;
 pub mod buffers;
+pub mod chart;
 pub mod clip;
 pub mod commands;
 pub mod drawing;
@@ -9,6 +10,7 @@ pub mod files;
 pub mod graph;
 pub mod index;
 pub mod notes;
+pub mod paste;
 pub mod query;
 pub mod runtime;
 pub mod search;

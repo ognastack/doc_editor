@@ -769,7 +769,11 @@ mod tests {
         assert!(file.starts_with("Drawings"), "{file:?}");
         assert_eq!(
             note,
-            format!("# Plan\n\n![Drawing]({})\n\nintro\n", file.display()),
+            // Links use `/` on every platform.
+            format!(
+                "# Plan\n\n![Drawing]({})\n\nintro\n",
+                file.to_string_lossy().replace('\\', "/")
+            ),
             "linked under the heading"
         );
         assert!(on_disk(&dir, &file).items.is_empty(), "saved, empty");

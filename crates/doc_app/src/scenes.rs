@@ -69,6 +69,47 @@ pub fn scene_table_editor(s: &mut AppState) {
     }
 }
 
+/// Smart paste: a web page's selection pasted into the Welcome note comes in as Markdown (a
+/// heading, bold, a link, a table), and a URL pasted over "Rune" links it. Through the same
+/// paste handler the editor calls.
+pub fn scene_smart_paste(s: &mut AppState) {
+    scene_split_dark(s);
+    let at = |s: &mut AppState, find: &str, len: usize| {
+        if let Some(edit) = s.active_edit_mut()
+            && let Some(p) = edit.text.find(find)
+        {
+            edit.anchor = p;
+            edit.focus = p + len;
+        }
+    };
+    at(s, "**Rune**", 0);
+    if let Some(edit) = s.active_edit_mut() {
+        edit.anchor += 2;
+        edit.focus = edit.anchor + 4;
+    }
+    s.smart_paste(&rune::ClipboardContent::new(
+        "https://github.com/ognastack/rune",
+    ));
+    at(s, "\n\n## Quick Links", 0);
+    let html = "<h3>Pricing at a glance</h3>\
+        <p>Copied from <a href=\"/pricing\">acme.example</a>: the <b>Team</b> plan is the one most \
+        companies pick, and <i>annual billing</i> saves 20%.</p>\
+        <table><tr><th>Plan</th><th>Seats</th><th>Price</th></tr>\
+        <tr><td>Starter</td><td>3</td><td>$0</td></tr>\
+        <tr><td>Team</td><td>25</td><td>$49</td></tr>\
+        <tr><td>Business</td><td>Unlimited</td><td>$199</td></tr></table>";
+    let plain = "Pricing at a glance Copied from acme.example: the Team plan…";
+    s.smart_paste(
+        &rune::ClipboardContent::new(plain)
+            .with_html(html)
+            .with_url("https://acme.example/plans"),
+    );
+    // A picture only: the demo vault on disk keeps its note as it is.
+    if let Some(idx) = s.kernel.buffers.active_index {
+        s.kernel.buffers.buffers[idx].dirty = false;
+    }
+}
+
 /// The slash menu, opened on a new line in the Welcome note and filtered by "li".
 pub fn scene_slash_menu(s: &mut AppState) {
     scene_split_dark(s);
@@ -893,6 +934,120 @@ from: Competitors
     }
 }
 
+/// The Tags panel in the sidebar, one tag open, and the inspector's Outline of a long note.
+pub fn scene_outline_tags(s: &mut AppState) {
+    load_demo_vault(s);
+    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.view_mode = ViewMode::Editor;
+    for (path, text) in [
+        (
+            "Competitors/Acme.md",
+            "---\ntags: [competitor, pricing]\n---\n",
+        ),
+        (
+            "Competitors/Globex.md",
+            "---\ntags: [competitor]\n---\n#competitor/enterprise",
+        ),
+        (
+            "Competitors/Initech.md",
+            "---\ntags: [competitor/smb]\n---\n",
+        ),
+        (
+            "Interviews/Dana.md",
+            "#interview #customer/churned #pricing",
+        ),
+        ("Interviews/Lee.md", "#interview #customer/active"),
+        ("Interviews/Sam.md", "#interview #customer/active #idea"),
+        ("Ideas/Usage pricing.md", "#idea #pricing"),
+        ("Meetings/2026-12-18 Pricing review.md", "#meeting #pricing"),
+    ] {
+        s.kernel.index.upsert_note(path.into(), text);
+    }
+    s.open_note(Path::new("Welcome.md"), None);
+    let note = "\
+# Market Research
+
+Where the team plan stands against the competition, and what to change.
+
+## Questions
+What do teams pay for today, and what makes them switch?
+
+## Competitors
+### Acme
+Raised the team plan 20% in December.
+### Globex
+Enterprise only; no self-serve plan.
+### Initech
+Cheapest, and small teams love it.
+
+## Interviews
+### What churned customers said
+### What active customers said
+
+## Pricing options
+### Per seat
+### Usage based
+
+## Next steps
+- [ ] Share with the team #pricing
+";
+    if let Some(edit) = s.active_edit_mut() {
+        edit.replace_text(note);
+        let at = note.find("### Globex").unwrap_or(0) + 4;
+        edit.anchor = at;
+        edit.focus = at;
+    }
+    s.on_active_buffer_changed();
+    if let Some(buf) = s.kernel.buffers.active_mut() {
+        buf.dirty = false;
+    }
+    s.sidebar_open = true;
+    s.sidebar_mode = SidebarMode::Tags;
+    s.refresh_tags_panel();
+    s.tags_panel.open.insert("customer".into());
+    s.backlinks_open = true;
+    s.inspector_tab = InspectorTab::Outline;
+}
+
+/// Charts from notes' properties and from a CSV file in the vault, in Split view.
+pub fn scene_data_charts(s: &mut AppState) {
+    scene_property_table(s);
+    let board = "\
+# Market Charts
+
+```chart
+type: bar
+title: Price by competitor
+from: #competitor
+where: pricing exists
+x: name
+y: pricing
+sort: pricing desc
+```
+
+```chart
+type: pie
+title: Competitors by segment
+from: Competitors
+x: segment
+```
+
+```chart
+type: line
+title: Signups and churn
+data: Research/signups.csv
+x: month
+```
+";
+    if let Some(edit) = s.active_edit_mut() {
+        edit.replace_text(board);
+    }
+    s.on_active_buffer_changed();
+    if let Some(buf) = s.kernel.buffers.active_mut() {
+        buf.dirty = false;
+    }
+}
+
 /// The quick-capture window with a draft typed in; capture with `--window win-1`.
 pub fn scene_quick_capture(s: &mut AppState) {
     load_demo_vault(s);
@@ -1028,6 +1183,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("split-light", scene_split_light),
     ("table-editor", scene_table_editor),
     ("slash-menu", scene_slash_menu),
+    ("smart-paste", scene_smart_paste),
     ("preview-rich", scene_preview_rich),
     ("find-replace", scene_find_replace),
     ("quick-switcher", scene_quick_switcher),
@@ -1070,6 +1226,8 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("note-from-template", scene_note_from_template),
     ("quick-capture", scene_quick_capture),
     ("property-table", scene_property_table),
+    ("outline-tags", scene_outline_tags),
+    ("data-charts", scene_data_charts),
     ("new-vault", scene_new_vault),
     ("new-vault-error", scene_new_vault_error),
     ("clip-web-page", scene_clip_web_page),

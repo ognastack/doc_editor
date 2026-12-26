@@ -117,6 +117,12 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
         &["query", "properties", "database", "notes"],
         core_commands::INSERT_PROPERTY_TABLE,
     ),
+    item(
+        "Chart",
+        "from notes or a CSV file",
+        &["plot", "bar", "pie", "csv", "data"],
+        core_commands::INSERT_CHART,
+    ),
 ];
 
 /// The items `query` finds, best first: names starting with it, then names with a word
@@ -334,6 +340,7 @@ impl AppState {
         let own_way = [
             core_commands::EDIT_DIAGRAM,
             core_commands::INSERT_PROPERTY_TABLE,
+            core_commands::INSERT_CHART,
         ];
         if own_way.contains(&command) {
             let mut text = edit.text.clone();

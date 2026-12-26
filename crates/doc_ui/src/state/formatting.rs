@@ -31,6 +31,7 @@ pub const FORMAT_COMMANDS: &[&str] = &[
     core_commands::INSERT_DIVIDER,
     core_commands::INSERT_IMAGE,
     core_commands::INSERT_PROPERTY_TABLE,
+    core_commands::INSERT_CHART,
     core_commands::EDIT_DIAGRAM,
     core_commands::EDIT_DRAWING,
     core_commands::TABLE_ROW_ABOVE,
@@ -97,6 +98,7 @@ impl AppState {
             }
             core_commands::INSERT_IMAGE => self.apply_block_edit(insert_image),
             core_commands::INSERT_PROPERTY_TABLE => self.insert_property_table(),
+            core_commands::INSERT_CHART => self.insert_chart(),
             core_commands::TABLE_ROW_ABOVE => {
                 self.apply_table_edit(|t, s| table_edit::insert_row(t, s, false))
             }

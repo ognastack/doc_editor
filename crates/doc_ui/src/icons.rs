@@ -257,3 +257,15 @@ pub static CLEAR: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+
+pub static HASH: Icon = Icon {
+    name: "doc-hash",
+    view: 16.0,
+    body: r#"<path d="M6.25 2.5 5 13.5M11 2.5 9.75 13.5M2.75 6h11M2.25 10h11" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub static OUTLINE: Icon = Icon {
+    name: "doc-outline",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.5h11M5 6.5h8.5M5 9.5h8.5M7.5 12.5h6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/>"#,
+};
