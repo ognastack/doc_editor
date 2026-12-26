@@ -202,17 +202,19 @@ pub fn toggle_checkbox_from_prepared_offset(
     toggle_checkbox_in_source(raw_source, idx)
 }
 
-/// Parse ATX headings (`# H1` .. `###### H6`) outside fenced code blocks.
+/// Parse ATX headings (`# H1` .. `###### H6`) outside fenced code blocks and front matter.
 pub fn parse_headings(source: &str) -> Vec<HeadingAnchor> {
     let mut out = Vec::new();
     let mut fences = FenceTracker::new();
     let mut offset = 0usize;
+    // `# comment` lines in front matter are YAML, not headings.
+    let body_start = crate::metadata::frontmatter_end_offset(source);
 
     for (line_idx, raw_line) in source.split_inclusive('\n').enumerate() {
         let line_no = line_idx + 1;
         let line = raw_line.trim_end_matches(['\r', '\n']);
 
-        if fences.classify(line) != FenceLine::Outside {
+        if offset < body_start || fences.classify(line) != FenceLine::Outside {
             offset += raw_line.len();
             continue;
         }
@@ -739,5 +741,10 @@ Also ![[badge.svg]] and [[Missing Note]].
         assert_eq!(headings.len(), 2);
         assert_eq!(headings[1].slug, "data-flow");
         assert_eq!(find_heading_line(&headings, "data flow"), Some(2));
+        // Front matter comments are YAML.
+        let md = "---\n# owner: me\ntitle: x\n---\n# Real\n";
+        let headings = parse_headings(md);
+        assert_eq!(headings.len(), 1);
+        assert_eq!((headings[0].title.as_str(), headings[0].line), ("Real", 5));
     }
 }

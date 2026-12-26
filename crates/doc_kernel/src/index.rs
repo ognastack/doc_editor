@@ -397,6 +397,32 @@ impl VaultIndex {
         out
     }
 
+    /// Every tag and the notes that have it (not those of tags nested in it), in no order.
+    pub fn tag_sets(&self) -> impl Iterator<Item = (&str, &HashSet<PathBuf>)> {
+        self.by_tag
+            .iter()
+            .filter(|(_, set)| !set.is_empty())
+            .map(|(t, set)| (t.as_str(), set))
+    }
+
+    /// Notes with `tag` or a tag nested in it (`project` holds `project/alpha`), in path
+    /// order, each once.
+    pub fn notes_under_tag(&self, tag: &str) -> Vec<PathBuf> {
+        let normalized = tag.trim().trim_start_matches('#').to_lowercase();
+        let mut seen: HashSet<&PathBuf> = HashSet::new();
+        for (t, set) in &self.by_tag {
+            if *t == normalized
+                || t.strip_prefix(normalized.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            {
+                seen.extend(set.iter());
+            }
+        }
+        let mut out: Vec<PathBuf> = seen.into_iter().cloned().collect();
+        out.sort_by_cached_key(|p| normalize_slash_path(p).to_lowercase());
+        out
+    }
+
     pub fn tags_for(&self, rel_path: &Path) -> Vec<String> {
         let mut out: Vec<String> = self
             .notes
@@ -838,6 +864,31 @@ mod tests {
     use super::*;
     use doc_storage::MemoryStore;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn notes_under_a_tag_include_nested_tags_once() {
+        let store = MemoryStore::with_notes(
+            "Test",
+            [
+                ("A.md", "#project"),
+                ("B.md", "#project #project/alpha"),
+                ("C.md", "---\ntags: [project/alpha/v2]\n---\n"),
+                ("D.md", "#project-x #projects"),
+            ],
+        )
+        .unwrap();
+        let index = VaultIndex::build_from_store(&store).unwrap();
+        let names = |tag: &str| -> Vec<String> {
+            index
+                .notes_under_tag(tag)
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names("#Project"), ["A.md", "B.md", "C.md"]);
+        assert_eq!(names("project/alpha"), ["B.md", "C.md"]);
+        assert!(names("proj").is_empty());
+    }
 
     #[test]
     fn builds_and_updates_wikilinks_and_backlinks() {

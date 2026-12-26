@@ -191,3 +191,15 @@ pub static DIVIDER: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2 8h12" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M4 4.5h8M4 11.5h8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.45"/>"#,
 };
+
+pub static HASH: Icon = Icon {
+    name: "doc-hash",
+    view: 16.0,
+    body: r#"<path d="M6.25 2.5 5 13.5M11 2.5 9.75 13.5M2.75 6h11M2.25 10h11" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/>"#,
+};
+
+pub static OUTLINE: Icon = Icon {
+    name: "doc-outline",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.5h11M5 6.5h8.5M5 9.5h8.5M7.5 12.5h6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/>"#,
+};

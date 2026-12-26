@@ -18,6 +18,7 @@ mod plugin_windows;
 mod scroll;
 pub mod slash;
 mod tables;
+pub mod tags;
 mod templates;
 pub mod terminal;
 mod typing;
@@ -55,12 +56,19 @@ pub const SCROLL_SYNC_LOCKOUT: Duration = Duration::from_millis(160);
 pub enum SidebarMode {
     Files,
     Search,
-    PluginSlot { plugin_id: String, slot_id: String },
+    /// Every `#tag` in the vault.
+    Tags,
+    PluginSlot {
+        plugin_id: String,
+        slot_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InspectorTab {
     Backlinks,
+    /// The open note's headings.
+    Outline,
     Agent,
     /// The open note's local graph.
     Graph,
@@ -159,6 +167,7 @@ pub struct AppState {
     pub sidebar_open: bool,
     pub sidebar_ratio: f32,
     pub sidebar_mode: SidebarMode,
+    pub tags_panel: tags::TagsPanel,
     pub split_ratio: f32,
     pub backlinks_open: bool,
     pub backlinks_ratio: f32,
@@ -274,7 +283,7 @@ pub struct AppState {
     pub clock_override: Option<chrono::NaiveDateTime>,
     /// The index's `(properties_generation, modified_generation)` that open property tables
     /// were last drawn from.
-    pub tables_generation: (u64, u64),
+    pub tables_generation: (u64, u64, u64),
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
     /// Each editor window's own view of its note, by window key.
@@ -326,6 +335,7 @@ impl AppState {
             sidebar_open: true,
             sidebar_ratio: 0.21,
             sidebar_mode: SidebarMode::Files,
+            tags_panel: Default::default(),
             split_ratio: 0.50,
             backlinks_open: false,
             backlinks_ratio: 0.78,
@@ -390,7 +400,7 @@ impl AppState {
             capture_error: None,
             template_parent_dir: None,
             clock_override: None,
-            tables_generation: (0, 0),
+            tables_generation: (0, 0, 0),
             viewer_docs: HashMap::new(),
             window_editors: HashMap::new(),
             diagram_drafts: HashMap::new(),
@@ -688,6 +698,10 @@ impl AppState {
             changed = true;
         }
         if self.refresh_property_tables() {
+            changed = true;
+        }
+        if self.sidebar_open && self.sidebar_mode == SidebarMode::Tags && self.refresh_tags_panel()
+        {
             changed = true;
         }
 

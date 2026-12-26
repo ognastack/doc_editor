@@ -186,6 +186,8 @@ impl AppState {
                 self.agent_reset();
                 self.open_agent_panel();
             }
+            core_commands::SHOW_OUTLINE => self.show_outline(),
+            core_commands::SHOW_TAGS => self.show_tags_panel(tx),
             core_commands::TOGGLE_BACKLINKS => {
                 self.backlinks_open = !self.backlinks_open;
                 self.save_current_session();
