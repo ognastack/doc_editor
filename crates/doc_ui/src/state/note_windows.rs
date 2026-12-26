@@ -384,6 +384,9 @@ impl AppState {
         }
         self.prepare_buffer_at(idx);
         self.sync_note_views(idx, from);
+        if from != EditFrom::Tab {
+            self.follow_tab_cursor(idx);
+        }
 
         self.kernel.events.emit(PluginEvent::NoteChanged {
             rel_path: id,
@@ -401,6 +404,20 @@ impl AppState {
 
     /// Give every place showing buffer `idx`'s note, but the one the change came `from`, the
     /// buffer's text.
+    /// After a change made elsewhere than the tab, the buffer's cursor (the tab's) moves
+    /// with the tab's view, or, with no view, onto a character boundary of the new text: a
+    /// stale offset would land past the end or inside a character.
+    pub(crate) fn follow_tab_cursor(&mut self, idx: usize) {
+        let buf = &self.kernel.buffers.buffers[idx];
+        let (focus, anchor) = match self.tab_views.get(&buf.id) {
+            Some(view) if view.edit.text == buf.content => (view.edit.focus, view.edit.anchor),
+            _ => (buf.cursor_byte, buf.selection_anchor),
+        };
+        let buf = &mut self.kernel.buffers.buffers[idx];
+        buf.cursor_byte = doc_markdown::editor_ops::snap_char_boundary(&buf.content, focus);
+        buf.selection_anchor = doc_markdown::editor_ops::snap_char_boundary(&buf.content, anchor);
+    }
+
     pub(crate) fn sync_note_views(&mut self, idx: usize, from: EditFrom<'_>) {
         let buf = &self.kernel.buffers.buffers[idx];
         let (id, note, text) = (buf.id.clone(), buf.rel_path.clone(), buf.content.clone());

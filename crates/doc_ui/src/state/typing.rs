@@ -65,6 +65,9 @@ impl AppState {
             buf.id.clone()
         };
         self.sync_note_views(idx, from);
+        if from != EditFrom::Tab {
+            self.follow_tab_cursor(idx);
+        }
         if let Some(tx) = &self.autosave_wake_tx {
             let _ = tx.send(now + doc_kernel::AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
         }

@@ -110,6 +110,9 @@ impl AppState {
     }
 
     pub fn step_find_match(&mut self, forward: bool, tx: &mut Tx) {
+        // The note may have changed without the matches following (a reload, a plugin, the
+        // tab closing): ranges from another text would land anywhere.
+        self.recompute_find_matches();
         if self.find.matches.is_empty() {
             return;
         }
@@ -137,17 +140,32 @@ impl AppState {
     }
 
     pub fn replace_current_match(&mut self, tx: &mut Tx) {
+        self.recompute_find_matches();
         let Some(range) = self.find.matches.get(self.find.current).cloned() else {
             return;
         };
         let replacement = self.find.replacement.text.clone();
-        if let Some(edit) = self.active_edit_mut() {
-            let res = replace_match(&edit.text, range, &replacement);
-            edit.replace_text_recorded(&res.text);
-            edit.anchor = res.selection.start;
-            edit.focus = res.selection.end;
+        let Some(edit) = self.active_edit_mut() else {
+            return;
+        };
+        if edit.text.get(range.clone()).is_none() {
+            return;
         }
+        let res = replace_match(&edit.text, range.clone(), &replacement);
+        edit.replace_text_recorded(&res.text);
+        edit.anchor = res.selection.start;
+        edit.focus = res.selection.end;
         self.on_active_buffer_changed();
+        // On to the next match after the replacement, not one inside it (`foo` → `foobar`
+        // would otherwise be replaced again and again).
+        self.recompute_find_matches();
+        let after = range.start + replacement.len();
+        self.find.current = self
+            .find
+            .matches
+            .iter()
+            .position(|m| m.start >= after)
+            .unwrap_or(0);
         self.jump_to_current_find_match(tx);
     }
 
@@ -200,5 +218,72 @@ impl Default for FindState {
             matches: Vec::new(),
             current: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doc_storage::config::AppConfig;
+    use rune::{Env, Runtime, el};
+    use std::path::Path;
+
+    fn state_with(text: &str) -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("A.md"), text).unwrap();
+        let mut s = AppState::with_config(
+            AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        assert!(s.open_note(Path::new("A.md"), None));
+        (dir, s)
+    }
+
+    fn with_tx(s: &mut AppState, f: impl FnOnce(&mut AppState, &mut Tx)) {
+        let taken = std::mem::replace(
+            s,
+            AppState::with_config(
+                AppConfig::default(),
+                Box::new(doc_kernel::NoopPluginRuntime),
+            ),
+        );
+        let mut rt = Runtime::new(taken, |_, _| el(), (200.0, 100.0), Env::default());
+        rt.update(f);
+        *s = rt.state;
+    }
+
+    fn open_find(s: &mut AppState, query: &str, replacement: &str) {
+        s.find.open = true;
+        s.find.replace_open = true;
+        s.find.query = TextEdit::new(query);
+        s.find.replacement = TextEdit::new(replacement);
+        s.recompute_find_matches();
+    }
+
+    #[test]
+    fn replacing_moves_past_a_replacement_that_contains_the_query() {
+        let (_dir, mut s) = state_with("foo foo");
+        open_find(&mut s, "foo", "foobar");
+        with_tx(&mut s, |s, tx| s.replace_current_match(tx));
+        with_tx(&mut s, |s, tx| s.replace_current_match(tx));
+        assert_eq!(s.active_buffer().unwrap().content, "foobar foobar");
+    }
+
+    #[test]
+    fn stale_matches_are_not_used_after_the_note_changes_under_them() {
+        let (_dir, mut s) = state_with("abc foo");
+        open_find(&mut s, "foo", "X");
+        assert_eq!(s.find.matches, vec![4..7]);
+        // The note changes without the matches following, as a reload from disk, a
+        // plugin's edit or trashing the tab can leave them.
+        let idx = s.kernel.buffers.active_index.unwrap();
+        s.set_note_text(idx, "ééé".to_owned());
+        s.find.matches = vec![4..7];
+        s.find.current = 0;
+        with_tx(&mut s, |s, tx| s.step_find_match(true, tx));
+        with_tx(&mut s, |s, tx| s.replace_current_match(tx));
+        assert_eq!(s.active_buffer().unwrap().content, "ééé");
     }
 }

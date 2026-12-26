@@ -534,6 +534,7 @@ impl AppState {
                 buf.dirty = false;
                 buf.last_edit_at = None;
                 buf.conflict_on_disk = false;
+                self.follow_tab_cursor(idx);
                 self.recompute_find_matches();
                 self.sync_plugins_after_change();
                 self.set_status("Reloaded from disk");

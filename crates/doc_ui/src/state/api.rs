@@ -406,8 +406,10 @@ impl AppState {
                         b.selection_anchor.max(b.cursor_byte),
                     );
                     let selection = b.content.get(a..c).unwrap_or("");
-                    let line = b.content[..b.cursor_byte.min(b.content.len())]
-                        .matches('\n')
+                    // Bytes, not a str slice: the cursor need not be on a char boundary.
+                    let line = b.content.as_bytes()[..b.cursor_byte.min(b.content.len())]
+                        .iter()
+                        .filter(|&&c| c == b'\n')
                         .count()
                         + 1;
                     json!({
@@ -592,6 +594,32 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         handle.join().unwrap()
+    }
+
+    #[test]
+    fn editor_active_survives_a_window_edit_that_strands_the_tab_cursor() {
+        let (_dir, mut s) = state_with_vault(&[("A.md", "abc")]);
+        assert!(s.open_note(Path::new("A.md"), None));
+        {
+            let edit = s.active_edit_mut().unwrap();
+            edit.focus = 3;
+            edit.anchor = 3;
+        }
+        s.on_active_selection_changed();
+        let key = s.open_note_window(Path::new("A.md")).unwrap();
+        {
+            let edit = s.window_edit_mut(&key).unwrap();
+            edit.text = "🎉🎉".to_owned();
+            edit.focus = edit.text.len();
+            edit.anchor = edit.focus;
+        }
+        s.on_window_editor_changed(&key);
+        let b = s.active_buffer().unwrap();
+        assert!(b.content.is_char_boundary(b.cursor_byte));
+        assert!(b.content.is_char_boundary(b.selection_anchor));
+        let active = with_client(&mut s, |mut c| c.call("editor.active", json!({})).unwrap());
+        assert_eq!(active["path"], "A.md");
+        assert_eq!(active["line"], 1);
     }
 
     #[test]
