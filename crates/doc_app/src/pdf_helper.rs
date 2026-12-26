@@ -16,6 +16,8 @@ use doc_kernel::files::{BINARY_READ_LIMIT, extract_pdf_text};
 const HELPER_ARG: &str = "--pdf-text-helper";
 /// How long the helper may take before it is stopped.
 const TIME_LIMIT: Duration = Duration::from_secs(20);
+/// The most text read back from the helper (the text of 500 pages fits well inside this).
+const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 /// How much memory the helper may use, where the system enforces it.
 #[cfg(unix)]
 const MEMORY_LIMIT: u64 = 1536 * 1024 * 1024;
@@ -30,19 +32,7 @@ pub fn run_if_helper() {
     let _ = std::io::stdin()
         .take(BINARY_READ_LIMIT + 1)
         .read_to_end(&mut bytes);
-    let out = match extract_pdf_text(&bytes) {
-        Ok(pages) => {
-            let mut out = b"O".to_vec();
-            for (i, page) in pages.iter().enumerate() {
-                if i > 0 {
-                    out.push(0);
-                }
-                out.extend(page.bytes().filter(|&b| b != 0));
-            }
-            out
-        }
-        Err(reason) => [b"E".as_slice(), reason.as_bytes()].concat(),
-    };
+    let out = encode(extract_pdf_text(&bytes));
     let _ = std::io::stdout().write_all(&out);
     std::process::exit(0);
 }
@@ -83,8 +73,8 @@ pub fn read_pdf_text(bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut stdout = child.stdout.take().ok_or_else(failed)?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
-        // The text of 500 pages fits well inside this.
-        let _ = (&mut stdout).take(64 * 1024 * 1024).read_to_end(&mut out);
+        // One byte past the limit shows the text was cut.
+        let _ = (&mut stdout).take(MAX_OUTPUT + 1).read_to_end(&mut out);
         out
     });
     let started = Instant::now();
@@ -109,12 +99,58 @@ pub fn read_pdf_text(bytes: &[u8]) -> Result<Vec<String>, String> {
     if !status.success() {
         return Err(failed());
     }
+    decode(&out).ok_or_else(failed)?
+}
+
+/// The helper's answer: `O` and each page followed by a NUL, or `E` and the reason.
+fn encode(result: Result<Vec<String>, String>) -> Vec<u8> {
+    match result {
+        Ok(pages) => {
+            let mut out = b"O".to_vec();
+            for page in &pages {
+                out.extend(page.bytes().filter(|&b| b != 0));
+                out.push(0);
+            }
+            out
+        }
+        Err(reason) => [b"E".as_slice(), reason.as_bytes()].concat(),
+    }
+}
+
+/// [`encode`]'s answer read back; `None` if it isn't one.
+fn decode(out: &[u8]) -> Option<Result<Vec<String>, String>> {
+    if out.len() as u64 > MAX_OUTPUT {
+        return Some(Err(
+            "This PDF has more text than can be shown. Open it in its app.".into(),
+        ));
+    }
     match out.split_first() {
-        Some((b'O', rest)) => Ok(String::from_utf8_lossy(rest)
-            .split('\0')
+        Some((b'O', rest)) => Some(Ok(String::from_utf8_lossy(rest)
+            .split_terminator('\0')
             .map(str::to_owned)
-            .collect()),
-        Some((b'E', rest)) => Err(String::from_utf8_lossy(rest).into_owned()),
-        _ => Err(failed()),
+            .collect())),
+        Some((b'E', rest)) => Some(Err(String::from_utf8_lossy(rest).into_owned())),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_round_trip_through_the_helper_format() {
+        let pages = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for case in [pages(&[]), pages(&[""]), pages(&["one", "", "three"])] {
+            assert_eq!(decode(&encode(Ok(case.clone()))), Some(Ok(case)));
+        }
+        assert_eq!(
+            decode(&encode(Err("bad".into()))),
+            Some(Err("bad".to_string()))
+        );
+        assert_eq!(decode(b""), None);
+        let mut big = b"O".to_vec();
+        big.resize(MAX_OUTPUT as usize + 1, b'x');
+        assert!(matches!(decode(&big), Some(Err(_))));
     }
 }
