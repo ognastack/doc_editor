@@ -250,11 +250,7 @@ fn cut_note(msg: String, theme: &EditorTheme) -> El {
 fn image_view(s: &AppState, view: &FileView, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let abs = s
-        .kernel
-        .store
-        .as_ref()
-        .and_then(|st| st.resolve_safe(&view.rel_path).ok());
+    let abs = s.kernel.visible_file(&view.rel_path);
     let (Some(cache), Some(abs)) = (s.preview.images.as_ref(), abs) else {
         return details_view(s, view, Some("Images can't be shown here."), theme);
     };

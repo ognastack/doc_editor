@@ -346,9 +346,12 @@ mod tests {
         // The preview resolves the link to the saved file.
         let prepared = doc_markdown::bridge::prepare_for_preview(
             &text,
-            &dir.path().join("Research"),
-            dir.path(),
             |_| None,
+            |raw| {
+                rt.state
+                    .kernel
+                    .resolve_note_asset(Path::new("Research/Acme.md"), raw)
+            },
         )
         .rendered_markdown;
         let shown = prepared

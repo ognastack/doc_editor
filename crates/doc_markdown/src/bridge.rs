@@ -261,20 +261,25 @@ pub fn slugify_heading(title: &str) -> String {
 }
 
 /// Prepare raw vault Markdown for rendering.
-pub fn prepare_for_preview<F>(
+///
+/// `resolve_link` finds a wikilink's note; `resolve_asset` finds the file a local picture
+/// (`![](img/a.png)`, `![[a.png]]`) names, as an absolute path, or `None` when there is no such
+/// file the note may show. Both are the caller's (they look at the vault): this crate only
+/// rewrites text. A picture that doesn't resolve keeps its destination, which loads nothing.
+pub fn prepare_for_preview<F, A>(
     source: &str,
-    note_dir: &Path,
-    vault_root: &Path,
     resolve_link: F,
+    resolve_asset: A,
 ) -> PreparedMarkdown
 where
     F: Fn(&str) -> Option<PathBuf>,
+    A: Fn(&str) -> Option<PathBuf>,
 {
     let wikilinks = parse_wikilinks(source);
     let checkboxes = parse_checkboxes(source);
     let headings = parse_headings(source);
     let rendered_markdown =
-        rewrite_chunk_for_preview(source, &wikilinks, note_dir, vault_root, &resolve_link);
+        rewrite_chunk_for_preview(source, &wikilinks, &resolve_link, &resolve_asset);
 
     PreparedMarkdown {
         rendered_markdown,
@@ -284,15 +289,15 @@ where
     }
 }
 
-pub(crate) fn rewrite_chunk_for_preview<F>(
+pub(crate) fn rewrite_chunk_for_preview<F, A>(
     source: &str,
     wikilinks: &[ParsedWikilink],
-    note_dir: &Path,
-    vault_root: &Path,
     resolve_link: &F,
+    resolve_asset: &A,
 ) -> String
 where
     F: Fn(&str) -> Option<PathBuf>,
+    A: Fn(&str) -> Option<PathBuf>,
 {
     let mut after_wikilinks = String::with_capacity(source.len() + 64);
     let mut cursor = 0usize;
@@ -300,7 +305,8 @@ where
         if wl.byte_range.start >= cursor && wl.byte_range.end <= source.len() {
             after_wikilinks.push_str(&source[cursor..wl.byte_range.start]);
             if wl.is_embed && is_image_filename(&wl.target) {
-                let resolved = resolve_local_asset(&wl.target, note_dir, vault_root);
+                let resolved =
+                    resolve_asset(&wl.target).unwrap_or_else(|| PathBuf::from(&wl.target));
                 let alt = wl.alias.as_deref().unwrap_or(&wl.target);
                 after_wikilinks.push_str(&format!(
                     "![{}]({})",
@@ -346,7 +352,7 @@ where
         }
     }
     after_wikilinks.push_str(&source[cursor..]);
-    rewrite_relative_md_images(&after_wikilinks, note_dir, vault_root)
+    rewrite_relative_md_images(&after_wikilinks, resolve_asset)
 }
 
 /// Decode a `vault://` URL clicked in the preview pane.
@@ -357,6 +363,9 @@ pub fn parse_vault_url(url: &str) -> Option<VaultLinkAction> {
             None => (rest, None),
         };
         let decoded_path = urlencoding::decode(path_enc).ok()?.into_owned();
+        if !is_plain_vault_path(&decoded_path) {
+            return None;
+        }
         let heading = heading_enc
             .and_then(|h| urlencoding::decode(h).ok())
             .map(|s| s.into_owned())
@@ -373,6 +382,9 @@ pub fn parse_vault_url(url: &str) -> Option<VaultLinkAction> {
             None => (rest, None),
         };
         let target = urlencoding::decode(target_enc).ok()?.into_owned();
+        if !is_plain_vault_path(target.trim()) {
+            return None;
+        }
         let heading = heading_enc
             .and_then(|h| urlencoding::decode(h).ok())
             .map(|s| s.into_owned())
@@ -381,6 +393,17 @@ pub fn parse_vault_url(url: &str) -> Option<VaultLinkAction> {
     }
 
     None
+}
+
+/// Whether `path` (decoded from a `vault://` link) is a plain path inside the vault: names
+/// only, no `..`, root, drive or `\\`, no control characters. A note could carry a
+/// hand-written `vault://note/..%2F..%2Fetc%2Fpasswd`.
+fn is_plain_vault_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(|c: char| c == '\\' || c.is_control())
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Whether a non-`vault://` link from note content may be handed to the OS URL opener.
@@ -493,23 +516,14 @@ fn is_image_filename(target: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
-fn resolve_local_asset(raw: &str, note_dir: &Path, vault_root: &Path) -> PathBuf {
-    let candidate = note_dir.join(raw);
-    if candidate.exists() {
-        return candidate;
-    }
-    let from_root = vault_root.join(raw);
-    if from_root.exists() {
-        return from_root;
-    }
-    candidate
-}
-
 fn escape_md_label(s: &str) -> String {
     s.replace('[', "\\[").replace(']', "\\]")
 }
 
-fn rewrite_relative_md_images(source: &str, note_dir: &Path, vault_root: &Path) -> String {
+fn rewrite_relative_md_images<A>(source: &str, resolve_asset: &A) -> String
+where
+    A: Fn(&str) -> Option<PathBuf>,
+{
     let mut out = String::with_capacity(source.len());
     let mut fences = FenceTracker::new();
 
@@ -522,14 +536,17 @@ fn rewrite_relative_md_images(source: &str, note_dir: &Path, vault_root: &Path) 
             continue;
         }
 
-        out.push_str(&rewrite_images_in_line(line, note_dir, vault_root));
+        out.push_str(&rewrite_images_in_line(line, resolve_asset));
         out.push_str(newline);
     }
 
     out
 }
 
-fn rewrite_images_in_line(line: &str, note_dir: &Path, vault_root: &Path) -> String {
+fn rewrite_images_in_line<A>(line: &str, resolve_asset: &A) -> String
+where
+    A: Fn(&str) -> Option<PathBuf>,
+{
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0usize;
@@ -562,8 +579,10 @@ fn rewrite_images_in_line(line: &str, note_dir: &Path, vault_root: &Path) -> Str
                         Some((u, t)) => (u.trim(), Some(t.trim())),
                         None => (raw_dest, None),
                     };
-                    if is_relative_asset_url(url_part) {
-                        let resolved = resolve_local_asset(url_part, note_dir, vault_root);
+                    if let Some(resolved) = is_relative_asset_url(url_part)
+                        .then(|| resolve_asset(url_part))
+                        .flatten()
+                    {
                         out.push_str(&line[i..url_start]);
                         out.push_str(&path_to_md_url(&resolved));
                         if let Some(title) = title_part {
@@ -588,6 +607,9 @@ fn rewrite_images_in_line(line: &str, note_dir: &Path, vault_root: &Path) -> Str
 
 fn path_to_md_url(path: &Path) -> String {
     let raw = path.to_string_lossy().replace('\\', "/");
+    if let Some(rest) = raw.strip_prefix("//?/UNC/") {
+        return format!("//{rest}");
+    }
     raw.strip_prefix("//?/").unwrap_or(&raw).to_string()
 }
 
@@ -604,6 +626,14 @@ fn is_relative_asset_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verbatim_windows_paths_become_plain_urls() {
+        let url = |p: &str| path_to_md_url(Path::new(p));
+        assert_eq!(url(r"\\?\C:\v\img\b.png"), "C:/v/img/b.png");
+        assert_eq!(url(r"\\?\UNC\srv\share\v\b.png"), "//srv/share/v/b.png");
+        assert_eq!(url("/home/v/b.png"), "/home/v/b.png");
+    }
 
     #[test]
     fn only_web_and_mail_links_are_opened_externally() {
@@ -678,9 +708,11 @@ Also ![[badge.svg]] and [[Missing Note]].
     #[test]
     fn toggles_checkbox_from_prepared_offset_after_wikilink_expansion() {
         let raw = "See [[Architecture]] first.\n\n- [ ] Task A\n- [x] Task B\n";
-        let prepared = prepare_for_preview(raw, Path::new("/vault"), Path::new("/vault"), |t| {
-            (t == "Architecture").then(|| PathBuf::from("Architecture.md"))
-        });
+        let prepared = prepare_for_preview(
+            raw,
+            |t| (t == "Architecture").then(|| PathBuf::from("Architecture.md")),
+            |_| None,
+        );
         let open_bracket = prepared.rendered_markdown.find("[ ] Task A").unwrap();
         let (updated, checked) =
             toggle_checkbox_from_prepared_offset(raw, &prepared.rendered_markdown, open_bracket)
@@ -697,9 +729,8 @@ Also ![[badge.svg]] and [[Missing Note]].
         let md = "Go to [[Tasks|My Tasks]] or [[New Idea#Top]]\n![Badge](./badge.svg)\n";
         let prepared = prepare_for_preview(
             md,
-            Path::new("/vault/Design"),
-            Path::new("/vault"),
             |target| (target == "Tasks").then(|| PathBuf::from("Tasks.md")),
+            |raw| (raw == "./badge.svg").then(|| PathBuf::from("/vault/Design/badge.svg")),
         );
 
         assert!(
@@ -715,7 +746,7 @@ Also ![[badge.svg]] and [[Missing Note]].
         assert!(
             prepared
                 .rendered_markdown
-                .contains("![Badge](/vault/Design/./badge.svg)")
+                .contains("![Badge](/vault/Design/badge.svg)")
         );
 
         assert_eq!(
@@ -746,5 +777,54 @@ Also ![[badge.svg]] and [[Missing Note]].
         let headings = parse_headings(md);
         assert_eq!(headings.len(), 1);
         assert_eq!((headings[0].title.as_str(), headings[0].line), ("Real", 5));
+    }
+
+    #[test]
+    fn only_pictures_the_caller_finds_are_pointed_at_files() {
+        // The caller decides (it looks at the vault); what it doesn't find, and absolute,
+        // UNC and web addresses, keep their destination, which the preview doesn't load.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let md = "![a](img/a.png) ![b](/etc/b.png) ![c](//srv/share/c.png) \
+                  ![d](https://x.example/d.png) ![[e.png]] ![[../../f.png]]\n";
+        let prepared = prepare_for_preview(
+            md,
+            |_| None,
+            |raw| {
+                asked.borrow_mut().push(raw.to_owned());
+                (raw == "img/a.png").then(|| PathBuf::from("/vault/img/a.png"))
+            },
+        );
+        let out = prepared.rendered_markdown;
+        assert!(out.contains("![a](/vault/img/a.png)"), "{out}");
+        assert!(out.contains("![b](/etc/b.png)"), "{out}");
+        assert!(out.contains("![c](//srv/share/c.png)"), "{out}");
+        assert!(out.contains("![e.png](e.png)"), "{out}");
+        assert!(out.contains("![../../f.png](../../f.png)"), "{out}");
+        // Web addresses and absolute paths are never asked about.
+        let mut asked = asked.into_inner();
+        asked.sort();
+        asked.dedup();
+        assert_eq!(asked, ["../../f.png", "e.png", "img/a.png"]);
+    }
+
+    #[test]
+    fn vault_links_with_traversal_are_not_vault_links() {
+        for url in [
+            "vault://note/..%2F..%2Fetc%2Fpasswd",
+            "vault://note/%2Fetc%2Fpasswd",
+            "vault://note/a%5C..%5Cb.md",
+            "vault://note/",
+            "vault://missing/..%2F..%2Fevil",
+            "vault://missing/a%00b",
+        ] {
+            assert_eq!(parse_vault_url(url), None, "{url}");
+        }
+        assert_eq!(
+            parse_vault_url("vault://missing/Ideas%2FNew"),
+            Some(VaultLinkAction::CreateNote {
+                target: "Ideas/New".into(),
+                heading: None,
+            })
+        );
     }
 }
