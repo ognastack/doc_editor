@@ -201,12 +201,12 @@ impl AppState {
     }
 
     /// Apply a text transform to the note being edited, as one undoable change.
-    /// Open a folded callout in the preview, or fold an open one (`{note id}/{path}`).
+    /// Open a folded callout in the preview, or fold an open one (its
+    /// [`crate::views::preview_pane::callout_fold_key`]).
     pub fn toggle_callout_fold(&mut self, key: &str) {
         if !self.callout_folds.remove(key) {
             self.callout_folds.insert(key.to_owned());
         }
-        self.callout_folds_generation += 1;
     }
 
     pub(crate) fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {

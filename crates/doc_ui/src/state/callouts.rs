@@ -89,6 +89,31 @@ mod tests {
             !preview_shows(&rt, "Because the market moved."),
             "folded again"
         );
+        // Opened, then a callout added above it: it stays open (its key isn't its position).
+        rt.click(&format!("callout-title-{id}-2"));
+        frames(&mut rt, &mut t);
+        rt.update(|s, _| {
+            s.apply_block_edit(|t, sel| doc_markdown::editor_ops::EditResult {
+                text: format!("> [!info] New\n> x\n\n{t}"),
+                selection: sel,
+            })
+        });
+        frames(&mut rt, &mut t);
+        assert!(has_key(&rt, &format!("callout-{id}-3")), "it moved down");
+        assert!(
+            preview_shows(&rt, "Because the market moved."),
+            "still open"
+        );
+        rt.click(&format!("callout-title-{id}-3"));
+        frames(&mut rt, &mut t);
+        assert!(!preview_shows(&rt, "Because the market moved."));
+        rt.update(|s, _| {
+            s.apply_block_edit(|t, sel| doc_markdown::editor_ops::EditResult {
+                text: t.replacen("> [!info] New\n> x\n\n", "", 1),
+                selection: sel,
+            })
+        });
+        frames(&mut rt, &mut t);
         // A plain quote stays a quote.
         assert!(preview_shows(&rt, "plain quote"));
         assert_eq!(note(&rt), text, "drawing never edits the note");

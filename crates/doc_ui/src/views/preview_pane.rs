@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use doc_kernel::core_commands;
-use doc_markdown::callout::{CalloutKind, FOOTNOTE_URL_PREFIX, plain_text};
+use doc_markdown::callout::{CalloutKind, plain_text};
 use doc_markdown::{
     NoteMetadata, PreparedDocument, PreviewSegment, VaultLinkAction, parse_vault_url,
 };
@@ -86,10 +86,11 @@ pub fn note_preview_view(
         col_width.map(f32::to_bits),
         format!("{:?}", s.theme_mode()),
         format!("{host:?}"),
-        // Opening or folding a callout redraws it.
-        s.callout_folds_generation,
+        // Opening or folding one of this note's callouts redraws it (not other notes).
+        callout_folds_of(s, id),
     );
     let content_col = memo("doc-preview-content", version, || {
+        let seen = std::cell::RefCell::new(std::collections::HashMap::new());
         let mut content_col = col()
             .key("doc-preview-content")
             .w_full()
@@ -133,7 +134,21 @@ pub fn note_preview_view(
                 } => {
                     let path = seg_idx.to_string();
                     content_col = content_col.child(callout_el(
-                        s, theme, &host, id, &path, *kind, title, *fold, body, scale, col_width,
+                        s,
+                        theme,
+                        &host,
+                        id,
+                        &path,
+                        &CalloutPlace {
+                            parent: String::new(),
+                            seen: &seen,
+                        },
+                        *kind,
+                        title,
+                        *fold,
+                        body,
+                        scale,
+                        col_width,
                         &notes,
                     ));
                 }
@@ -456,7 +471,33 @@ pub struct PreviewNotes {
 
 /// The footnote number a preview link points to.
 pub fn footnote_number(url: &str) -> Option<usize> {
-    url.strip_prefix(FOOTNOTE_URL_PREFIX)?.parse().ok()
+    doc_markdown::callout::parse_footnote_url(url)
+}
+
+/// The fold key of a callout: the note, the titles of the callouts around it and its own,
+/// and how many before it had the same — so the key stays when text above it changes.
+pub fn callout_fold_key(note: &str, parent: &str, title: &str, nth: usize) -> String {
+    format!("{note}\u{1f}{parent}/{title}#{nth}")
+}
+
+/// The note's opened-or-folded callouts, for its preview's memo.
+fn callout_folds_of(s: &AppState, note: &str) -> Vec<String> {
+    let prefix = format!("{note}\u{1f}");
+    let mut keys: Vec<String> = s
+        .callout_folds
+        .iter()
+        .filter(|k| k.starts_with(&prefix))
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// Where a callout sits, for its fold key: the key path of the callout around it, and how
+/// many callouts of each key path the note has drawn so far.
+struct CalloutPlace<'a> {
+    parent: String,
+    seen: &'a std::cell::RefCell<std::collections::HashMap<String, usize>>,
 }
 
 /// The key of footnote `n`'s row under a preview (one preview a window).
@@ -595,6 +636,7 @@ fn callout_el(
     host: &PreviewHost,
     id: &str,
     path: &str,
+    place: &CalloutPlace,
     kind: CalloutKind,
     title: &str,
     fold: Option<bool>,
@@ -605,7 +647,15 @@ fn callout_el(
 ) -> El {
     let k = &theme.kit;
     let (tone, glyph) = callout_look(theme, kind);
-    let fold_key = format!("{id}/{path}");
+    let base = format!("{}/{title}", place.parent);
+    let nth = {
+        let mut seen = place.seen.borrow_mut();
+        let n = seen.entry(base.clone()).or_insert(0);
+        *n += 1;
+        *n - 1
+    };
+    let fold_key = callout_fold_key(id, &place.parent, title, nth);
+    let child_parent = format!("{base}#{nth}");
     let open = match fold {
         None => true,
         Some(open_by_default) => open_by_default != s.callout_folds.contains(&fold_key),
@@ -676,6 +726,10 @@ fn callout_el(
                         host,
                         id,
                         &sub,
+                        &CalloutPlace {
+                            parent: child_parent.clone(),
+                            seen: place.seen,
+                        },
                         *kind,
                         title,
                         *fold,

@@ -126,16 +126,35 @@ pub fn find_callouts(md: &str) -> Vec<Callout> {
         if in_plain_quote {
             continue;
         }
-        let Some((kind, fold, title)) = callout_header(rest) else {
+        // Only at a line's very start: a quote indented under a list item belongs to it.
+        let header = if line.starts_with('>') {
+            callout_header(rest)
+        } else {
+            None
+        };
+        let Some((kind, fold, title)) = header else {
             in_plain_quote = true;
             continue;
         };
         let mut body = String::new();
+        let mut last_was_text = !title.is_empty();
+        let mut body_fences = FenceTracker::new();
         while let Some(next) = lines.peek() {
             let next_line = next.trim_end_matches(['\r', '\n']);
-            let Some(rest) = quote_rest(next_line) else {
-                break;
+            let rest = match quote_rest(next_line) {
+                Some(rest) => rest,
+                // A paragraph's lazy continuation: text right under a text line, without its
+                // `>`, still belongs to the quote (as CommonMark, Obsidian and GitHub read it).
+                None if last_was_text
+                    && !next_line.trim().is_empty()
+                    && !starts_block(next_line) =>
+                {
+                    next_line
+                }
+                None => break,
             };
+            let in_code = body_fences.classify(rest) != FenceLine::Outside;
+            last_was_text = !in_code && !rest.trim().is_empty() && !starts_block(rest);
             body.push_str(rest);
             body.push('\n');
             at += next.len();
@@ -150,6 +169,26 @@ pub fn find_callouts(md: &str) -> Vec<Callout> {
         });
     }
     out
+}
+
+/// Whether `line` starts a block of its own (so it can't continue a paragraph lazily).
+fn starts_block(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with('#')
+        || t.starts_with("- ")
+        || t.starts_with("* ")
+        || t.starts_with("+ ")
+        || t.starts_with("```")
+        || t.starts_with("~~~")
+        || t.starts_with('>')
+        || t.starts_with('|')
+        || t.starts_with("---")
+        || t.split_once(['.', ')']).is_some_and(|(n, rest)| {
+            !n.is_empty()
+                && n.len() <= 9
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && rest.starts_with(' ')
+        })
 }
 
 /// Inline-code spans and fenced code in `text`, which a footnote mark inside means literally.
@@ -237,22 +276,47 @@ pub fn footnote_defs(text: &str) -> Vec<FootnoteDef> {
             continue;
         }
         let mut body = inner[close + 2..].trim().to_owned();
-        // Lines indented under it (four spaces or a tab) continue it; so do blank lines
-        // between such lines.
+        // Lines indented under it (four spaces or a tab) continue it, and so do blank lines
+        // between such lines (a footnote of several paragraphs).
         loop {
-            let Some(next) = lines.peek() else { break };
-            let next_line = next.trim_end_matches(['\r', '\n']);
-            let indented = next_line
-                .strip_prefix("    ")
-                .or_else(|| next_line.strip_prefix('\t'));
-            if let Some(more) = indented {
-                body.push('\n');
-                body.push_str(more);
-                at += next.len();
-                lines.next();
-            } else {
+            let mut blanks = 0usize;
+            let mut blank_bytes = 0usize;
+            let indented = loop {
+                let Some(next) = lines.peek() else { break None };
+                let next_line = next.trim_end_matches(['\r', '\n']);
+                if next_line.trim().is_empty() {
+                    // Look past it: it belongs only if an indented line follows.
+                    blanks += 1;
+                    blank_bytes += next.len();
+                    let mut ahead = lines.clone();
+                    for _ in 0..blanks {
+                        ahead.next();
+                    }
+                    match ahead.peek() {
+                        Some(l) if l.starts_with("    ") || l.starts_with('\t') => {
+                            lines.next();
+                            continue;
+                        }
+                        _ => break None,
+                    }
+                }
+                break next_line
+                    .strip_prefix("    ")
+                    .or_else(|| next_line.strip_prefix('\t'))
+                    .map(|m| (m.to_owned(), next.len()));
+            };
+            let Some((more, len)) = indented else {
+                // Blank lines looked past but not followed by more: not part of it. They
+                // were taken off the iterator only when an indented line followed.
                 break;
+            };
+            for _ in 0..blanks {
+                body.push('\n');
             }
+            body.push('\n');
+            body.push_str(&more);
+            at += blank_bytes + len;
+            lines.next();
         }
         out.push(FootnoteDef {
             label: label.to_owned(),
@@ -263,34 +327,73 @@ pub fn footnote_defs(text: &str) -> Vec<FootnoteDef> {
     out
 }
 
-/// `[^label]` references in `text` outside code (not definitions), in order.
+/// `[^label]` references in `text`, in order: not in code, not a definition's own label (at
+/// a line's start, followed by `:`), and not inside other brackets (a link's text, an image's
+/// alt text or a `[[wikilink]]`, where a link can't go). One pass over the text.
 fn footnote_refs(text: &str) -> Vec<(Range<usize>, &str)> {
     let code = code_ranges(text);
-    let in_code = |p: usize| code.iter().any(|r| r.contains(&p));
+    let mut code_at = 0usize;
     let mut out = Vec::new();
-    let mut from = 0usize;
-    while let Some(off) = text[from..].find("[^") {
-        let s = from + off;
-        from = s + 2;
-        let Some(close) = text[s + 2..].find(']') else {
-            break;
-        };
-        let label = &text[s + 2..s + 2 + close];
-        let end = s + 2 + close + 1;
-        // A definition's own label isn't a reference.
-        if text[end..].starts_with(':') {
+    let b = text.as_bytes();
+    let mut line_start = 0usize;
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        // Skip code, walking the sorted code ranges along with the text.
+        while code_at < code.len() && code[code_at].end <= i {
+            code_at += 1;
+        }
+        if code_at < code.len() && code[code_at].start <= i {
+            i = code[code_at].end;
             continue;
         }
-        // An escaped `\[^1]` is literal.
-        if s > 0 && text.as_bytes()[s - 1] == b'\\' {
-            continue;
+        match b[i] {
+            b'\n' => {
+                line_start = i + 1;
+                depth = 0;
+            }
+            b'\\' => {
+                i += 2;
+                continue;
+            }
+            b'[' if b.get(i + 1) == Some(&b'^') => {
+                // The label's `]` is near: labels are short and on one line.
+                let mut stop = (i + 2 + 65).min(text.len());
+                while !text.is_char_boundary(stop) {
+                    stop -= 1;
+                }
+                let window = &text[i + 2..stop];
+                let close = window
+                    .find([']', '\n'])
+                    .filter(|&c| window.as_bytes()[c] == b']');
+                if let Some(close) = close {
+                    let label = &window[..close];
+                    let end = i + 2 + close + 1;
+                    let lead = text[line_start..i].bytes().all(|c| c == b' ');
+                    let is_def = lead && i - line_start <= 3 && b.get(end) == Some(&b':');
+                    if valid_label(label) && !is_def && depth == 0 {
+                        out.push((i..end, label));
+                    }
+                    if valid_label(label) {
+                        i = end;
+                        continue;
+                    }
+                }
+                depth += 1;
+            }
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            _ => {}
         }
-        if valid_label(label) && !in_code(s) {
-            out.push((s..end, label));
-            from = end;
-        }
+        i += 1;
     }
     out
+}
+
+/// Whether byte `p` is inside one of `defs` (sorted, as [`footnote_defs`] gives them).
+fn in_defs(defs: &[FootnoteDef], p: usize) -> bool {
+    let i = defs.partition_point(|d| d.range.end <= p);
+    defs.get(i).is_some_and(|d| d.range.contains(&p))
 }
 
 /// One footnote as the preview lists it.
@@ -314,7 +417,11 @@ pub fn number_footnotes(text: &str) -> Vec<Footnote> {
     }
     let mut seen: HashMap<&str, usize> = HashMap::new();
     let mut out = Vec::new();
-    for (_, label) in footnote_refs(text) {
+    for (r, label) in footnote_refs(text) {
+        // A footnote referring to another (or itself) doesn't make it the note's.
+        if in_defs(&defs, r.start) {
+            continue;
+        }
         if seen.contains_key(label) {
             continue;
         }
@@ -343,6 +450,11 @@ pub fn superscript(n: usize) -> String {
 /// The link a footnote reference becomes in the preview.
 pub const FOOTNOTE_URL_PREFIX: &str = "doc-footnote:";
 
+/// The footnote number a preview link points to.
+pub fn parse_footnote_url(url: &str) -> Option<usize> {
+    url.strip_prefix(FOOTNOTE_URL_PREFIX)?.parse().ok()
+}
+
 /// `text` for the preview: definitions taken out (they're listed at the end) and each
 /// reference with a definition made a superscript number linking to it.
 pub fn render_footnote_refs(text: &str, notes: &[Footnote]) -> String {
@@ -360,7 +472,7 @@ pub fn render_footnote_refs(text: &str, notes: &[Footnote]) -> String {
         edits.push((d.range.clone(), String::new()));
     }
     for (r, label) in refs {
-        if defs.iter().any(|d| d.range.contains(&r.start)) {
+        if in_defs(&defs, r.start) {
             continue;
         }
         if let Some(n) = numbers.get(label) {
@@ -434,9 +546,13 @@ pub fn insert_callout(text: &str, sel: Selection) -> EditResult {
     let sel = sel.normalized(text);
     let line_start = text[..sel.start].rfind('\n').map_or(0, |p| p + 1);
     if sel.start != sel.end {
-        let end = text[sel.end..]
-            .find('\n')
-            .map_or(text.len(), |p| sel.end + p);
+        // A selection ending at a line's start (a triple-click) doesn't take that line in.
+        let last = if sel.end > sel.start && text[..sel.end].ends_with('\n') {
+            sel.end - 1
+        } else {
+            sel.end
+        };
+        let end = text[last..].find('\n').map_or(text.len(), |p| last + p);
         let quoted: String = text[line_start..end]
             .lines()
             .map(|l| {
@@ -452,7 +568,14 @@ pub fn insert_callout(text: &str, sel: Selection) -> EditResult {
         let mut out = String::with_capacity(text.len() + 20);
         out.push_str(&text[..line_start]);
         out.push_str(&block);
-        out.push_str(&text[end..]);
+        // A blank line after it, or the next line would continue the callout.
+        let after = &text[end..];
+        let next_line = after.strip_prefix('\n').unwrap_or(after);
+        let next_line = next_line.split('\n').next().unwrap_or("");
+        if !next_line.trim().is_empty() {
+            out.push('\n');
+        }
+        out.push_str(after);
         let at = line_start + block.len();
         return EditResult {
             text: out,
@@ -478,6 +601,11 @@ pub fn insert_callout(text: &str, sel: Selection) -> EditResult {
     } else {
         &text[insert_at..]
     };
+    // A blank line after it when text follows, or that text would continue the callout.
+    let next_line = rest.strip_prefix('\n').unwrap_or(rest);
+    if !next_line.split('\n').next().unwrap_or("").trim().is_empty() {
+        out.push('\n');
+    }
     out.push_str(rest);
     EditResult {
         text: out,
@@ -502,6 +630,19 @@ pub fn next_footnote_label(text: &str) -> String {
 /// cited source), it stays after the reference.
 pub fn insert_footnote(text: &str, sel: Selection, definition: Option<&str>) -> EditResult {
     let sel = sel.normalized(text);
+    // A footnote inside a footnote isn't one: leave the text as it is.
+    if in_defs(
+        &footnote_defs(text),
+        sel.end.min(text.len().saturating_sub(1)),
+    ) && !text.is_empty()
+    {
+        return EditResult {
+            text: text.to_owned(),
+            selection: sel,
+        };
+    }
+    // The note's own line ending.
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let label = next_footnote_label(text);
     let mark = format!("[^{label}]");
     let at = sel.end;
@@ -509,18 +650,29 @@ pub fn insert_footnote(text: &str, sel: Selection, definition: Option<&str>) -> 
     out.push_str(&text[..at]);
     out.push_str(&mark);
     out.push_str(&text[at..]);
-    // The definitions sit together at the end: a blank line before the first.
+    // A code block left open at the end would hold the definition: close it first.
+    let mut fences = FenceTracker::new();
+    for line in out.lines() {
+        fences.classify(line);
+    }
+    if let Some((ch, len)) = fences.open_fence() {
+        if !out.ends_with('\n') {
+            out.push_str(nl);
+        }
+        out.extend(std::iter::repeat_n(ch, len));
+    }
     let trimmed = out.trim_end_matches(['\n', '\r']).len();
     out.truncate(trimmed);
     // The definitions go together: right under the note's last paragraph when that is
     // all definitions already, else after a blank line.
-    let last_para = &out[out.rfind("\n\n").map_or(0, |p| p + 2)..];
+    let para_break = format!("{nl}{nl}");
+    let last_para = &out[out.rfind(&para_break).map_or(0, |p| p + para_break.len())..];
     let covered: usize = footnote_defs(last_para).iter().map(|d| d.range.len()).sum();
     let after_defs = !last_para.is_empty() && covered >= last_para.len();
     if after_defs {
-        out.push('\n');
+        out.push_str(nl);
     } else if !out.is_empty() {
-        out.push_str("\n\n");
+        out.push_str(&para_break);
     }
     let body = definition.unwrap_or("");
     out.push_str(&format!("[^{label}]: {body}"));
@@ -529,7 +681,7 @@ pub fn insert_footnote(text: &str, sel: Selection, definition: Option<&str>) -> 
     } else {
         out.len()
     };
-    out.push('\n');
+    out.push_str(nl);
     EditResult {
         text: out,
         selection: Selection {
@@ -542,6 +694,69 @@ pub fn insert_footnote(text: &str, sel: Selection, definition: Option<&str>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footnote_scanning_is_linear() {
+        let text = "`c` x[^1] ".repeat(20_000) + "\n\n[^1]: hi\n";
+        let t = std::time::Instant::now();
+        let notes = number_footnotes(&text);
+        let _ = render_footnote_refs(&text, &notes);
+        let many = "[^".repeat(100_000) + "]";
+        let _ = number_footnotes(&many);
+        assert!(t.elapsed().as_secs_f64() < 3.0, "{:?}", t.elapsed());
+        assert_eq!(notes.len(), 1);
+    }
+
+    #[test]
+    fn footnotes_follow_markdowns_rules() {
+        // Several paragraphs, indented under the definition.
+        let n = number_footnotes("A[^1]\n\n[^1]: First.\n\n    Second.\n\nAfter.\n");
+        assert_eq!(n[0].text, "First.\n\nSecond.");
+        let out = render_footnote_refs("A[^1]\n\n[^1]: First.\n\n    Second.\n\nAfter.\n", &n);
+        assert!(!out.contains("Second"), "{out:?}");
+        assert!(out.contains("After."));
+        // `[^1]:` in running text is a reference.
+        assert_eq!(number_footnotes("Claim[^1]: more.\n\n[^1]: src\n").len(), 1);
+        // Not in a link's text, an image's alt text or a wikilink.
+        let t = "![alt[^1]](a.png) [t[^1]](http://x) [[L|a[^1]]]\n\n[^1]: x\n";
+        assert!(number_footnotes(t).is_empty());
+        // References inside definitions don't keep a footnote in the list.
+        let n = number_footnotes("Body[^a].\n\n[^a]: see [^b]\n[^b]: hi\n[^c]: me [^c]\n");
+        let labels: Vec<&str> = n.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, ["a"]);
+        // A multibyte character at the label window's edge.
+        let _ = number_footnotes(&format!("[^{}é", "a".repeat(63)));
+    }
+
+    #[test]
+    fn callouts_continue_lazily_and_stay_in_lists() {
+        let c = find_callouts("> [!note] T\n> first\nlazy\n\nafter\n");
+        assert_eq!(c[0].body, "first\nlazy\n");
+        assert!(find_callouts("- item\n  > [!note] x\n  > body\n- next\n").is_empty());
+        // A heading or list right under it isn't a continuation.
+        let c = find_callouts("> [!tip] T\n> a\n# Next\n");
+        assert_eq!(c[0].body, "a\n");
+    }
+
+    #[test]
+    fn inserting_keeps_the_notes_shape() {
+        let sel = |a, b| Selection { start: a, end: b };
+        // A triple-clicked line, and a blank line after the callout.
+        let r = insert_callout("a\nb\nc\n", sel(0, 2));
+        assert_eq!(r.text, "> [!note] Note\n> a\n\nb\nc\n");
+        let r = insert_callout("\nnext\n", sel(0, 0));
+        assert_eq!(r.text, "> [!note] Note\n> \n\nnext\n");
+        // CRLF notes keep CRLF.
+        let r = insert_footnote("A\r\n\r\nB\r\n", sel(1, 1), Some("x"));
+        assert_eq!(r.text, "A[^1]\r\n\r\nB\r\n\r\n[^1]: x\r\n");
+        // An open code block at the end is closed before the definition.
+        let r = insert_footnote("A\n```\ncode\n", sel(1, 1), Some("x"));
+        assert_eq!(r.text, "A[^1]\n```\ncode\n```\n\n[^1]: x\n");
+        // In a definition, nothing happens.
+        let t = "A[^1]\n\n[^1]: see\n";
+        let r = insert_footnote(t, sel(t.len() - 1, t.len() - 1), None);
+        assert_eq!(r.text, t);
+    }
 
     #[test]
     fn callouts_are_found_with_their_kind_title_and_body() {
@@ -642,7 +857,8 @@ mod tests {
         let r = insert_callout("", Selection { start: 0, end: 0 });
         assert_eq!(r.text, "> [!note] Note\n> ");
         let r = insert_callout("a\nkeep this\nand this\nz", Selection { start: 4, end: 14 });
-        assert_eq!(r.text, "a\n> [!note] Note\n> keep this\n> and this\nz");
+        // A blank line after, so `z` doesn't continue the callout.
+        assert_eq!(r.text, "a\n> [!note] Note\n> keep this\n> and this\n\nz");
     }
 
     #[test]

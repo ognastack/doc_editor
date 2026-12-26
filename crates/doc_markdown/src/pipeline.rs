@@ -2,7 +2,10 @@ use crate::bridge::{
     CheckboxSpan, HeadingAnchor, ParsedWikilink, parse_checkboxes, parse_headings, parse_wikilinks,
     rewrite_chunk_for_preview, toggle_checkbox_in_source,
 };
-use crate::callout::{CalloutKind, find_callouts, number_footnotes, render_footnote_refs};
+use crate::callout::{
+    CalloutKind, Footnote, find_callouts, footnote_defs, number_footnotes, plain_text,
+    render_footnote_refs,
+};
 use crate::fence::{FenceLine, FenceTracker};
 use crate::metadata::{NoteMetadata, parse_note_metadata};
 use serde::{Deserialize, Serialize};
@@ -124,7 +127,8 @@ fn split_callouts(
         }
         out.push(PreviewSegment::Callout {
             kind: c.kind,
-            title: c.title,
+            // Rewritten already (links, footnote numbers): shown as words.
+            title: plain_text(&c.title),
             fold: c.fold,
             body: split_callouts(c.body, body_tasks, depth + 1),
         });
@@ -272,8 +276,26 @@ where
             pending_tasks.clear();
             return;
         }
-        let chunk_str = render_footnote_refs(&std::mem::take(pending_md), &notes);
+        let raw_chunk = std::mem::take(pending_md);
         let mut task_map = std::mem::take(pending_tasks);
+        // Definitions are taken out (listed under the note): so are their tasks' entries.
+        if !notes.is_empty() {
+            let defs = footnote_defs(&raw_chunk);
+            if !defs.is_empty() {
+                let boxes = parse_checkboxes(&raw_chunk);
+                if boxes.len() == task_map.len() {
+                    task_map = boxes
+                        .iter()
+                        .zip(task_map)
+                        .filter(|(b, _)| {
+                            !defs.iter().any(|d| d.range.contains(&b.marker_byte_offset))
+                        })
+                        .map(|(_, t)| t)
+                        .collect();
+                }
+            }
+        }
+        let chunk_str = render_footnote_refs(&raw_chunk, &notes);
         let chunk_links = parse_wikilinks(&chunk_str);
         let rewritten = rewrite_chunk_for_preview(
             &chunk_str,
@@ -377,8 +399,12 @@ where
     }
 
     let footnotes = notes
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|n| {
+            // A footnote can point at another.
+            let text = render_footnote_refs(&n.text, &notes);
+            let n = Footnote { text, ..n };
             let links = parse_wikilinks(&n.text);
             PreparedFootnote {
                 number: n.number,
@@ -532,6 +558,38 @@ mod tests {
                 .unwrap();
         assert!(toggled.contains("> - [x] inside"), "{toggled}");
         assert!(toggled.contains("- [ ] before") && toggled.contains("- [ ] after"));
+    }
+
+    #[test]
+    fn a_footnote_with_a_task_keeps_the_notes_checkboxes() {
+        let src = "- [ ] a\n\nX[^1]\n\n[^1]: note\n    - [ ] sub\n\n- [ ] b\n";
+        let doc = prepare_document(src, Path::new("/v"), Path::new("/v"), |_| None, |_| None);
+        let maps: Vec<_> = doc
+            .segments
+            .iter()
+            .filter_map(|s| match s {
+                PreviewSegment::MarkdownChunk { task_map, .. } => Some(task_map.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(maps.len(), 1);
+        // The definition's task is gone with it; the note's two still toggle theirs.
+        assert_eq!(maps[0], vec![Some(0), Some(2)]);
+    }
+
+    #[test]
+    fn callout_titles_are_words() {
+        let src = "> [!note] See [[Link]] **bold**[^1]\n> x\n\n[^1]: n\n";
+        let doc = prepare_document(src, Path::new("/v"), Path::new("/v"), |_| None, |_| None);
+        let title = doc
+            .segments
+            .iter()
+            .find_map(|s| match s {
+                PreviewSegment::Callout { title, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(title, "See Link bold¹");
     }
 
     #[test]

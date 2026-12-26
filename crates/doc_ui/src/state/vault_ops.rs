@@ -267,6 +267,8 @@ impl AppState {
         };
 
         self.reset_vault_ui();
+        // Opened callouts were another vault's notes.
+        self.callout_folds.clear();
 
         self.sidebar_open = session.sidebar_open;
         self.sidebar_ratio = session.sidebar_ratio.clamp(0.14, 0.42);

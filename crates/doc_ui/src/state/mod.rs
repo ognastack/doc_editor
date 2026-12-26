@@ -194,11 +194,10 @@ pub struct AppState {
     pub math: math::Client,
     pub images: Option<Arc<ImageCache>>,
     pub retained_images: Rc<RefCell<images::RetainedImages>>,
-    /// Folding callouts (`[!kind]-` / `+`) the reader opened or closed, as `{note id}/{path}`:
+    /// Folding callouts (`[!kind]-` / `+`) the reader opened or closed, as their
+    /// [`crate::views::preview_pane::callout_fold_key`]:
     /// each is the other way from how its note writes it.
     pub callout_folds: HashSet<String>,
-    /// Bumped when [`Self::callout_folds`] changes, so the preview redraws.
-    pub callout_folds_generation: u64,
     /// The source picker open now puts its pick in a footnote (Cite Source as Footnote…).
     pub cite_as_footnote: bool,
     /// The vault file shown in the main area in place of the editor (not a note).
@@ -356,7 +355,6 @@ impl AppState {
             images: None,
             retained_images: Rc::new(RefCell::new(images::RetainedImages::default())),
             callout_folds: HashSet::new(),
-            callout_folds_generation: 0,
             cite_as_footnote: false,
             main_file: None,
             file_views: HashMap::new(),
