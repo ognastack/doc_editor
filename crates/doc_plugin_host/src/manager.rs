@@ -641,7 +641,11 @@ impl PluginManager {
             active_note: snap.active_note.clone(),
         };
         let (mut resp, muts) = self.invoke_plugin_detached(idx, req, snap)?;
-        forward_host_effects(&mut resp, &muts);
+        forward_host_effects(
+            &mut resp,
+            &muts,
+            &self.plugins[idx].manifest.capability_set(),
+        );
 
         let mut dm = DetachedMutations::default();
         dm.merge(muts);
@@ -747,7 +751,11 @@ impl PluginManager {
             active_note: snap.active_note.clone(),
         };
         let (mut resp, muts) = self.invoke_plugin_detached(idx, req, snap)?;
-        forward_host_effects(&mut resp, &muts);
+        forward_host_effects(
+            &mut resp,
+            &muts,
+            &self.plugins[idx].manifest.capability_set(),
+        );
 
         let mut dm = DetachedMutations::default();
         dm.merge(muts);
@@ -869,7 +877,11 @@ impl PluginRuntime for PluginManager {
             active_note: kernel.active_note_snapshot(),
         };
         let (mut resp, muts) = self.invoke_plugin_by_index(idx, req, kernel)?;
-        forward_host_effects(&mut resp, &muts);
+        forward_host_effects(
+            &mut resp,
+            &muts,
+            &self.plugins[idx].manifest.capability_set(),
+        );
 
         self.apply_mutations(&plugin_id, muts, kernel);
         self.drop_inactive_registrations(kernel);
@@ -970,7 +982,11 @@ impl PluginRuntime for PluginManager {
             active_note: kernel.active_note_snapshot(),
         };
         let (mut resp, muts) = self.invoke_plugin_by_index(idx, req, kernel)?;
-        forward_host_effects(&mut resp, &muts);
+        forward_host_effects(
+            &mut resp,
+            &muts,
+            &self.plugins[idx].manifest.capability_set(),
+        );
         self.apply_mutations(plugin_id, muts, kernel);
         self.drop_inactive_registrations(kernel);
         self.refresh_slots(kernel);
@@ -1083,7 +1099,14 @@ fn kv_scope_for(plugin_id: &str, source_label: &str, vault_root: Option<&Path>) 
     }
 }
 
-fn forward_host_effects(resp: &mut PluginResponse, muts: &HostCallMutations) {
+/// Add the editor inserts and toasts the plugin made through host calls to its response's
+/// effects, then hold the combined list to the same caps as returned effects alone, so host
+/// calls and returned effects together cannot exceed them.
+fn forward_host_effects(
+    resp: &mut PluginResponse,
+    muts: &HostCallMutations,
+    caps: &HashSet<Capability>,
+) {
     if muts.editor_inserts.is_empty() && muts.toasts.is_empty() {
         return;
     }
@@ -1108,6 +1131,7 @@ fn forward_host_effects(resp: &mut PluginResponse, muts: &HostCallMutations) {
         }
         _ => {}
     }
+    sanitize_response(resp, caps);
 }
 
 fn block_response_to_replacement(
@@ -1670,5 +1694,71 @@ pub(crate) mod tests {
             PluginResponse::CommandResult { ref effects, .. }
                 if effects == &vec![PluginEffect::InsertText { text: "hi".into() }]
         ));
+    }
+
+    /// Fills every cap through host calls, then returns as many effects again.
+    struct DoubleDipPlugin;
+
+    impl NativePlugin for DoubleDipPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: "dip".into(),
+                capabilities: vec![Capability::UiSlot, Capability::EditorWrite],
+                ..HostInsertPlugin.manifest()
+            }
+        }
+
+        fn handle(&mut self, req: PluginRequest, host: &mut HostCallBridge) -> PluginResponse {
+            use crate::capability::{MAX_EDITOR_INSERT_BYTES, MAX_TOASTS_PER_CALL};
+            if !matches!(req, PluginRequest::UiAction { .. }) {
+                return PluginResponse::Ok;
+            }
+            let big = "x".repeat(MAX_EDITOR_INSERT_BYTES);
+            host.handle(HostRequest::InsertEditorText { text: big.clone() });
+            let mut effects = vec![PluginEffect::InsertText { text: big }];
+            for i in 0..MAX_TOASTS_PER_CALL {
+                host.handle(HostRequest::ShowToast {
+                    message: format!("host {i}"),
+                });
+                effects.push(PluginEffect::Notify {
+                    message: format!("returned {i}"),
+                });
+            }
+            PluginResponse::CommandResult {
+                message: None,
+                effects,
+            }
+        }
+    }
+
+    #[test]
+    fn host_call_effects_count_against_the_response_caps() {
+        use crate::capability::{MAX_EDITOR_INSERT_BYTES, MAX_TOASTS_PER_CALL};
+        let mut kernel = WorkspaceKernel::default();
+        let mut mgr = PluginManager::new();
+        mgr.register_native_factory(|| Box::new(DoubleDipPlugin));
+        mgr.reload_plugins(&mut kernel);
+        let resp = mgr
+            .handle_ui_action("dip", "panel", "click", None, &mut kernel)
+            .unwrap();
+        let PluginResponse::CommandResult { effects, .. } = resp else {
+            panic!("expected effects, got {resp:?}");
+        };
+        let inserted: usize = effects
+            .iter()
+            .map(|e| match e {
+                PluginEffect::InsertText { text } => text.len(),
+                _ => 0,
+            })
+            .sum();
+        let notices = effects
+            .iter()
+            .filter(|e| matches!(e, PluginEffect::Notify { .. }))
+            .count();
+        assert!(
+            inserted > 0 && inserted <= MAX_EDITOR_INSERT_BYTES,
+            "{inserted}"
+        );
+        assert_eq!(notices, MAX_TOASTS_PER_CALL);
     }
 }
