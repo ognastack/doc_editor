@@ -2,7 +2,7 @@ use crate::buffers::{BufferManager, DocumentBuffer};
 use crate::commands::CommandRegistry;
 use crate::events::EventBus;
 use crate::index::VaultIndex;
-use crate::search::{FileSearchResult, QuickSwitchItem, fuzzy_match_notes, search_vault_fulltext};
+use crate::search::{FileSearchResult, QuickSwitchItem, fuzzy_match_notes};
 use crate::slots::SlotRegistry;
 use doc_markdown::editor_ops::snap_char_boundary;
 use doc_markdown::{
@@ -894,13 +894,24 @@ impl WorkspaceKernel {
         let Some(store) = self.store.as_ref() else {
             return Vec::new();
         };
-        search_vault_fulltext(
+        // What the user sees: unsaved edits count, not the copy on disk.
+        let overrides: std::collections::HashMap<PathBuf, String> = self
+            .buffers
+            .buffers
+            .iter()
+            .filter(|b| b.dirty || b.conflict_on_disk)
+            .map(|b| (b.rel_path.clone(), b.content.clone()))
+            .collect();
+        crate::search::search_vault_fulltext_with(
             store.as_ref(),
             &self.vault_files,
             query,
             case_sensitive,
             max_matches,
+            &overrides,
+            &std::sync::atomic::AtomicBool::new(false),
         )
+        .unwrap_or_default()
     }
 }
 
@@ -1028,6 +1039,17 @@ mod tests {
         assert_eq!(kernel.index.backlink_count(Path::new("Clean.md")), 1);
         assert!(kernel.index.contains_note(Path::new("New.md")));
         assert!(outcome.changed_paths.contains(&PathBuf::from("Closed.md")));
+    }
+
+    #[test]
+    fn full_text_search_sees_unsaved_edits() {
+        let store = Arc::new(MemoryStore::with_notes("V", [("A.md", "old words")]).unwrap());
+        let mut kernel = WorkspaceKernel::default();
+        kernel.open_store(store, None).unwrap();
+        kernel.open_note(Path::new("A.md")).unwrap();
+        kernel.update_active_content_with("fresh words".into(), 0, 0, |_| None);
+        assert_eq!(kernel.search_fulltext("fresh", false, 10).len(), 1);
+        assert!(kernel.search_fulltext("old", false, 10).is_empty());
     }
 
     #[test]
