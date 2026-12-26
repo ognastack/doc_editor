@@ -348,9 +348,8 @@ Scenes that open an extra window can capture it with `--window win-1` (the first
 ## Multi-Platform CI & Releases (GitHub Actions)
 
 - **Continuous Integration (`.github/workflows/ci.yml`):** Runs `cargo fmt --check`, `cargo test --locked --workspace`, and `cargo check --locked -p doc_app` across Linux (`ubuntu-22.04`), macOS (`macos-latest`), and Windows (`windows-latest`) on pushes to `main` and pull requests.
-- **Multi-Platform Releases (`.github/workflows/release.yml`):** Builds and publishes binaries for 5 targets with `SHA256SUMS.txt`:
+- **Multi-Platform Releases (`.github/workflows/release.yml`):** Builds and publishes binaries for 4 targets with `SHA256SUMS.txt`:
   - **macOS Apple Silicon (`aarch64-apple-darwin`)**: `.dmg` (with `Doc Editor.app` + `/Applications` link) & `.tar.gz`
-  - **macOS Intel (`x86_64-apple-darwin`)**: `.dmg` & `.tar.gz`
   - **Linux x86_64 (`x86_64-unknown-linux-gnu`)**: `.deb` & `.tar.gz`
   - **Linux ARM64 (`aarch64-unknown-linux-gnu`)**: `.deb` & `.tar.gz`
   - **Windows x86_64 (`x86_64-pc-windows-msvc`)**: portable `.zip` (`doc-editor.exe`)
