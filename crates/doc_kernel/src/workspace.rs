@@ -185,7 +185,8 @@ impl WorkspaceKernel {
         self.disk_stats = disk_stats;
         self.buffers.clear();
         let root = self.vault_root().map(Path::to_path_buf);
-        self.activity.set_vault(root.as_deref());
+        let seen = root.as_deref().and_then(|r| self.activity_seen_for(r));
+        self.activity.set_vault(root.as_deref(), seen);
 
         self.events.emit(PluginEvent::VaultOpened {
             vault_name,
@@ -240,7 +241,7 @@ impl WorkspaceKernel {
         self.unsaved_copies.clear();
         self.disk_stats.clear();
         self.buffers.clear();
-        self.activity.set_vault(None);
+        self.activity.set_vault(None, None);
         self.config.clear_last_vault();
         Ok(())
     }

@@ -15,7 +15,7 @@ use doc_api::{MethodKind, RpcError, codes, method};
 use doc_kernel::api::{ApiError, LinkIssue, LinkProblem, NoteWrite, text_hash};
 use doc_kernel::{
     AccessRefusal, ActivityAction, ActivityEntry, ActivitySource, AgentOp, GraphFilter,
-    GraphNodeKind,
+    GraphNodeKind, RefusalReason,
 };
 use doc_storage::config::ApiAccess;
 use doc_storage::normalize_slash_path;
@@ -105,8 +105,14 @@ impl AppState {
                 opened = true;
             }
             let result = self.api_call_as(call.client.as_deref(), &call.method, &call.params);
-            if result.is_ok() && method(&call.method).is_some_and(|m| m.kind != MethodKind::Read) {
+            let writes = method(&call.method).is_some_and(|m| m.kind != MethodKind::Read);
+            if result.is_ok() && writes {
                 changed = true;
+            }
+            // A write's entry is in the log's file before its caller hears it was done, so a
+            // crash right after can't lose it (free when nothing was recorded).
+            if writes {
+                self.flush_activity();
             }
             call.reply(result);
         }
@@ -197,53 +203,55 @@ impl AppState {
     }
 
     /// Answer one request from `client` (the name its connection gave in `hello`). Its
-    /// changes, and writes the access settings refused, go to the agent activity log.
+    /// changes, and writes the editor refused (the access settings, or a path outside the
+    /// vault or hidden), go to the agent activity log.
     pub fn api_call_as(
         &mut self,
         client: Option<&str>,
         name: &str,
         params: &Value,
     ) -> Result<Value, RpcError> {
-        let source = ActivitySource::Api {
-            client: client.map(str::to_owned),
-        };
+        let source = ActivitySource::api(client);
         let result = self.answer_api_call(&source, name, params);
         if let Err(e) = &result
-            && e.code == codes::FORBIDDEN
             && method(name).is_some_and(|m| m.kind == MethodKind::Write)
+            && let Some(reason) = refusal_reason(e)
         {
-            self.log_api_refusal(source, name, params, e);
+            self.log_api_refusal(source, name, params, e, reason);
         }
         result
     }
 
-    /// Record a write the access settings refused: the note it named and why.
+    /// Record a write the editor refused: the note it named (as the index resolves a link
+    /// name, so the entry opens it) and why.
     fn log_api_refusal(
         &mut self,
         source: ActivitySource,
         name: &str,
         params: &Value,
         e: &RpcError,
+        reason: RefusalReason,
     ) {
-        let data = e.data.as_ref();
-        let named = data
+        let from_error = e
+            .data
+            .as_ref()
             .and_then(|d| d.get("path"))
-            .or_else(|| params.get("note"))
-            .or_else(|| params.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let reason = if data.is_some_and(|d| d.get("notes").is_some()) {
-            "links outside allowed folders"
-        } else if let Some(folders) = data.and_then(|d| d.get("allowed_folders")) {
-            if folders.as_array().is_some_and(|f| f.is_empty()) {
-                "no folders allowed"
-            } else {
-                "outside allowed folders"
+            .and_then(Value::as_str);
+        let named = match from_error {
+            Some(path) => path.to_owned(),
+            None => {
+                let given = params
+                    .get("note")
+                    .or_else(|| params.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match self.kernel.resolve_note_ref(given) {
+                    Ok(path) if !given.is_empty() => normalize_slash_path(&path),
+                    _ => given.to_owned(),
+                }
             }
-        } else {
-            doc_kernel::activity::reason_for_access(self.kernel.api_access()).unwrap_or("refused")
         };
-        let entry = ActivityEntry::refused(self.activity_now(), source, named, name, reason);
+        let entry = ActivityEntry::refused(self.activity_now(), source, &named, name, reason);
         self.log_activity(entry);
     }
 
@@ -618,6 +626,7 @@ impl AppState {
         )
     }
 
+    /// Record a write (one that changed nothing is left out).
     fn log_api_write(&mut self, source: &ActivitySource, action: ActivityAction, w: &NoteWrite) {
         let entry = self.write_entry(source, action, w);
         self.log_activity(entry);
@@ -641,7 +650,18 @@ fn agent_op(kind: MethodKind) -> AgentOp {
 
 /// The access level's refusal as an answer.
 fn refusal(why: AccessRefusal) -> RpcError {
-    RpcError::new(codes::FORBIDDEN, why.to_string())
+    RpcError::new(codes::FORBIDDEN, why.to_string()).with_data(json!({
+        "refusal": doc_kernel::activity::access_reason(why).as_str(),
+    }))
+}
+
+/// Why the editor refused a request, as its error's data says (`refusal`), if it did.
+fn refusal_reason(e: &RpcError) -> Option<RefusalReason> {
+    e.data
+        .as_ref()?
+        .get("refusal")?
+        .as_str()
+        .map(RefusalReason::parse)
 }
 
 /// The request's parameters, read with errors a caller can act on.
@@ -700,7 +720,25 @@ fn issue_json(i: &LinkIssue) -> Value {
 }
 
 /// A kernel refusal as an API error, with what the caller needs to recover.
+/// The API's error for `e`. A refusal (the access settings, or a path outside the vault or
+/// hidden) says why in its data's `refusal` (`read_only`, `outside_vault`…).
 fn api_error(e: ApiError) -> RpcError {
+    let refused = doc_kernel::activity::api_refusal(&e);
+    let err = api_error_of(e);
+    let Some((reason, path)) = refused else {
+        return err;
+    };
+    let mut data = err.data.clone().unwrap_or_else(|| json!({}));
+    if let Some(map) = data.as_object_mut() {
+        map.insert("refusal".into(), json!(reason.as_str()));
+        if let Some(path) = path {
+            map.entry("path").or_insert(json!(path));
+        }
+    }
+    err.with_data(data)
+}
+
+fn api_error_of(e: ApiError) -> RpcError {
     let message = e.to_string();
     match e {
         ApiError::NoVault => RpcError::new(codes::NO_VAULT, message),
@@ -710,7 +748,9 @@ fn api_error(e: ApiError) -> RpcError {
         ),
         ApiError::Exists(p) => RpcError::new(codes::EXISTS, message)
             .with_data(json!({ "path": normalize_slash_path(&p) })),
-        ApiError::InvalidPath(_) => RpcError::new(codes::INVALID_PATH, message),
+        ApiError::InvalidPath(_) | ApiError::OutsideVault(_) | ApiError::Hidden(_) => {
+            RpcError::new(codes::INVALID_PATH, message)
+        }
         ApiError::BaseHashRequired => RpcError::invalid_params(message),
         ApiError::Conflict { current_hash, .. } => RpcError::new(codes::CONFLICT, message)
             .with_data(json!({ "current_hash": current_hash })),
@@ -1674,36 +1714,37 @@ mod tests {
             .map(|e| {
                 (
                     e.action,
-                    e.source.label(),
+                    crate::state::activity::source_label(&e.source),
                     e.note.as_str(),
                     e.attempted.as_deref().unwrap(),
-                    e.reason.as_deref().unwrap(),
+                    e.reason.unwrap(),
                 )
             })
             .collect();
         assert_eq!(
             refusals,
             vec![
+                // A link name is resolved to its note, so the entry opens it.
                 (
                     ActivityAction::Refused,
-                    "doc mcp".to_owned(),
-                    "Roadmap",
+                    "Terminal tool (doc mcp)".to_owned(),
+                    "Roadmap.md",
                     "note.edit",
-                    "read only"
+                    RefusalReason::ReadOnly
                 ),
                 (
                     ActivityAction::Refused,
                     "Terminal tool".to_owned(),
                     "Roadmap.md",
                     "note.append",
-                    "outside allowed folders"
+                    RefusalReason::OutsideAllowedFolders
                 ),
                 (
                     ActivityAction::Refused,
                     "Terminal tool".to_owned(),
-                    "Rivals",
+                    "Research/Rivals.md",
                     "note.rename",
-                    "links outside allowed folders"
+                    RefusalReason::LinksOutsideAllowedFolders
                 ),
             ]
         );
@@ -1712,10 +1753,9 @@ mod tests {
         assert_eq!(s.unseen_agent_refusals(), 0);
         // The window lists them, newest first.
         assert_eq!(s.activity.entries.len(), 10);
-        assert_eq!(
-            s.activity.entries[0].attempted.as_deref(),
-            Some("note.rename")
-        );
+        let (rows, _) = s.activity_rows();
+        assert_eq!(rows[0].summary, "refused note.rename");
+        assert_eq!(rows[0].open, Some(PathBuf::from("Research/Rivals.md")));
         // Nothing of the log is in the vault.
         assert!(
             !std::fs::read_dir(dir.path()).unwrap().any(|e| e
@@ -1760,5 +1800,89 @@ mod tests {
         });
         assert!(s.status_message.is_none());
         assert_eq!(s.kernel.activity.load_current().entries.len(), 3);
+    }
+
+    /// Paths outside the vault and hidden paths are refusals too: logged with their reason,
+    /// and answered as an invalid path (never an internal error). A write that changes
+    /// nothing is not logged, and a terminal tool can't pass for the user.
+    #[test]
+    fn outside_and_hidden_paths_are_logged_refusals_and_no_ops_are_not() {
+        let (_dir, mut s) = state_with_writable_vault(&[("A.md", "a\n")]);
+        let logs = tempfile::tempdir().unwrap();
+        s.kernel.activity.set_dir(Some(logs.path().to_path_buf()));
+        let codes_seen = with_named_client(&mut s, Some("You"), |mut c| {
+            let outside = c
+                .call(
+                    "note.create",
+                    json!({"name": "x", "folder": "../outside", "content": "x"}),
+                )
+                .unwrap_err();
+            let hidden = c
+                .call(
+                    "note.create",
+                    json!({"name": "x", "folder": ".git", "content": "x"}),
+                )
+                .unwrap_err();
+            let read = c.call("note.read", json!({"note": "A"})).unwrap();
+            c.call(
+                "note.write",
+                json!({"note": "A", "content": "a\n", "base_hash": read["hash"]}),
+            )
+            .unwrap();
+            (outside, hidden)
+        });
+        let (outside, hidden) = codes_seen;
+        assert_eq!(outside.code, codes::INVALID_PATH, "{outside:?}");
+        assert_eq!(hidden.code, codes::INVALID_PATH, "{hidden:?}");
+        assert_eq!(
+            outside.data.as_ref().and_then(|d| d["refusal"].as_str()),
+            Some("outside_vault")
+        );
+        let entries = logged(&s);
+        let got: Vec<_> = entries
+            .iter()
+            .map(|e| (e.action, e.reason, e.attempted.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    ActivityAction::Refused,
+                    Some(RefusalReason::OutsideVault),
+                    Some("note.create")
+                ),
+                (
+                    ActivityAction::Refused,
+                    Some(RefusalReason::HiddenPath),
+                    Some("note.create")
+                ),
+            ],
+            "the unchanged note.write is left out"
+        );
+        assert_eq!(
+            crate::state::activity::source_label(&entries[0].source),
+            "Terminal tool (You)"
+        );
+    }
+
+    /// A write's entry is in the log's file before the caller hears it was done.
+    #[test]
+    fn a_write_is_logged_before_it_is_answered() {
+        let (_dir, mut s) = state_with_writable_vault(&[("A.md", "a\n")]);
+        let logs = tempfile::tempdir().unwrap();
+        s.kernel.activity.set_dir(Some(logs.path().to_path_buf()));
+        let path = s
+            .kernel
+            .activity
+            .file()
+            .unwrap()
+            .current_path()
+            .to_path_buf();
+        let in_file = with_client(&mut s, move |mut c| {
+            c.call("note.append", json!({"note": "A", "text": "b"}))
+                .unwrap();
+            std::fs::read_to_string(&path).unwrap_or_default()
+        });
+        assert!(in_file.contains("\"appended\""), "{in_file}");
     }
 }

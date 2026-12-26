@@ -738,7 +738,9 @@ impl AppState {
             Err(e) => {
                 if let Some(reason) = doc_kernel::activity::fs_refusal_reason(&e) {
                     let note = match &e {
-                        AgentFsError::NotAllowed { path, .. } => path.clone(),
+                        AgentFsError::NotAllowed { path, .. } | AgentFsError::Hidden(path) => {
+                            path.clone()
+                        }
                         _ => self
                             .kernel
                             .agent_rel_path(path)
@@ -747,7 +749,7 @@ impl AppState {
                     let entry = ActivityEntry::refused(
                         self.activity_now(),
                         source,
-                        &note.to_string_lossy(),
+                        &doc_storage::normalize_slash_path(&note),
                         "write",
                         reason,
                     );
@@ -971,7 +973,7 @@ mod tests {
     /// activity log, named after the agent's preset.
     #[test]
     fn panel_agent_writes_refusals_reverts_and_keeps_are_logged() {
-        use doc_kernel::{ActivityAction, ActivitySource};
+        use doc_kernel::{ActivityAction, ActivitySource, RefusalReason};
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("Drafts")).unwrap();
         std::fs::write(dir.path().join("Top.md"), "top\n").unwrap();
@@ -996,6 +998,13 @@ mod tests {
             s.agent_write_file(&dir.path().join("../Outside.md"), "x")
                 .is_err()
         );
+        assert!(
+            s.agent_write_file(&root.join("Drafts/.hidden/x.md"), "x")
+                .is_err()
+        );
+        // A write that changes nothing isn't logged.
+        s.agent_write_file(&root.join("Drafts/Plan.md"), "plan\n")
+            .unwrap();
         s.agent_write_file(&root.join("Drafts/Plan.md"), "plan\nmore\n")
             .unwrap();
         s.agent_write_file(&root.join("Drafts/New.md"), "new\n")
@@ -1011,18 +1020,31 @@ mod tests {
         let entries = doc_kernel::activity::parse_log(&file.read_current().unwrap()).entries;
         let got: Vec<_> = entries
             .iter()
-            .map(|e| (e.action, e.note.as_str(), e.reason.as_deref()))
+            .map(|e| (e.action, e.note.as_str(), e.reason))
             .collect();
         assert_eq!(
             got,
             vec![
-                (ActivityAction::Refused, "Top.md", Some("read only")),
                 (
                     ActivityAction::Refused,
                     "Top.md",
-                    Some("outside allowed folders")
+                    Some(RefusalReason::ReadOnly)
                 ),
-                (ActivityAction::Refused, got[2].1, Some("outside the vault")),
+                (
+                    ActivityAction::Refused,
+                    "Top.md",
+                    Some(RefusalReason::OutsideAllowedFolders)
+                ),
+                (
+                    ActivityAction::Refused,
+                    got[2].1,
+                    Some(RefusalReason::OutsideVault)
+                ),
+                (
+                    ActivityAction::Refused,
+                    "Drafts/.hidden/x.md",
+                    Some(RefusalReason::HiddenPath)
+                ),
                 (ActivityAction::Edited, "Drafts/Plan.md", None),
                 (ActivityAction::Created, "Drafts/New.md", None),
                 (ActivityAction::Reverted, "Drafts/Plan.md", None),
@@ -1034,19 +1056,19 @@ mod tests {
             name: "Gemini CLI".into(),
         };
         assert!(
-            entries[..5].iter().all(|e| e.source == gemini),
+            entries[..6].iter().all(|e| e.source == gemini),
             "{entries:?}"
         );
         assert!(
-            entries[5..]
+            entries[6..]
                 .iter()
                 .all(|e| e.source == ActivitySource::User)
         );
-        assert_eq!((entries[3].added, entries[3].removed), (1, 0));
+        assert_eq!((entries[4].added, entries[4].removed), (1, 0));
         // The revert undoes the edit: its hashes are the edit's, swapped.
-        assert_eq!(entries[5].before, entries[3].after);
-        assert_eq!(entries[5].after, entries[3].before);
-        assert_eq!((entries[5].added, entries[5].removed), (0, 1));
-        assert_eq!(entries[6].added, 1);
+        assert_eq!(entries[6].before, entries[4].after);
+        assert_eq!(entries[6].after, entries[4].before);
+        assert_eq!((entries[6].added, entries[6].removed), (0, 1));
+        assert_eq!(entries[7].added, 1);
     }
 }

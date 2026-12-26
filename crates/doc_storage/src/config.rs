@@ -285,6 +285,27 @@ pub struct AgentPreferences {
         deserialize_with = "deserialize_scope_map"
     )]
     pub write_scope: HashMap<String, WriteScope>,
+    /// Per canonical vault root: when the user last looked at the vault's agent activity log
+    /// (milliseconds since 1970, UTC). The status bar counts refused writes newer than this.
+    /// A value that isn't a number is dropped (the count starts again from all refusals).
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "deserialize_seen_map"
+    )]
+    pub activity_seen: HashMap<String, i64>,
+}
+
+/// Read [`AgentPreferences::activity_seen`], dropping entries that aren't numbers.
+fn deserialize_seen_map<'de, D>(d: D) -> std::result::Result<HashMap<String, i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: HashMap<String, serde_json::Value> = HashMap::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(k, v)| v.as_i64().map(|ms| (k, ms)))
+        .collect())
 }
 
 /// Read [`AgentPreferences::write_folders`] without failing the config over one bad entry.
@@ -647,6 +668,18 @@ impl AppConfig {
         }
     }
 
+    /// When the user last looked at the agent activity log of the vault at `vault_root`
+    /// (milliseconds since 1970, UTC), if ever.
+    pub fn activity_seen_for(&self, vault_root: &Path) -> Option<i64> {
+        let key = vault_root.to_string_lossy().to_string();
+        self.agent.activity_seen.get(&key).copied()
+    }
+
+    pub fn set_activity_seen_for(&mut self, vault_root: &Path, millis: i64) {
+        let key = vault_root.to_string_lossy().to_string();
+        self.agent.activity_seen.insert(key, millis);
+    }
+
     /// Whether agents may write anywhere in the vault at `vault_root` or only in its allowed
     /// folders. With no choice stored: only in them if any are listed.
     pub fn agent_write_scope_for(&self, vault_root: &Path) -> WriteScope {
@@ -891,6 +924,25 @@ pub fn plugin_dir_fingerprint_with(plugin_dir: &Path, loaded: &[(&str, &[u8])]) 
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn activity_seen_survives_a_round_trip_and_bad_entries_are_dropped() {
+        let root = Path::new("/vaults/Work");
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.activity_seen_for(root), None);
+        cfg.set_activity_seen_for(root, 1_767_000_000_000);
+        let back: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.activity_seen_for(root), Some(1_767_000_000_000));
+        let damaged: AppConfig = serde_json::from_str(
+            r#"{"agent": {"activity_seen": {"/vaults/Work": "yesterday", "/vaults/Home": 5}}}"#,
+        )
+        .unwrap();
+        assert_eq!(damaged.activity_seen_for(root), None);
+        assert_eq!(
+            damaged.activity_seen_for(Path::new("/vaults/Home")),
+            Some(5)
+        );
+    }
 
     #[test]
     fn api_access_defaults_to_read_only_and_survives_a_round_trip() {

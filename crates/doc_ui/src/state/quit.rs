@@ -18,7 +18,7 @@ impl AppState {
     /// dirty note not in conflict with the disk, and the session.
     pub fn flush_before_quit(&mut self) {
         self.flush_all_dirty();
-        self.flush_activity();
+        self.flush_activity_now();
         self.save_current_session();
     }
 
@@ -49,7 +49,7 @@ impl AppState {
     /// session), for the main window closing.
     pub fn flush_notes_on_close(&mut self) {
         let _ = self.kernel.flush_all_dirty();
-        let _ = self.kernel.activity.flush();
+        let _ = self.kernel.activity.flush_now();
     }
 
     /// The app was asked to quit (or its last window to close). Saves what it can, and

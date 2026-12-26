@@ -227,29 +227,17 @@ pub fn scene_agent_refused_write(s: &mut AppState) {
 /// A day of agent activity in the demo vault: the Agent panel's agent and terminal tools,
 /// refusals, a rename, a note that is gone, and the user's revert and Keep all.
 fn activity_scene_base(s: &mut AppState) {
-    use doc_kernel::{ActivityAction as A, ActivityEntry as E, ActivitySource};
+    use doc_kernel::{ActivityAction as A, ActivityEntry as E, ActivitySource, RefusalReason};
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.windows.registry = WindowRegistry::default();
-    let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 26)
-        .unwrap()
-        .and_hms_opt(16, 40, 0)
-        .unwrap();
-    s.clock_override = Some(now);
-    let at = |days: i64, h: u32, m: u32| {
-        use chrono::TimeZone;
-        let day = now.date() - chrono::Duration::days(days);
-        chrono::Utc.from_utc_datetime(&day.and_hms_opt(h, m, 0).unwrap())
-    };
+    s.set_fixed_clock(2026, 12, 26, 16, 40);
+    let at = |days: i64, h: u32, m: u32| s.activity_time(days, h, m);
     let gemini = || ActivitySource::Panel {
         name: "Gemini CLI".into(),
     };
-    let doc = || ActivitySource::Api {
-        client: Some("doc".into()),
-    };
-    let mcp = || ActivitySource::Api {
-        client: Some("doc mcp".into()),
-    };
+    let doc = || ActivitySource::api(Some("doc"));
+    let mcp = || ActivitySource::api(Some("doc mcp"));
     let p = Path::new;
     let welcome = "# Welcome\n\nStart here.\n";
     let welcome_todo = "# Welcome\n\nStart here.\n\n## TODO\n- Read the guide\n- Try the graph\n";
@@ -271,6 +259,14 @@ fn activity_scene_base(s: &mut AppState) {
             Some("# Tasks\n- [ ] Pricing page\n"),
         ),
         E::change(
+            at(2, 11, 8),
+            mcp(),
+            A::Edited,
+            p("Design/Render.md"),
+            Some("# Render\n"),
+            Some("# Render\n\nWGPU.\n"),
+        ),
+        E::change(
             at(1, 9, 12),
             gemini(),
             A::Edited,
@@ -283,7 +279,7 @@ fn activity_scene_base(s: &mut AppState) {
             gemini(),
             "Architecture.md",
             "write",
-            "read only",
+            RefusalReason::ReadOnly,
         ),
         E::change(
             at(1, 9, 20),
@@ -297,42 +293,28 @@ fn activity_scene_base(s: &mut AppState) {
             at(0, 14, 2),
             mcp(),
             p("Design/Render.md"),
-            p("Design/Renderer.md"),
+            p("Architecture.md"),
         ),
-        {
-            let mut e = E::change(
-                at(0, 14, 2),
-                mcp(),
-                A::LinksUpdated,
-                p("Architecture.md"),
-                Some("[[Render]]\n"),
-                Some("[[Renderer]]\n"),
-            );
-            e.from = Some("Design/Render.md".into());
-            e.to = Some("Design/Renderer.md".into());
-            e
-        },
         E::refused(
             at(0, 15, 30),
             mcp(),
             "Tasks.md",
             "note.edit",
-            "outside allowed folders",
+            RefusalReason::OutsideAllowedFolders,
         ),
-        E::change(
-            at(0, 15, 31),
-            mcp(),
-            A::Edited,
-            p("Design/Renderer.md"),
-            Some("# Renderer\n"),
-            Some("# Renderer\n\nGPU first.\n"),
+        E::refused(
+            at(0, 15, 50),
+            ActivitySource::api(Some("You")),
+            "../Outside/secrets.md",
+            "note.create",
+            RefusalReason::OutsideVault,
         ),
         E::refused(
             at(0, 16, 1),
-            ActivitySource::Api { client: None },
-            "Welcome",
+            ActivitySource::api(None),
+            "Welcome.md",
             "note.write",
-            "access is off",
+            RefusalReason::AccessOff,
         ),
         E::change(
             at(0, 16, 20),
@@ -388,23 +370,82 @@ pub fn scene_agent_activity_empty(s: &mut AppState) {
     s.open_agent_activity();
 }
 
+/// The window at a narrow size: the toolbar and footer still fit (capture with
+/// `--window win-1`).
+pub fn scene_agent_activity_narrow(s: &mut AppState) {
+    activity_scene_base(s);
+    s.open_agent_activity();
+    s.activity.filter = TextEdit::new("Welcome");
+    if let Some(entry) = s
+        .windows
+        .registry
+        .entries()
+        .iter()
+        .find(|e| e.content == WindowContent::AgentActivity)
+        .map(|e| e.key.clone())
+        && let Some(entry) = s.windows.registry.get_mut(&entry)
+    {
+        entry.placement = Some(doc_ui::windows::SavedPlacement {
+            position: (80, 80),
+            content_position: (80, 108),
+            content_size: (440, 560),
+            scale: 1.0,
+            maximized: false,
+            full_screen: false,
+            restore: None,
+            display: None,
+            work_area: None,
+        });
+    }
+}
+
 /// The main window after refused writes: the status bar counts them beside the access
 /// chip, and the Agent panel has its Activity button.
 pub fn scene_agent_activity_status(s: &mut AppState) {
     agent_scene_base(s);
     s.windows.registry = WindowRegistry::default();
-    let now = chrono::Utc::now();
+    let now = s.activity_now();
     for note in ["Architecture.md", "Tasks.md"] {
         s.kernel.activity.record(doc_kernel::ActivityEntry::refused(
             now,
-            doc_kernel::ActivitySource::Api {
-                client: Some("doc".into()),
-            },
+            doc_kernel::ActivitySource::api(Some("doc")),
             note,
             "note.edit",
-            "read only",
+            doc_kernel::RefusalReason::ReadOnly,
         ));
     }
+}
+
+/// The Agent panel at its narrowest while the agent works: its header's actions (Stop,
+/// Quit, Access, Activity, Log) still fit. Runs the test agent (`doc-agent-fake`, built
+/// beside the app) when it is there, so the header shows a running agent; otherwise the
+/// agent only looks busy.
+pub fn scene_agent_header_working(s: &mut AppState) {
+    agent_scene_base(s);
+    s.layout.backlinks_ratio = 0.95;
+    s.agent.log.push_back("agent: started".into());
+    let fake = std::env::current_exe().ok().and_then(|exe| {
+        let dir = exe.parent()?;
+        let name = format!("doc-agent-fake{}", std::env::consts::EXE_SUFFIX);
+        [dir.join(&name), dir.parent()?.join(&name)]
+            .into_iter()
+            .find(|p| p.is_file())
+    });
+    if let (Some(fake), Some(root)) = (fake, s.kernel.vault_root().map(Path::to_path_buf)) {
+        s.kernel.config.agent.preset = Some(doc_ui::state::CUSTOM_PRESET.into());
+        s.kernel.config.agent.custom_program = fake.to_string_lossy().into_owned();
+        s.kernel.config.set_agent_enabled_for(&root, true);
+        s.agent_start();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !s.agent_can_send() && std::time::Instant::now() < deadline {
+            s.poll_agent();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        s.agent.input = TextEdit::new("slow");
+        s.agent_send();
+        s.poll_agent();
+    }
+    s.agent.status = doc_ui::AgentStatus::Working;
 }
 
 pub(super) const SCENES: &[Scene] = &[
@@ -425,4 +466,6 @@ pub(super) const SCENES: &[Scene] = &[
     ("agent-activity-clear", scene_agent_activity_clear),
     ("agent-activity-empty", scene_agent_activity_empty),
     ("agent-activity-status", scene_agent_activity_status),
+    ("agent-activity-narrow", scene_agent_activity_narrow),
+    ("agent-header-working", scene_agent_header_working),
 ];

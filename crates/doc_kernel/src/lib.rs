@@ -21,7 +21,7 @@ pub mod workspace;
 
 pub use activity::{
     ActivityAction, ActivityEntry, ActivityFilter, ActivityLog, ActivityPage, ActivitySource,
-    SourceFilter,
+    RefusalReason, RenameTracker, SourceFilter,
 };
 pub use agent_access::{
     AccessRefusal, AgentOp, FolderError, check_agent_access, folder_within, folders_after_removal,

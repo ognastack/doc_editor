@@ -154,6 +154,9 @@ impl AppState {
         self.agent.folder_input.replace_text("");
         self.agent.vault_folders.clear();
         self.tab_views.clear();
+        // The activity window's list, filters and a pending "Clear log" were the old vault's:
+        // a restored window must start afresh, never clear the next vault's log.
+        self.activity = Default::default();
         // Drafts were written before the vault closed; their paths could name the next
         // vault's notes.
         self.windows.diagram_drafts.clear();

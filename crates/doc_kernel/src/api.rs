@@ -37,8 +37,12 @@ pub enum ApiError {
     },
     /// A note is already there.
     Exists(PathBuf),
-    /// Not a path a note can have (outside the vault, hidden, not Markdown, empty).
+    /// Not a path a note can have (not Markdown, empty, a name a link can't take…).
     InvalidPath(String),
+    /// A path outside the vault (`../x.md`, or through a link that leads out of it).
+    OutsideVault(String),
+    /// A hidden path (`.git/…`, `.doc-editor/…`), never a note.
+    Hidden(String),
     /// Replacing a whole note needs the hash of the version it is based on.
     BaseHashRequired,
     /// The note changed since the hash the caller gave; here is its hash now.
@@ -82,7 +86,9 @@ impl fmt::Display for ApiError {
                 f,
                 "replacing a whole note needs the hash of the version you read (base_hash)"
             ),
-            ApiError::InvalidPath(p) => write!(f, "not a note path in this vault: {p}"),
+            ApiError::InvalidPath(p) | ApiError::OutsideVault(p) | ApiError::Hidden(p) => {
+                write!(f, "not a note path in this vault: {p}")
+            }
             ApiError::Conflict { path, current_hash } => write!(
                 f,
                 "{} changed since that version (its hash is now {current_hash}); read it again",
@@ -114,6 +120,7 @@ impl From<StorageError> for ApiError {
             StorageError::NotFound(p) => ApiError::NotFound(normalize_slash_path(&p)),
             StorageError::AlreadyExists(p) => ApiError::Exists(p),
             StorageError::InvalidName(n) => ApiError::InvalidPath(n),
+            StorageError::PathTraversal(p) => ApiError::OutsideVault(normalize_slash_path(&p)),
             StorageError::UnsavedChanges(mut paths) if paths.len() == 1 => {
                 ApiError::DiskConflict(paths.remove(0))
             }
@@ -130,9 +137,9 @@ impl From<AgentFsError> for ApiError {
             AgentFsError::Conflict(p) => ApiError::DiskConflict(p),
             AgentFsError::NotAllowed { path, folders } => ApiError::NotAllowed { path, folders },
             AgentFsError::Refused(why) => ApiError::Refused(why),
+            AgentFsError::OutsideVault(p) => ApiError::OutsideVault(normalize_slash_path(&p)),
+            AgentFsError::Hidden(p) => ApiError::Hidden(normalize_slash_path(&p)),
             AgentFsError::NotAbsolute(p)
-            | AgentFsError::OutsideVault(p)
-            | AgentFsError::Hidden(p)
             | AgentFsError::NotText(p)
             | AgentFsError::Changed(p)
             | AgentFsError::Gone(p) => ApiError::InvalidPath(normalize_slash_path(&p)),

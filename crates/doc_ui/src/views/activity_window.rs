@@ -2,38 +2,52 @@
 //! first and grouped by day, with filters, and refusals in a muted danger colour.
 
 use doc_kernel::SourceFilter;
-use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, SegmentedControl, TextInput};
 
+use crate::icons;
 use crate::state::AppState;
-use crate::state::activity::ActivityRow;
+use crate::state::activity::{ActivityRow, SourceKind};
 use crate::theme::EditorTheme;
 
 /// Where a refusal's reason starts: under the entry's summary.
 const REASON_INDENT: f32 = TIME_WIDTH + SOURCE_WIDTH + 2.0 * ROW_GAP;
 const TIME_WIDTH: f32 = 42.0;
-const SOURCE_WIDTH: f32 = 110.0;
+const SOURCE_WIDTH: f32 = 172.0;
 const ROW_GAP: f32 = 8.0;
 
 /// Key of the window's note filter.
 pub const ACTIVITY_FILTER_KEY: &str = "activity-filter";
 
+/// What the window means by a refusal, in its help texts.
+const REFUSED_WRITES: &str =
+    "writes the editor refused (your Access settings, or paths outside the vault)";
+
 pub fn activity_window_view(s: &AppState, theme: &EditorTheme) -> El {
     let (rows, matching) = s.activity_rows();
     let w = &s.activity;
+    let k = &theme.kit;
+    let c = &k.c;
     let mut body = col().w_full().gap(2.0).px(14.0).py(10.0);
+    if let Some(error) = &w.read_error {
+        body = body.child(
+            text(format!("Part of the log couldn't be read: {error}"))
+                .font(k.ty.small)
+                .color(c.danger.fg)
+                .wrap()
+                .key("activity-read-error"),
+        );
+    }
     if rows.is_empty() {
         body = body.child(empty_state(s, theme));
     } else {
         for r in &rows {
             if let Some(day) = &r.day {
-                body = body.child(day_heading(theme, day, r.index));
+                body = body.child(day_heading(theme, day, r.key));
             }
             body = body.child(entry_row(theme, r));
         }
     }
-    let k = &theme.kit;
-    let c = &k.c;
     let mut footer = row().w_full().gap(8.0).center_y().px(14.0).py(4.0);
     let mut footer_used = false;
     if matching > rows.len() {
@@ -108,19 +122,18 @@ fn toolbar(s: &AppState, theme: &EditorTheme) -> El {
         SourceFilter::Panel => 1,
         SourceFilter::Terminal => 2,
     };
-    let sources =
-        SegmentedControl::new(&["All", "Agent panel", "Terminal tools"], Some(source_idx))
-            .key("activity-source")
-            .width(Some(340.0))
-            .on_pick(|s: &mut AppState, idx, _| {
-                s.activity.source = match idx {
-                    1 => SourceFilter::Panel,
-                    2 => SourceFilter::Terminal,
-                    _ => SourceFilter::All,
-                };
-                s.activity.shown = crate::state::activity::ACTIVITY_PAGE;
-            })
-            .build(k);
+    let sources = SegmentedControl::new(&["All", "Panel", "Terminal"], Some(source_idx))
+        .key("activity-source")
+        .label("Show entries from")
+        .fit()
+        .on_pick(|s: &mut AppState, idx, _| {
+            s.activity.set_source(match idx {
+                1 => SourceFilter::Panel,
+                2 => SourceFilter::Terminal,
+                _ => SourceFilter::All,
+            });
+        })
+        .build(k);
     let refusals = Button::new("Refusals only")
         .variant(if w.refusals_only {
             ButtonVariant::Neutral
@@ -128,38 +141,43 @@ fn toolbar(s: &AppState, theme: &EditorTheme) -> El {
             ButtonVariant::Ghost
         })
         .control_size(ControlSize::Small)
-        .help("Show only writes your Access settings refused")
-        .on_press(|s: &mut AppState| s.activity.refusals_only = !s.activity.refusals_only)
+        .help(format!("Show only {REFUSED_WRITES}"))
+        .on_press(|s: &mut AppState| s.activity.toggle_refusals_only())
         .build(k)
         .key("activity-refusals-only");
-    let filter = TextInput::new(&w.filter)
-        .placeholder("Filter by note…")
-        .leading_icon(k.glyph.search)
-        .clear_button()
-        .width(Some(190.0))
-        .on_edit(|s: &mut AppState| &mut s.activity.filter)
-        .build(k)
-        .key(ACTIVITY_FILTER_KEY);
+    let filter = row().w(190.0).shrink().min_w(96.0).child(
+        TextInput::new(&w.filter)
+            .placeholder("Filter by note…")
+            .leading_icon(k.glyph.search)
+            .clear_button()
+            .width(None)
+            .on_edit(|s: &mut AppState| &mut s.activity.filter)
+            .build(k)
+            .key(ACTIVITY_FILTER_KEY),
+    );
     let clear = Button::new("Clear log…")
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
-        .disabled(w.entries.is_empty())
+        .disabled(!w.has_anything())
         .help("Delete every entry of this vault's log")
         .on_press(|s: &mut AppState| s.activity.confirm_clear = true)
         .build(k)
         .key("activity-clear");
+    // In a narrow window the toolbar wraps onto a second line (and the filter shrinks)
+    // rather than running off the edge.
     row()
         .key("activity-toolbar")
         .w_full()
         .px(10.0)
         .py(8.0)
         .gap(6.0)
+        .flex_wrap()
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
         .child(sources)
         .child(refusals)
         .child(filter)
-        .child(row().grow(1.0))
+        .child(row().grow(1.0).min_w(0.0))
         .child(clear)
 }
 
@@ -180,7 +198,9 @@ fn confirm_clear(theme: &EditorTheme) -> El {
                 .font(k.ty.text_small)
                 .color(c.text_base)
                 .grow(1.0)
-                .truncate(),
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
         )
         .child(
             Button::new("Cancel")
@@ -200,10 +220,10 @@ fn confirm_clear(theme: &EditorTheme) -> El {
         )
 }
 
-fn day_heading(theme: &EditorTheme, day: &str, index: usize) -> El {
+fn day_heading(theme: &EditorTheme, day: &str, key: u64) -> El {
     let k = &theme.kit;
     row()
-        .key(format!("activity-day-{index}"))
+        .key(format!("activity-day-{key}"))
         .w_full()
         .pt(10.0)
         .pb(4.0)
@@ -212,6 +232,41 @@ fn day_heading(theme: &EditorTheme, day: &str, index: usize) -> El {
                 .font(k.ty.small_medium)
                 .color(k.c.text_faint),
         )
+}
+
+/// Who did it, in the style of its kind: the user plain, the Agent panel's agent in the
+/// accent colour, a terminal tool muted behind a terminal mark (its name is its own claim).
+fn source_cell(theme: &EditorTheme, r: &ActivityRow) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let label = |color| {
+        text(r.source.clone())
+            .font(k.ty.text_small_medium)
+            .color(color)
+            .shrink()
+            .min_w(0.0)
+            .truncate()
+    };
+    let cell = row()
+        .w(SOURCE_WIDTH)
+        .gap(4.0)
+        .center_y()
+        .help(r.source.clone());
+    match r.source_kind {
+        SourceKind::You => cell.child(label(c.text_base)),
+        SourceKind::Panel => cell.child(label(theme.accent)),
+        SourceKind::Terminal => cell
+            .child(icon(&icons::TERMINAL, 12.0).color(c.icon_muted))
+            .child(
+                text(r.source.clone())
+                    .font(k.ty.text_small)
+                    .color(c.text_muted)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            ),
+        SourceKind::Unknown => cell.child(label(c.text_faint)),
+    }
 }
 
 fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
@@ -228,8 +283,20 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
         text(r.note.clone())
             .font(k.ty.text_small)
             .color(note_color)
+            .shrink()
+            .min_w(0.0)
             .truncate(),
     );
+    if let Some(now) = &r.now_at {
+        note = note.child(
+            text(format!("(now {now})"))
+                .font(k.ty.small)
+                .color(c.text_faint)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        );
+    }
     if r.gone {
         note = note.child(text("(gone)").font(k.ty.small).color(c.text_faint));
     }
@@ -243,25 +310,19 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
                 .color(c.text_faint)
                 .w(TIME_WIDTH),
         )
-        .child(
-            text(r.source.clone())
-                .font(k.ty.text_small_medium)
-                .color(c.text_muted)
-                .w(SOURCE_WIDTH)
-                .truncate(),
-        )
+        .child(source_cell(theme, r))
         .child(
             text(r.summary.clone())
                 .font(k.ty.text_small)
                 .color(if refusal { muted_danger } else { c.text_base }),
         )
         .child(note)
-        .child(row().grow(1.0));
+        .child(row().grow(1.0).min_w(0.0));
     if let Some(lines) = &r.lines {
         line = line.child(text(lines.clone()).font(k.ty.mono).color(c.text_faint));
     }
     let mut entry = col()
-        .key(format!("activity-entry-{}", r.index))
+        .key(format!("activity-entry-{}", r.key))
         .w_full()
         .px(6.0)
         .py(4.0)
@@ -275,6 +336,8 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
                 text(reason.clone())
                     .font(k.ty.small)
                     .color(muted_danger)
+                    .shrink()
+                    .min_w(0.0)
                     .truncate(),
             ),
         );
@@ -298,14 +361,16 @@ fn empty_state(s: &AppState, theme: &EditorTheme) -> El {
     let filtered = s.activity.filter().is_active() && !s.activity.entries.is_empty();
     let (title, detail) = if filtered {
         (
-            "Nothing matches these filters",
-            "Try another source, or clear the note filter.",
+            "Nothing matches these filters".to_owned(),
+            "Try another source, or clear the note filter.".to_owned(),
         )
     } else {
         (
-            "No agent activity yet",
-            "When the Agent panel's agent or a terminal tool (doc, its MCP tools) changes a \
-             note in this vault, or your Access settings refuse a change, it is listed here.",
+            "No agent activity yet".to_owned(),
+            format!(
+                "When the Agent panel's agent or a terminal tool (doc, its MCP tools) changes a \
+                 note in this vault, it is listed here, and so are {REFUSED_WRITES}."
+            ),
         )
     };
     col()
@@ -338,11 +403,12 @@ fn footer_note(theme: &EditorTheme) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
         .child(
             text(
-                "Records what agents do through the editor only. Kept outside the vault, but \
-                 not tamper-proof.",
+                "Records what agents do through the editor only, not changes plugins make in \
+                 response. Kept outside the vault, but not tamper-proof.",
             )
             .font(k.ty.small)
             .color(c.text_faint)
-            .truncate(),
+            .w_full()
+            .wrap(),
         )
 }

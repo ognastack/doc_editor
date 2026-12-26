@@ -4,6 +4,7 @@ use super::*;
 
 pub fn scene_welcome(s: &mut AppState) {
     s.persist_enabled = false;
+    s.kernel.activity.set_dir(None);
     s.kernel.store = None;
     s.kernel.buffers.clear();
     s.tab_views.clear();

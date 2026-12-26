@@ -57,6 +57,12 @@ pub fn all() -> &'static [Scene] {
     &ALL
 }
 
+/// Whether this run shows a scene (`--scene`) or runs headless (`--snap`…): then the app
+/// keeps the agent activity log in memory, so no scene touches the user's real log.
+pub fn requested() -> bool {
+    rune::is_headless() || std::env::args().any(|a| a == "--scene" || a.starts_with("--scene="))
+}
+
 fn load_demo_vault(s: &mut AppState) {
     load_demo_vault_with_trust(s, true);
 }

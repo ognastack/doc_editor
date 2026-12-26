@@ -5,9 +5,11 @@ use doc_agent::{AgentCommand, PRESETS, TranscriptItem, acp};
 use doc_storage::config::{ApiAccess, WriteScope};
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Markdown, RadioGroup, RadioItem, TextArea, TextInput,
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Markdown, RadioGroup,
+    RadioItem, TextArea, TextInput,
 };
 
+use crate::icons;
 use crate::state::agent_access::access_label;
 use crate::state::{AgentStatus, AppState, CUSTOM_PRESET, NoteJump};
 use crate::theme::EditorTheme;
@@ -416,17 +418,20 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
                     .key("agent-setup"),
             );
     }
+    // Access, Activity and Log are icons, so the header fits the panel at its narrowest
+    // with a busy agent (Stop and Quit beside them).
     if s.has_vault() {
         actions = actions.child(
-            Button::new("Access")
+            IconButton::new(&icons::SHIELD)
                 .variant(if s.agent.settings_open {
-                    ButtonVariant::Neutral
+                    IconButtonVariant::Neutral
                 } else {
-                    ButtonVariant::GhostMuted
+                    IconButtonVariant::GhostMuted
                 })
                 .control_size(ControlSize::Small)
+                .label("Access")
                 .help("Access: what agents can do in this vault")
-                .on_press(|s: &mut AppState| {
+                .on_press(|s: &mut AppState, _tx: &mut Tx| {
                     if s.agent.settings_open {
                         s.close_agent_settings();
                     } else {
@@ -437,26 +442,28 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
                 .key("agent-access-toggle"),
         );
         actions = actions.child(
-            Button::new("Activity")
-                .variant(ButtonVariant::GhostMuted)
+            IconButton::new(&icons::ACTIVITY)
+                .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
+                .label("Activity")
                 .help("Agent activity: what agents changed in this vault, and what was refused")
-                .on_press(|s: &mut AppState| s.open_agent_activity())
+                .on_press(|s: &mut AppState, _tx: &mut Tx| s.open_agent_activity())
                 .build(k)
                 .key("agent-activity-open"),
         );
     }
     if running || !s.agent.log.is_empty() {
         actions = actions.child(
-            Button::new("Log")
+            IconButton::new(&icons::LIST_BULLET)
                 .variant(if s.agent.show_log {
-                    ButtonVariant::Neutral
+                    IconButtonVariant::Neutral
                 } else {
-                    ButtonVariant::GhostMuted
+                    IconButtonVariant::GhostMuted
                 })
                 .control_size(ControlSize::Small)
+                .label("Log")
                 .help("Show the agent's diagnostic output")
-                .on_press(|s: &mut AppState| s.agent.show_log = !s.agent.show_log)
+                .on_press(|s: &mut AppState, _tx: &mut Tx| s.agent.show_log = !s.agent.show_log)
                 .build(k)
                 .key("agent-log-toggle"),
         );

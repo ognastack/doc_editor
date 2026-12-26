@@ -629,8 +629,8 @@ fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     )
 }
 
-/// Writes refused since the Agent Activity window was last opened, beside the access chip:
-/// a small count that opens the window.
+/// Writes the editor refused since the user last looked at the Agent Activity window,
+/// beside the access chip: a small count that opens the window.
 fn agent_refusals_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     let refused = s.unseen_agent_refusals();
     if refused == 0 || !s.has_vault() {
@@ -647,11 +647,17 @@ fn agent_refusals_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
                 .radius(4.0)
                 .fill(c.danger.bg)
                 .child(
-                    text(format!("{refused} refused"))
-                        .font(k.ty.small)
-                        .color(c.danger.fg),
+                    text(format!(
+                        "{refused} {} refused",
+                        if refused == 1 { "write" } else { "writes" }
+                    ))
+                    .font(k.ty.small)
+                    .color(c.danger.fg),
                 )
-                .help("Agent writes refused by your Access settings: show the activity log")
+                .help(
+                    "Agent writes the editor refused (your Access settings, or paths outside \
+                     the vault): show the activity log",
+                )
                 .on_press(|s: &mut AppState| s.open_agent_activity()),
         ),
     )

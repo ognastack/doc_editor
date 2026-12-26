@@ -9,7 +9,6 @@ name = "doc-editor"
 path = "src/main.rs"
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 doc_agent = { path = "../doc_agent" }
 doc_terminal = { path = "../doc_terminal" }
 doc_kernel = { path = "../doc_kernel" }

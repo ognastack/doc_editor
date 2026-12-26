@@ -318,3 +318,10 @@ pub static SHIELD: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M8 1.75 13 3.5v4.1c0 3-2.1 5.4-5 6.65-2.9-1.25-5-3.65-5-6.65V3.5L8 1.75Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/>"#,
 };
+
+/// A clock with a turning arrow: the agent activity log (a history of what agents did).
+pub static ACTIVITY: Icon = Icon {
+    name: "doc-activity",
+    view: 16.0,
+    body: r#"<path d="M2.75 8a5.25 5.25 0 1 0 1.55-3.72" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/><path d="M2.5 2.75v2.5H5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M8 5.25V8l1.9 1.4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};

@@ -514,7 +514,6 @@ dependencies = [
 name = "doc_app"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "doc_agent",
  "doc_kernel",
  "doc_plugin_api",
@@ -548,6 +547,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "unicode-properties",
 ]
 
 [[package]]
@@ -599,6 +599,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "directories",
+ "libc",
  "notify",
  "same-file",
  "serde",

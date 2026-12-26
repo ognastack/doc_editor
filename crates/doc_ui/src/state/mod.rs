@@ -264,15 +264,11 @@ impl AppState {
         Self::with_plugin_runtime(Box::new(NoopPluginRuntime))
     }
 
-    /// The app's state: the user's saved config, reopening the vault that was open last.
+    /// The app's state: the user's saved config, reopening the vault that was open last. The
+    /// agent activity log stays in memory until [`Self::use_activity_data_dir`] (the app
+    /// calls it, except when it runs a scene).
     pub fn with_plugin_runtime(plugins: Box<dyn PluginRuntime>) -> Self {
         let mut state = Self::with_config(AppConfig::load_default(), plugins);
-        // The agent activity log goes to the app's data folder (`with_config` keeps it in
-        // memory, for tests and tools).
-        state
-            .kernel
-            .activity
-            .set_dir(doc_storage::activity::default_activity_dir());
         if let Some(last) = state.kernel.config.last_vault.clone()
             && last.is_dir()
         {
