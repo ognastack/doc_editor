@@ -26,6 +26,8 @@ pub mod core_commands {
     pub const VIEW_PREVIEW: &str = "core.view.preview";
     pub const TOGGLE_SIDEBAR: &str = "core.view.toggle_sidebar";
     pub const TOGGLE_BACKLINKS: &str = "core.view.toggle_backlinks";
+    pub const SHOW_OUTLINE: &str = "core.view.outline";
+    pub const SHOW_TAGS: &str = "core.view.tags";
     pub const TOGGLE_THEME: &str = "core.appearance.toggle_theme";
     pub const FOCUS_VAULT_SEARCH: &str = "core.search.vault";
     pub const OPEN_QUICK_SWITCHER: &str = "core.nav.quick_switcher";
@@ -284,6 +286,13 @@ impl CommandRegistry {
                 "View",
                 shift_primary!("B"),
             ),
+            (
+                core_commands::SHOW_OUTLINE,
+                "View: Show Outline",
+                "View",
+                "",
+            ),
+            (core_commands::SHOW_TAGS, "View: Show Tags", "View", ""),
             (
                 core_commands::TOGGLE_AGENT_PANEL,
                 "Agent: Toggle Panel",
