@@ -739,7 +739,7 @@ mod hook_tests {
     fn escape_in_an_extra_window_leaves_the_main_find_bar() {
         let mut s = state();
         let key = s.open_window(probe());
-        s.find_open = true;
+        s.find.open = true;
         s.vault_menu_open = true;
         let ev = KeyEvent {
             key: Key::Escape,
@@ -748,7 +748,7 @@ mod hook_tests {
         in_window(&mut s, &key, |s, tx| {
             crate::shortcuts::on_key_capture(s, &ev, tx);
         });
-        assert!(s.find_open);
+        assert!(s.find.open);
         assert!(s.vault_menu_open);
         in_window(&mut s, MAIN_WINDOW, |s, tx| {
             crate::shortcuts::on_key_capture(s, &ev, tx);

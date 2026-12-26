@@ -510,7 +510,7 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
             .child(col().w(1.0).h(16.0).mx(4.0).fill(c.border_muted))
             .child(
                 IconButton::new(&icons::SEARCH)
-                    .variant(if s.find_open {
+                    .variant(if s.find.open {
                         IconButtonVariant::Neutral
                     } else {
                         IconButtonVariant::GhostMuted

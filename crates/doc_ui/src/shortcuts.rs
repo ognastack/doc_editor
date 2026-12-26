@@ -144,8 +144,8 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.vault_menu_open = false;
             return true;
         }
-        if in_main && s.find_open {
-            s.find_open = false;
+        if in_main && s.find.open {
+            s.find.open = false;
             return true;
         }
         return false;

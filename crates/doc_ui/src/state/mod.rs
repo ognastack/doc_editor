@@ -33,7 +33,6 @@ pub use windows::{PendingMain, tx_window};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -224,15 +223,8 @@ pub struct AppState {
     /// How a PDF's text is read: the app sets a helper process (see `files::PdfTextReader`).
     pub pdf_text: files::PdfTextReader,
 
-    // Find & replace in active note
-    pub find_open: bool,
-    pub find_replace_open: bool,
-    pub find_query: TextEdit,
-    pub replace_query: TextEdit,
-    pub find_case_sensitive: bool,
-    pub find_whole_word: bool,
-    pub find_matches: Vec<Range<usize>>,
-    pub find_current: usize,
+    /// Find and replace in the active note.
+    pub find: find::FindState,
 
     // Vault full-text search
     pub vault_search_query: TextEdit,
@@ -379,14 +371,7 @@ impl AppState {
             file_view_version: 0,
             watched_files: Vec::new(),
             pdf_text: doc_kernel::files::extract_pdf_text,
-            find_open: false,
-            find_replace_open: false,
-            find_query: TextEdit::new(""),
-            replace_query: TextEdit::new(""),
-            find_case_sensitive: false,
-            find_whole_word: false,
-            find_matches: Vec::new(),
-            find_current: 0,
+            find: Default::default(),
             vault_search_query: TextEdit::new(""),
             vault_search_case: false,
             vault_search_results: Vec::new(),

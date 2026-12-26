@@ -175,8 +175,8 @@ impl AppState {
         self.vault_search_results.clear();
         self.vault_search_query = TextEdit::new("");
         self.tree_filter = TextEdit::new("");
-        self.find_open = false;
-        self.find_replace_open = false;
+        self.find.open = false;
+        self.find.replace_open = false;
         self.tree_menu = None;
         self.tree_bg_menu = None;
         self.new_item_dialog = None;
@@ -186,7 +186,7 @@ impl AppState {
         // Terminals run in the vault they were opened in.
         self.terminal.clear();
         self.palette = None;
-        self.find_matches.clear();
+        self.find.matches.clear();
         self.sidebar_mode = SidebarMode::Files;
         self.tags_panel = Default::default();
         self.inspector_tab = InspectorTab::Backlinks;

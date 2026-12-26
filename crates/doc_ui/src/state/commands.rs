@@ -210,8 +210,8 @@ impl AppState {
                 self.open_palette(PaletteMode::CommandPalette, tx);
             }
             core_commands::OPEN_FIND => {
-                self.find_open = true;
-                self.find_replace_open = false;
+                self.find.open = true;
+                self.find.replace_open = false;
                 if let Some(view) = self.active_tab_view() {
                     let sel = Selection {
                         start: view.edit.anchor,
@@ -219,17 +219,17 @@ impl AppState {
                     }
                     .normalized(&view.edit.text);
                     if !sel.is_empty() && !view.edit.text[sel.start..sel.end].contains('\n') {
-                        self.find_query = TextEdit::new(&view.edit.text[sel.start..sel.end]);
+                        self.find.query = TextEdit::new(&view.edit.text[sel.start..sel.end]);
                     }
                 }
-                self.find_query.focused = true;
+                self.find.query.focused = true;
                 self.recompute_find_matches();
                 tx.focus("find-query-input", false);
             }
             core_commands::OPEN_FIND_REPLACE => {
-                self.find_open = true;
-                self.find_replace_open = true;
-                self.find_query.focused = true;
+                self.find.open = true;
+                self.find.replace_open = true;
+                self.find.query.focused = true;
                 self.recompute_find_matches();
                 tx.focus("find-query-input", false);
             }

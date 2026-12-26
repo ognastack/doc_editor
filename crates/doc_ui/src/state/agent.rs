@@ -509,7 +509,7 @@ impl AppState {
         if let Some(tx) = &self.autosave_wake_tx {
             let _ = tx.send(Instant::now() + AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
         }
-        if self.find_open {
+        if self.find.open {
             self.recompute_find_matches();
         }
         self.schedule_plugins_after_edit();

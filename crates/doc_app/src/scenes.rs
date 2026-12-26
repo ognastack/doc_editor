@@ -266,10 +266,10 @@ pub fn scene_find_replace(s: &mut AppState) {
     s.kernel.config.view_mode = ViewMode::Split;
     s.sidebar_open = true;
     s.open_note(Path::new("Welcome.md"), None);
-    s.find_open = true;
-    s.find_replace_open = true;
-    s.find_query = TextEdit::new("Rune");
-    s.replace_query = TextEdit::new("Rune GPU");
+    s.find.open = true;
+    s.find.replace_open = true;
+    s.find.query = TextEdit::new("Rune");
+    s.find.replacement = TextEdit::new("Rune GPU");
     s.recompute_find_matches();
 }
 

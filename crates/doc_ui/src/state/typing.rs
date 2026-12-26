@@ -68,7 +68,7 @@ impl AppState {
         if let Some(tx) = &self.autosave_wake_tx {
             let _ = tx.send(now + doc_kernel::AUTOSAVE_DEBOUNCE + Duration::from_millis(25));
         }
-        if self.find_open {
+        if self.find.open {
             self.recompute_find_matches();
         }
         let due = now + NOTE_UPDATE_DELAY;
