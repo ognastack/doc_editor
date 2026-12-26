@@ -468,10 +468,13 @@ impl VaultIndex {
         };
 
         // 1. O(1) exact relative path lookup
+        // Notes may also be `.markdown` files.
+        let lower_markdown = format!("{lower}.markdown");
         if let Some(p) = self
             .by_slash_lower
             .get(&lower)
             .or_else(|| self.by_slash_lower.get(&lower_md))
+            .or_else(|| self.by_slash_lower.get(&lower_markdown))
         {
             return Some(p.clone());
         }
@@ -479,9 +482,10 @@ impl VaultIndex {
         // 2. Suffix path match (e.g. `Design/Renderer` matching `Docs/Design/Renderer.md`)
         if lower.contains('/') {
             let suffix = format!("/{lower_md}");
+            let suffix_markdown = format!("/{lower_markdown}");
             let mut best: Option<(&str, &PathBuf)> = None;
             for (slash_lower, path) in &self.by_slash_lower {
-                if slash_lower.ends_with(&suffix) {
+                if slash_lower.ends_with(&suffix) || slash_lower.ends_with(&suffix_markdown) {
                     let replace = match best {
                         None => true,
                         Some((b_slash, _)) => {
@@ -523,14 +527,14 @@ impl VaultIndex {
     pub fn link_target_for(&self, rel_path: &Path) -> Option<String> {
         let note = self.notes.get(rel_path)?;
         let slash = normalize_slash_path(&note.rel_path);
-        let without_md = match slash.len().checked_sub(3) {
-            Some(cut)
-                if slash.is_char_boundary(cut) && slash[cut..].eq_ignore_ascii_case(".md") =>
-            {
-                &slash[..cut]
-            }
-            _ => slash.as_str(),
-        };
+        let without_md = [".md", ".markdown"]
+            .into_iter()
+            .find_map(|ext| {
+                let cut = slash.len().checked_sub(ext.len())?;
+                (slash.is_char_boundary(cut) && slash[cut..].eq_ignore_ascii_case(ext))
+                    .then(|| &slash[..cut])
+            })
+            .unwrap_or(slash.as_str());
         if without_md.is_empty() {
             return None;
         }
@@ -544,11 +548,15 @@ impl VaultIndex {
             let unique = if k == 1 {
                 self.notes_with_stem(&candidate).len() == 1
             } else {
-                let lower = format!("{}.md", candidate.to_lowercase());
-                let suffix = format!("/{lower}");
+                let base = candidate.to_lowercase();
+                let names = [format!("{base}.md"), format!("{base}.markdown")];
                 self.notes
                     .values()
-                    .filter(|n| n.slash_lower == lower || n.slash_lower.ends_with(&suffix))
+                    .filter(|n| {
+                        names.iter().any(|name| {
+                            n.slash_lower == *name || n.slash_lower.ends_with(&format!("/{name}"))
+                        })
+                    })
                     .count()
                     == 1
             };
@@ -864,6 +872,32 @@ mod tests {
     use super::*;
     use doc_storage::MemoryStore;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn markdown_extension_notes_resolve_by_path_and_get_short_links() {
+        let store = MemoryStore::with_notes(
+            "Test",
+            [
+                ("Docs/Design/Renderer.markdown", "# R"),
+                ("Other/Renderer.md", ""),
+            ],
+        )
+        .unwrap();
+        let index = VaultIndex::build_from_store(&store).unwrap();
+        let note = PathBuf::from("Docs/Design/Renderer.markdown");
+        assert_eq!(
+            index.resolve_wikilink("Docs/Design/Renderer"),
+            Some(note.clone())
+        );
+        assert_eq!(
+            index.resolve_wikilink("Design/Renderer"),
+            Some(note.clone())
+        );
+        assert_eq!(
+            index.link_target_for(&note).as_deref(),
+            Some("Design/Renderer")
+        );
+    }
 
     #[test]
     fn notes_under_a_tag_include_nested_tags_once() {
