@@ -175,8 +175,11 @@ impl LocalFsStore {
 
     /// Convert an absolute path inside the vault into a vault-relative path.
     pub fn relativize(&self, abs_path: &Path) -> Option<PathBuf> {
-        if let Ok(stripped) = abs_path.strip_prefix(&self.root) {
-            return Some(stripped.to_path_buf());
+        // `root/../x` is not inside the vault, whatever its first components say.
+        if let Ok(stripped) = abs_path.strip_prefix(&self.root)
+            && let Ok(clean) = normalize_safe_rel_path(stripped)
+        {
+            return Some(clean);
         }
         if let Ok(canonical) = fs::canonicalize(abs_path) {
             if let Ok(stripped) = canonical.strip_prefix(&self.root) {
@@ -201,7 +204,10 @@ impl LocalFsStore {
             let Ok(entry) = entry_res else {
                 continue;
             };
-            let file_name = entry.file_name().to_string_lossy().to_string();
+            // The path keeps the real name (a name that isn't UTF-8 must still open);
+            // only what is shown is made readable.
+            let os_name = entry.file_name();
+            let file_name = os_name.to_string_lossy().to_string();
             if should_ignore_entry(&file_name) {
                 continue;
             }
@@ -209,11 +215,7 @@ impl LocalFsStore {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            let rel_path = if rel_dir.as_os_str().is_empty() {
-                PathBuf::from(&file_name)
-            } else {
-                rel_dir.join(&file_name)
-            };
+            let rel_path = rel_dir.join(&os_name);
 
             if meta.is_dir() {
                 let children = self.scan_dir(&abs_path, &rel_path)?;
@@ -555,7 +557,7 @@ impl VaultStore for LocalFsStore {
     }
 
     fn modified_time(&self, rel_path: &Path) -> Option<std::time::SystemTime> {
-        let abs = LocalFsStore::resolve_safe(self, rel_path).ok()?;
+        let abs = LocalFsStore::resolve_visible(self, rel_path).ok()?;
         fs::metadata(abs).ok()?.modified().ok()
     }
 
@@ -994,6 +996,32 @@ mod tests {
         let big = fs::File::create(dir.path().join("big.md")).unwrap();
         big.set_len(MAX_NOTE_BYTES + 1).unwrap();
         assert!(vault.read_note(Path::new("big.md")).is_err());
+    }
+
+    #[test]
+    fn relativize_never_returns_a_path_out_of_the_vault() {
+        let dir = TempDir::new().unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let root = vault.root().to_path_buf();
+        assert_eq!(
+            vault.relativize(&root.join("a/./b.md")),
+            Some(PathBuf::from("a/b.md"))
+        );
+        assert_eq!(vault.relativize(&root.join("../x.md")), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_tree_keeps_names_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = TempDir::new().unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"caf\xe9.md");
+        fs::write(dir.path().join(name), "x").unwrap();
+        let vault = Vault::open(dir.path()).unwrap();
+        let tree = vault.scan_tree().unwrap();
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].rel_path(), Path::new(name));
+        assert_eq!(vault.list_markdown_files().unwrap(), [PathBuf::from(name)]);
     }
 
     #[test]
