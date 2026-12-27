@@ -3,6 +3,7 @@ pub mod config;
 pub mod memory;
 pub mod new_vault;
 pub mod store;
+pub mod themes;
 pub mod vault;
 pub mod watcher;
 

@@ -4,7 +4,7 @@ use super::*;
 
 pub fn scene_plugin_inspector(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.layout.backlinks_open = true;
@@ -17,7 +17,7 @@ pub fn scene_plugin_inspector(s: &mut AppState) {
 
 pub fn scene_plugin_blocks(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.layout.backlinks_open = true;
@@ -69,7 +69,7 @@ title: Weekly Vault Velocity (Wasm SVG)
 
 pub fn scene_plugin_manager(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.open_note(Path::new("Welcome.md"), None);
@@ -78,7 +78,7 @@ pub fn scene_plugin_manager(s: &mut AppState) {
 
 pub fn scene_plugin_untrusted(s: &mut AppState) {
     load_demo_vault_with_trust(s, false);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.open_note(Path::new("Welcome.md"), None);
@@ -87,7 +87,7 @@ pub fn scene_plugin_untrusted(s: &mut AppState) {
 /// The sample plugin's window slot, following the active note; capture with `--window win-1`.
 pub fn scene_plugin_window(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.open_note(Path::new("Welcome.md"), None);
     s.windows.registry = WindowRegistry::default();
     s.open_plugin_window("reading-stats", "stats-window");

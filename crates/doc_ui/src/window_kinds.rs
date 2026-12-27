@@ -70,7 +70,17 @@ pub enum FileLeft {
 /// Every kind, in the order their `sync` runs: diagram windows before editor windows, so a
 /// closed diagram window's last edits reach its note's buffer before that buffer is closed.
 pub static KINDS: &[&WindowKind] = &[
-    &DIAGRAM, &DRAWING, &NOTE, &FILE, &PLUGIN, &CAPTURE, &GRAPH, &ACTIVITY, &REVIEW, &PROBE,
+    &DIAGRAM,
+    &DRAWING,
+    &NOTE,
+    &FILE,
+    &PLUGIN,
+    &CAPTURE,
+    &GRAPH,
+    &ACTIVITY,
+    &REVIEW,
+    &APPEARANCE,
+    &PROBE,
 ];
 
 /// The kind of window showing `content`.
@@ -83,6 +93,7 @@ pub fn kind_of(content: &WindowContent) -> &'static WindowKind {
         WindowContent::VaultGraph => &GRAPH,
         WindowContent::AgentActivity => &ACTIVITY,
         WindowContent::AgentReview => &REVIEW,
+        WindowContent::Appearance => &APPEARANCE,
         WindowContent::Diagram { .. } => &DIAGRAM,
         WindowContent::Drawing { .. } => &DRAWING,
         WindowContent::Probe { .. } => &PROBE,
@@ -195,6 +206,18 @@ pub static REVIEW: WindowKind = WindowKind {
     command: None,
     key: Some(AppState::review_window_key),
     sync: Some(AppState::sync_review_window),
+    files_changed: None,
+    poll: None,
+    file_left: FileLeft::Stays,
+};
+
+/// The Appearance settings.
+pub static APPEARANCE: WindowKind = WindowKind {
+    name: "appearance",
+    view: view::appearance_content,
+    command: None,
+    key: None,
+    sync: None,
     files_changed: None,
     poll: None,
     file_left: FileLeft::Stays,
@@ -387,6 +410,7 @@ mod tests {
             | WindowContent::VaultGraph
             | WindowContent::AgentActivity
             | WindowContent::AgentReview
+            | WindowContent::Appearance
             | WindowContent::Diagram { .. }
             | WindowContent::Drawing { .. }
             | WindowContent::Probe { .. } => {}
@@ -410,6 +434,7 @@ mod tests {
             WindowContent::VaultGraph,
             WindowContent::AgentActivity,
             WindowContent::AgentReview,
+            WindowContent::Appearance,
             WindowContent::Diagram {
                 note: "a.md".into(),
                 index: 0,
@@ -653,6 +678,7 @@ mod tests {
             r#"{"kind":"vault_graph"}"#,
             r#"{"kind":"agent_activity"}"#,
             r#"{"kind":"agent_review"}"#,
+            r#"{"kind":"appearance"}"#,
             r#"{"kind":"diagram","note":"a.md","index":0}"#,
             r#"{"kind":"drawing","file":"Drawings/a.svg"}"#,
             r#"{"kind":"probe","label":"p","note":null}"#,

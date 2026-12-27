@@ -5,7 +5,7 @@ use super::*;
 /// A vault file that isn't a note, shown in place of the editor.
 fn show_file(s: &mut AppState, path: &str) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.layout.backlinks_open = false;

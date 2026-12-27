@@ -73,6 +73,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         PaletteMode::VaultSwitcher => "Switch to a recent vault…",
         PaletteMode::TemplatePicker => "New note from template…",
         PaletteMode::SourcePicker => "Cite a source…",
+        PaletteMode::ThemePicker => "Choose a theme (Escape keeps the current one)…",
     };
 
     let input = TextInput::new(&s.palette.query)
@@ -83,6 +84,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             PaletteMode::VaultSwitcher => &icons::FOLDER_OPEN,
             PaletteMode::TemplatePicker => &icons::FILE_PLUS,
             PaletteMode::SourcePicker => &icons::LINK,
+            PaletteMode::ThemePicker => &icons::SUN,
         })
         .clear_button()
         .on_edit(|s: &mut AppState| &mut s.palette.query)
@@ -245,6 +247,9 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         }
         PaletteMode::SourcePicker => {
             items_col = source_picker_rows(s, theme, items_col);
+        }
+        PaletteMode::ThemePicker => {
+            items_col = theme_picker_rows(s, theme, items_col);
         }
         PaletteMode::VaultSwitcher => {
             let vaults = rank_vault_roots(&s.recent_vaults, &s.palette.query.text);
@@ -576,6 +581,74 @@ fn source_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> E
     items_col
 }
 
+/// The themes, each with its name, where it comes from and a strip of its own colours; the
+/// highlighted one is what the app is drawn in while the picker is open.
+fn theme_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El {
+    let k = &theme.kit;
+    let t = &theme.t;
+    let c = &k.c;
+    let choices = s.theme_picker_items();
+    if choices.is_empty() {
+        return items_col.child(
+            row().px(t.row.padding_x).py(t.row.padding_y).child(
+                text("No theme matches")
+                    .font(k.ty.small)
+                    .color(c.text_faint),
+            ),
+        );
+    }
+    let dark = s.theme_mode().is_dark();
+    let chosen = s.chosen_theme_id();
+    for (idx, choice) in choices.into_iter().enumerate() {
+        let selected = idx == s.palette.selected;
+        let own = s.theme_preview(&choice.id, dark);
+        let swatch = |fill| {
+            row()
+                .w(theme.icon(IconSize::Md))
+                .h(theme.icon(IconSize::Md))
+                .radius(theme.radius(doc_theme::R::Sm))
+                .fill(fill)
+                .border(theme.hairline(), c.border_muted)
+        };
+        let swatches = row()
+            .gap(theme.sp(Space::S1))
+            .child(swatch(own.chrome_bg))
+            .child(swatch(own.editor_bg))
+            .child(swatch(own.kit.c.text_base))
+            .child(swatch(own.accent));
+        let mut r = row()
+            .key(format!("theme-item-{idx}"))
+            .w_full()
+            .list_row(t, selected)
+            .center_y()
+            .gap(t.row.gap)
+            .child(swatches)
+            .child(
+                text(choice.name.clone())
+                    .font(k.ty.ui_medium)
+                    .color(c.text_base)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0),
+            );
+        if choice.id == chosen {
+            r = r.child(
+                row()
+                    .chip(&t.chip)
+                    .fill(t.chip.fill)
+                    .child(text("In use").font(k.ty.small).color(c.text_muted)),
+            );
+        }
+        r = r.child(text(choice.source).font(k.ty.small).color(c.text_faint));
+        let id = choice.id;
+        items_col = items_col.child(k.interactive(r.on_press(move |s: &mut AppState| {
+            s.close_palette();
+            s.select_theme(&id);
+        })));
+    }
+    items_col
+}
+
 fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let total = match mode {
         PaletteMode::QuickSwitcher => {
@@ -594,6 +667,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
             .min(18),
         PaletteMode::TemplatePicker => template_picker_row_count(s),
         PaletteMode::SourcePicker => s.source_picker_items().len(),
+        PaletteMode::ThemePicker => s.theme_picker_items().len(),
         // Recent vaults, then "New vault…" and "Open folder as vault…".
         PaletteMode::VaultSwitcher => {
             rank_vault_roots(&s.recent_vaults, &s.palette.query.text)
@@ -659,6 +733,13 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                         }
                         None if show_example_templates_row(s) => s.create_example_templates(tx),
                         None => {}
+                    }
+                }
+                PaletteMode::ThemePicker => {
+                    if let Some(choice) = s.theme_picker_items().get(s.palette.selected) {
+                        let id = choice.id.clone();
+                        s.close_palette();
+                        s.select_theme(&id);
                     }
                 }
                 PaletteMode::SourcePicker => {

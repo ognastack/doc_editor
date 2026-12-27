@@ -5,7 +5,7 @@ use super::*;
 /// A research board: a property table over competitor notes (indexed only, never written).
 pub fn scene_property_table(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = false;
     s.layout.backlinks_open = false;
@@ -64,7 +64,7 @@ from: Competitors
 /// The Tags panel in the sidebar, one tag open, and the inspector's Outline of a long note.
 pub fn scene_outline_tags(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Editor;
     for (path, text) in [
         (

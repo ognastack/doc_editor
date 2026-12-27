@@ -27,6 +27,8 @@ fn init() -> AppState {
     // A scene (or any headless run) never writes the user's agent activity log.
     if !scenes::requested() {
         s.use_activity_data_dir();
+        // Themes from the user's config folder; a scene draws the built-in ones only.
+        s.use_theme_dir(doc_storage::config::AppConfig::default_config_dir().as_deref());
     }
     s.files.pdf_text = pdf_helper::read_pdf_text;
     // Folders or Markdown files passed on the command line (e.g. Linux `Exec=doc-editor %F`).
@@ -44,12 +46,14 @@ fn init() -> AppState {
 fn setup(s: &mut AppState, wake: Waker) {
     s.attach_waker(wake);
     menus::sync(s);
+    menus::sync_color_scheme(s);
 }
 
 fn poll(s: &mut AppState, _t: f64, tx: &mut Tx) -> bool {
     let changed = s.poll() | s.poll_graph_in(doc_ui::state::graph::GraphWhich::Local, tx);
     main_window_poll(s, tx);
     menus::sync(s);
+    menus::sync_color_scheme(s);
     changed
 }
 

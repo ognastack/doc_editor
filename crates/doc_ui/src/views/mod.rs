@@ -1,5 +1,6 @@
 pub mod activity_window;
 pub mod agent_pane;
+pub mod appearance;
 pub mod backlinks_pane;
 pub mod clip;
 pub mod diagram_window;

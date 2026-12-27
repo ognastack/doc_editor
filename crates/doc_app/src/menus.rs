@@ -279,3 +279,13 @@ mod tests {
         );
     }
 }
+
+/// Ask the system to draw every window's title bar in the app's mode (or the system's, when
+/// the app follows it). Cheap when nothing changed.
+pub fn sync_color_scheme(s: &mut AppState) {
+    if let Some(handle) = HANDLE.get()
+        && let Some(scheme) = s.color_scheme_change()
+    {
+        handle.set_color_scheme(scheme);
+    }
+}

@@ -5,7 +5,7 @@ use super::*;
 /// A shell session as the terminal panel shows it, replayed (no process runs).
 fn terminal_scene(s: &mut AppState, theme: ThemeMode) {
     load_demo_vault(s);
-    s.kernel.config.theme = theme;
+    s.kernel.config.appearance.mode = theme.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.open_note(Path::new("Welcome.md"), None);

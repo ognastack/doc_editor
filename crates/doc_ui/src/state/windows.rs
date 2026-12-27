@@ -63,6 +63,15 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         | AGENT_ACCESS_READ_ONLY
         | AGENT_ACCESS_READ_WRITE
         | TOGGLE_THEME
+        // Appearance is the app's: its window, the theme picker and the choices.
+        | OPEN_APPEARANCE
+        | SELECT_THEME
+        | MODE_LIGHT
+        | MODE_DARK
+        | MODE_SYSTEM
+        | RELOAD_THEMES
+        | OPEN_THEMES_FOLDER
+        | DUPLICATE_THEME
         | OPEN_COMMAND_PALETTE
         | OPEN_PLUGIN_MANAGER
         | RELOAD_PLUGINS

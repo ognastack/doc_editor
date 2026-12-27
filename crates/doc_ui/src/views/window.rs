@@ -54,6 +54,8 @@ pub fn window_spec(entry: &WindowEntry, title: &str) -> SharedWindowSpec<AppStat
 
 /// Draws an extra window: its content, plus the app's overlays while it has focus.
 pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    // Under "follow the system", the mode is the system's as this window sees it.
+    s.see_system_dark(cx.system_dark());
     let theme = s.theme();
     let theme: &EditorTheme = &theme;
     theme.apply_to_window(cx);
@@ -185,6 +187,16 @@ pub(crate) fn capture_content(
     theme: &EditorTheme,
 ) -> El {
     quick_capture_view(s, key, theme)
+}
+
+pub(crate) fn appearance_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    _key: &str,
+    _content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    crate::views::appearance::appearance_view(s, theme)
 }
 
 pub(crate) fn graph_content(

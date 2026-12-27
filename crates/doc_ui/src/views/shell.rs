@@ -28,6 +28,8 @@ use doc_theme::Space;
 use crate::windows::MAIN_WINDOW;
 
 pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    // Under "follow the system", the mode is the system's as this window sees it.
+    s.see_system_dark(cx.system_dark());
     let theme = s.theme();
     let theme: &EditorTheme = &theme;
     theme.apply_to_window(cx);
@@ -215,8 +217,12 @@ fn top_bar_view(
     })
     .variant(IconButtonVariant::GhostMuted)
     .control_size(ControlSize::Regular)
-    .label("Toggle Theme")
-    .help(shift_primary!("Toggle Dark / Light Theme (", "T", ")"))
+    .label("Appearance Mode")
+    .help(shift_primary!(
+        "Next appearance mode: system, light, dark (",
+        "T",
+        ")"
+    ))
     .on_press(|s: &mut AppState, tx: &mut Tx| s.execute_command(core_commands::TOGGLE_THEME, tx))
     .build(k)
     .key("top-theme-toggle");
@@ -477,6 +483,10 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
                     ),
             );
         area = area.child(trust_banner);
+    }
+
+    if s.vault_theme_offered() {
+        area = area.child(crate::views::appearance::vault_theme_banner(theme));
     }
 
     area.child(

@@ -54,7 +54,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use doc_kernel::{DocumentBuffer, NoopPluginRuntime, PluginRuntime, WorkspaceKernel};
-use doc_storage::config::{AppConfig, ThemeMode, VaultSession, ViewMode};
+use doc_storage::config::{AppConfig, VaultSession, ViewMode};
 use doc_storage::normalize_slash_path;
 
 use rune::{ImageCache, TextEdit, Waker};
@@ -99,6 +99,8 @@ pub enum PaletteMode {
     TemplatePicker,
     /// Source notes, for "Cite Source…".
     SourcePicker,
+    /// The themes, previewed live as they are highlighted; Escape goes back.
+    ThemePicker,
 }
 
 /// A vault change waiting for the user to confirm stopping the running agent.
@@ -398,10 +400,7 @@ impl AppState {
         {
             self.kernel.watcher = Some(w);
         }
-    }
-
-    pub fn theme_mode(&self) -> ThemeMode {
-        self.kernel.config.theme
+        self.start_theme_watcher();
     }
 
     pub fn view_mode(&self) -> ViewMode {
@@ -599,6 +598,9 @@ impl AppState {
             changed = true;
         }
         if self.poll_files() {
+            changed = true;
+        }
+        if self.poll_themes() {
             changed = true;
         }
         if self.poll_note_updates(false) {

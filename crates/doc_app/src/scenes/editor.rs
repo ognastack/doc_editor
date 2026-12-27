@@ -8,12 +8,12 @@ pub fn scene_welcome(s: &mut AppState) {
     s.kernel.store = None;
     s.kernel.buffers.clear();
     s.tab_views.clear();
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
 }
 
 pub fn scene_split_dark(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.layout.sidebar_mode = SidebarMode::Files;
@@ -23,7 +23,7 @@ pub fn scene_split_dark(s: &mut AppState) {
 
 pub fn scene_split_light(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Light;
+    s.kernel.config.appearance.mode = ThemeMode::Light.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.layout.sidebar_mode = SidebarMode::Files;
@@ -158,7 +158,7 @@ pub fn scene_slash_menu(s: &mut AppState) {
 
 pub fn scene_preview_rich(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Preview;
     s.layout.sidebar_open = true;
     s.layout.backlinks_open = true;
@@ -167,7 +167,7 @@ pub fn scene_preview_rich(s: &mut AppState) {
 
 pub fn scene_find_replace(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.open_note(Path::new("Welcome.md"), None);
@@ -180,7 +180,7 @@ pub fn scene_find_replace(s: &mut AppState) {
 
 pub fn scene_mermaid(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.layout.backlinks_open = true;
@@ -189,7 +189,7 @@ pub fn scene_mermaid(s: &mut AppState) {
 
 pub fn scene_local_image(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.layout.backlinks_open = true;

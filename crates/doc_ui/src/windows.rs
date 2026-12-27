@@ -54,6 +54,9 @@ pub enum WindowContent {
     /// The agents' changes to review part by part (and, when the vault asks before each
     /// change, the changes waiting for the user).
     AgentReview,
+    /// The Appearance settings: themes, mode, density, corners, accent, fonts, style
+    /// snippets and what's wrong with the theme files. It belongs to the app.
+    Appearance,
     /// A live editor for the `index`th Mermaid block of `note`: its source beside the drawn
     /// diagram, written back into the note. It follows renames, and closes when the note goes
     /// to the Trash.
@@ -123,6 +126,7 @@ impl WindowContent {
             WindowContent::VaultGraph => "Graph".to_owned(),
             WindowContent::AgentActivity => "Agent Activity".to_owned(),
             WindowContent::AgentReview => "Review Agent Changes".to_owned(),
+            WindowContent::Appearance => "Appearance".to_owned(),
             WindowContent::Diagram { note, .. } => {
                 format!("Diagram in {}", doc_storage::note_title(note))
             }
@@ -152,7 +156,8 @@ impl WindowContent {
             | WindowContent::QuickCapture
             | WindowContent::VaultGraph
             | WindowContent::AgentActivity
-            | WindowContent::AgentReview => None,
+            | WindowContent::AgentReview
+            | WindowContent::Appearance => None,
         }
     }
 
@@ -168,7 +173,7 @@ impl WindowContent {
             | WindowContent::VaultGraph
             | WindowContent::AgentActivity
             | WindowContent::AgentReview => WindowScope::Vault,
-            WindowContent::QuickCapture => WindowScope::App,
+            WindowContent::QuickCapture | WindowContent::Appearance => WindowScope::App,
         }
     }
 
@@ -184,6 +189,7 @@ impl WindowContent {
             WindowContent::VaultGraph => (1040.0, 760.0),
             WindowContent::AgentActivity => (760.0, 640.0),
             WindowContent::AgentReview => (1040.0, 720.0),
+            WindowContent::Appearance => (920.0, 780.0),
             WindowContent::Diagram { .. } => (1100.0, 720.0),
             WindowContent::Drawing { .. } => (1080.0, 780.0),
         }
@@ -229,7 +235,8 @@ impl WindowContent {
             | WindowContent::QuickCapture
             | WindowContent::VaultGraph
             | WindowContent::AgentActivity
-            | WindowContent::AgentReview => self.clone(),
+            | WindowContent::AgentReview
+            | WindowContent::Appearance => self.clone(),
         }
     }
 }

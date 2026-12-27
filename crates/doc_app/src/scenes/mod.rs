@@ -74,6 +74,12 @@ fn load_demo_vault(s: &mut AppState) {
 
 fn load_demo_vault_with_trust(s: &mut AppState, trust_plugins: bool) {
     s.persist_enabled = false;
+    // Scenes draw the built-in themes with the default choices, whatever the user picked.
+    s.kernel.config.appearance = doc_storage::config::AppearancePreferences {
+        mode: doc_storage::config::AppearanceMode::Dark,
+        ..Default::default()
+    };
+    s.use_theme_dir(None);
     // The agent activity log stays in memory: a scene never writes the user's data folder.
     s.kernel.activity.set_dir(None);
     s.plugins = Box::new(PluginManager::new());
@@ -179,7 +185,7 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 fn vault_scene_base(s: &mut AppState) {
     load_demo_vault(s);
     seed_recent_vaults(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.layout.sidebar_mode = SidebarMode::Files;

@@ -10,6 +10,7 @@ doc_markdown = { path = "../doc_markdown" }
 doc_web = { path = "../doc_web" }
 doc_plugin_api = { path = "../doc_plugin_api" }
 doc_storage = { path = "../doc_storage" }
+doc_theme = { path = "../doc_theme" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
