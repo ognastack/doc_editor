@@ -276,8 +276,6 @@ struct RenamePlan {
 /// Where a new note goes and what it holds, worked out before it is created.
 struct CreatePlan {
     wanted: PathBuf,
-    template: Option<PathBuf>,
-    dir: Option<PathBuf>,
     /// Its text (from the template, rendered for `now`, or as given).
     text: String,
 }
@@ -689,14 +687,10 @@ impl WorkspaceKernel {
         content: Option<&str>,
         now: NaiveDateTime,
     ) -> Result<NoteWrite, ApiError> {
+        // Created exactly where, and with exactly the text, the plan (and its preview) says:
+        // the checks were made on that path.
         let plan = self.plan_create(name, folder, template, content, now)?;
-        let path = match plan.template {
-            Some(template) => {
-                self.create_note_from_template(&template, name, plan.dir.as_deref(), now)?
-                    .path
-            }
-            None => self.create_note(&plan.wanted, &plan.text)?,
-        };
+        let path = self.create_note(&plan.wanted, &plan.text)?;
         let after = self.api_read(&path)?;
         Ok(NoteWrite {
             hash: text_hash(&after),
@@ -759,6 +753,14 @@ impl WorkspaceKernel {
         if let Some(existing) = self.index.find_note_ignoring_case(&wanted) {
             return Err(ApiError::Exists(existing));
         }
+        // A file the index doesn't have yet (a sync client just wrote it) is there too.
+        if self
+            .store
+            .as_ref()
+            .is_some_and(|store| store.read_note(&wanted).is_ok())
+        {
+            return Err(ApiError::Exists(wanted));
+        }
         let text = match &template {
             Some(template) => self.render_template_for(template, name, now)?.text,
             None => match content {
@@ -766,12 +768,7 @@ impl WorkspaceKernel {
                 None => format!("# {}\n", note_title(&wanted)),
             },
         };
-        Ok(CreatePlan {
-            wanted,
-            template,
-            dir,
-            text,
-        })
+        Ok(CreatePlan { wanted, text })
     }
 
     /// Quick capture for an API caller: [`Self::append_capture`], refused when the capture note
@@ -1485,6 +1482,41 @@ mod tests {
                 .unwrap()
                 .is_no_op()
         );
+    }
+
+    /// What a preview shows is where (and what) the write then makes, in the cases where the
+    /// two used to take different paths.
+    #[test]
+    fn previews_and_writes_agree_on_template_folders_and_unindexed_files() {
+        let (dir, mut k) = kernel_with(&[(
+            "Templates/Meeting.md",
+            "---\ntemplate-folder: \" Meetings \"\n---\n# {{title}}\n",
+        )]);
+        let preview = k
+            .preview_create("Standup", None, Some("Meeting"), None, now())
+            .unwrap();
+        let created = k
+            .api_create("Standup", None, Some("Meeting"), None, now())
+            .unwrap();
+        assert_eq!(preview.note(), created.rel_path.as_path());
+
+        // The inbox is on disk but not indexed yet (a sync client just wrote it).
+        k.config.notes.inbox_note = p("Inbox.md");
+        fs::write(dir.path().join("Inbox.md"), "# Inbox\n- earlier\n").unwrap();
+        let preview = k.preview_capture("call Ann", now()).unwrap();
+        let PlannedChange::Write { before, after, .. } = &preview else {
+            panic!("{preview:?}");
+        };
+        assert_eq!(before.as_deref(), Some("# Inbox\n- earlier\n"));
+        let outcome = k.api_capture("call Ann", now()).unwrap();
+        assert_eq!(&outcome.after, after);
+
+        // A note file the index doesn't have yet isn't proposed as new.
+        fs::write(dir.path().join("Fresh.md"), "x\n").unwrap();
+        assert!(matches!(
+            k.preview_create("Fresh", None, None, None, now()),
+            Err(ApiError::Exists(_))
+        ));
     }
 
     #[test]

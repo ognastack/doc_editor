@@ -236,7 +236,7 @@ impl AppState {
 
     /// Record a write the editor refused: the note it named (as the index resolves a link
     /// name, so the entry opens it) and why.
-    fn log_api_refusal(
+    pub(crate) fn log_api_refusal(
         &mut self,
         source: ActivitySource,
         name: &str,
@@ -663,14 +663,14 @@ fn agent_op(kind: MethodKind) -> AgentOp {
 }
 
 /// The access level's refusal as an answer.
-fn refusal(why: AccessRefusal) -> RpcError {
+pub(crate) fn refusal(why: AccessRefusal) -> RpcError {
     RpcError::new(codes::FORBIDDEN, why.to_string()).with_data(json!({
         "refusal": doc_kernel::activity::access_reason(why).as_str(),
     }))
 }
 
 /// Why the editor refused a request, as its error's data says (`refusal`), if it did.
-fn refusal_reason(e: &RpcError) -> Option<RefusalReason> {
+pub(crate) fn refusal_reason(e: &RpcError) -> Option<RefusalReason> {
     e.data
         .as_ref()?
         .get("refusal")?
@@ -736,7 +736,7 @@ fn issue_json(i: &LinkIssue) -> Value {
 /// A kernel refusal as an API error, with what the caller needs to recover.
 /// The API's error for `e`. A refusal (the access settings, or a path outside the vault or
 /// hidden) says why in its data's `refusal` (`read_only`, `outside_vault`…).
-fn api_error(e: ApiError) -> RpcError {
+pub(crate) fn api_error(e: ApiError) -> RpcError {
     let refused = doc_kernel::activity::api_refusal(&e);
     let err = api_error_of(e);
     let Some((reason, path)) = refused else {

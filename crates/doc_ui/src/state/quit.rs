@@ -75,6 +75,8 @@ impl AppState {
                 .quit_held_at
                 .is_some_and(|at| now.saturating_duration_since(at) < QUIT_AGAIN_WITHIN);
         if go {
+            // Changes waiting for the user: their callers are told, and the log says so.
+            self.withdraw_all_proposals(super::proposals::Withdrawal::Quit);
             // The windows close next: a draft that couldn't go into its block is added at its
             // note's end.
             self.flush_before_quit();

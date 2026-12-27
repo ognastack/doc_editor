@@ -256,6 +256,10 @@ impl WorkspaceKernel {
             let before = self.current_text(&existing)?;
             return Ok((Some(before.clone()), with_capture(before, &entry)));
         }
+        // A file the index doesn't have yet is taken as it is, as the capture itself does.
+        if let Some(Ok((before, _))) = self.store.as_ref().map(|s| s.read_note(&path)) {
+            return Ok((Some(before.clone()), with_capture(before, &entry)));
+        }
         let start = match self.config.notes.capture_target {
             doc_storage::config::CaptureTarget::DailyNote => {
                 let template = self.config.notes.daily_template.clone();
