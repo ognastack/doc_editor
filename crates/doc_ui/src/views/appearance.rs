@@ -207,8 +207,7 @@ fn themes_section(s: &AppState, theme: &EditorTheme) -> El {
     if s.vault_has_theme() {
         body = body.child(
             Switch::new(s.vault_theme_in_use())
-                .label("Use this vault's theme")
-                .description("While this vault is open, draw the app in the theme it carries")
+                .label("Use this vault's theme while it is open")
                 .control_size(ControlSize::Small)
                 .on_toggle(|s: &mut AppState| {
                     let on = s.vault_theme_in_use();
@@ -403,7 +402,7 @@ fn segmented_kit(theme: &EditorTheme) -> Kit {
     if !theme.kit.dark {
         let c = &theme.kit.c;
         k.metrics.segmented_look = Some(SegmentedLook {
-            track_fill: theme.t.palette.control_off,
+            track_fill: c.border_base,
             track_border_color: c.border_strong,
             indicator_border_color: c.border_strong,
             inactive_ink: c.text_base,
