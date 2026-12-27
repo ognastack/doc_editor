@@ -31,6 +31,7 @@ pub fn serve() -> ExitCode {
     let stdin = io::stdin();
     let out = Arc::new(Mutex::new(io::stdout()));
     let running: Running = Arc::default();
+    let mut threads = Vec::new();
     let mut reader = stdin.lock();
     loop {
         let line = match doc_api::protocol::read_line(&mut reader) {
@@ -51,7 +52,10 @@ pub fn serve() -> ExitCode {
                 continue;
             }
             if let Some(started) = start_tool_call(msg, &running, &out) {
-                if !started {
+                threads.retain(|t: &std::thread::JoinHandle<()>| !t.is_finished());
+                if let Some(thread) = started {
+                    threads.push(thread);
+                } else {
                     let id = msg.get("id").cloned().unwrap_or(Value::Null);
                     let reply = json!({ "jsonrpc": "2.0", "id": id, "result": tool_error(
                         "Too many tool calls are running at once; wait for one to finish"
@@ -70,7 +74,10 @@ pub fn serve() -> ExitCode {
             break;
         }
     }
-    cancel_all(&running);
+    // Stdin ended: the calls still running are answered before exiting.
+    for thread in threads {
+        let _ = thread.join();
+    }
     ExitCode::SUCCESS
 }
 
@@ -106,8 +113,13 @@ fn cancel_all(running: &Running) {
 }
 
 /// Start a `tools/call` request for a known tool on its own thread: `None` when `msg` is
-/// something else (answered in turn), `Some(false)` when too many run already.
-fn start_tool_call(msg: &Value, running: &Running, out: &Arc<Mutex<io::Stdout>>) -> Option<bool> {
+/// something else (answered in turn), `Some(None)` when too many run already, else its
+/// thread.
+fn start_tool_call(
+    msg: &Value,
+    running: &Running,
+    out: &Arc<Mutex<io::Stdout>>,
+) -> Option<Option<std::thread::JoinHandle<()>>> {
     if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
         return None;
     }
@@ -121,12 +133,12 @@ fn start_tool_call(msg: &Value, running: &Running, out: &Arc<Mutex<io::Stdout>>)
     {
         let mut calls = running.lock().unwrap_or_else(|e| e.into_inner());
         if calls.len() >= MAX_PARALLEL_CALLS {
-            return Some(false);
+            return Some(None);
         }
         calls.insert(id_key(&id), flag.clone());
     }
     let (running, out) = (running.clone(), out.clone());
-    std::thread::spawn(move || {
+    Some(Some(std::thread::spawn(move || {
         let mut client = None;
         let result = call_tool(&params, &mut client, &|| flag.load(Ordering::SeqCst));
         // Dropped first: the editor sees the caller gone if it was cancelled.
@@ -142,8 +154,7 @@ fn start_tool_call(msg: &Value, running: &Running, out: &Arc<Mutex<io::Stdout>>)
                 &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
             );
         }
-    });
-    Some(true)
+    })))
 }
 
 /// The answer to one message, if it needs one.

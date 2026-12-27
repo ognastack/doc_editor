@@ -690,9 +690,10 @@ impl AppState {
         {
             next = Some(next.map_or(settled, |n| n.min(settled)));
         }
-        if let Some(next) = next {
-            self.schedule_wake(WakeKind::Proposal, next);
-        }
+        // With nothing waiting, the earlier wake is replaced by one too far off to matter
+        // (each kind keeps only its latest), so a resolved deadline doesn't wake the app.
+        let next = next.unwrap_or(now + Duration::from_secs(24 * 60 * 60));
+        self.schedule_wake(WakeKind::Proposal, next);
     }
 
     /// Bring the waiting changes up to date: expire the overdue, drop the withdrawn, refuse
@@ -1069,6 +1070,7 @@ impl AppState {
             self.proposals.selected = None;
         }
         self.proposals.last_answered = Some((done, Instant::now()));
+        self.schedule_proposal_wake();
     }
 
     /// Open the review window on the changes waiting (the status bar's chip).

@@ -1194,11 +1194,13 @@ mod tests {
         .join("\n");
         let (out, err, code) = run_doc(&mut s, &bin, &["mcp"], &session);
         assert_eq!(code, 0, "{err}");
-        let replies: Vec<Value> = out
+        let mut replies: Vec<Value> = out
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         assert_eq!(replies.len(), 3, "{out}");
+        // Tool calls run side by side: their answers come in either order.
+        replies.sort_by_key(|r| r["id"].as_i64());
         assert_eq!(replies[1]["result"]["isError"], true, "no note Nope: {out}");
         assert_eq!(
             replies[2]["result"]["structuredContent"]["link"],
