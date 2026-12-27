@@ -1,95 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <!-- Apple HIG continuous-corner squircle (824x824 on 1024x1024 grid) -->
-    <clipPath id="squircle">
-      <path d="M 180 50 H 332 C 434 50 462 78 462 180 V 332 C 462 434 434 462 332 462 H 180 C 78 462 50 434 50 332 V 180 C 50 78 78 50 180 50 Z"/>
-    </clipPath>
-    <clipPath id="left-half">
-      <rect x="50" y="50" width="206" height="412"/>
-    </clipPath>
-    <clipPath id="right-half">
-      <rect x="256" y="50" width="206" height="412"/>
-    </clipPath>
-
-    <!-- Matte Slate & Paper surfaces matching crates/doc_ui/src/theme.rs -->
-    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#20222A"/>
-      <stop offset="100%" stop-color="#111216"/>
-    </linearGradient>
-    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FAFBFC"/>
-      <stop offset="100%" stop-color="#E6E8EE"/>
+    <!-- Iris-violet surface matching crates/doc_ui/src/theme.rs -->
+    <linearGradient id="bg" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0%" stop-color="#8B79FA"/>
+      <stop offset="100%" stop-color="#5B47D6"/>
     </linearGradient>
 
-    <!-- Subtle bookfold gutter crease -->
-    <linearGradient id="crease-left" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#000000" stop-opacity="0"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.26"/>
-    </linearGradient>
-    <linearGradient id="crease-right" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#000000" stop-opacity="0.13"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
-    </linearGradient>
-
-    <!-- Iris-violet bookmark ribbon -->
-    <linearGradient id="ribbon" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#8C7BFA"/>
-      <stop offset="100%" stop-color="#6653E3"/>
-    </linearGradient>
-
-    <!-- Top-lit subtle matte inner rim (sits under bookmark ribbon) -->
-    <linearGradient id="rim-left" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
-      <stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
-    </linearGradient>
-    <linearGradient id="rim-right" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.85"/>
-      <stop offset="24%" stop-color="#FFFFFF" stop-opacity="0"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    <!-- Subtle top-lit inner rim -->
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.04"/>
     </linearGradient>
   </defs>
 
-  <g clip-path="url(#squircle)">
-    <!-- Split slate source & cool-paper preview halves -->
-    <rect x="50" y="50" width="206" height="412" fill="url(#ink)"/>
-    <rect x="256" y="50" width="206" height="412" fill="url(#paper)"/>
+  <!-- Apple HIG continuous-corner squircle (824x824 on 1024x1024 grid) -->
+  <path d="M 180 50 H 332 C 434 50 462 78 462 180 V 332 C 462 434 434 462 332 462 H 180 C 78 462 50 434 50 332 V 180 C 50 78 78 50 180 50 Z"
+        fill="url(#bg)"/>
 
-    <!-- Center bookfold crease -->
-    <rect x="230" y="50" width="26" height="412" fill="url(#crease-left)"/>
-    <rect x="256" y="50" width="22" height="412" fill="url(#crease-right)"/>
-    <rect x="255" y="50" width="2" height="412" fill="#000000" fill-opacity="0.14"/>
+  <!-- Inner top highlight -->
+  <path d="M 180 51.5 H 332 C 432.8 51.5 460.5 79.2 460.5 180 V 332 C 460.5 432.8 432.8 460.5 332 460.5 H 180 C 79.2 460.5 51.5 432.8 51.5 332 V 180 C 51.5 79.2 79.2 51.5 180 51.5 Z"
+        fill="none" stroke="url(#rim)" stroke-width="2"/>
 
-    <!-- Continuous inner top bevel (underneath the bookmark ribbon) -->
-    <g clip-path="url(#left-half)">
-      <path d="M 180 51.25 H 332 C 433 51.25 460.75 79 460.75 180 V 332 C 460.75 433 433 460.75 332 460.75 H 180 C 79 460.75 51.25 433 51.25 332 V 180 C 51.25 79 79 51.25 180 51.25 Z"
-            fill="none" stroke="url(#rim-left)" stroke-width="2"/>
-    </g>
-    <g clip-path="url(#right-half)">
-      <path d="M 180 51.25 H 332 C 433 51.25 460.75 79 460.75 180 V 332 C 460.75 433 433 460.75 332 460.75 H 180 C 79 460.75 51.25 433 51.25 332 V 180 C 51.25 79 79 51.25 180 51.25 Z"
-            fill="none" stroke="url(#rim-right)" stroke-width="2"/>
-    </g>
+  <!-- Minimalist white pen-nib glyph (single closed contour, no mask required) -->
+  <path d="M 263 147.1 C 297.49 190.87, 336.51 226.56, 344 264 L 312 354 C 309 364, 302 370, 292 370 H 220 C 210 370, 203 364, 200 354 L 168 264 C 175.49 226.56, 214.51 190.87, 249 147.1 V 249.04 A 24 24 0 1 0 263 249.04 Z"
+        fill="#FFFFFF"/>
 
-    <!-- Left pane: Minimal Markdown # mark -->
-    <g transform="translate(156 276) skewX(-8) translate(-156 -276)" fill="#F4F5F8">
-      <rect x="126" y="220" width="18" height="112" rx="4.5"/>
-      <rect x="168" y="220" width="18" height="112" rx="4.5"/>
-      <rect x="104" y="246" width="104" height="18" rx="4.5"/>
-      <rect x="104" y="288" width="104" height="18" rx="4.5"/>
-    </g>
-
-    <!-- Right pane: Minimal rendered heading + prose -->
-    <rect x="296" y="231" width="108" height="26" rx="5.5" fill="#16171C"/>
-    <rect x="296" y="275" width="116" height="16" rx="4" fill="#16171C" fill-opacity="0.56"/>
-    <rect x="296" y="305" width="82" height="16" rx="4" fill="#16171C" fill-opacity="0.34"/>
-
-    <!-- Bookmark ribbon with crisp cast shadow (drawn cleanly on top) -->
-    <path d="M 236 50 H 276 V 153 L 256 134 L 236 153 Z" fill="#000000" fill-opacity="0.18"/>
-    <path d="M 236 50 H 276 V 146 L 256 127 L 236 146 Z" fill="url(#ribbon)"/>
-    <line x1="236" y1="51" x2="276" y2="51" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="2"/>
-  </g>
-
-  <!-- Crisp outer hairline for light-background separation -->
+  <!-- Subtle outer hairline for light-background separation -->
   <path d="M 180 50.5 H 332 C 433.6 50.5 461.5 78.4 461.5 180 V 332 C 461.5 433.6 433.6 461.5 332 461.5 H 180 C 78.4 461.5 50.5 433.6 50.5 332 V 180 C 50.5 78.4 78.4 50.5 180 50.5 Z"
-        fill="none" stroke="#000000" stroke-opacity="0.10" stroke-width="1"/>
+        fill="none" stroke="#000000" stroke-opacity="0.08" stroke-width="1"/>
 </svg>
