@@ -58,7 +58,37 @@ fn headless(scene: fn(&mut AppState), mode: ThemeMode) -> Runtime<AppState> {
             draft.pending_since = Some(due);
         }
     }
+    set_autosave(&mut rt.state, true);
     rt
+}
+
+/// Notes autosave 500 ms after their last edit, so whether a scene settled before or after a
+/// save would depend on the machine's speed: a slow CI runner drew "Saved" where a fast machine
+/// drew "Not saved yet". Saving is made the same everywhere: an edit the scene made while it was
+/// set up is saved on the first frame, and an edit made while it settles (a diagram window
+/// writing its draft into the note, say) stays unsaved.
+///
+/// It also holds a waiting agent change's short wait before its Apply is enabled.
+fn set_autosave(state: &mut AppState, due: bool) {
+    let now = std::time::Instant::now();
+    let at = if due {
+        now.checked_sub(doc_kernel::AUTOSAVE_DEBOUNCE * 2)
+            .unwrap_or(now)
+    } else {
+        now
+    };
+    for buffer in &mut state.kernel.buffers.buffers {
+        if buffer.dirty {
+            buffer.last_edit_at = Some(at);
+        }
+    }
+    // An agent's waiting change that was worked out again keeps its Apply disabled for a
+    // second; hold that second too, so a slow machine doesn't draw it enabled.
+    for proposal in &mut state.proposals.items {
+        if proposal.changed_at.is_some() {
+            proposal.changed_at = Some(now);
+        }
+    }
 }
 
 /// FNV-1a, so digests stay the same across Rust versions and machines.
@@ -165,6 +195,7 @@ fn settle(rt: &mut Runtime<AppState>) -> u64 {
     let mut same = 0;
     rt.frame(0.0);
     for _ in 0..MAX_FRAMES {
+        set_autosave(&mut rt.state, false);
         rt.frame(1.0 / 60.0);
         let d = window_digest(rt, None).1;
         if Some(d) == last && !rt.animating {
@@ -226,6 +257,7 @@ fn settle_window(w: &mut Runtime<AppState>) {
     let mut last = None;
     let mut same = 0;
     for _ in 0..MAX_FRAMES {
+        set_autosave(&mut w.state, false);
         w.frame(1.0 / 60.0);
         let d = window_digest(w, None).1;
         if Some(d) == last && !w.animating {
