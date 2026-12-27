@@ -4,25 +4,30 @@
 //! The window lists the files in the agent panel's change list ([`doc_agent::ChangeLog`]),
 //! each with its status (pending review, reviewed, reverted), and shows the selected file's
 //! change as a unified diff from the text before the agent's first change to its latest. The
-//! diff is computed once per version of the change and kept ([`ReviewWindow::cache`]); the
-//! view draws a capped window of its rows around the selected part.
+//! diff is computed once per version of the change and kept ([`ReviewWindow::cache`]),
+//! whether or not the window is open: its exact line counts are the ones the status bar, the
+//! agent panel, the window and the activity log show ([`AppState::change_stats`]). The view
+//! draws a capped window of its rows around the selected part.
 //!
-//! Undo puts one part back as it was in the note's text *now* (the user may have typed
+//! Undo puts one part back as it was in the file's text *now* (the user may have typed
 //! elsewhere since), as an edit with undo history when the note is open, as a write to disk
 //! otherwise, the same way the whole-file revert writes. When that part changed since, the
-//! undo is refused and says so, and the text is left alone ([`doc_markdown::diff`]). Each Keep
-//! and Undo goes to the activity log as the user's.
+//! undo is refused and says so, and the text is left alone ([`doc_markdown::diff`]). A file the
+//! agent created whose last part is undone goes to the Trash. Each Keep and Undo goes to the
+//! activity log as the user's.
 //!
 //! Marks are kept per record (a change that starts again, after someone else edited the
 //! note, starts unreviewed) and by the part's id, so they survive the agent's next edit to
-//! other parts.
+//! other parts, and they follow a rename. An Undone mark is checked against the text: a part
+//! the user brought back (Cmd+Z) is to review again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use doc_agent::AgentChange;
-use doc_kernel::{ActivityAction, ActivityEntry, ActivitySource};
+use doc_agent::changes::LineStats;
+use doc_kernel::{ActivityAction, ActivityEntry, ActivitySource, AgentFsError, TextStamp};
 use doc_markdown::diff::{
     self as md_diff, CONTEXT, DisplayItem, FileReview, HunkId, HunkState, LineDiff,
 };
@@ -69,6 +74,9 @@ pub struct ReviewWindow {
     pub selected: Option<PathBuf>,
     /// The selected part of that file (j/k move it), as an index into its hunks.
     pub hunk: usize,
+    /// The selected part's id, so the selection stays on it when the diff is worked out
+    /// again.
+    pub hunk_id: Option<HunkId>,
     /// The first diff row drawn, for a diff longer than [`MAX_DRAWN_ROWS`].
     pub first_row: usize,
     /// Each file's diff, by path.
@@ -80,6 +88,10 @@ pub struct ReviewWindow {
     pub refused: Option<(PathBuf, Option<HunkId>, String)>,
     /// The right side shows the selected change waiting for the user, not a file.
     pub show_proposal: bool,
+    /// Long diff lines shown in full, by row key (every diff view shares these).
+    pub full_lines: HashSet<String>,
+    /// The selected file's text stamp when its Undone marks were last checked.
+    checked: Option<(PathBuf, TextStamp)>,
 }
 
 impl ReviewWindow {
@@ -122,6 +134,46 @@ impl ReviewWindow {
             _ => FileStatus::Pending,
         }
     }
+
+    /// Follow a rename or move of `old` (a file, or a folder of them) to `new`: the diffs,
+    /// marks and selection go with the files.
+    pub fn rename_prefix(&mut self, old: &Path, new: &Path) {
+        fn rekey<V>(map: &mut HashMap<PathBuf, V>, old: &Path, new: &Path) {
+            let moving: Vec<PathBuf> = map
+                .keys()
+                .filter(|p| moved_path(p, old, new).is_some())
+                .cloned()
+                .collect();
+            for from in moving {
+                if let (Some(v), Some(to)) = (map.remove(&from), moved_path(&from, old, new)) {
+                    map.insert(to, v);
+                }
+            }
+        }
+        rekey(&mut self.cache, old, new);
+        rekey(&mut self.marks, old, new);
+        if let Some(to) = self
+            .selected
+            .as_deref()
+            .and_then(|p| moved_path(p, old, new))
+        {
+            self.selected = Some(to);
+        }
+        if let Some((path, _, _)) = &mut self.refused
+            && let Some(to) = moved_path(path, old, new)
+        {
+            *path = to;
+        }
+        self.checked = None;
+    }
+}
+
+/// Where `path` is after `old` moved to `new`, if it moved with it.
+fn moved_path(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+    if path == old {
+        return Some(new.to_path_buf());
+    }
+    path.strip_prefix(old).ok().map(|rest| new.join(rest))
 }
 
 /// `change`'s diff, computed.
@@ -139,6 +191,12 @@ pub fn compute_diff(change: &AgentChange) -> CachedDiff {
         items: Arc::new(items),
         hunk_rows: Arc::new(hunk_rows),
     }
+}
+
+/// What an undo did: the text before, and after (`None`: the file went to the Trash).
+pub(crate) struct UndoDone {
+    pub before: String,
+    pub after: Option<String>,
 }
 
 impl AppState {
@@ -172,6 +230,7 @@ impl AppState {
         self.review.selected = Some(rel.to_path_buf());
         self.review.refused = None;
         self.review.show_proposal = false;
+        self.review_recheck_undone(rel, true);
         let first_pending = self.agent.changes.get(rel).and_then(|change| {
             let cached = self.review.cache.get(rel)?;
             cached
@@ -180,14 +239,16 @@ impl AppState {
                 .iter()
                 .position(|h| self.review.hunk_state(change, h.id) == HunkState::Pending)
         });
-        self.review.hunk = first_pending.unwrap_or(0);
-        self.review_scroll_to_hunk();
+        self.review_set_hunk(first_pending.unwrap_or(0));
     }
 
-    /// Bring the window's state up to date with the change list: diffs for new versions,
-    /// none for files no longer listed. Runs on every poll (cheap when nothing changed).
+    /// Bring the window's state up to date with the change list: diffs for new versions
+    /// (so every view's line counts are exact), none for files no longer listed; the
+    /// selection kept on its part. Runs on every poll, whether or not the window is open
+    /// (cheap when nothing changed).
     pub fn sync_review_window(&mut self) -> bool {
         let mut changed = false;
+        let mut selected_moved = false;
         let changes = self.agent.changes.changes();
         let review = &mut self.review;
         review
@@ -205,6 +266,7 @@ impl AppState {
                 review
                     .cache
                     .insert(change.rel_path.clone(), compute_diff(change));
+                selected_moved |= review.selected.as_ref() == Some(&change.rel_path);
                 changed = true;
             }
         }
@@ -215,16 +277,80 @@ impl AppState {
         {
             review.selected = changes.first().map(|c| c.rel_path.clone());
             review.hunk = 0;
+            review.hunk_id = None;
             review.first_row = 0;
+            selected_moved = true;
             changed = true;
         }
+        if selected_moved {
+            self.review_follow_selection();
+        }
+        if let Some(sel) = self.review.selected.clone()
+            && self.review_window_showing()
+        {
+            changed |= self.review_recheck_undone(&sel, false);
+        }
         changed
+    }
+
+    /// Exact lines added and removed by `change` (from its diff, once worked out; until then
+    /// the change list's quick count).
+    pub fn change_stats(&self, change: &AgentChange) -> LineStats {
+        match self.review.cache.get(&change.rel_path) {
+            Some(c) if c.version == change.version => {
+                let (added, removed) = c.diff.stats();
+                LineStats { added, removed }
+            }
+            _ => change.stats,
+        }
+    }
+
+    /// [`Self::change_stats`] summed over the changes not reverted.
+    pub fn change_totals(&self) -> LineStats {
+        self.agent
+            .changes
+            .changes()
+            .iter()
+            .filter(|c| !c.reverted)
+            .fold(LineStats::default(), |sum, c| {
+                let s = self.change_stats(c);
+                LineStats {
+                    added: sum.added + s.added,
+                    removed: sum.removed + s.removed,
+                }
+            })
     }
 
     /// The selected file's change and its diff, if both are there.
     pub fn review_selected(&self) -> Option<(&AgentChange, &CachedDiff)> {
         let rel = self.review.selected.as_ref()?;
         Some((self.agent.changes.get(rel)?, self.review.cache.get(rel)?))
+    }
+
+    /// Select part `i` of the selected file, and draw the rows around it.
+    fn review_set_hunk(&mut self, i: usize) {
+        self.review.hunk = i;
+        self.review.hunk_id = self
+            .review_selected()
+            .and_then(|(_, c)| c.diff.hunks.get(i).map(|h| h.id));
+        self.review_scroll_to_hunk();
+    }
+
+    /// After the selected file's diff was worked out again: the same part selected (by id),
+    /// or the nearest one, and the rows drawn around it.
+    fn review_follow_selection(&mut self) {
+        let Some((_, cached)) = self.review_selected() else {
+            self.review.hunk = 0;
+            self.review.first_row = 0;
+            return;
+        };
+        let hunks = &cached.diff.hunks;
+        let at = self
+            .review
+            .hunk_id
+            .and_then(|id| hunks.iter().position(|h| h.id == id))
+            .unwrap_or_else(|| self.review.hunk.min(hunks.len().saturating_sub(1)));
+        self.review_set_hunk(at);
     }
 
     /// Select the next (`step` 1) or previous (-1) part of the selected file.
@@ -237,8 +363,7 @@ impl AppState {
             return;
         }
         let at = self.review.hunk.min(count - 1) as isize;
-        self.review.hunk = (at + step).clamp(0, count as isize - 1) as usize;
-        self.review_scroll_to_hunk();
+        self.review_set_hunk((at + step).clamp(0, count as isize - 1) as usize);
     }
 
     /// Draw the rows around the selected part, when the diff is too long to draw at once.
@@ -263,12 +388,56 @@ impl AppState {
         };
         let len = cached.items.len();
         let page = MAX_DRAWN_ROWS * 3 / 4;
-        let first = self.review.first_row;
+        let first = self
+            .review
+            .first_row
+            .min(len.saturating_sub(MAX_DRAWN_ROWS));
         self.review.first_row = if forward {
             (first + page).min(len.saturating_sub(MAX_DRAWN_ROWS))
         } else {
             first.saturating_sub(page)
         };
+    }
+
+    /// Show a long diff line in full, or cut again.
+    pub fn review_toggle_full_line(&mut self, key: &str) {
+        if !self.review.full_lines.remove(key) {
+            self.review.full_lines.insert(key.to_owned());
+        }
+    }
+
+    /// Parts of `rel` marked undone whose lines are back in its text (the user's own undo
+    /// brought them back) are to review again. With `force`, checked whatever the text's
+    /// stamp. Returns whether a mark changed.
+    fn review_recheck_undone(&mut self, rel: &Path, force: bool) -> bool {
+        let Some(change) = self.agent.changes.get(rel).cloned() else {
+            return false;
+        };
+        if change.reverted
+            || !self
+                .review
+                .marks_for(&change)
+                .is_some_and(FileReview::has_undone)
+        {
+            return false;
+        }
+        let stamp = self.kernel.text_stamp(rel);
+        let unchanged = self
+            .review
+            .checked
+            .as_ref()
+            .is_some_and(|(p, s)| p == rel && *s == stamp);
+        if unchanged && !force {
+            return false;
+        }
+        self.review.checked = Some((rel.to_path_buf(), stamp));
+        let (Ok(Some(current)), Some(cached)) =
+            (self.kernel.file_text_now(rel), self.review.cache.get(rel))
+        else {
+            return false;
+        };
+        let present = md_diff::hunks_present(&cached.diff, &current);
+        self.review.marks_mut(&change).recheck_undone(&present)
     }
 
     /// Keep one part as the agent made it.
@@ -288,26 +457,31 @@ impl AppState {
         self.review_after_mark(&change);
     }
 
-    /// Undo one part: put its lines back as they were, in the note's text now. Refused (and
-    /// said) when that part changed since.
+    /// Undo one part: put its lines back as they were, in the file's text now. Refused (and
+    /// said) when that part changed since. A file the agent created that this leaves empty
+    /// goes to the Trash.
     pub fn review_undo_hunk(&mut self, rel: &Path, id: HunkId) {
         let Some((change, hunk)) = self.review_hunk(rel, id) else {
             return;
         };
-        if self.review.hunk_state(&change, id) == HunkState::Undone || change.reverted {
+        if change.reverted {
+            return;
+        }
+        self.review_recheck_undone(rel, true);
+        if self.review.hunk_state(&change, id) == HunkState::Undone {
             return;
         }
         let Some(cached) = self.review.cache.get(rel).cloned() else {
             return;
         };
         match self.review_apply_undo(&change, &cached.diff, &[id]) {
-            Ok((current, next)) => {
+            Ok(done) => {
                 self.review.marks_mut(&change).mark_undone(&[id]);
                 let mut entry = self.review_entry(
                     ActivityAction::PartUndone,
                     &change,
-                    Some(&current),
-                    Some(&next),
+                    Some(&done.before),
+                    done.after.as_deref(),
                 );
                 (entry.added, entry.removed) = (hunk.removed(), hunk.added());
                 self.log_activity(entry);
@@ -317,10 +491,16 @@ impl AppState {
                     .review
                     .marks_for(&change)
                     .is_some_and(|r| r.all_undone(&cached.diff));
-                if all_undone {
+                if all_undone || done.after.is_none() {
                     self.agent.changes.mark_reverted(rel);
                 }
-                self.set_status(format!("Undid part of {}", rel.display()));
+                self.set_status(match done.after {
+                    Some(_) => format!("Undid part of {}", rel.display()),
+                    None => format!(
+                        "Undid the last part of {}: the file went to the Trash",
+                        rel.display()
+                    ),
+                });
                 self.review_after_mark(&change);
             }
             Err(why) => {
@@ -350,7 +530,7 @@ impl AppState {
             change.before.as_deref(),
             Some(&change.after),
         );
-        (entry.added, entry.removed) = (change.stats.added, change.stats.removed);
+        (entry.added, entry.removed) = cached.diff.stats();
         self.log_activity(entry);
         self.flush_activity();
         self.review.refused = None;
@@ -372,13 +552,10 @@ impl AppState {
         });
     }
 
-    /// Put back every part of `change` not yet undone, in the note's text now (all or
-    /// nothing), marking them undone. `Ok` with the text before and after.
-    pub(crate) fn review_undo_rest(
-        &mut self,
-        change: &AgentChange,
-    ) -> Result<(String, String), String> {
+    /// The parts of `change` still to undo (not undone, or brought back since), and its diff.
+    fn review_rest(&mut self, change: &AgentChange) -> (CachedDiff, Vec<HunkId>) {
         self.sync_review_window();
+        self.review_recheck_undone(&change.rel_path, true);
         let cached = self
             .review
             .cache
@@ -392,36 +569,73 @@ impl AppState {
             .filter(|h| self.review.hunk_state(change, h.id) != HunkState::Undone)
             .map(|h| h.id)
             .collect();
+        (cached, ids)
+    }
+
+    /// Put back every part of `change` still to undo, in the file's text now (all or
+    /// nothing), marking them undone.
+    pub(crate) fn review_undo_rest(&mut self, change: &AgentChange) -> Result<UndoDone, String> {
+        let (cached, ids) = self.review_rest(change);
         let done = self.review_apply_undo(change, &cached.diff, &ids)?;
         self.review.marks_mut(change).mark_undone(&ids);
         Ok(done)
     }
 
-    /// Undo `ids` of `diff` in `change`'s note as it is now, writing the result the way the
-    /// whole-file revert does (an edit with undo history in an open note). `Ok` with the text
-    /// before and after.
+    /// Whether undoing the rest of `change`, a file the agent created, would leave it empty:
+    /// all that is left in it is the agent's (some parts were undone already).
+    pub(crate) fn review_rest_leaves_nothing(&mut self, change: &AgentChange) -> bool {
+        let (cached, ids) = self.review_rest(change);
+        let Ok(Some(current)) = self.kernel.file_text_now(&change.rel_path) else {
+            return false;
+        };
+        md_diff::undo_hunks(&cached.diff, &ids, &current).is_ok_and(|next| next.is_empty())
+    }
+
+    /// Undo `ids` of `diff` in `change`'s file as it is now (its open buffer, else the file on
+    /// disk, whatever kind of text file it is), writing the result the way the whole-file
+    /// revert does (an edit with undo history in an open note). A file the agent created that
+    /// this leaves empty goes to the Trash instead, only while it holds exactly the text just
+    /// read.
     fn review_apply_undo(
         &mut self,
         change: &AgentChange,
         diff: &LineDiff,
         ids: &[HunkId],
-    ) -> Result<(String, String), String> {
+    ) -> Result<UndoDone, String> {
         let rel = &change.rel_path;
-        let current = self.kernel.api_read(rel).map_err(|e| format!("{e}"))?;
+        let current = match self.kernel.file_text_now(rel) {
+            Ok(Some(text)) => text,
+            Ok(None) => return Err(AgentFsError::Gone(rel.clone()).to_string()),
+            Err(e) => return Err(e.to_string()),
+        };
         let next = md_diff::undo_hunks(diff, ids, &current).map_err(|e| e.to_string())?;
-        if next == current {
-            return Ok((current, next));
+        if change.is_new_file() && next.is_empty() {
+            self.kernel
+                .agent_revert(rel, None, &current)
+                .map_err(|e| e.to_string())?;
+            self.after_created_file_trashed(rel);
+            return Ok(UndoDone {
+                before: current,
+                after: None,
+            });
         }
-        let open = self
-            .kernel
-            .agent_revert(rel, Some(&next), &current)
-            .map_err(|e| e.to_string())?;
-        match open {
-            Some(idx) => self.sync_buffer_view(idx),
-            None => self.reload_viewer_docs(&[rel.to_path_buf()], true),
+        if next != current {
+            let open = self
+                .kernel
+                .agent_revert(rel, Some(&next), &current)
+                .map_err(|e| e.to_string())?;
+            match open {
+                Some(idx) => self.sync_buffer_view(idx),
+                None => self.reload_viewer_docs(&[rel.to_path_buf()], true),
+            }
+            self.refresh_all_previews();
+            // The agent's next write from this text goes on with the same record.
+            self.agent.changes.reviewed(rel, &current, next.clone());
         }
-        self.refresh_all_previews();
-        Ok((current, next))
+        Ok(UndoDone {
+            before: current,
+            after: Some(next),
+        })
     }
 
     fn review_hunk(&mut self, rel: &Path, id: HunkId) -> Option<(AgentChange, md_diff::Hunk)> {
@@ -466,8 +680,7 @@ impl AppState {
                 .or_else(|| hunks[..from].iter().position(pending))
         });
         if let Some(next) = next {
-            self.review.hunk = next;
-            self.review_scroll_to_hunk();
+            self.review_set_hunk(next);
         }
     }
 
@@ -480,10 +693,12 @@ impl AppState {
             .and_then(|c| c.diff.hunks.get(i).map(|h| h.id))
     }
 
-    /// The window's keys: j / k and the arrow keys move between parts.
+    /// The window's keys: j / k and the arrow keys move between parts; not with a modifier
+    /// held (those are shortcuts), nor while a waiting change is shown. (The window has no
+    /// text field for them to type into.)
     pub(crate) fn review_window_key(&mut self, _key: &str, ev: &rune::KeyEvent) -> bool {
         use rune::Key;
-        if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || self.review.show_proposal {
+        if !ev.mods.is_empty() || self.review.show_proposal {
             return false;
         }
         let step = match &ev.key {
@@ -502,7 +717,7 @@ impl AppState {
         self.open_note_and_scroll(rel, None, tx);
     }
 
-    /// How many files are still to review.
+    /// How many files are still to review (the status bar's chip says so).
     pub fn review_pending_count(&self) -> usize {
         self.agent
             .changes
@@ -799,5 +1014,165 @@ mod tests {
         assert!(s.review.first_row > 0);
         s.review_page(false);
         assert_eq!(s.review.first_row, 0);
+    }
+
+    #[test]
+    fn revert_after_the_user_brought_an_undone_part_back_reverts_it_too() {
+        let (_dir, mut s) = state_with(&[("Plan.md", BEFORE)]);
+        assert!(s.open_note(Path::new("Plan.md"), None));
+        agent_writes(&mut s, "Plan.md", AFTER);
+        let ids = ids(&mut s, "Plan.md");
+        s.review_undo_hunk(Path::new("Plan.md"), ids[0]);
+        // Cmd+Z in the editor: the agent's first part is back.
+        s.active_edit_mut().unwrap().undo();
+        s.on_active_buffer_changed();
+        assert_eq!(buffer(&s, "Plan.md"), AFTER);
+        s.review_revert_file(Path::new("Plan.md"));
+        assert_eq!(buffer(&s, "Plan.md"), BEFORE, "no agent line is left");
+        assert!(s.agent.changes.get(Path::new("Plan.md")).unwrap().reverted);
+    }
+
+    #[test]
+    fn an_undone_mark_shows_pending_again_once_the_part_is_back() {
+        let (_dir, mut s) = state_with(&[("Plan.md", BEFORE)]);
+        assert!(s.open_note(Path::new("Plan.md"), None));
+        agent_writes(&mut s, "Plan.md", AFTER);
+        let ids = ids(&mut s, "Plan.md");
+        s.open_review_window(Some(Path::new("Plan.md")));
+        s.review_undo_hunk(Path::new("Plan.md"), ids[0]);
+        let change = s.agent.changes.get(Path::new("Plan.md")).unwrap().clone();
+        assert_eq!(s.review.hunk_state(&change, ids[0]), HunkState::Undone);
+        s.active_edit_mut().unwrap().undo();
+        s.on_active_buffer_changed();
+        // The window's next poll looks at the text again.
+        assert!(s.sync_review_window());
+        assert_eq!(s.review.hunk_state(&change, ids[0]), HunkState::Pending);
+    }
+
+    #[test]
+    fn marks_and_revert_follow_a_rename() {
+        let (dir, mut s) = state_with(&[("Aaa.md", "first\n"), ("Plan.md", BEFORE)]);
+        agent_writes(&mut s, "Plan.md", AFTER);
+        let ids = ids(&mut s, "Plan.md");
+        s.review_undo_hunk(Path::new("Plan.md"), ids[0]);
+        s.commit_tree_rename("Plan.md", "Renamed.md");
+        s.sync_review_window();
+        let change = s
+            .agent
+            .changes
+            .get(Path::new("Renamed.md"))
+            .unwrap()
+            .clone();
+        assert_eq!(s.review.hunk_state(&change, ids[0]), HunkState::Undone);
+        s.review_revert_file(Path::new("Renamed.md"));
+        assert!(s.review.refused.is_none(), "{:?}", s.review.refused);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Renamed.md")).unwrap(),
+            BEFORE
+        );
+    }
+
+    #[test]
+    fn files_that_are_not_notes_are_undone_and_reverted() {
+        let before = "{\n  \"a\": 1,\n  \"b\": 2,\n  \"c\": 3\n}\n";
+        let after = "{\n  \"a\": 10,\n  \"b\": 2,\n  \"c\": 30\n}\n";
+        let (dir, mut s) = state_with(&[("Aaa.md", "x\n"), ("data.json", before)]);
+        agent_writes(&mut s, "data.json", after);
+        let ids = ids(&mut s, "data.json");
+        assert_eq!(ids.len(), 2);
+        s.review_undo_hunk(Path::new("data.json"), ids[0]);
+        assert!(s.review.refused.is_none(), "{:?}", s.review.refused);
+        let read = || std::fs::read_to_string(dir.path().join("data.json")).unwrap();
+        assert_eq!(read(), after.replace("10", "1"));
+        s.review_revert_file(Path::new("data.json"));
+        assert!(s.review.refused.is_none(), "{:?}", s.review.refused);
+        assert_eq!(read(), before);
+    }
+
+    #[test]
+    fn undoing_the_only_part_of_a_new_file_moves_it_to_the_trash() {
+        let (dir, mut s) = state_with(&[("Aaa.md", "x\n")]);
+        agent_writes(&mut s, "New.md", "# New\nbody\n");
+        let new_ids = ids(&mut s, "New.md");
+        assert_eq!(new_ids.len(), 1);
+        s.review_undo_hunk(Path::new("New.md"), new_ids[0]);
+        assert!(!dir.path().join("New.md").exists(), "not left behind empty");
+        let change = s.agent.changes.get(Path::new("New.md")).unwrap();
+        assert!(change.reverted);
+        assert_eq!(s.review.status(change), FileStatus::Reverted);
+
+        // A new file the user typed in too: undoing the agent's part keeps their text.
+        agent_writes(&mut s, "Two.md", "agent\n");
+        std::fs::write(dir.path().join("Two.md"), "agent\nmine\n").unwrap();
+        let ids = ids(&mut s, "Two.md");
+        s.review_undo_hunk(Path::new("Two.md"), ids[0]);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Two.md")).unwrap(),
+            "mine\n"
+        );
+    }
+
+    #[test]
+    fn an_agent_write_after_an_undo_keeps_the_other_parts_to_review() {
+        let (_dir, mut s) = state_with(&[("Plan.md", BEFORE)]);
+        assert!(s.open_note(Path::new("Plan.md"), None));
+        agent_writes(&mut s, "Plan.md", AFTER);
+        let ids = ids(&mut s, "Plan.md");
+        s.review_undo_hunk(Path::new("Plan.md"), ids[0]);
+        // The agent writes again, on top of what the undo left.
+        let next = format!("{}nine\n", buffer(&s, "Plan.md"));
+        agent_writes(&mut s, "Plan.md", &next);
+        let change = s.agent.changes.get(Path::new("Plan.md")).unwrap().clone();
+        assert_eq!(change.before.as_deref(), Some(BEFORE), "the same record");
+        s.sync_review_window();
+        let d = &s.review.cache[Path::new("Plan.md")].diff;
+        // EIGHT (not reviewed yet) and the new line are still to review.
+        assert_eq!(d.hunks.len(), 1);
+        assert_eq!(d.stats(), (2, 1));
+        assert_eq!(s.review.status(&change), FileStatus::Pending);
+    }
+
+    #[test]
+    fn the_selection_stays_on_its_part_when_the_diff_changes() {
+        let before: String = (0..2000).map(|n| format!("line {n}\n")).collect();
+        let edit =
+            |text: &str, n: usize| text.replace(&format!("line {n}\n"), &format!("LINE {n}\n"));
+        let after = edit(&edit(&before, 100), 1500);
+        let (_dir, mut s) = state_with(&[("Long.md", &before)]);
+        agent_writes(&mut s, "Long.md", &after);
+        s.open_review_window(Some(Path::new("Long.md")));
+        s.review_move_hunk(1);
+        assert_eq!(s.review.hunk, 1);
+        let id = s.review.hunk_id;
+        // The agent adds a part above: the selection stays on the same part.
+        agent_writes(&mut s, "Long.md", &edit(&after, 10));
+        s.sync_review_window();
+        assert_eq!(s.review.hunk, 2);
+        assert_eq!(s.review.hunk_id, id);
+        // A much shorter diff: the rows drawn are within it.
+        s.review.first_row = 10_000;
+        agent_writes(&mut s, "Long.md", &edit(&before, 1));
+        s.sync_review_window();
+        let (_, cached) = s.review_selected().unwrap();
+        assert!(s.review.first_row < cached.items.len().max(1));
+        assert_eq!(s.review.hunk, 0);
+    }
+
+    #[test]
+    fn line_counts_are_the_diffs_everywhere() {
+        // Two scattered edits: the quick count spans everything between them.
+        let (_dir, mut s) = state_with(&[("Plan.md", BEFORE)]);
+        agent_writes(&mut s, "Plan.md", AFTER);
+        let change = s.agent.changes.get(Path::new("Plan.md")).unwrap().clone();
+        assert!(change.stats.added > 2, "the quick count is an upper bound");
+        // Filled on the poll, with no window open.
+        s.sync_review_window();
+        assert!(!s.review_window_showing());
+        let exact = s.change_stats(&change);
+        assert_eq!((exact.added, exact.removed), (2, 2));
+        assert_eq!(s.change_totals(), exact);
+        s.agent_keep_changes();
+        let kept = s.kernel.activity.load_current().entries.pop().unwrap();
+        assert_eq!((kept.added, kept.removed), (2, 2));
     }
 }

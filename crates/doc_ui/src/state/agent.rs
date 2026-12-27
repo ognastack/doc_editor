@@ -191,6 +191,7 @@ impl AppState {
     pub fn agent_keep_changes(&mut self) {
         let kept = self.agent.changes.active_count();
         let now = self.activity_now();
+        self.sync_review_window();
         let entries: Vec<ActivityEntry> = self
             .agent
             .changes
@@ -206,8 +207,9 @@ impl AppState {
                     c.before.as_deref(),
                     Some(&c.after),
                 );
-                // What was kept: the change's own size.
-                (e.added, e.removed) = (c.stats.added, c.stats.removed);
+                // What was kept: the change's own size, exact.
+                let stats = self.change_stats(c);
+                (e.added, e.removed) = (stats.added, stats.removed);
                 e
             })
             .collect();
@@ -540,11 +542,16 @@ impl AppState {
                     self.after_created_file_trashed(rel);
                     Ok((change.after.clone(), None))
                 }
+                // Some parts were undone already, and the rest is all the agent's: it goes
+                // to the Trash just the same.
+                Err(doc_kernel::AgentFsError::Changed(_))
+                    if self.review_rest_leaves_nothing(&change) =>
+                {
+                    self.review_undo_rest(&change).map(|d| (d.before, d.after))
+                }
                 Err(e) => Err(e.to_string()),
             },
-            Some(_) => self
-                .review_undo_rest(&change)
-                .map(|(current, next)| (current, Some(next))),
+            Some(_) => self.review_undo_rest(&change).map(|d| (d.before, d.after)),
         };
         match reverted {
             Ok((from, to)) => {
@@ -781,32 +788,34 @@ impl AppState {
     }
 
     /// [`Self::agent_write_file`], recording the write (or its refusal) in the activity log.
+    /// The panel agent's write to `path` failed with `e`: a refusal (the access settings, a
+    /// path outside the vault or hidden) goes to the activity log. Returns the answer.
+    pub(crate) fn panel_write_failed(&mut self, path: &Path, e: AgentFsError) -> acp::Error {
+        if let Some(reason) = doc_kernel::activity::fs_refusal_reason(&e) {
+            let note = match &e {
+                AgentFsError::NotAllowed { path, .. } | AgentFsError::Hidden(path) => path.clone(),
+                _ => self
+                    .kernel
+                    .agent_rel_path(path)
+                    .unwrap_or_else(|_| path.to_path_buf()),
+            };
+            let entry = ActivityEntry::refused(
+                self.activity_now(),
+                self.panel_agent_source(),
+                &doc_storage::normalize_slash_path(&note),
+                "write",
+                reason,
+            );
+            self.log_activity(entry);
+        }
+        fs_error(e, path)
+    }
+
     fn agent_write_file_logged(&mut self, path: &Path, content: &str) -> Result<(), acp::Error> {
         let source = self.panel_agent_source();
         let write = match self.kernel.agent_write(path, content) {
             Ok(w) => w,
-            Err(e) => {
-                if let Some(reason) = doc_kernel::activity::fs_refusal_reason(&e) {
-                    let note = match &e {
-                        AgentFsError::NotAllowed { path, .. } | AgentFsError::Hidden(path) => {
-                            path.clone()
-                        }
-                        _ => self
-                            .kernel
-                            .agent_rel_path(path)
-                            .unwrap_or_else(|_| path.to_path_buf()),
-                    };
-                    let entry = ActivityEntry::refused(
-                        self.activity_now(),
-                        source,
-                        &doc_storage::normalize_slash_path(&note),
-                        "write",
-                        reason,
-                    );
-                    self.log_activity(entry);
-                }
-                return Err(fs_error(e, path));
-            }
+            Err(e) => return Err(self.panel_write_failed(path, e)),
         };
         let created = write.before.is_none();
         let entry = ActivityEntry::change(

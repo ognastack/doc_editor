@@ -47,6 +47,10 @@ pub struct AgentChange {
     /// The version this record started at: the same while the agent's edits continue one
     /// another, new when the record starts again (after a revert, or someone else's edit).
     pub started: u64,
+    /// The text the user's review left after undoing parts of exactly the agent's text: an
+    /// agent write from that text continues this record (the parts still to review stay to
+    /// review) instead of starting it again.
+    pub reviewed_text: Option<String>,
 }
 
 impl AgentChange {
@@ -60,6 +64,7 @@ impl AgentChange {
             stats,
             version,
             started: version,
+            reviewed_text: None,
         }
     }
 
@@ -84,19 +89,36 @@ impl ChangeLog {
         self.next_version += 1;
         let version = self.next_version;
         match self.changes.iter_mut().find(|c| c.rel_path == rel_path) {
-            // The file still held what the agent left: one run of agent edits.
+            // The file still held what the agent left (or what the review left of it): one run
+            // of agent edits.
             Some(existing)
-                if !existing.reverted && before.as_deref() == Some(existing.after.as_str()) =>
+                if !existing.reverted
+                    && (before.as_deref() == Some(existing.after.as_str())
+                        || (before.is_some() && before == existing.reviewed_text)) =>
             {
                 existing.stats = line_stats(existing.before.as_deref().unwrap_or(""), &after);
                 existing.after = after;
                 existing.version = version;
+                existing.reviewed_text = None;
             }
             // Reverted, or edited by someone else since: start from what the file held now.
             Some(existing) => *existing = AgentChange::new(rel_path, before, after, version),
             None => self
                 .changes
                 .push(AgentChange::new(rel_path, before, after, version)),
+        }
+    }
+
+    /// The user's review undid parts of `rel_path`'s change, leaving `text`: when the file held
+    /// exactly the agent's text (or what an earlier undo left of it), the agent's next write
+    /// from `text` continues the record. Otherwise (someone else typed in it too) nothing
+    /// changes, and that write starts the record again, as after any other edit.
+    pub fn reviewed(&mut self, rel_path: &Path, from: &str, text: String) {
+        if let Some(c) = self.changes.iter_mut().find(|c| c.rel_path == rel_path)
+            && !c.reverted
+            && (from == c.after || c.reviewed_text.as_deref() == Some(from))
+        {
+            c.reviewed_text = Some(text);
         }
     }
 
@@ -304,5 +326,24 @@ mod tests {
         log.record(Path::new("New.md"), None, "fresh".into());
         assert!(log.get(Path::new("New.md")).unwrap().is_new_file());
         assert_eq!(log.changes().len(), 2);
+    }
+
+    #[test]
+    fn an_agent_write_after_a_part_was_undone_continues_the_record() {
+        let mut log = ChangeLog::default();
+        let p = Path::new("Plan.md");
+        log.record(p, Some("a\nb\nc\n".into()), "A\nb\nC\n".into());
+        let started = log.get(p).unwrap().started;
+        // The review undid the first part, on exactly the agent's text.
+        log.reviewed(p, "A\nb\nC\n", "a\nb\nC\n".into());
+        log.record(p, Some("a\nb\nC\n".into()), "a\nb\nC\nD\n".into());
+        let c = log.get(p).unwrap();
+        assert_eq!(c.started, started, "the same record");
+        assert_eq!(c.before.as_deref(), Some("a\nb\nc\n"));
+        assert_eq!(c.reviewed_text, None);
+
+        // Undone after the user typed too: their text isn't the agent's to continue from.
+        log.reviewed(p, "mine\na\nb\nC\nD\n", "mine\na\nb\nc\nD\n".into());
+        assert_eq!(log.get(p).unwrap().reviewed_text, None);
     }
 }

@@ -562,7 +562,7 @@ fn agent_changes_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     }
     let k = &theme.kit;
     let c = &k.c;
-    let totals = s.agent.changes.active_totals();
+    let totals = s.change_totals();
     let label = match files {
         1 => "1 agent change".to_owned(),
         n => format!("{n} agent changes"),

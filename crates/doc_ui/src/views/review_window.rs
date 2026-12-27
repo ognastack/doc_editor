@@ -123,13 +123,9 @@ fn file_list(s: &AppState, theme: &EditorTheme, showing_proposal: bool) -> El {
         let status = s.review.status(change);
         let selected =
             !showing_proposal && s.review.selected.as_deref() == Some(change.rel_path.as_path());
-        // Exact counts from the diff (the change list's are a cheap upper bound).
-        let (added, removed) = s
-            .review
-            .cache
-            .get(&change.rel_path)
-            .map(|c| c.diff.stats())
-            .unwrap_or((change.stats.added, change.stats.removed));
+        // Exact counts from the diff, as everywhere else.
+        let stats = s.change_stats(change);
+        let (added, removed) = (stats.added, stats.removed);
         let (status_color, status_label) = match status {
             FileStatus::Pending => (c.warning.fg, status.label()),
             FileStatus::Reviewed => (c.success.fg, status.label()),
@@ -800,7 +796,7 @@ pub(crate) fn proposal_buttons(theme: &EditorTheme, p: &Proposal, key: &str) -> 
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
             .help("Change nothing, and tell the agent you rejected it")
-            .on_press(move |s: &mut AppState| s.reject_proposal(id))
+            .on_press(move |s: &mut AppState| s.press_reject(id))
             .build(k)
             .key(format!("{key}-reject-{id}")),
     )

@@ -1345,7 +1345,7 @@ fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
     let changes = s.agent.changes.changes();
     let mut list = col().w_full().gap(4.0);
     for (i, change) in changes.iter().enumerate() {
-        let stats = change.stats;
+        let stats = s.change_stats(change);
         let summary = if change.is_new_file() {
             format!("new · +{}", stats.added)
         } else {
