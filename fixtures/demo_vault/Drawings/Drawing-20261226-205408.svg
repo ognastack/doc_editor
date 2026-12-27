@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600" viewBox="0 0 960 600">
+<rect width="960" height="600" fill="#ffffff"/>
+<rect x="160.9" y="109.7" width="251.6" height="147.9" rx="2" fill="none" stroke="#1f2328" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="282.1" y="177.4" width="270" height="178.7" rx="2" fill="none" stroke="#1f2328" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="413.6" y1="111.7" x2="550.4" y2="175.6" stroke="#1f2328" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="413.2" y1="256.7" x2="548.5" y2="353.7" stroke="#1f2328" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="163.3" y1="256.1" x2="284.1" y2="358.1" stroke="#1f2328" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="162.9" y1="110.6" x2="282.2" y2="178.2" stroke="#1f2328" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse cx="364.4" cy="311.1" rx="44.4" ry="11.3" fill="#1f2328" fill-opacity="0.25" stroke="#1f2328" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<ellipse cx="473.2" cy="233.3" rx="12.3" ry="41.7" fill="#1f2328" fill-opacity="0.25" stroke="#1f2328" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<metadata><doc-drawing version="1" body="816ea25997550406">{"width":960.0,"height":600.0,"items":[{"tool":"rect","points":[[160.8886,109.66961],[412.50357,257.5942]],"color":"#1f2328","width":4.0,"fill":false},{"tool":"rect","points":[[282.1374,177.3986],[552.1517,356.07465]],"color":"#1f2328","width":4.0,"fill":false},{"tool":"line","points":[[413.63788,111.71278],[550.43774,175.60233]],"color":"#1f2328","width":4.0,"fill":false},{"tool":"line","points":[[413.17627,256.7104],[548.5305,353.65576]],"color":"#1f2328","width":4.0,"fill":false},{"tool":"line","points":[[163.34685,256.05914],[284.09113,358.14288]],"color":"#1f2328","width":4.0,"fill":false},{"tool":"line","points":[[162.94966,110.5749],[282.21613,178.18582]],"color":"#1f2328","width":4.0,"fill":false},{"tool":"ellipse","points":[[319.92365,299.85327],[408.7965,322.42484]],"color":"#1f2328","width":4.0,"fill":true},{"tool":"ellipse","points":[[460.8707,191.58992],[485.5391,274.97733]],"color":"#1f2328","width":4.0,"fill":true}]}</doc-drawing></metadata>
+</svg>
