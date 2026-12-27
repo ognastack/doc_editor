@@ -25,16 +25,6 @@ use crate::views::exact_text::{
 };
 use doc_theme::Space;
 
-/// Width of the file list (it shrinks in a narrow window).
-const LIST_WIDTH: f32 = 250.0;
-const LINE_NO_WIDTH: f32 = 34.0;
-
-/// Below this window width the file list goes above the diff, a few rows high, so the diff
-/// keeps the window's width.
-pub const NARROW_WIDTH: f32 = 700.0;
-/// How high the file list is above the diff in a narrow window.
-const NARROW_LIST_HEIGHT: f32 = 150.0;
-
 /// The review window, `width` wide.
 pub fn review_window_view(s: &AppState, theme: &EditorTheme, width: f32) -> El {
     let k = &theme.kit;
@@ -51,7 +41,7 @@ pub fn review_window_view(s: &AppState, theme: &EditorTheme, width: f32) -> El {
     } else {
         file_detail(s, theme)
     };
-    let narrow = width > 0.0 && width < NARROW_WIDTH;
+    let narrow = width > 0.0 && width < theme.t.review.narrow_width;
     let scroll = col()
         .key("review-list-scroll")
         .w_full()
@@ -79,7 +69,7 @@ pub fn review_window_view(s: &AppState, theme: &EditorTheme, width: f32) -> El {
                 col()
                     .key("review-list")
                     .w_full()
-                    .h(NARROW_LIST_HEIGHT)
+                    .h(theme.t.review.narrow_list_height)
                     .min_h(0.0)
                     .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
                     .child(scroll),
@@ -95,7 +85,7 @@ pub fn review_window_view(s: &AppState, theme: &EditorTheme, width: f32) -> El {
         .child(
             col()
                 .key("review-list")
-                .w(LIST_WIDTH)
+                .w(theme.t.review.list_width)
                 .shrink()
                 .min_w(150.0)
                 .h_full()
@@ -434,9 +424,9 @@ fn file_detail(s: &AppState, theme: &EditorTheme) -> El {
     let header = row()
         .key("review-detail-header")
         .w_full()
-        .px(theme.sp(Space::S7))
-        .py(theme.sp(Space::S4))
-        .gap(theme.sp(Space::S4))
+        .px(theme.t.panel.toolbar_padding_x)
+        .py(theme.t.panel.toolbar_padding_y)
+        .gap(theme.t.panel.toolbar_gap)
         .flex_wrap()
         .center_y()
         .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
@@ -728,7 +718,11 @@ fn diff_rows_noted(
                 let mut header = row()
                     .key(format!("{key}-hunk-{i}"))
                     .w_full()
-                    .mt(if *i == 0 { 8.0 } else { 12.0 })
+                    .mt(if *i == 0 {
+                        theme.t.review.hunk_first_top
+                    } else {
+                        theme.t.review.hunk_top
+                    })
                     .px(theme.sp(Space::S7))
                     .py(theme.sp(Space::S2))
                     .gap(theme.sp(Space::S4))
@@ -828,7 +822,7 @@ fn diff_line(theme: &EditorTheme, lines: &DiffLines, r: &DiffRow) -> El {
         text(n.map(|n| n.to_string()).unwrap_or_default())
             .font(k.ty.mono)
             .color(c.text_faint)
-            .w(LINE_NO_WIDTH)
+            .w(theme.t.review.line_number_width)
             .align(rune::Align::End)
     };
     let key = lines.key(r);
@@ -906,9 +900,9 @@ fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
     let header = row()
         .key("review-proposal-header")
         .w_full()
-        .px(theme.sp(Space::S7))
-        .py(theme.sp(Space::S4))
-        .gap(theme.sp(Space::S4))
+        .px(theme.t.panel.toolbar_padding_x)
+        .py(theme.t.panel.toolbar_padding_y)
+        .gap(theme.t.panel.toolbar_gap)
         .flex_wrap()
         .center_y()
         .rule(edges::BOTTOM, theme.hairline(), c.border_muted)

@@ -20,8 +20,6 @@ const LABEL_CHARS: usize = 28;
 const NEIGHBOUR_LABELS: usize = 24;
 /// In a crowded graph with nothing pointed at, how many of the biggest hubs are named.
 const HUB_LABELS: usize = 12;
-/// The footer under the canvas: name, kind and address of the node pointed at.
-const FOOTER_HEIGHT: f32 = 58.0;
 
 /// One node as the drawing needs it (its place comes from [`LiveView`]).
 #[derive(Clone, Copy)]
@@ -54,9 +52,9 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
     let toolbar = row()
         .key("graph-toolbar")
         .w_full()
-        .px(theme.sp(Space::S4))
-        .py(theme.sp(Space::S3))
-        .gap(theme.sp(Space::S2))
+        .px(theme.t.graph.toolbar_padding_x)
+        .py(theme.t.graph.toolbar_padding_y)
+        .gap(theme.t.graph.toolbar_gap)
         .center_y()
         .child(depth_button(1, "1 step"))
         .child(depth_button(2, "2 steps"))
@@ -344,7 +342,7 @@ fn node_footer(s: &AppState, which: GraphWhich, idx: Option<usize>, theme: &Edit
     let frame = col()
         .key("graph-footer")
         .w_full()
-        .h(FOOTER_HEIGHT)
+        .h(theme.t.graph.footer_height)
         .px(theme.sp(Space::S5))
         .py(theme.sp(Space::S3))
         .gap(theme.sp(Space::S1))
@@ -589,9 +587,9 @@ pub fn vault_graph_view(s: &AppState, theme: &EditorTheme) -> El {
     let mut toolbar = row()
         .key("vault-graph-toolbar")
         .w_full()
-        .px(theme.sp(Space::S5))
-        .py(theme.sp(Space::S4))
-        .gap(theme.sp(Space::S2))
+        .px(theme.t.graph.vault_toolbar_padding_x)
+        .py(theme.t.graph.vault_toolbar_padding_y)
+        .gap(theme.t.graph.toolbar_gap)
         .center_y()
         .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(search);

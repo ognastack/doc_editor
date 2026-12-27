@@ -152,6 +152,22 @@ fn boxed(
     }
 }
 
+fn switch(
+    track_width: f32,
+    track_height: f32,
+    knob_width: f32,
+    knob_height: f32,
+    inset: f32,
+) -> SwitchBox {
+    SwitchBox {
+        track_width,
+        track_height,
+        knob_width,
+        knob_height,
+        inset,
+    }
+}
+
 fn bar(height: f32, padding_x: f32, padding_y: f32, gap: f32, fill: Rgba) -> BarTokens {
     BarTokens {
         height,
@@ -251,8 +267,8 @@ pub fn classic(dark: bool) -> Tokens {
         },
         states: states.clone(),
         selection: Selection {
-            bg: accent.alpha(if dark { 0.38 } else { 0.24 }),
-            caret: accent.alpha(0.75),
+            bg: accent.alpha(0.3),
+            caret: None,
         },
         find: Find {
             match_bg: if dark {
@@ -378,13 +394,11 @@ pub fn classic(dark: bool) -> Tokens {
             focus_offset: -1.0,
         },
         card: CardTokens {
-            surface: boxed(p.bg, p.separator.alpha(0.6), radius.xl, 12.0, 12.0, 8.0),
             strong: boxed(p.bg, p.separator.alpha(0.75), radius.xl, 12.0, 12.0, 8.0),
             empty: boxed(p.bg, p.separator.alpha(0.6), radius.xl, 20.0, 20.0, 6.0),
             accent_border: accent.alpha(0.6),
             selected_fill: accent.alpha(0.10),
             selected_border: accent.alpha(0.7),
-            border_soft: p.separator.alpha(0.5),
             header_gap: 10.0,
             title_gap: 8.0,
         },
@@ -439,7 +453,6 @@ pub fn classic(dark: bool) -> Tokens {
         },
         panel: PanelTokens {
             style: PanelStyle::Flat,
-            gutter: 0.0,
             header_height: 36.0,
             header_padding_x: 8.0,
             header_gap: 4.0,
@@ -447,6 +460,12 @@ pub fn classic(dark: bool) -> Tokens {
             gap: 12.0,
             section_gap: 16.0,
             empty_padding: 16.0,
+            toolbar_padding_x: 14.0,
+            toolbar_padding_y: 8.0,
+            toolbar_gap: 8.0,
+            window_padding: 16.0,
+            window_gap: 12.0,
+            capture_gap: 10.0,
         },
         popover: PopoverTokens {
             min_width: 200.0,
@@ -461,10 +480,16 @@ pub fn classic(dark: bool) -> Tokens {
             menu_row_padding_x: 8.0,
             menu_row_gap: 10.0,
             tip: boxed(p.card, p.card_border, radius.md, 10.0, 6.0, 0.0),
+            palette_max_height: 440.0,
+            palette_list_max_height: 340.0,
+            palette_list_room: 80.0,
+            slash_width: 280.0,
+            menu_row_height: 30.0,
+            slash_line: 22.0,
+            slash_margin: 8.0,
+            slash_gap: 4.0,
         },
         dialog: DialogTokens {
-            kit_radius: radius.md,
-            kit_padding: 16.0,
             surface: boxed(p.card, p.card_border, radius.xxl, 20.0, 20.0, 14.0),
             width: 420.0,
             confirm_width: 400.0,
@@ -485,15 +510,24 @@ pub fn classic(dark: bool) -> Tokens {
             sheet_list_gap: 10.0,
             actions_gap: 8.0,
             margin: 24.0,
-            menu_row_height: 28.0,
-            menu_row_radius: radius.sm,
+            short_margin: 8.0,
+            short_window: 420.0,
+            fit_margin: 48.0,
+            min_height: 120.0,
+            list_min_height: 48.0,
+            body_padding: 20.0,
+            sheet_max_height: 520.0,
+            sheet_list_max_height: 420.0,
+            sheet_header_room: 100.0,
+            sheet_header_room_narrow: 140.0,
+            narrow_window: 480.0,
         },
         toolbar: ToolbarTokens {
             top: bar(42.0, 10.0, 0.0, 8.0, p.chrome),
             header: bar(34.0, 14.0, 0.0, 10.0, p.editor),
-            format: bar(32.0, 10.0, 0.0, 2.0, p.chrome),
-            window_header: bar(34.0, 10.0, 0.0, 0.0, p.editor),
-            window_actions: bar(0.0, 12.0, 6.0, 8.0, p.chrome),
+            format: bar(34.0, 10.0, 0.0, 0.0, p.editor),
+            table: bar(32.0, 10.0, 0.0, 2.0, p.chrome),
+            window_header: bar(0.0, 12.0, 6.0, 8.0, p.chrome),
             separator_width: 1.0,
             separator_height: 16.0,
             separator_margin: 4.0,
@@ -536,7 +570,8 @@ pub fn classic(dark: bool) -> Tokens {
             find_padding_x: 10.0,
             find_padding_y: 8.0,
             find_gap: 6.0,
-            gutter_min_width: 58.0,
+            find_count_width: 58.0,
+            find_input_width: 220.0,
             replace_indent: 30.0,
         },
         preview: PreviewTokens {
@@ -574,6 +609,10 @@ pub fn classic(dark: bool) -> Tokens {
             plugin_block: boxed(p.bg, accent.alpha(0.35), radius.xl, 14.0, 14.0, 6.0),
             footnote_gap: 6.0,
             footnote_number_width: 24.0,
+            footnote_padding_top: 14.0,
+            footnote_spacing: 2.0,
+            footnote_number_padding_top: 2.0,
+            min_text_width: 160.0,
         },
         syntax: SyntaxTokens {
             keyword: None,
@@ -606,6 +645,10 @@ pub fn classic(dark: bool) -> Tokens {
             selection: accent.alpha(if dark { 0.38 } else { 0.24 }),
             caret: accent.alpha(0.75),
             dim_mix: 0.4,
+            font_size: 13.0,
+            line_height: 17.0,
+            padding: 8.0,
+            header: bar(32.0, 6.0, 0.0, 4.0, p.chrome),
         },
         graph: GraphTokens {
             note: accent,
@@ -631,8 +674,21 @@ pub fn classic(dark: bool) -> Tokens {
             dim_label_fade: 0.5,
             label_padding_x: 3.0,
             label_radius: 3.0,
+            toolbar_padding_x: 8.0,
+            toolbar_padding_y: 6.0,
+            toolbar_gap: 4.0,
+            vault_toolbar_padding_x: 10.0,
+            vault_toolbar_padding_y: 8.0,
+            footer_height: 58.0,
         },
-        diagram: DiagramTokens { hover: accent },
+        diagram: DiagramTokens {
+            hover: accent,
+            template_bar: bar(34.0, 10.0, 0.0, 0.0, p.editor),
+            item_bar: bar(36.0, 10.0, 0.0, 0.0, p.editor),
+            padding: 20.0,
+            fit_margin: 4.0,
+            message_padding: 24.0,
+        },
         callout: CalloutTokens {
             colors: CalloutColors {
                 note: accent,
@@ -688,6 +744,49 @@ pub fn classic(dark: bool) -> Tokens {
             divider: p.separator.alpha(0.65),
             list_item: boxed(p.bg, p.separator.alpha(0.55), 7.0, 10.0, 7.0, 2.0),
             image_radius: radius.md,
+            gap: 8.0,
+        },
+        controls: ControlTokens {
+            focus_ring: None,
+            switches: [
+                switch(36.0, 16.0, 21.0, 14.0, 1.0),
+                switch(44.0, 20.0, 26.0, 16.0, 2.0),
+                switch(54.0, 24.0, 32.0, 20.0, 2.0),
+                switch(64.0, 28.0, 38.0, 24.0, 2.0),
+                switch(80.0, 36.0, 48.0, 30.0, 3.0),
+            ],
+            checkbox_gap: 12.0,
+            checkbox_text_gap: 0.0,
+            checkbox_label_line: 24.0,
+            checkbox_description_line: 15.6,
+            segmented_height: 28.0,
+            segmented_padding_x: 12.0,
+            segmented_radius: radius.md,
+            segmented_inset: 0.0,
+            segmented_gap: 0.0,
+            menu_padding: 2.0,
+            menu_standard_padding: 4.0,
+            menu_separator: 2.0,
+            menu_standard_separator: 4.0,
+            menu_border_width: 0.0,
+            menu_standard_border_width: 1.0,
+            popup_row_height: 28.0,
+            popup_row_radius: radius.sm,
+            dialog_radius: radius.md,
+            dialog_padding: 16.0,
+            keybind_height: 14.0,
+            keybind_padding_x: 4.0,
+            keybind_radius: radius.xs,
+            keybind_border_width: 0.0,
+            keybind_line: 11.0,
+            text_area_padding: 8.0,
+            text_area_line: 17.5,
+            text_area_min_height: 80.0,
+            progress_height: 8.0,
+            progress_border_width: 1.0,
+            progress_track_radius: 999.0,
+            progress_fill_radius: 999.0,
+            divider: 1.0,
         },
         agent: AgentTokens {
             note: BoxStyle {
@@ -734,6 +833,12 @@ pub fn classic(dark: bool) -> Tokens {
             },
             raw_max_height: 220.0,
             diff: boxed(p.sidebar, p.separator, radius.md, 0.0, 4.0, 0.0),
+            body_padding: 14.0,
+            body_gap: 12.0,
+            transcript_padding: 12.0,
+            transcript_gap: 10.0,
+            composer_padding: 10.0,
+            changes_max_height: 170.0,
         },
         welcome: WelcomeTokens {
             card: boxed(p.card, p.separator, 14.0, 32.0, 32.0, 20.0),
@@ -750,6 +855,7 @@ pub fn classic(dark: bool) -> Tokens {
             recent_icon: 15.0,
             actions_gap: 10.0,
             action_icon: 15.0,
+            padding: 24.0,
         },
         links: LinkTokens {
             list_gap: 6.0,
@@ -770,6 +876,15 @@ pub fn classic(dark: bool) -> Tokens {
             answered_top: 60.0,
             reason_mix: 0.35,
             diff_tint_mix: 0.35,
+            list_width: 250.0,
+            line_number_width: 34.0,
+            narrow_width: 700.0,
+            narrow_list_height: 150.0,
+            activity_time_width: 42.0,
+            activity_source_width: 172.0,
+            activity_row_gap: 8.0,
+            hunk_first_top: 8.0,
+            hunk_top: 12.0,
         },
         file_view: FileViewTokens {
             table_stripe: p.bg.alpha(0.4),
@@ -802,6 +917,8 @@ pub fn classic(dark: bool) -> Tokens {
                 ..boxed(p.bg, Rgba::TRANSPARENT, radius.md, 8.0, 5.0, 8.0)
             },
             hit_line_width: 22.0,
+            plugin_padding: 10.0,
+            plugin_gap: 10.0,
         },
         palette: p,
     }
@@ -892,5 +1009,51 @@ mod tests {
         let (d, mut l) = (flat(&dark), flat(&light));
         l.dark = d.dark;
         assert_eq!(d, l);
+    }
+
+    #[test]
+    fn regular_density_changes_nothing() {
+        let t = classic(true);
+        assert_eq!(t.densified(), t);
+    }
+
+    #[test]
+    fn density_scales_spacing_and_sizes_once() {
+        let mut t = classic(true);
+        t.density = Density::Compact;
+        let c = t.densified();
+        assert_eq!(
+            c.density,
+            Density::Regular,
+            "applied, so it doesn't apply twice"
+        );
+        assert_eq!(c.densified(), c);
+        // Spacing and sizes shrink, to whole points; a hairline stays one.
+        assert_eq!(c.sp(Space::S5), 8.0);
+        assert_eq!(c.sp(Space::Hair), 1.0);
+        assert_eq!(c.row.padding_x, (t.row.padding_x * 0.8).round());
+        assert_eq!(c.panel.header_height, (t.panel.header_height * 0.8).round());
+        assert_eq!(
+            c.dialog.surface.padding_x,
+            (t.dialog.surface.padding_x * 0.8).round()
+        );
+        assert_eq!(
+            c.button.sizes[2].height,
+            (t.button.sizes[2].height * 0.8).round()
+        );
+        // Strokes, corners, icons, type and amounts don't.
+        assert_eq!(c.border_width, t.border_width);
+        assert_eq!(c.row.radius, t.row.radius);
+        assert_eq!(c.row.icon, t.row.icon);
+        assert_eq!(c.button.sizes[2].radius, t.button.sizes[2].radius);
+        assert_eq!(c.callout.fill_alpha, t.callout.fill_alpha);
+        assert_eq!(c.typography, t.typography);
+        assert_eq!(c.r(R::Md), t.r(R::Md));
+        assert_eq!(c.icon_px(IconSize::Md), t.icon_px(IconSize::Md));
+
+        t.density = Density::Comfortable;
+        let roomy = t.densified();
+        assert!(roomy.row.padding_x > t.row.padding_x);
+        assert!(roomy.sp(Space::S8) > classic(true).sp(Space::S8));
     }
 }

@@ -107,6 +107,14 @@ impl SpaceScale {
         ],
     };
 
+    /// The scale at density `k`; `Hair` stays a hairline.
+    pub fn densified(&self, k: f32) -> SpaceScale {
+        use crate::Dense;
+        let mut steps = self.steps.dense(k);
+        steps[0] = self.steps[0];
+        SpaceScale { steps }
+    }
+
     /// The spacing of step `s`.
     pub fn get(&self, s: Space) -> f32 {
         self.steps[s.index()]

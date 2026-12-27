@@ -10,7 +10,27 @@
 //! - `colors name: [C; N]` — an array of colours;
 //! - `opt_color name` — a colour a theme may leave unset (`Option<C>`);
 //! - `group name: Type<C>` — a nested group, mapped in turn;
-//! - `value name: Type` — any other `Clone` value, copied as is.
+//! - `dim name: Type` — a spacing or a size ([`Dense`]): scaled by the theme's density;
+//! - `value name: Type` — any other `Clone` value (a stroke, a radius, an amount), copied as
+//!   is.
+
+/// A spacing or a size, which [`crate::Density`] scales.
+pub trait Dense: Sized {
+    /// `self` at `k` times its size, to whole points (`k` of 1 returns it unchanged).
+    fn dense(&self, k: f32) -> Self;
+}
+
+impl Dense for f32 {
+    fn dense(&self, k: f32) -> f32 {
+        if k == 1.0 { *self } else { (self * k).round() }
+    }
+}
+
+impl<T: Dense, const N: usize> Dense for [T; N] {
+    fn dense(&self, k: f32) -> Self {
+        std::array::from_fn(|i| self[i].dense(k))
+    }
+}
 
 /// Declares a token group; see the module docs.
 #[macro_export]
@@ -43,6 +63,16 @@ macro_rules! group {
         }
 
         impl<C: Copy> $name<C> {
+            /// The same group with its spacings and sizes at density `k`.
+            pub fn densified(&self, k: f32) -> Self {
+                let _ = k;
+                $name {
+                    $(
+                        $f: $crate::group!(@dense $kind self.$f, k),
+                    )*
+                }
+            }
+
             /// The same group with every colour passed through `f`.
             pub fn map_colors<D: Copy>(&self, f: &mut impl FnMut(C) -> D) -> $name<D> {
                 $name {
@@ -59,10 +89,15 @@ macro_rules! group {
     (@map opt_color $e:expr, $f:ident) => { $e.map(|c| $f(c)) };
     (@map group $e:expr, $f:ident) => { $e.map_colors(&mut *$f) };
     (@map value $e:expr, $f:ident) => { $e.clone() };
+    (@map dim $e:expr, $f:ident) => { $e.clone() };
+
+    (@dense dim $e:expr, $k:ident) => { $crate::Dense::dense(&$e, $k) };
+    (@dense group $e:expr, $k:ident) => { $e.densified($k) };
+    (@dense $kind:ident $e:expr, $k:ident) => { $e.clone() };
 }
 
-/// Declares a token group with no colours (`value` fields only): a plain struct, whose
-/// `map_colors` is a copy, so it nests in colour groups like any other.
+/// Declares a token group with no colours (`value` and `dim` fields only): a plain struct,
+/// whose `map_colors` is a copy, so it nests in colour groups like any other.
 #[macro_export]
 macro_rules! plain_group {
     (
@@ -70,7 +105,7 @@ macro_rules! plain_group {
         pub struct $name:ident {
             $(
                 $(#[$fmeta:meta])*
-                value $field:ident : $ty:ty
+                $kind:ident $field:ident : $ty:ty
             ),* $(,)?
         }
     ) => {
@@ -84,6 +119,16 @@ macro_rules! plain_group {
         }
 
         impl $name {
+            /// The same group with its spacings and sizes at density `k`.
+            pub fn densified(&self, k: f32) -> Self {
+                let _ = k;
+                $name {
+                    $(
+                        $field: $crate::group!(@dense $kind self.$field, k),
+                    )*
+                }
+            }
+
             /// A copy: the group has no colours.
             pub fn map_colors<C, D>(&self, _f: &mut impl FnMut(C) -> D) -> $name {
                 self.clone()

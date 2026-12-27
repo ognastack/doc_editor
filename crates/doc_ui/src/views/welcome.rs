@@ -128,7 +128,7 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
         .w_full()
         .h_full()
         .center()
-        .padding(t.popover.margin_x)
+        .padding(t.welcome.padding)
         .fill(theme.preview_bg)
         .child(card)
 }

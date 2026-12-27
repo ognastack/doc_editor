@@ -8,8 +8,8 @@ use crate::state::slash::SlashItem;
 use crate::style::Styled;
 use crate::theme::EditorTheme;
 
-const WIDTH: f32 = 280.0;
-const ROW_H: f32 = 30.0;
+/// The most rows the menu shows before it scrolls.
+const MAX_ROWS: usize = 9;
 
 /// The menu for the editor of `window` (`None`: the main window), pinned in a window of
 /// `window_size`, or `None` while it's closed there or the editor isn't laid out yet.
@@ -29,17 +29,19 @@ pub fn slash_menu_view(
     let k = &theme.kit;
     let c = &k.c;
 
-    let line_h = 22.0;
-    let rows = items.len().max(1).min(9) as f32;
-    let h = rows * ROW_H + 2.0 * theme.t.popover.menu.padding_y;
+    let po = &theme.t.popover;
+    let row_h = po.menu_row_height;
+    let rows = items.len().clamp(1, MAX_ROWS) as f32;
+    let h = rows * row_h + 2.0 * po.menu.padding_y;
     let (ww, wh) = window_size;
-    let x = (tx_ + px).min(ww - WIDTH - 8.0).max(8.0);
-    let below = ty + py + line_h;
+    let edge = po.slash_margin;
+    let x = (tx_ + px).min(ww - po.slash_width - edge).max(edge);
+    let below = ty + py + po.slash_line;
     // Below the line if it fits, else above it.
-    let y = if below + h <= wh - 8.0 {
+    let y = if below + h <= wh - edge {
         below
     } else {
-        (ty + py - h - 4.0).max(8.0)
+        (ty + py - h - po.slash_gap).max(edge)
     };
 
     let editor = match window {
@@ -50,7 +52,7 @@ pub fn slash_menu_view(
     if items.is_empty() {
         list = list.child(
             row()
-                .h(ROW_H)
+                .h(row_h)
                 .px(theme.t.popover.menu_row_padding_x)
                 .center_y()
                 .child(text("No matching blocks").font(k.ty.ui).color(c.text_faint)),
@@ -64,8 +66,8 @@ pub fn slash_menu_view(
             Some(key) => format!("slash-menu-{key}"),
             None => "slash-menu-main".to_owned(),
         })
-        .w(WIDTH)
-        .max_h(9.0 * ROW_H + 2.0 * theme.t.popover.menu.padding_y)
+        .w(po.slash_width)
+        .max_h(MAX_ROWS as f32 * row_h + 2.0 * po.menu.padding_y)
         .boxed(&theme.t.popover.menu)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
@@ -92,7 +94,7 @@ fn item_row(
     };
     let mut r = row()
         .key(key)
-        .h(ROW_H)
+        .h(theme.t.popover.menu_row_height)
         .px(theme.t.popover.menu_row_padding_x)
         .gap(theme.t.popover.menu_row_gap)
         .center_y()

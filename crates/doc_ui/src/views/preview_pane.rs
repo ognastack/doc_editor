@@ -76,7 +76,7 @@ pub fn note_preview_view(
     let scale = 2.0_f32;
     let col_width = cx
         .layout_size(&scroll_key)
-        .map(|z| (z[0] - 64.0).max(200.0));
+        .map(|z| (z[0] - 2.0 * t.preview.padding_x).max(200.0));
 
     // Typing doesn't change the prepared document until it pauses (`state::typing`), so the
     // rendered preview is reused for every keystroke in between. Everything the content reads
@@ -618,16 +618,14 @@ fn chunk_el(
 
 /// A callout's colour and icon.
 fn callout_look(theme: &EditorTheme, kind: CalloutKind) -> (Color, &'static Icon) {
-    let c = &theme.kit.c;
+    let c = &theme.t.callout.colors;
     match kind {
-        CalloutKind::Note | CalloutKind::Info => (theme.accent, &icons::CALLOUT_INFO),
-        CalloutKind::Tip | CalloutKind::Success => (c.success.fg, &icons::CALLOUT_TIP),
-        CalloutKind::Important | CalloutKind::Example => {
-            (Color::srgb_u8(0xa7, 0x8b, 0xfa), &icons::CALLOUT_IMPORTANT)
-        }
-        CalloutKind::Warning | CalloutKind::Question => (c.warning.fg, &icons::CALLOUT_WARNING),
-        CalloutKind::Danger => (c.danger.fg, &icons::CALLOUT_DANGER),
-        CalloutKind::Quote => (c.text_muted, &icons::QUOTE),
+        CalloutKind::Note | CalloutKind::Info => (c.note, &icons::CALLOUT_INFO),
+        CalloutKind::Tip | CalloutKind::Success => (c.tip, &icons::CALLOUT_TIP),
+        CalloutKind::Important | CalloutKind::Example => (c.important, &icons::CALLOUT_IMPORTANT),
+        CalloutKind::Warning | CalloutKind::Question => (c.warning, &icons::CALLOUT_WARNING),
+        CalloutKind::Danger => (c.danger, &icons::CALLOUT_DANGER),
+        CalloutKind::Quote => (c.quote, &icons::QUOTE),
     }
 }
 
@@ -651,6 +649,8 @@ fn callout_el(
     notes: &PreviewNotes,
 ) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
+    let co = &t.callout;
     let (tone, glyph) = callout_look(theme, kind);
     let base = format!("{}/{title}", place.parent);
     let nth = {
@@ -668,9 +668,9 @@ fn callout_el(
     let mut header = row()
         .key(format!("callout-title-{id}-{path}"))
         .w_full()
-        .gap(8.0)
+        .gap(co.header_gap)
         .center_y()
-        .child(icon(glyph, 15.0).color(tone))
+        .child(icon(glyph, co.icon).color(tone))
         .child(
             text(title.to_owned())
                 .font(k.ty.ui_medium)
@@ -679,7 +679,7 @@ fn callout_el(
                 .grow(1.0),
         );
     if fold.is_some() {
-        let chevron = icon(&icons::CHEVRON_DOWN, 14.0).color(tone.alpha(0.8));
+        let chevron = icon(&icons::CHEVRON_DOWN, co.chevron).color(tone.alpha(co.chevron_alpha));
         header = header.child(if open {
             chevron
         } else {
@@ -689,18 +689,20 @@ fn callout_el(
             s.toggle_callout_fold(&fold_key);
         }));
     }
-    let inner_width = col_width.map(|w| (w - 30.0).max(160.0));
+    // The body's width: the column's, less the card's padding and border on both sides.
+    let inner_width = col_width
+        .map(|w| (w - 2.0 * (co.padding_x + t.border_width)).max(t.preview.min_text_width));
     let mut card = col()
         .key(format!("callout-{id}-{path}"))
         .w_full()
-        .max_w(740.0)
+        .max_w(t.preview.prose_width)
         .self_center()
-        .px(14.0)
-        .py(10.0)
-        .gap(6.0)
-        .radius(8.0)
-        .fill(tone.alpha(0.09))
-        .border(1.0, tone.alpha(0.32))
+        .px(co.padding_x)
+        .py(co.padding_y)
+        .gap(co.gap)
+        .radius(co.radius)
+        .fill(tone.alpha(co.fill_alpha))
+        .border(t.border_width, tone.alpha(co.border_alpha))
         .child(header);
     if open {
         for (i, seg) in body.iter().enumerate() {
@@ -765,32 +767,35 @@ fn footnotes_el(
 ) -> El {
     let k = &theme.kit;
     let c = &k.c;
+    let p = &theme.t.preview;
     let mut list = col()
         .key(format!("preview-footnotes-{id}"))
         .w_full()
-        .max_w(740.0)
+        .max_w(p.prose_width)
         .self_center()
-        .pt(14.0)
-        .gap(2.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .pt(p.footnote_padding_top)
+        .gap(p.footnote_spacing)
+        .rule(edges::TOP, theme.hairline(), c.border_muted)
         .child(
             text("Footnotes")
                 .font(k.ty.small_medium)
                 .color(c.text_muted),
         );
-    let width = col_width.map(|w| (w - 30.0).max(160.0));
+    // The text's width: the column's, less the number and the gap after it.
+    let width =
+        col_width.map(|w| (w - (p.footnote_number_width + p.footnote_gap)).max(p.min_text_width));
     for f in &prepared.footnotes {
         list = list.child(
             row()
                 .key(footnote_row_key(f.number))
                 .w_full()
-                .gap(6.0)
+                .gap(p.footnote_gap)
                 .child(
                     text(format!("{}.", f.number))
                         .font(k.ty.ui)
                         .color(c.text_muted)
-                        .w(24.0)
-                        .pt(2.0),
+                        .w(p.footnote_number_width)
+                        .pt(p.footnote_number_padding_top),
                 )
                 .child(col().grow(1.0).min_w(0.0).child(chunk_el(
                     s,

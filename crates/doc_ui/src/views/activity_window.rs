@@ -12,12 +12,6 @@ use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use doc_theme::{IconSize, Space};
 
-/// Where a refusal's reason starts: under the entry's summary.
-const REASON_INDENT: f32 = TIME_WIDTH + SOURCE_WIDTH + 2.0 * ROW_GAP;
-const TIME_WIDTH: f32 = 42.0;
-const SOURCE_WIDTH: f32 = 172.0;
-const ROW_GAP: f32 = 8.0;
-
 /// Key of the window's note filter.
 pub const ACTIVITY_FILTER_KEY: &str = "activity-filter";
 
@@ -198,9 +192,9 @@ fn confirm_clear(theme: &EditorTheme) -> El {
     row()
         .key("activity-confirm-clear")
         .w_full()
-        .px(theme.sp(Space::S7))
-        .py(theme.sp(Space::S4))
-        .gap(theme.sp(Space::S4))
+        .px(theme.t.panel.toolbar_padding_x)
+        .py(theme.t.panel.toolbar_padding_y)
+        .gap(theme.t.panel.toolbar_gap)
         .center_y()
         .fill(c.danger.bg)
         .rule(edges::BOTTOM, theme.hairline(), c.danger.border)
@@ -259,7 +253,7 @@ fn source_cell(theme: &EditorTheme, r: &ActivityRow) -> El {
             .truncate()
     };
     let cell = row()
-        .w(SOURCE_WIDTH)
+        .w(theme.t.review.activity_source_width)
         .gap(theme.sp(Space::S2))
         .center_y()
         .help(r.source.clone());
@@ -281,6 +275,10 @@ fn source_cell(theme: &EditorTheme, r: &ActivityRow) -> El {
 }
 
 fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
+    let rv = &theme.t.review;
+    // Where a refusal's reason starts: under the entry's summary.
+    let reason_indent =
+        rv.activity_time_width + rv.activity_source_width + 2.0 * rv.activity_row_gap;
     let k = &theme.kit;
     let t = &theme.t;
     let c = &k.c;
@@ -319,13 +317,13 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
     }
     let mut line = row()
         .w_full()
-        .gap(ROW_GAP)
+        .gap(rv.activity_row_gap)
         .center_y()
         .child(
             text(r.time.clone())
                 .font(k.ty.mono)
                 .color(c.text_faint)
-                .w(TIME_WIDTH),
+                .w(rv.activity_time_width),
         )
         .child(source_cell(theme, r))
         .child(
@@ -349,7 +347,7 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
     if let Some(reason) = &r.reason {
         entry = entry.child(
             // Under the summary: past the time, the source and their gaps.
-            row().w_full().child(row().w(REASON_INDENT)).child(
+            row().w_full().child(row().w(reason_indent)).child(
                 text(reason.clone())
                     .font(k.ty.small)
                     .color(muted_danger)

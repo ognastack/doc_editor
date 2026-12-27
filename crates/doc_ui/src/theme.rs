@@ -8,23 +8,14 @@ use doc_theme::{Rgba, Source, Tokens};
 use rune::{Color, LinkPaint, Shadow, Span, TextStyle, oklcha};
 use rune_kit::syntax::Syntax;
 use rune_kit::{
-    ButtonMetrics, BySize, DialogMetrics, FieldMetrics, IconButtonMetrics, Kit, KitExt,
-    MarkdownStyle, PopoverMetrics, PopupRowMetrics, Radius, TabStripMetrics,
+    ButtonMetrics, BySize, CheckboxMetrics, DialogMetrics, FieldMetrics, FocusRingMetrics,
+    IconButtonMetrics, KeybindMetrics, Kit, MarkdownStyle, MenuMetrics, PopoverMetrics,
+    PopupRowMetrics, ProgressMetrics, Radius, SegmentedMetrics, SwitchMetrics, TabStripMetrics,
+    TextAreaMetrics,
 };
 
 /// A theme's tokens with toolkit colours, as the views read them.
 pub type AppTokens = Tokens<Color>;
-
-/// The app's tokens attached to a [`Kit`] (`kit.ext::<KitTokens>()`), so code that only
-/// holds the kit, such as a preview drawn with another kit, still finds them.
-#[derive(Clone, Debug)]
-pub struct KitTokens(pub Arc<AppTokens>);
-
-impl KitExt for KitTokens {
-    fn derive(kit: &Kit) -> Self {
-        KitTokens(Arc::new(resolve(&doc_theme::classic(kit.dark))))
-    }
-}
 
 /// A theme colour as the toolkit's: converted with the same function the value was written
 /// for (OKLCH, 8-bit sRGB or linear), so a built-in theme draws bit for bit as before.
@@ -48,9 +39,9 @@ pub fn color(c: Rgba) -> Color {
     }
 }
 
-/// `t` with toolkit colours.
+/// `t` as the views read it: at its density ([`Tokens::densified`]) and with toolkit colours.
 pub fn resolve(t: &Tokens) -> AppTokens {
-    t.map_colors(color)
+    t.densified().map_colors(color)
 }
 
 pub struct EditorTheme {
@@ -80,7 +71,7 @@ impl EditorTheme {
     /// type, motion and control metrics) and onto the colours the views read.
     pub fn from_tokens(tokens: &Tokens) -> Self {
         let t = Arc::new(resolve(tokens));
-        let kit = kit_from(&t).with_ext(KitTokens(t.clone()));
+        let kit = kit_from(&t);
         Self {
             kit,
             accent: t.accent.base,
@@ -95,6 +86,20 @@ impl EditorTheme {
             chrome_bg: t.surface.chrome,
             status_bg: t.surface.statusbar,
             t,
+        }
+    }
+
+    /// Applies what the theme sets for a whole window to `cx`: its UI zoom
+    /// (`typography.ui_scale`) and reduced motion (`motion.reduced`). Call it on every run of a
+    /// window's view; a theme at zoom 1 that doesn't ask for reduced motion leaves the window
+    /// as the system has it.
+    pub fn apply_to_window<S>(&self, cx: &mut rune::Cx<S>) {
+        let zoom = self.t.typography.ui_scale;
+        if zoom != 1.0 {
+            cx.zoom(zoom);
+        }
+        if self.t.motion.reduced {
+            cx.reduced_motion(true);
         }
     }
 
@@ -329,16 +334,18 @@ fn kit_from(t: &AppTokens) -> Kit {
         focus_width: fd.focus_width,
         focus_offset: fd.focus_offset,
     });
+    let ct = &t.controls;
     kit.metrics.dialog = Some(DialogMetrics {
-        radius: t.dialog.kit_radius,
-        padding: t.dialog.kit_padding,
+        radius: ct.dialog_radius,
+        padding: ct.dialog_padding,
         ..DialogMetrics::kit(&kit)
     });
     kit.metrics.popup_row = Some(PopupRowMetrics {
-        height: t.dialog.menu_row_height,
-        radius: t.dialog.menu_row_radius,
+        height: ct.popup_row_height,
+        radius: ct.popup_row_radius,
         ..PopupRowMetrics::kit(&kit)
     });
+    controls(&mut kit, ct);
     kit.metrics.popover = Some(PopoverMetrics {
         min_width: t.popover.min_width,
         max_width: t.popover.max_width,
@@ -349,6 +356,79 @@ fn kit_from(t: &AppTokens) -> Kit {
         radius: t.radius.md,
     });
     kit
+}
+
+/// The toolkit controls' metrics the tokens set: focus ring, switches, checkboxes, segmented
+/// controls, menus, keycaps, text areas, progress bars and dividers.
+fn controls(kit: &mut Kit, ct: &doc_theme::ControlTokens) {
+    kit.metrics.focus_ring = ct
+        .focus_ring
+        .map(|[width, offset]| FocusRingMetrics { width, offset });
+    let sw = |b: &doc_theme::SwitchBox| SwitchMetrics {
+        track_width: b.track_width,
+        track_height: b.track_height,
+        knob_width: b.knob_width,
+        knob_height: b.knob_height,
+        inset: b.inset,
+    };
+    let s = &ct.switches;
+    kit.metrics.switch = Some(BySize {
+        mini: sw(&s[0]),
+        small: sw(&s[1]),
+        regular: sw(&s[2]),
+        large: sw(&s[3]),
+        extra_large: sw(&s[4]),
+    });
+    kit.metrics.checkbox_metrics = Some(CheckboxMetrics {
+        gap: ct.checkbox_gap,
+        text_gap: ct.checkbox_text_gap,
+        label_line_height: ct.checkbox_label_line,
+        description_line_height: ct.checkbox_description_line,
+    });
+    kit.metrics.segmented = Some(SegmentedMetrics {
+        height: ct.segmented_height,
+        padding_x: ct.segmented_padding_x,
+        radius: ct.segmented_radius,
+        inset: ct.segmented_inset,
+        gap: ct.segmented_gap,
+    });
+    kit.metrics.menu = Some(MenuMetrics {
+        padding: ct.menu_padding,
+        standard_padding: ct.menu_standard_padding,
+        separator_above: ct.menu_separator,
+        separator_below: ct.menu_separator,
+        standard_separator_above: ct.menu_standard_separator,
+        standard_separator_below: ct.menu_standard_separator,
+        border_width: ct.menu_border_width,
+        standard_inner_border: ct.menu_standard_border_width,
+        ..MenuMetrics::kit(kit)
+    });
+    kit.metrics.keybind = Some(KeybindMetrics {
+        height: ct.keybind_height,
+        padding_x: ct.keybind_padding_x,
+        radius: ct.keybind_radius,
+        border_width: ct.keybind_border_width,
+        label: TextStyle {
+            line_height: ct.keybind_line,
+            ..kit.ty.small_medium
+        },
+        ..KeybindMetrics::kit(kit)
+    });
+    kit.metrics.text_area = Some(TextAreaMetrics {
+        style: TextStyle {
+            line_height: ct.text_area_line,
+            ..kit.ty.ui
+        },
+        padding: ct.text_area_padding,
+    });
+    kit.metrics.text_area_min_height = Some(ct.text_area_min_height);
+    kit.metrics.progress = Some(ProgressMetrics {
+        height: ct.progress_height,
+        border_width: ct.progress_border_width,
+        track_radius: ct.progress_track_radius,
+        fill_radius: ct.progress_fill_radius,
+    });
+    kit.metrics.divider_thickness = Some(ct.divider);
 }
 
 fn button(m: &doc_theme::ControlBox) -> ButtonMetrics {
@@ -415,6 +495,27 @@ mod tests {
             assert_eq!(new.metrics.popup_row, Some(PopupRowMetrics::kit(&old)));
             assert_eq!(new.metrics.popover, Some(PopoverMetrics::kit(&old)));
             assert_eq!(new.metrics.tab_strip, Some(TabStripMetrics::kit(&old)));
+            // Each control the tokens set, as the toolkit drew it unset.
+            assert_eq!(
+                new.metrics.focus_ring, None,
+                "each control keeps its own ring"
+            );
+            assert_eq!(new.metrics.switch, Some(SwitchMetrics::NS_SWITCH));
+            assert_eq!(
+                new.metrics.checkbox_metrics,
+                Some(CheckboxMetrics::kit(&old))
+            );
+            assert_eq!(new.metrics.segmented, Some(SegmentedMetrics::kit(&old)));
+            assert_eq!(new.metrics.menu, Some(MenuMetrics::kit(&old)));
+            assert_eq!(new.metrics.keybind, Some(KeybindMetrics::kit(&old)));
+            assert_eq!(new.metrics.text_area, Some(TextAreaMetrics::kit(&old)));
+            assert_eq!(new.metrics.text_area_min_height, Some(80.0));
+            assert_eq!(new.metrics.progress, Some(ProgressMetrics::kit(&old)));
+            assert_eq!(new.metrics.divider_thickness, Some(1.0));
+            assert_eq!(
+                EditorTheme::build(mode(dark)).t.selection.bg,
+                old.selection()
+            );
         }
     }
 
@@ -434,10 +535,16 @@ mod tests {
     }
 
     #[test]
-    fn the_tokens_travel_with_the_kit() {
-        let t = EditorTheme::build(ThemeMode::Light);
-        let from_kit = t.kit.ext::<KitTokens>();
-        assert!(Arc::ptr_eq(&from_kit.0, &t.t));
-        assert!(!from_kit.0.dark);
+    fn density_reaches_the_views() {
+        let mut tokens = doc_theme::classic(true);
+        tokens.density = doc_theme::Density::Compact;
+        let compact = EditorTheme::from_tokens(&tokens);
+        let regular = EditorTheme::build(ThemeMode::Dark);
+        assert!(compact.t.row.padding_x < regular.t.row.padding_x);
+        assert!(compact.sp(doc_theme::Space::S8) < regular.sp(doc_theme::Space::S8));
+        assert!(
+            compact.kit.metrics.button.unwrap().regular.height
+                < regular.kit.metrics.button.unwrap().regular.height
+        );
     }
 }

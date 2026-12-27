@@ -17,6 +17,7 @@ mod classic;
 mod color;
 mod contrast;
 mod group;
+pub use group::Dense;
 mod scale;
 mod tokens;
 

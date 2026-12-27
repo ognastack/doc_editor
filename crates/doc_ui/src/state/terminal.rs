@@ -15,11 +15,8 @@ use super::AppState;
 
 /// The focusable screen's key, which shortcuts check to leave terminal keys alone.
 pub const TERMINAL_SCREEN_KEY: &str = "terminal-screen";
-/// The terminal's font size and line height, in points.
-pub const TERMINAL_FONT_SIZE: f32 = 13.0;
-pub const TERMINAL_LINE_HEIGHT: f32 = 17.0;
-/// Padding around the screen inside the panel, in points.
-pub const TERMINAL_PADDING: f32 = 8.0;
+/// A cell's width before the terminal's font is measured: about 0.6 of its 13 points.
+const CELL_WIDTH_GUESS: f32 = 13.0 * 0.6;
 /// The editor API's command, which the app ships beside itself.
 const DOC_COMMAND: &str = if cfg!(windows) { "doc.exe" } else { "doc" };
 /// The folder holding `doc`: beside the app, or `../lib/doc-editor` from it (the .deb).
@@ -120,7 +117,7 @@ impl Default for TerminalPanel {
             tabs: Vec::new(),
             active: 0,
             next_id: 1,
-            cell_w: TERMINAL_FONT_SIZE * 0.6,
+            cell_w: CELL_WIDTH_GUESS,
             size: (80, 12),
             area: None,
             wheel_rest: 0.0,
@@ -212,7 +209,7 @@ impl AppState {
         let (cols, rows) = self.terminal.size;
         let cell_px = (
             self.terminal.cell_w.round() as u16,
-            TERMINAL_LINE_HEIGHT as u16,
+            self.theme().t.terminal.line_height as u16,
         );
         let spawned = TerminalSession::spawn(SpawnSpec {
             program: self.terminal.program.clone(),
@@ -307,8 +304,9 @@ impl AppState {
     pub fn terminal_layout(&mut self, rect: [f32; 4]) {
         self.terminal.area = Some(rect);
         let [_, _, w, h] = rect;
-        let cols = ((w - 2.0 * TERMINAL_PADDING) / self.terminal.cell_w.max(1.0)).floor();
-        let rows = ((h - 2.0 * TERMINAL_PADDING) / TERMINAL_LINE_HEIGHT).floor();
+        let (pad, line) = self.terminal_metrics();
+        let cols = ((w - 2.0 * pad) / self.terminal.cell_w.max(1.0)).floor();
+        let rows = ((h - 2.0 * pad) / line).floor();
         let size = (
             cols.clamp(2.0, 1000.0) as u16,
             rows.clamp(1.0, 500.0) as u16,
@@ -467,13 +465,14 @@ impl AppState {
             return false;
         };
         // Whole lines, keeping the remainder of a trackpad's small steps for the next event.
+        let (_, line) = self.terminal_metrics();
         let rest = &mut self.terminal.wheel_rest;
         if rest.signum() != ev.dy.signum() {
             *rest = 0.0;
         }
         *rest += ev.dy;
-        let lines = (*rest / TERMINAL_LINE_HEIGHT).trunc();
-        *rest -= lines * TERMINAL_LINE_HEIGHT;
+        let lines = (*rest / line).trunc();
+        *rest -= lines * line;
         let lines = lines as i32;
         if lines == 0 {
             return true;
@@ -514,10 +513,17 @@ impl AppState {
         }
     }
 
+    /// The room around the terminal's screen and its line height, from the theme.
+    pub fn terminal_metrics(&self) -> (f32, f32) {
+        let t = &self.theme().t.terminal;
+        (t.padding, t.line_height)
+    }
+
     /// The cell under a point in the screen element's own coordinates.
     fn terminal_cell_at(&self, x: f32, y: f32) -> (u16, u16) {
-        let col = ((x - TERMINAL_PADDING) / self.terminal.cell_w.max(1.0)).floor();
-        let row = ((y - TERMINAL_PADDING) / TERMINAL_LINE_HEIGHT).floor();
+        let (pad, line) = self.terminal_metrics();
+        let col = ((x - pad) / self.terminal.cell_w.max(1.0)).floor();
+        let row = ((y - pad) / line).floor();
         let (cols, rows) = self.terminal.size;
         (
             col.clamp(0.0, cols.saturating_sub(1) as f32) as u16,
@@ -588,12 +594,8 @@ mod tests {
     fn the_layout_sets_the_size_in_cells() {
         let mut s = state_with_replay(b"");
         s.terminal_cell_measured(8.0);
-        s.terminal_layout([
-            0.0,
-            0.0,
-            8.0 * 100.0 + 2.0 * TERMINAL_PADDING,
-            17.0 * 20.0 + 20.0,
-        ]);
+        let (pad, line) = s.terminal_metrics();
+        s.terminal_layout([0.0, 0.0, 8.0 * 100.0 + 2.0 * pad, line * 20.0 + 20.0]);
         assert_eq!(s.terminal.size, (100, 20));
         assert_eq!(s.terminal.tabs[0].screen().rows.len(), 20);
         assert_eq!(s.terminal.tabs[0].screen().cols, 100);
@@ -602,7 +604,8 @@ mod tests {
     #[test]
     fn measuring_the_cell_after_the_layout_fits_the_terminal_again() {
         let mut s = state_with_replay(b"");
-        let area = [0.0, 0.0, 800.0 + 2.0 * TERMINAL_PADDING, 17.0 * 10.0 + 20.0];
+        let (pad, line) = s.terminal_metrics();
+        let area = [0.0, 0.0, 800.0 + 2.0 * pad, line * 10.0 + 20.0];
         s.terminal_layout(area);
         s.terminal_cell_measured(10.0);
         assert_eq!(s.terminal.size, (80, 10));

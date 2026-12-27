@@ -3,6 +3,7 @@
 //! dialogs, the status bar…). Each part has its own values even where they match another's,
 //! so a theme can change one role without moving the rest.
 
+use crate::Dense;
 use crate::scale::{Density, Elevation, IconScale, Motion, RadiusScale, SpaceScale, Typography};
 use crate::{group, plain_group};
 
@@ -160,8 +161,10 @@ group! {
 group! {
     /// Selected text and the caret.
     pub struct Selection {
+        /// The editor's selection.
         color bg,
-        color caret,
+        /// The editor's caret; unset, the toolkit's.
+        opt_color caret,
     }
 }
 
@@ -200,25 +203,102 @@ pub struct ControlBox {
     pub icon: f32,
 }
 
+impl Dense for ControlBox {
+    /// Its height and side padding; its corners and icon keep their size.
+    fn dense(&self, k: f32) -> Self {
+        ControlBox {
+            height: self.height.dense(k),
+            padding_x: self.padding_x.dense(k),
+            ..*self
+        }
+    }
+}
+
 /// The toolkit's control sizes, smallest first: mini, small, regular, large, extra large.
 pub type BySize<T> = [T; 5];
+
+/// A switch's track and knob.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SwitchBox {
+    pub track_width: f32,
+    pub track_height: f32,
+    pub knob_width: f32,
+    pub knob_height: f32,
+    /// Between the track's edge and the knob.
+    pub inset: f32,
+}
+
+plain_group! {
+    /// The toolkit's own controls, as far as a theme sets them: what isn't here keeps the
+    /// toolkit's look.
+    pub struct ControlTokens {
+        /// The focus ring every control draws, as `[width, offset]` (a negative offset draws
+        /// it inside the edge); unset, each control keeps its own.
+        value focus_ring: Option<[f32; 2]>,
+        /// Switches by size.
+        value switches: BySize<SwitchBox>,
+        /// A checkbox: between box and label, between label and description, and their lines.
+        dim checkbox_gap: f32,
+        dim checkbox_text_gap: f32,
+        value checkbox_label_line: f32,
+        value checkbox_description_line: f32,
+        /// Segmented controls: height, a segment's side room, corners, the groove around the
+        /// chosen segment and between segments.
+        dim segmented_height: f32,
+        dim segmented_padding_x: f32,
+        value segmented_radius: f32,
+        value segmented_inset: f32,
+        dim segmented_gap: f32,
+        /// Menus: room around their rows and either side of a separator (compact, then
+        /// standard), and their borders.
+        dim menu_padding: f32,
+        dim menu_standard_padding: f32,
+        dim menu_separator: f32,
+        dim menu_standard_separator: f32,
+        value menu_border_width: f32,
+        value menu_standard_border_width: f32,
+        /// A menu's or a picker's row: its height and corners.
+        dim popup_row_height: f32,
+        value popup_row_radius: f32,
+        /// The toolkit's dialogs: corners and room.
+        value dialog_radius: f32,
+        dim dialog_padding: f32,
+        /// Keycaps: height (and least width), side room, corners, rim, and their label's line.
+        dim keybind_height: f32,
+        dim keybind_padding_x: f32,
+        value keybind_radius: f32,
+        value keybind_border_width: f32,
+        value keybind_line: f32,
+        /// Text areas: room, line and least height.
+        dim text_area_padding: f32,
+        value text_area_line: f32,
+        dim text_area_min_height: f32,
+        /// Progress bars: height, rim, and the track's and fill's corners.
+        value progress_height: f32,
+        value progress_border_width: f32,
+        value progress_track_radius: f32,
+        value progress_fill_radius: f32,
+        /// A divider's thickness.
+        value divider: f32,
+    }
+}
 
 plain_group! {
     /// Push buttons and icon buttons.
     pub struct ButtonTokens {
         /// Push buttons by size.
-        value sizes: BySize<ControlBox>,
+        dim sizes: BySize<ControlBox>,
         /// Square icon buttons by size (`height` is the side; `padding_x` is unused).
-        value icon_sizes: BySize<ControlBox>,
+        dim icon_sizes: BySize<ControlBox>,
     }
 }
 
 plain_group! {
     /// Text fields.
     pub struct FieldTokens {
-        value height: f32,
-        value large_height: f32,
-        value padding_x: f32,
+        dim height: f32,
+        dim large_height: f32,
+        dim padding_x: f32,
         value radius: f32,
         value focus_width: f32,
         value focus_offset: f32,
@@ -233,10 +313,10 @@ group! {
         /// 0 draws no border.
         value border_width: f32,
         value radius: f32,
-        value padding_x: f32,
-        value padding_y: f32,
+        dim padding_x: f32,
+        dim padding_y: f32,
         /// Between the box's children.
-        value gap: f32,
+        dim gap: f32,
     }
 }
 
@@ -244,16 +324,16 @@ group! {
     /// A row in a list (palette results, switchers, pickers).
     pub struct RowTokens {
         value radius: f32,
-        value padding_x: f32,
-        value padding_y: f32,
+        dim padding_x: f32,
+        dim padding_y: f32,
         /// Between the row's leading group and its trailing text.
-        value gap: f32,
+        dim gap: f32,
         /// Between the icon and the label.
-        value inner_gap: f32,
+        dim inner_gap: f32,
         /// Between rows.
-        value spacing: f32,
+        dim spacing: f32,
         /// Between a title and its second line.
-        value line_gap: f32,
+        dim line_gap: f32,
         /// The selected row's fill.
         color selected_fill,
         value icon: f32,
@@ -264,17 +344,17 @@ group! {
     /// A row in a sidebar tree (tags, outline).
     pub struct TreeRowTokens {
         value radius: f32,
-        value padding_left: f32,
-        value padding_right: f32,
-        value padding_y: f32,
-        value child_padding_y: f32,
-        value gap: f32,
+        dim padding_left: f32,
+        dim padding_right: f32,
+        dim padding_y: f32,
+        dim child_padding_y: f32,
+        dim gap: f32,
         /// Indent per level.
-        value indent: f32,
+        dim indent: f32,
         /// Extra indent of a tag's notes under it.
-        value child_indent: f32,
+        dim child_indent: f32,
         /// Between rows.
-        value spacing: f32,
+        dim spacing: f32,
         /// An open or current row's fill, and the fill of others.
         color open_fill,
         color current_fill,
@@ -287,9 +367,9 @@ group! {
     /// Small labelled boxes: command categories, capability tags, status bar chips.
     pub struct ChipTokens {
         value radius: f32,
-        value padding_x: f32,
-        value padding_y: f32,
-        value gap: f32,
+        dim padding_x: f32,
+        dim padding_y: f32,
+        dim gap: f32,
         value icon: f32,
         color fill,
         /// A chip that stands out (a plugin's command).
@@ -299,7 +379,7 @@ group! {
         color soft_border,
         value border_width: f32,
         /// Between chips in a row.
-        value spacing: f32,
+        dim spacing: f32,
     }
 }
 
@@ -307,9 +387,9 @@ group! {
     /// Round-ended labels (statuses, tags).
     pub struct PillTokens {
         value radius: f32,
-        value padding_x: f32,
-        value padding_y: f32,
-        value gap: f32,
+        dim padding_x: f32,
+        dim padding_y: f32,
+        dim gap: f32,
         color fill,
         color accent_fill,
         color accent_border,
@@ -331,19 +411,26 @@ plain_group! {
     /// Side panes (backlinks, tags, agent, graph).
     pub struct PanelTokens {
         value style: PanelStyle,
-        /// Room between card panes and the window's edge (0 when flat).
-        value gutter: f32,
         /// A pane's header row.
-        value header_height: f32,
-        value header_padding_x: f32,
-        value header_gap: f32,
+        dim header_height: f32,
+        dim header_padding_x: f32,
+        dim header_gap: f32,
         /// Inside the pane.
-        value padding: f32,
-        value gap: f32,
+        dim padding: f32,
+        dim gap: f32,
         /// Between sections.
-        value section_gap: f32,
+        dim section_gap: f32,
         /// An empty pane's message.
-        value empty_padding: f32,
+        dim empty_padding: f32,
+        /// A window's toolbar or header row (review, activity, a file): its ends, its height's
+        /// room and between its items.
+        dim toolbar_padding_x: f32,
+        dim toolbar_padding_y: f32,
+        dim toolbar_gap: f32,
+        /// A small extra window's body (a plugin's window, quick capture), and between its parts.
+        dim window_padding: f32,
+        dim window_gap: f32,
+        dim capture_gap: f32,
     }
 }
 
@@ -351,76 +438,100 @@ group! {
     /// Popovers, the command palette and the slash menu.
     pub struct PopoverTokens {
         /// The toolkit's popover width limits and border.
-        value min_width: f32,
-        value max_width: f32,
+        dim min_width: f32,
+        dim max_width: f32,
         value border_width: f32,
         /// The command palette and switchers.
         group palette: BoxStyle<C>,
-        value palette_width: f32,
+        dim palette_width: f32,
         /// Room around the palette's list.
-        value list_padding: f32,
+        dim list_padding: f32,
         /// Room between the window's edge and the palette.
-        value margin_x: f32,
+        dim margin_x: f32,
         /// The slash menu.
         group menu: BoxStyle<C>,
         value menu_row_radius: f32,
-        value menu_row_padding_x: f32,
-        value menu_row_gap: f32,
+        dim menu_row_padding_x: f32,
+        dim menu_row_gap: f32,
         /// A small floating box (hints, an inline toolbar).
         group tip: BoxStyle<C>,
+        /// The palette's tallest, and its list's; the room its list leaves below the palette's
+        /// top (its input and the margin under it).
+        dim palette_max_height: f32,
+        dim palette_list_max_height: f32,
+        dim palette_list_room: f32,
+        /// The slash menu: its width, a row's height, how far below the `/` it opens (a line),
+        /// the room it keeps from the window's edge, and how far above the line it opens when
+        /// there's no room below.
+        dim slash_width: f32,
+        dim menu_row_height: f32,
+        dim slash_line: f32,
+        dim slash_margin: f32,
+        dim slash_gap: f32,
     }
 }
 
 group! {
     /// Dialogs.
     pub struct DialogTokens {
-        /// The toolkit's dialogs.
-        value kit_radius: f32,
-        value kit_padding: f32,
         /// The app's own dialogs.
         group surface: BoxStyle<C>,
         /// A dialog's width; a confirmation's; a sheet's (the plugin manager).
-        value width: f32,
-        value confirm_width: f32,
-        value sheet_width: f32,
+        dim width: f32,
+        dim confirm_width: f32,
+        dim sheet_width: f32,
         /// Between a form dialog's parts (it has an input).
-        value form_gap: f32,
+        dim form_gap: f32,
         /// A dialog with several fields: its width, the gap between its fields, and between a
         /// field's label and its control.
-        value form_width: f32,
-        value clip_width: f32,
-        value fields_gap: f32,
-        value label_gap: f32,
+        dim form_width: f32,
+        dim clip_width: f32,
+        dim fields_gap: f32,
+        dim label_gap: f32,
         /// A path shown as a field (where a new vault goes).
         group location: BoxStyle<C>,
         /// The title row: its icon, and the gap after it.
         value icon: f32,
-        value header_gap: f32,
+        dim header_gap: f32,
         /// Between a title and its explanation.
-        value title_gap: f32,
+        dim title_gap: f32,
         /// A sheet's header and list.
-        value sheet_header_padding_x: f32,
-        value sheet_header_padding_y: f32,
-        value sheet_header_gap: f32,
-        value sheet_list_padding: f32,
-        value sheet_list_gap: f32,
+        dim sheet_header_padding_x: f32,
+        dim sheet_header_padding_y: f32,
+        dim sheet_header_gap: f32,
+        dim sheet_list_padding: f32,
+        dim sheet_list_gap: f32,
         /// Between the buttons.
-        value actions_gap: f32,
-        /// Room between the window's edge and a dialog.
-        value margin: f32,
-        /// The toolkit's menus' rows.
-        value menu_row_height: f32,
-        value menu_row_radius: f32,
+        dim actions_gap: f32,
+        /// Room between the window's edge and a dialog; in a window shorter than
+        /// `short_window`, `short_margin`.
+        dim margin: f32,
+        dim short_margin: f32,
+        value short_window: f32,
+        /// What a dialog's height leaves free in its window, the shortest it gets, and the
+        /// shortest its scrolling list gets.
+        dim fit_margin: f32,
+        dim min_height: f32,
+        dim list_min_height: f32,
+        /// A form dialog's room (where a new vault goes).
+        dim body_padding: f32,
+        /// A sheet's tallest, and its list's; the room the list leaves for the sheet's
+        /// header, more in a window narrower than `narrow_window` (the header wraps).
+        dim sheet_max_height: f32,
+        dim sheet_list_max_height: f32,
+        dim sheet_header_room: f32,
+        dim sheet_header_room_narrow: f32,
+        value narrow_window: f32,
     }
 }
 
 group! {
     /// A bar across a window: its height, the room at its ends and between its items.
     pub struct BarTokens {
-        value height: f32,
-        value padding_x: f32,
-        value padding_y: f32,
-        value gap: f32,
+        dim height: f32,
+        dim padding_x: f32,
+        dim padding_y: f32,
+        dim gap: f32,
         color fill,
     }
 }
@@ -432,22 +543,22 @@ group! {
         group top: BarTokens<C>,
         /// The tab and note header row.
         group header: BarTokens<C>,
-        /// The formatting toolbar.
+        /// The formatting bar over a note window's editor, and the table bar over a table.
         group format: BarTokens<C>,
-        /// Extra windows' header and their action row.
+        group table: BarTokens<C>,
+        /// A note window's header (its height follows its content).
         group window_header: BarTokens<C>,
-        group window_actions: BarTokens<C>,
         /// A thin rule between groups of tools.
         value separator_width: f32,
-        value separator_height: f32,
-        value separator_margin: f32,
+        dim separator_height: f32,
+        dim separator_margin: f32,
         color separator,
         /// Between items in a group.
-        value item_gap: f32,
+        dim item_gap: f32,
         /// Between the note header's tools, and its file icon and gap.
-        value tools_gap: f32,
+        dim tools_gap: f32,
         value header_icon: f32,
-        value header_icon_gap: f32,
+        dim header_icon_gap: f32,
     }
 }
 
@@ -456,7 +567,7 @@ group! {
     pub struct StatusbarTokens {
         group bar: BarTokens<C>,
         /// Between items in its right-hand group.
-        value group_gap: f32,
+        dim group_gap: f32,
         /// Its chips.
         group chip: ChipTokens<C>,
         /// The sync dot.
@@ -468,21 +579,20 @@ group! {
 plain_group! {
     /// A notice across the top of a pane.
     pub struct BannerTokens {
-        value padding_x: f32,
-        value padding_y: f32,
-        value gap: f32,
-        value icon_gap: f32,
+        dim padding_x: f32,
+        dim padding_y: f32,
+        dim gap: f32,
+        dim icon_gap: f32,
         value icon: f32,
         /// A slimmer banner (the trust notice) and the gap between its buttons.
-        value slim_padding_y: f32,
-        value actions_gap: f32,
+        dim slim_padding_y: f32,
+        dim actions_gap: f32,
     }
 }
 
 group! {
     /// A card: a box on a pane.
     pub struct CardTokens {
-        group surface: BoxStyle<C>,
         /// A card with a firmer edge (a plugin in the manager, a plugin block).
         group strong: BoxStyle<C>,
         /// A card saying there is nothing here yet.
@@ -492,11 +602,9 @@ group! {
         /// The selected card.
         color selected_fill,
         color selected_border,
-        /// A quieter edge.
-        color border_soft,
         /// Between cards' title and its tags.
-        value header_gap: f32,
-        value title_gap: f32,
+        dim header_gap: f32,
+        dim title_gap: f32,
     }
 }
 
@@ -505,12 +613,14 @@ group! {
     pub struct EditorTokens {
         color bg,
         /// The bar of find and replace.
-        value find_padding_x: f32,
-        value find_padding_y: f32,
-        value find_gap: f32,
+        dim find_padding_x: f32,
+        dim find_padding_y: f32,
+        dim find_gap: f32,
         /// Line numbers' width and indent.
-        value gutter_min_width: f32,
-        value replace_indent: f32,
+        /// The match count's width, and the find field's.
+        dim find_count_width: f32,
+        dim find_input_width: f32,
+        dim replace_indent: f32,
     }
 }
 
@@ -518,9 +628,9 @@ group! {
     /// The rendered note.
     pub struct PreviewTokens {
         color bg,
-        value padding_x: f32,
-        value padding_y: f32,
-        value gap: f32,
+        dim padding_x: f32,
+        dim padding_y: f32,
+        dim gap: f32,
         /// A note's text column.
         value prose_width: f32,
         /// The rule under level-1 and level-2 headings, and its width.
@@ -535,12 +645,18 @@ group! {
         group property: BoxStyle<C>,
         group tag: BoxStyle<C>,
         /// Between the properties and tags in a row.
-        value chip_spacing: f32,
+        dim chip_spacing: f32,
         /// A plugin block's frame.
         group plugin_block: BoxStyle<C>,
         /// Footnotes under the note.
-        value footnote_gap: f32,
-        value footnote_number_width: f32,
+        dim footnote_gap: f32,
+        dim footnote_number_width: f32,
+        /// The footnotes' room above (under their rule), between them, and above a number.
+        dim footnote_padding_top: f32,
+        dim footnote_spacing: f32,
+        dim footnote_number_padding_top: f32,
+        /// The narrowest a callout's or footnote's text gets.
+        dim min_text_width: f32,
     }
 }
 
@@ -571,6 +687,13 @@ group! {
         color caret,
         /// How far dim text moves toward the background.
         value dim_mix: f32,
+        /// The terminal's type: its size and line (a cell's height).
+        value font_size: f32,
+        value line_height: f32,
+        /// Room around the screen.
+        dim padding: f32,
+        /// Its header row.
+        group header: BarTokens<C>,
     }
 }
 
@@ -598,8 +721,16 @@ group! {
         value label_fade: f32,
         /// A label away from the focus, at this fraction of its opacity.
         value dim_label_fade: f32,
-        value label_padding_x: f32,
+        dim label_padding_x: f32,
         value label_radius: f32,
+        /// The pane graph's toolbar, and the vault graph's (sharing the gap).
+        dim toolbar_padding_x: f32,
+        dim toolbar_padding_y: f32,
+        dim toolbar_gap: f32,
+        dim vault_toolbar_padding_x: f32,
+        dim vault_toolbar_padding_y: f32,
+        /// The vault graph's footer (its legend).
+        dim footer_height: f32,
     }
 }
 
@@ -608,6 +739,15 @@ group! {
     pub struct DiagramTokens {
         /// A diagram under the pointer.
         color hover,
+        /// A diagram window's template bar and its item bar.
+        group template_bar: BarTokens<C>,
+        group item_bar: BarTokens<C>,
+        /// Room around a drawing in its pane, and beyond that what the pane keeps free on
+        /// each side (its split handle); a drawing fits the rest.
+        dim padding: f32,
+        dim fit_margin: f32,
+        /// Room around the message when a source can't be drawn.
+        dim message_padding: f32,
     }
 }
 
@@ -628,10 +768,10 @@ group! {
     pub struct CalloutTokens {
         group colors: CalloutColors<C>,
         value radius: f32,
-        value padding_x: f32,
-        value padding_y: f32,
-        value gap: f32,
-        value header_gap: f32,
+        dim padding_x: f32,
+        dim padding_y: f32,
+        dim gap: f32,
+        dim header_gap: f32,
         value icon: f32,
         value chevron: f32,
         /// The tint and border, as opacities of the callout's colour.
@@ -656,21 +796,21 @@ group! {
         value swatch_border: f32,
         value swatch_chosen_border: f32,
         /// A swatch's cell, and a line width's (wider).
-        value cell: f32,
-        value width_cell: f32,
+        dim cell: f32,
+        dim width_cell: f32,
         /// A line width's sample: its length, its thickest, its corners.
-        value sample_length: f32,
+        dim sample_length: f32,
         value sample_max: f32,
         value sample_radius: f32,
         /// The rule between groups of tools.
-        value separator_height: f32,
-        value separator_margin: f32,
+        dim separator_height: f32,
+        dim separator_margin: f32,
         /// The toolbar.
         group bar: BarTokens<C>,
         /// The smallest the canvas gets.
-        value canvas_min_height: f32,
+        dim canvas_min_height: f32,
         /// The footer's room above and below.
-        value footer_padding_y: f32,
+        dim footer_padding_y: f32,
     }
 }
 
@@ -682,16 +822,16 @@ group! {
         color card_accent_fill,
         color card_accent_border,
         /// A badge.
-        value badge_padding_x: f32,
-        value badge_padding_y: f32,
+        dim badge_padding_x: f32,
+        dim badge_padding_y: f32,
         value badge_radius: f32,
         color badge_accent_fill,
         color badge_accent_border,
         /// A label and its value.
-        value row_gap: f32,
+        dim row_gap: f32,
         /// A progress bar.
-        value progress_gap: f32,
-        value progress_height: f32,
+        dim progress_gap: f32,
+        dim progress_height: f32,
         value progress_radius: f32,
         /// A divider.
         color divider,
@@ -699,6 +839,8 @@ group! {
         group list_item: BoxStyle<C>,
         /// Pictures in a block.
         value image_radius: f32,
+        /// Between a column's or row's parts when the plugin names no gap.
+        dim gap: f32,
     }
 }
 
@@ -709,18 +851,18 @@ group! {
         group note: BoxStyle<C>,
         /// A folder agents may change, and the room at its right end (for its button).
         group folder_row: BoxStyle<C>,
-        value folder_row_padding_right: f32,
+        dim folder_row_padding_right: f32,
         /// A suggested folder to add.
         group suggestion: BoxStyle<C>,
         /// The running dot in the header.
         value status_dot: f32,
         value status_dot_radius: f32,
         /// Between the dot and the agent's name.
-        value status_gap: f32,
+        dim status_gap: f32,
         /// The rule over the agent's thinking.
         value thought_rule: f32,
         /// Between a permission's buttons and the note under them.
-        value choices_gap: f32,
+        dim choices_gap: f32,
         /// A choice of agent.
         group choice: BoxStyle<C>,
         /// A card in the transcript; its edge is its accent at this opacity.
@@ -729,13 +871,23 @@ group! {
         /// The user's own message.
         group bubble: BoxStyle<C>,
         /// A tool's kind beside its name.
-        value kind_tag_padding_x: f32,
+        dim kind_tag_padding_x: f32,
         value kind_tag_radius: f32,
         /// A tool call's raw input.
         group raw: BoxStyle<C>,
-        value raw_max_height: f32,
+        dim raw_max_height: f32,
         /// A proposed change's diff (its padding_y is below it only).
         group diff: BoxStyle<C>,
+        /// The settings and setup bodies: their room and between their parts.
+        dim body_padding: f32,
+        dim body_gap: f32,
+        /// The transcript: its room and between its items.
+        dim transcript_padding: f32,
+        dim transcript_gap: f32,
+        /// The composer's room.
+        dim composer_padding: f32,
+        /// The tallest the list of changed notes gets before it scrolls.
+        dim changes_max_height: f32,
     }
 }
 
@@ -744,22 +896,24 @@ group! {
     pub struct WelcomeTokens {
         /// The card in the middle, and its width.
         group card: BoxStyle<C>,
-        value width: f32,
+        dim width: f32,
         /// The app's mark beside its name.
-        value header_gap: f32,
+        dim header_gap: f32,
         value logo: f32,
         value logo_radius: f32,
         color logo_fill,
         color logo_border,
         value logo_icon: f32,
-        value title_gap: f32,
+        dim title_gap: f32,
         /// The recent vaults.
-        value recent_gap: f32,
+        dim recent_gap: f32,
         group recent_row: BoxStyle<C>,
         value recent_icon: f32,
         /// The buttons: between them, and their icons.
-        value actions_gap: f32,
+        dim actions_gap: f32,
         value action_icon: f32,
+        /// Room around the card.
+        dim padding: f32,
     }
 }
 
@@ -767,11 +921,11 @@ group! {
     /// The backlinks and outgoing links lists.
     pub struct LinkTokens {
         /// Between a list's heading and its items.
-        value list_gap: f32,
+        dim list_gap: f32,
         /// A note linking here.
         group backlink: BoxStyle<C>,
         /// Between a backlink's title and its source.
-        value title_gap: f32,
+        dim title_gap: f32,
         /// A link out of this note.
         group outgoing: BoxStyle<C>,
     }
@@ -782,23 +936,36 @@ plain_group! {
     pub struct ReviewTokens {
         /// A notice on a change (not undone, can't be applied, changed since shown); its colours
         /// come from the state it reports.
-        value notice_padding_x: f32,
-        value notice_padding_y: f32,
-        value notice_gap: f32,
+        dim notice_padding_x: f32,
+        dim notice_padding_y: f32,
+        dim notice_gap: f32,
         value notice_radius: f32,
         /// An entry in the activity log.
-        value entry_padding_x: f32,
-        value entry_padding_y: f32,
-        value entry_gap: f32,
+        dim entry_padding_x: f32,
+        dim entry_padding_y: f32,
+        dim entry_gap: f32,
         value entry_radius: f32,
         /// The bar beside the selected change.
         value selected_marker: f32,
         /// The room above "all answered".
-        value answered_top: f32,
+        dim answered_top: f32,
         /// How far a refusal's reason is toned down toward muted text.
         value reason_mix: f32,
         /// How far added and removed lines' tints are mixed into the sidebar.
         value diff_tint_mix: f32,
+        /// The list of changes beside a diff, and a diff's line numbers.
+        dim list_width: f32,
+        dim line_number_width: f32,
+        /// Below this width the list goes above the diff, this tall.
+        value narrow_width: f32,
+        dim narrow_list_height: f32,
+        /// The activity window's time and source columns, and the gap between its columns.
+        dim activity_time_width: f32,
+        dim activity_source_width: f32,
+        dim activity_row_gap: f32,
+        /// Above a change's header in a diff: the first, then the rest.
+        dim hunk_first_top: f32,
+        dim hunk_top: f32,
     }
 }
 
@@ -808,11 +975,11 @@ group! {
         /// A table's alternate rows.
         color table_stripe,
         /// A PDF page: its widest and its corners.
-        value page_max_width: f32,
+        dim page_max_width: f32,
         value page_radius: f32,
         /// The details card for a file with no preview.
         group details: BoxStyle<C>,
-        value details_width: f32,
+        dim details_width: f32,
         value details_icon: f32,
     }
 }
@@ -821,26 +988,29 @@ group! {
     /// The left sidebar: the vault header, the file tree's panel and search results.
     pub struct SidebarTokens {
         /// The vault header row.
-        value header_padding_x: f32,
-        value header_padding_top: f32,
-        value header_padding_bottom: f32,
-        value header_gap: f32,
+        dim header_padding_x: f32,
+        dim header_padding_top: f32,
+        dim header_padding_bottom: f32,
+        dim header_gap: f32,
         /// The vault switcher button (pulled left by its own padding, so its text lines up).
         group switcher: BoxStyle<C>,
         value switcher_icon: f32,
         /// The room around the sidebar's tabs and their content.
-        value inset: f32,
-        value inset_bottom: f32,
+        dim inset: f32,
+        dim inset_bottom: f32,
         /// A panel's body (files, search, tags): its room and the gap between its parts.
-        value body_padding: f32,
-        value body_gap: f32,
+        dim body_padding: f32,
+        dim body_gap: f32,
         /// Search results: between files, within a file, and one matching line.
-        value result_spacing: f32,
-        value result_gap: f32,
-        value result_title_gap: f32,
+        dim result_spacing: f32,
+        dim result_gap: f32,
+        dim result_title_gap: f32,
         value result_icon: f32,
         group hit: BoxStyle<C>,
         value hit_line_width: f32,
+        /// A plugin's panel in the sidebar: its room and between its parts.
+        dim plugin_padding: f32,
+        dim plugin_gap: f32,
     }
 }
 
@@ -905,9 +1075,74 @@ pub struct Tokens<C = crate::Rgba> {
     pub welcome: WelcomeTokens<C>,
     pub plugin_ui: PluginUiTokens<C>,
     pub agent: AgentTokens<C>,
+    pub controls: ControlTokens,
 }
 
 impl<C: Copy> Tokens<C> {
+    /// The same tokens at their density: every spacing and size scaled by
+    /// [`Density::factor`] (to whole points), and `density` then Regular, so it applies once.
+    /// Strokes, corners, icons, type and amounts keep their values. The UI resolves a theme
+    /// through this.
+    pub fn densified(&self) -> Self
+    where
+        C: Clone,
+    {
+        let k = self.density.factor();
+        Tokens {
+            name: self.name.clone(),
+            dark: self.dark,
+            palette: self.palette.densified(k),
+            surface: self.surface.densified(k),
+            fill: self.fill.densified(k),
+            text: self.text.densified(k),
+            icon: self.icon.densified(k),
+            border: self.border.densified(k),
+            accent: self.accent.densified(k),
+            interaction: self.interaction.densified(k),
+            states: self.states.densified(k),
+            selection: self.selection.densified(k),
+            find: self.find.densified(k),
+            wikilinks: self.wikilinks.densified(k),
+            radius: self.radius,
+            space: self.space.densified(k),
+            density: Density::Regular,
+            border_width: self.border_width,
+            icon_size: self.icon_size,
+            elevation: self.elevation.clone(),
+            typography: self.typography.clone(),
+            motion: self.motion,
+            button: self.button.densified(k),
+            field: self.field.densified(k),
+            card: self.card.densified(k),
+            row: self.row.densified(k),
+            tree_row: self.tree_row.densified(k),
+            chip: self.chip.densified(k),
+            pill: self.pill.densified(k),
+            panel: self.panel.densified(k),
+            popover: self.popover.densified(k),
+            dialog: self.dialog.densified(k),
+            toolbar: self.toolbar.densified(k),
+            statusbar: self.statusbar.densified(k),
+            banner: self.banner.densified(k),
+            editor: self.editor.densified(k),
+            preview: self.preview.densified(k),
+            syntax: self.syntax.densified(k),
+            terminal: self.terminal.densified(k),
+            graph: self.graph.densified(k),
+            diagram: self.diagram.densified(k),
+            callout: self.callout.densified(k),
+            drawing: self.drawing.densified(k),
+            sidebar: self.sidebar.densified(k),
+            file_view: self.file_view.densified(k),
+            review: self.review.densified(k),
+            links: self.links.densified(k),
+            welcome: self.welcome.densified(k),
+            agent: self.agent.densified(k),
+            controls: self.controls.densified(k),
+            plugin_ui: self.plugin_ui.densified(k),
+        }
+    }
+
     /// The same tokens with every colour passed through `f` (to the UI's own colour type).
     pub fn map_colors<D: Copy>(&self, mut f: impl FnMut(C) -> D) -> Tokens<D> {
         let f = &mut f;
@@ -961,6 +1196,7 @@ impl<C: Copy> Tokens<C> {
             links: self.links.map_colors(f),
             welcome: self.welcome.map_colors(f),
             agent: self.agent.map_colors(f),
+            controls: self.controls.map_colors(f),
             plugin_ui: self.plugin_ui.map_colors(f),
         }
     }

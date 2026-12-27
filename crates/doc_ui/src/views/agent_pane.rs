@@ -60,8 +60,8 @@ fn settings_body(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let content = col()
         .w_full()
-        .padding(theme.sp(Space::S7))
-        .gap(theme.sp(Space::S6))
+        .padding(theme.t.agent.body_padding)
+        .gap(theme.t.agent.body_gap)
         .child(
             row()
                 .w_full()
@@ -498,7 +498,7 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
     row()
         .key("agent-status-bar")
         .w_full()
-        .h(36.0)
+        .h(theme.t.panel.header_height)
         .px(theme.sp(Space::S6))
         .gap(theme.sp(Space::S4))
         .center_y()
@@ -566,8 +566,8 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
 
     let mut content = col()
         .w_full()
-        .padding(theme.sp(Space::S7))
-        .gap(theme.sp(Space::S6))
+        .padding(theme.t.agent.body_padding)
+        .gap(theme.t.agent.body_gap)
         .child(
             text("Work on notes with an AI agent")
                 .font(k.ty.ui_medium)
@@ -786,8 +786,8 @@ fn transcript_body(s: &AppState, theme: &EditorTheme) -> El {
     let c = &k.c;
     let mut items = col()
         .w_full()
-        .padding(theme.sp(Space::S6))
-        .gap(theme.sp(Space::S5));
+        .padding(theme.t.agent.transcript_padding)
+        .gap(theme.t.agent.transcript_gap);
 
     for (idx, item) in s.agent.transcript.items.iter().enumerate() {
         items = items.child(item_view(s, theme, idx, item));
@@ -955,6 +955,9 @@ fn item_view(s: &AppState, theme: &EditorTheme, idx: usize, item: &TranscriptIte
                 .key(format!("agent-item-{idx}"))
                 .w_full()
                 .px(theme.sp(Space::S5))
+                // The rule is along the top, as the app has always drawn it (the old code passed
+                // `[2, 0, 0, 0]`, which is the top edge, though a left bar was likely meant). Kept
+                // for Classic; a new theme may want it on the left.
                 .rule(edges::TOP, theme.t.agent.thought_rule, c.border_muted)
                 .child(text(shown).font(k.ty.small).color(c.text_faint).wrap())
         }
@@ -1591,7 +1594,7 @@ fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
             col()
                 .key("agent-changes-scroll")
                 .w_full()
-                .max_h(170.0)
+                .max_h(theme.t.agent.changes_max_height)
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
@@ -1649,7 +1652,7 @@ fn composer(s: &AppState, theme: &EditorTheme) -> El {
     col()
         .key("agent-composer")
         .w_full()
-        .padding(theme.sp(Space::S5))
+        .padding(theme.t.agent.composer_padding)
         .gap(theme.sp(Space::S3))
         .rule(edges::TOP, theme.hairline(), c.border_muted)
         .child(

@@ -127,10 +127,8 @@ pub fn diagram_window_view(
     }
     let template_bar = row()
         .w_full()
-        .h(34.0)
-        .px(theme.sp(Space::S5))
+        .bar(&theme.t.diagram.template_bar)
         .center_y()
-        .fill(theme.editor_bg)
         .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(templates);
 
@@ -152,10 +150,13 @@ pub fn diagram_window_view(
     let body = SplitPane::horizontal(
         draft.split_ratio,
         source_editor(key, draft, theme),
-        // The drawing fits its pane: its share of the window, less the card's margins.
+        // The drawing fits its pane: its share of the window, less its padding and the room
+        // the pane keeps on each side.
         drawing(
             &draft.edit.text,
-            (window_width * (1.0 - draft.split_ratio) - 48.0).max(200.0),
+            (window_width * (1.0 - draft.split_ratio)
+                - 2.0 * (theme.t.diagram.padding + theme.t.diagram.fit_margin))
+                .max(200.0),
             theme,
         ),
     )
@@ -205,10 +206,8 @@ fn item_bar(key: &str, source: &str, theme: &EditorTheme) -> Option<El> {
     Some(
         row()
             .w_full()
-            .h(36.0)
-            .px(theme.sp(Space::S5))
+            .bar(&theme.t.diagram.item_bar)
             .center_y()
-            .fill(theme.editor_bg)
             .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
             .child(items),
     )
@@ -326,14 +325,14 @@ fn drawing(source: &str, max_width: f32, theme: &EditorTheme) -> El {
         Ok(el) => col()
             .w_full()
             .items_center()
-            .padding(theme.sp(Space::S10))
+            .padding(theme.t.diagram.padding)
             .child(el),
         Err(e) => {
             let reason = e.to_string();
             let reason = capitalize(&reason);
             col()
                 .w_full()
-                .padding(theme.sp(Space::S12))
+                .padding(theme.t.diagram.message_padding)
                 .gap(theme.sp(Space::S3))
                 .child(
                     text("Nothing to draw yet")

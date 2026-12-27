@@ -70,9 +70,9 @@ pub fn format_toolbar(
     };
     let gap = || {
         col()
-            .w(1.0)
-            .h(16.0)
-            .mx(theme.sp(Space::S2))
+            .w(theme.t.toolbar.separator_width)
+            .h(theme.t.toolbar.separator_height)
+            .mx(theme.t.toolbar.separator_margin)
             .fill(c.border_muted)
     };
 
@@ -309,11 +309,8 @@ pub fn table_bar(
         row()
             .key(format!("table-bar-{key}"))
             .w_full()
-            .h(32.0)
-            .px(theme.sp(Space::S5))
-            .gap(theme.sp(Space::S1))
+            .bar(&theme.t.toolbar.table)
             .center_y()
-            .fill(theme.chrome_bg)
             .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
             .clip_fade_x_edges(0.0, 16.0)
             .child(menu_btn("Row ▾", "Add or delete rows", "rows", rows, true))

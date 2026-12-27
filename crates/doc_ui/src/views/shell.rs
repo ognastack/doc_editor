@@ -30,6 +30,7 @@ use crate::windows::MAIN_WINDOW;
 pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let theme = s.theme();
     let theme: &EditorTheme = &theme;
+    theme.apply_to_window(cx);
     let mut layer = Vec::new();
 
     if !s.has_vault() {

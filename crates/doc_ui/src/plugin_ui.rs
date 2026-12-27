@@ -29,7 +29,7 @@ pub fn render_ui_node(
             let mut out = col()
                 .key(format!("{key_prefix}-col"))
                 .w_full()
-                .gap(gap.unwrap_or(8.0));
+                .gap(gap.unwrap_or(theme.t.plugin_ui.gap));
             for (i, ch) in children.iter().enumerate() {
                 out = out.child(render_ui_node(
                     ch,
@@ -44,7 +44,7 @@ pub fn render_ui_node(
         UiNode::Row { gap, children } => {
             let mut out = row()
                 .key(format!("{key_prefix}-row"))
-                .gap(gap.unwrap_or(8.0))
+                .gap(gap.unwrap_or(theme.t.plugin_ui.gap))
                 .center_y();
             for (i, ch) in children.iter().enumerate() {
                 out = out.child(render_ui_node(

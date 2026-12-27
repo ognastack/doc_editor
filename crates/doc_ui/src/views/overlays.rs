@@ -51,8 +51,13 @@ pub(crate) fn fit_height(preferred: f32, window_h: f32, margin: f32, floor: f32)
 
 /// Padding around a centred modal: less in short windows (small extra windows), so the card
 /// keeps most of the height.
-pub(crate) fn backdrop_padding(window_h: f32) -> f32 {
-    if window_h < 420.0 { 8.0 } else { 24.0 }
+pub(crate) fn backdrop_padding(theme: &EditorTheme, window_h: f32) -> f32 {
+    let d = &theme.t.dialog;
+    if window_h < d.short_window {
+        d.short_margin
+    } else {
+        d.margin
+    }
 }
 
 fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_h: f32) -> El {
@@ -347,7 +352,12 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             .key("palette-card")
             .w(t.popover.palette_width)
             .max_w_full()
-            .max_h(fit_height(440.0, window_h, 48.0, 120.0))
+            .max_h(fit_height(
+                t.popover.palette_max_height,
+                window_h,
+                t.dialog.fit_margin,
+                t.dialog.min_height,
+            ))
             .radius(t.popover.palette.radius)
             .fill(t.popover.palette.fill)
             .border(t.popover.palette.border_width, t.popover.palette.border)
@@ -362,7 +372,12 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 col()
                     .key("palette-list-scroll")
                     .w_full()
-                    .max_h(fit_height(340.0, window_h, palette_top + 80.0, 48.0))
+                    .max_h(fit_height(
+                        t.popover.palette_list_max_height,
+                        window_h,
+                        palette_top + t.popover.palette_list_room,
+                        t.dialog.list_min_height,
+                    ))
                     .min_h(0.0)
                     .scroll(ScrollSpec {
                         stick_bottom: false,
@@ -945,7 +960,7 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
     let k = &theme.kit;
     let t = &theme.t;
     let c = &k.c;
-    let pad = backdrop_padding(window_h);
+    let pad = backdrop_padding(theme, window_h);
     let plugins = s.plugins.list_plugins();
     let active_count = plugins
         .iter()
@@ -1190,7 +1205,12 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
             .key("plugin-manager-card")
             .w(t.dialog.sheet_width)
             .max_w_full()
-            .max_h(fit_height(520.0, window_h, 48.0, 120.0))
+            .max_h(fit_height(
+                t.dialog.sheet_max_height,
+                window_h,
+                t.dialog.fit_margin,
+                t.dialog.min_height,
+            ))
             .boxed(&t.dialog.surface)
             .child(header)
             .child(
@@ -1198,10 +1218,15 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
                     .key("plugin-manager-scroll")
                     .w_full()
                     .max_h(fit_height(
-                        420.0,
+                        t.dialog.sheet_list_max_height,
                         window_h,
-                        2.0 * pad + if window_w < 480.0 { 140.0 } else { 100.0 },
-                        48.0,
+                        2.0 * pad
+                            + if window_w < t.dialog.narrow_window {
+                                t.dialog.sheet_header_room_narrow
+                            } else {
+                                t.dialog.sheet_header_room
+                            },
+                        t.dialog.list_min_height,
                     ))
                     .min_h(0.0)
                     .scroll(ScrollSpec {

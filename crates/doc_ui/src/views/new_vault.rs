@@ -115,10 +115,10 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
         name_section = name_section.child(preview);
     }
 
-    let pad = backdrop_padding(window_h);
+    let pad = backdrop_padding(theme, window_h);
     let body = col()
         .w_full()
-        .padding(t.dialog.surface.padding_x)
+        .padding(t.dialog.body_padding)
         .gap(t.dialog.fields_gap)
         .child(
             col()
@@ -172,7 +172,12 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
         .key("new-vault-card")
         .w(t.dialog.form_width)
         .max_w_full()
-        .max_h(fit_height(f32::MAX, window_h, 2.0 * pad, 120.0))
+        .max_h(fit_height(
+            f32::MAX,
+            window_h,
+            2.0 * pad,
+            t.dialog.min_height,
+        ))
         .min_h(0.0)
         .boxed(&t.dialog.surface)
         .scroll(ScrollSpec {

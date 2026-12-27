@@ -94,8 +94,8 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
             if let Some(slot) = s.kernel.slots.find(plugin_id, slot_id) {
                 let mut inner = col()
                     .w_full()
-                    .padding(theme.sp(Space::S5))
-                    .gap(theme.sp(Space::S5));
+                    .padding(theme.t.sidebar.plugin_padding)
+                    .gap(theme.t.sidebar.plugin_gap);
                 if let Some(node) = &slot.rendered {
                     inner = inner.child(plugin_ui::render_ui_node(
                         node,

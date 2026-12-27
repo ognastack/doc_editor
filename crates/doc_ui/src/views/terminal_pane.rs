@@ -16,12 +16,9 @@ use crate::icons;
 use crate::shortcuts::primary;
 use crate::state::AppState;
 use crate::state::look::ThemeKey;
-use crate::state::terminal::{
-    TERMINAL_FONT_SIZE, TERMINAL_LINE_HEIGHT, TERMINAL_PADDING, TERMINAL_SCREEN_KEY,
-};
+use crate::state::terminal::TERMINAL_SCREEN_KEY;
 use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
-use doc_theme::Space;
 
 /// Characters in the probe that measures the font's cell width.
 const PROBE_CHARS: usize = 40;
@@ -44,6 +41,10 @@ struct Palette {
     caret: Color,
     /// How far dim text moves toward the background.
     dim_mix: f32,
+    /// The screen's type, its line (a cell's height) and the room around it.
+    style: TextStyle,
+    line_height: f32,
+    padding: f32,
 }
 
 impl Palette {
@@ -56,6 +57,9 @@ impl Palette {
             selection: t.selection,
             caret: t.caret,
             dim_mix: t.dim_mix,
+            style: TextStyle::new(t.font_size, 400.0).mono().lh(t.line_height),
+            line_height: t.line_height,
+            padding: t.padding,
         }
     }
 
@@ -105,12 +109,6 @@ impl Palette {
         }
         (ink, back)
     }
-}
-
-fn terminal_style() -> TextStyle {
-    TextStyle::new(TERMINAL_FONT_SIZE, 400.0)
-        .mono()
-        .lh(TERMINAL_LINE_HEIGHT)
 }
 
 /// A screen row as the grid draws it: one character per column in the line, wide and
@@ -218,7 +216,7 @@ fn screen_rows(
         drawn.rows.clear();
         drawn.theme = Some(theme);
     }
-    let style = terminal_style();
+    let style = pal.style;
     let mut next = HashMap::with_capacity(screen.rows.len());
     let rows = screen
         .rows
@@ -287,11 +285,8 @@ pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
     let header = row()
         .key("terminal-header")
         .w_full()
-        .h(32.0)
-        .px(theme.sp(Space::S3))
-        .gap(theme.sp(Space::S2))
+        .bar(&theme.t.terminal.header)
         .center_y()
-        .fill(theme.chrome_bg)
         .rule(edges::TOP_BOTTOM, theme.hairline(), c.border_muted)
         .child(row().grow(1.0).min_w(0.0).h_full().center_y().child(strip))
         .child(hide_btn);
@@ -301,7 +296,7 @@ pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .padding(TERMINAL_PADDING)
+        .padding(pal.padding)
         .clip_y()
         .clip_x()
         .fill(pal.bg)
@@ -316,7 +311,7 @@ pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
             // Measures the font's cell width: as wide as PROBE_CHARS cells.
             text("M".repeat(PROBE_CHARS))
                 .key("terminal-probe")
-                .font(terminal_style())
+                .font(pal.style)
                 .absolute(0.0, 0.0)
                 .opacity(0.0)
                 .a11y_hidden()
@@ -329,7 +324,7 @@ pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
         Some(tab) => {
             let screen = tab.screen();
             let rows = screen_rows(&screen, &mut tab.drawn.borrow_mut(), &pal, theme_key);
-            let mut screen_el = grid(screen.cols, panel.cell_w, TERMINAL_LINE_HEIGHT, rows)
+            let mut screen_el = grid(screen.cols, panel.cell_w, pal.line_height, rows)
                 .key("terminal-grid")
                 .color(pal.fg);
             let exited = tab.exited();
@@ -360,8 +355,8 @@ pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
                 host = host.child(
                     row()
                         .key("terminal-exited")
-                        .absolute(TERMINAL_PADDING, 0.0)
-                        .pin(None, None, Some(TERMINAL_PADDING), Some(TERMINAL_PADDING))
+                        .absolute(pal.padding, 0.0)
+                        .pin(None, None, Some(pal.padding), Some(pal.padding))
                         .surface(&theme.t.popover.tip)
                         .child(
                             text(format!(
@@ -442,7 +437,7 @@ mod tests {
         let screen = session.snapshot();
         let theme = EditorTheme::build(ThemeMode::Light);
         let pal = Palette::new(&theme);
-        let r = grid_row(&screen.rows[0], &pal, terminal_style());
+        let r = grid_row(&screen.rows[0], &pal, pal.style);
         // The blue run, then the selected line.
         assert_eq!(r.fill_count(), 2);
     }
@@ -513,10 +508,11 @@ mod tests {
         let screen = rect(&rt, TERMINAL_SCREEN_KEY);
         let (cols, rows) = rt.state.terminal.size;
         let cell_w = rt.state.terminal.cell_w;
+        let (pad, line) = rt.state.terminal_metrics();
         assert!(cell_w > 4.0 && cell_w < 12.0, "measured cell {cell_w}");
-        assert!((cols as f32) * cell_w <= screen[2] - 2.0 * TERMINAL_PADDING + 0.5);
-        assert!((cols as f32 + 1.0) * cell_w > screen[2] - 2.0 * TERMINAL_PADDING);
-        assert!((rows as f32) * TERMINAL_LINE_HEIGHT <= screen[3] - 2.0 * TERMINAL_PADDING + 0.5);
+        assert!((cols as f32) * cell_w <= screen[2] - 2.0 * pad + 0.5);
+        assert!((cols as f32 + 1.0) * cell_w > screen[2] - 2.0 * pad);
+        assert!((rows as f32) * line <= screen[3] - 2.0 * pad + 0.5);
         let shown = rt.state.terminal.tabs[0].screen();
         assert_eq!((shown.cols, shown.rows.len() as u16), (cols, rows));
         assert!(shown.text().contains("echo hi"));

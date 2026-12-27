@@ -25,7 +25,7 @@ use crate::windows::{MAIN_WINDOW, WindowContent, WindowEntry};
 use doc_theme::Space;
 
 /// Smallest content size of an extra window.
-const MIN_WINDOW_SIZE: (f32, f32) = (320.0, 240.0);
+const MIN_WINDOW_SIZE: (f32, f32) = (320.0, 240.0); // style-ok: how small a window may get, not a look
 
 /// The native window spec for `entry`, with every shared hook attached.
 pub fn window_spec(entry: &WindowEntry, title: &str) -> SharedWindowSpec<AppState> {
@@ -56,6 +56,7 @@ pub fn window_spec(entry: &WindowEntry, title: &str) -> SharedWindowSpec<AppStat
 pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let theme = s.theme();
     let theme: &EditorTheme = &theme;
+    theme.apply_to_window(cx);
     let key = cx.window_key().unwrap_or(MAIN_WINDOW).to_owned();
 
     let body = match s.windows.registry.get(&key) {
@@ -276,8 +277,8 @@ fn quick_capture_view(s: &AppState, key: &str, theme: &EditorTheme) -> El {
 
     let mut body = col()
         .w_full()
-        .padding(theme.sp(Space::S8))
-        .gap(theme.sp(Space::S5))
+        .padding(theme.t.panel.window_padding)
+        .gap(theme.t.panel.capture_gap)
         .child(
             text(destination)
                 .font(k.ty.small)
@@ -334,8 +335,8 @@ fn plugin_window_view(
     let c = &k.c;
     let mut inner = col()
         .w_full()
-        .padding(theme.sp(Space::S8))
-        .gap(theme.sp(Space::S6));
+        .padding(theme.t.panel.window_padding)
+        .gap(theme.t.panel.window_gap);
     inner = match s.kernel.slots.find(plugin_id, slot_id) {
         Some(slot) => match &slot.rendered {
             Some(node) => inner.child(plugin_ui::render_ui_node(
@@ -443,10 +444,10 @@ fn note_window_view(
         .key(format!("window-editor-header-{key}"))
         .w_full()
         .items_center()
-        .gap(theme.sp(Space::S4))
-        .px(theme.sp(Space::S6))
-        .py(theme.sp(Space::S3))
-        .fill(theme.chrome_bg)
+        .gap(theme.t.toolbar.window_header.gap)
+        .px(theme.t.toolbar.window_header.padding_x)
+        .py(theme.t.toolbar.window_header.padding_y)
+        .fill(theme.t.toolbar.window_header.fill)
         .child(title)
         .child(col().grow(1.0))
         .child(switch)
@@ -456,10 +457,8 @@ fn note_window_view(
         row()
             .key(format!("window-format-bar-{key}"))
             .w_full()
-            .h(34.0)
-            .px(theme.sp(Space::S5))
+            .bar(&theme.t.toolbar.format)
             .center_y()
-            .fill(theme.editor_bg)
             .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
             .child(crate::views::format_toolbar::format_toolbar(
                 theme,
