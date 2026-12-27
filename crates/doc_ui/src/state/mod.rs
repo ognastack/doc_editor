@@ -404,8 +404,19 @@ impl AppState {
         self.kernel.config.view_mode
     }
 
+    /// Show `msg` in the status bar. It often names a note or an agent, so characters that
+    /// would hide or disguise text are shown as markers, and it stays on one line.
     pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.status_message = Some((msg.into(), Instant::now()));
+        let msg = msg.into();
+        let msg = if msg
+            .chars()
+            .any(|c| c == '\n' || doc_agent::transcript::is_hiding_char(c))
+        {
+            doc_agent::transcript::one_line_revealed(&msg, 400)
+        } else {
+            msg
+        };
+        self.status_message = Some((msg, Instant::now()));
     }
 
     pub fn has_vault(&self) -> bool {

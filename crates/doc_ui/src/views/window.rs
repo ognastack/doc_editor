@@ -205,12 +205,12 @@ pub(crate) fn activity_content(
 
 pub(crate) fn review_content(
     s: &AppState,
-    _cx: &mut Cx<AppState>,
+    cx: &mut Cx<AppState>,
     _key: &str,
     _content: &WindowContent,
     theme: &EditorTheme,
 ) -> El {
-    crate::views::review_window::review_window_view(s, theme)
+    crate::views::review_window::review_window_view(s, theme, cx.window_size().0)
 }
 
 pub(crate) fn probe_content(

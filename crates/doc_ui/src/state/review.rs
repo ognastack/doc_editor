@@ -88,6 +88,9 @@ pub struct ReviewWindow {
     pub refused: Option<(PathBuf, Option<HunkId>, String)>,
     /// The right side shows the selected change waiting for the user, not a file.
     pub show_proposal: bool,
+    /// The first row drawn of the waiting change shown, for one longer than
+    /// [`MAX_DRAWN_ROWS`].
+    pub proposal_first_row: usize,
     /// Long diff lines shown in full, by row key (every diff view shares these).
     pub full_lines: HashSet<String>,
     /// The selected file's text stamp when its Undone marks were last checked.
@@ -383,16 +386,27 @@ impl AppState {
 
     /// Draw the previous or next rows of a long diff.
     pub fn review_page(&mut self, forward: bool) {
-        let Some((_, cached)) = self.review_selected() else {
-            return;
+        let proposal = self
+            .proposals
+            .selected
+            .filter(|_| self.review.show_proposal)
+            .and_then(|id| self.proposals.get(id))
+            .map(|p| p.items.len());
+        let len = match proposal {
+            Some(len) => len,
+            None => match self.review_selected() {
+                Some((_, cached)) => cached.items.len(),
+                None => return,
+            },
         };
-        let len = cached.items.len();
         let page = MAX_DRAWN_ROWS * 3 / 4;
-        let first = self
-            .review
-            .first_row
-            .min(len.saturating_sub(MAX_DRAWN_ROWS));
-        self.review.first_row = if forward {
+        let row = if proposal.is_some() {
+            &mut self.review.proposal_first_row
+        } else {
+            &mut self.review.first_row
+        };
+        let first = (*row).min(len.saturating_sub(MAX_DRAWN_ROWS));
+        *row = if forward {
             (first + page).min(len.saturating_sub(MAX_DRAWN_ROWS))
         } else {
             first.saturating_sub(page)

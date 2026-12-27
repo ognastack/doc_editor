@@ -4,7 +4,7 @@
 //! (vault-confined; open notes are edited in their buffer), every edit is recorded in a
 //! [`ChangeLog`] for review/revert, and tool permissions are asked inline in the transcript.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use doc_agent::{
     AgentCommand, AgentEvent, AgentHandle, AuthMethodInfo, ChangeLog, PRESETS, SpawnOptions,
-    Transcript, acp, file_uri, find_program, preset_by_id,
+    Transcript, TranscriptItem, acp, file_uri, find_program, preset_by_id,
 };
 use doc_kernel::{AUTOSAVE_DEBOUNCE, ActivityAction, ActivityEntry, ActivitySource, AgentFsError};
 use doc_markdown::editor_ops::{byte_offset_to_line_col, snap_char_boundary};
@@ -85,8 +85,11 @@ pub struct AgentPanel {
     pub folder_error: Option<String>,
     /// The vault's folders when the settings were opened, for the field's suggestions.
     pub vault_folders: Vec<String>,
-    /// Permission cards (by transcript index) whose tool input is shown.
-    pub raw_input_open: std::collections::HashSet<usize>,
+    /// Permission cards (by request) whose tool input is shown.
+    pub raw_input_open: std::collections::HashSet<acp::RequestId>,
+    /// The diffs permission cards show, worked out once per card: by request, then by the
+    /// card's diff (see [`AppState::agent_permission_diff`]).
+    pub permission_diffs: HashMap<acp::RequestId, Vec<Option<Arc<PermissionDiffRows>>>>,
     /// Write requests answered, for tests (there is no agent process to answer).
     #[cfg(test)]
     pub answered_writes: Vec<(acp::RequestId, Result<(), acp::Error>)>,
@@ -115,10 +118,17 @@ impl Default for AgentPanel {
             folder_error: None,
             vault_folders: Vec::new(),
             raw_input_open: Default::default(),
+            permission_diffs: HashMap::new(),
             #[cfg(test)]
             answered_writes: Vec::new(),
         }
     }
+}
+
+/// A permission card's change as diff rows.
+pub struct PermissionDiffRows {
+    pub diff: doc_markdown::diff::LineDiff,
+    pub items: Vec<doc_markdown::diff::DisplayItem>,
 }
 
 /// Split a command line into program + arguments, honouring single and double quotes.
@@ -386,6 +396,7 @@ impl AppState {
         self.agent_stop();
         self.agent.transcript.clear();
         self.agent.raw_input_open.clear();
+        self.agent.permission_diffs.clear();
         self.agent.changes.clear();
         self.agent.log.clear();
         self.agent.agent_name = None;
@@ -726,6 +737,7 @@ impl AppState {
             }
             acp::AgentRequest::RequestPermissionRequest(req) => {
                 self.agent.transcript.push_permission(id.clone(), &req);
+                self.cache_permission_diffs(&id);
                 // The prompt is in the conversation, which the access settings would hide.
                 self.agent.settings_open = false;
                 if self.agent.cancel_requested {
@@ -758,10 +770,53 @@ impl AppState {
     }
 
     /// Show or hide a permission card's tool input.
-    pub fn agent_toggle_raw_input(&mut self, idx: usize) {
-        if !self.agent.raw_input_open.remove(&idx) {
-            self.agent.raw_input_open.insert(idx);
+    pub fn agent_toggle_raw_input(&mut self, request_id: &acp::RequestId) {
+        if !self.agent.raw_input_open.remove(request_id) {
+            self.agent.raw_input_open.insert(request_id.clone());
         }
+    }
+
+    /// The diff permission card `request_id` shows as its `d`th change, if its texts were
+    /// kept (worked out when the request came, not each frame).
+    pub fn agent_permission_diff(
+        &self,
+        request_id: &acp::RequestId,
+        d: usize,
+    ) -> Option<Arc<PermissionDiffRows>> {
+        self.agent.permission_diffs.get(request_id)?.get(d)?.clone()
+    }
+
+    /// Work out the diffs of the permission card just added for `request_id`, and forget
+    /// those of cards no longer in the conversation.
+    fn cache_permission_diffs(&mut self, request_id: &acp::RequestId) {
+        let mut live = std::collections::HashSet::new();
+        let mut rows = Vec::new();
+        for item in &self.agent.transcript.items {
+            if let TranscriptItem::Permission(p) = item {
+                live.insert(p.request_id.clone());
+                if &p.request_id == request_id {
+                    rows = p
+                        .diffs
+                        .iter()
+                        .map(|d| {
+                            let new = d.new.as_deref()?;
+                            if d.too_large() {
+                                return None;
+                            }
+                            let diff =
+                                doc_markdown::diff::diff(d.old.as_deref().unwrap_or(""), new);
+                            let items = doc_markdown::diff::display(&diff, 1);
+                            Some(Arc::new(PermissionDiffRows { diff, items }))
+                        })
+                        .collect();
+                }
+            }
+        }
+        self.agent
+            .permission_diffs
+            .retain(|id, _| live.contains(id));
+        self.agent.raw_input_open.retain(|id| live.contains(id));
+        self.agent.permission_diffs.insert(request_id.clone(), rows);
     }
 
     /// Answer the agent's `fs/write_text_file` (now, or once the user answered a proposal).
@@ -895,6 +950,60 @@ mod tests {
             vec!["/opt/My Agent/bin/agent", "--flag", "two words", ""]
         );
         assert!(split_command_line("   ").is_empty());
+    }
+
+    #[test]
+    fn permission_cards_keep_their_diff_and_details_by_request() {
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        let ask = |s: &mut AppState, id: i64, new: &str| {
+            let perm = acp::RequestPermissionRequest::new(
+                "s",
+                acp::ToolCallUpdate::new(
+                    format!("t{id}"),
+                    acp::ToolCallUpdateFields::new()
+                        .raw_input(serde_json::json!({ "n": id }))
+                        .content(vec![acp::ToolCallContent::Diff(
+                            acp::Diff::new("/v/A.md", new).old_text("a\n".to_string()),
+                        )]),
+                ),
+                vec![],
+            );
+            s.answer_agent_request(
+                acp::RequestId::Number(id),
+                acp::AgentRequest::RequestPermissionRequest(perm),
+            );
+        };
+        ask(&mut s, 1, "a\nb\n");
+        let first = acp::RequestId::Number(1);
+        s.agent_toggle_raw_input(&first);
+        let rows = s.agent_permission_diff(&first, 0).expect("worked out once");
+        assert_eq!(rows.diff.stats(), (1, 0));
+        // A notice before it shifts the cards' places, not what is open.
+        s.agent.transcript.items.insert(
+            0,
+            TranscriptItem::Notice {
+                text: "hi".into(),
+                is_error: false,
+            },
+        );
+        ask(&mut s, 2, "x\n");
+        assert!(s.agent.raw_input_open.contains(&first));
+        assert!(!s.agent.raw_input_open.contains(&acp::RequestId::Number(2)));
+        assert!(Arc::ptr_eq(
+            &rows,
+            &s.agent_permission_diff(&first, 0).unwrap()
+        ));
+        assert_eq!(
+            s.agent_permission_diff(&acp::RequestId::Number(2), 0)
+                .unwrap()
+                .diff
+                .stats(),
+            (1, 1)
+        );
     }
 
     #[test]

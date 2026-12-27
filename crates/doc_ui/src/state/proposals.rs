@@ -745,6 +745,11 @@ impl AppState {
         changed
     }
 
+    /// Work every waiting change out again now: for snapshot scenes.
+    pub fn poll_proposals_now_for_scene(&mut self) {
+        self.update_proposals(true);
+    }
+
     /// The access settings changed: the waiting changes they no longer allow are refused now,
     /// the others worked out again.
     pub(crate) fn access_changed_for_proposals(&mut self) {
@@ -1082,6 +1087,9 @@ impl AppState {
 
     /// Show proposal `id` in the review window.
     pub fn select_proposal(&mut self, id: u64) {
+        if self.proposals.selected != Some(id) {
+            self.review.proposal_first_row = 0;
+        }
         self.proposals.selected = Some(id);
         self.review.show_proposal = true;
     }

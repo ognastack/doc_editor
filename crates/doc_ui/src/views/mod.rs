@@ -5,6 +5,7 @@ pub mod clip;
 pub mod diagram_window;
 pub mod drawing_window;
 pub mod editor_pane;
+pub mod exact_text;
 pub mod file_view;
 pub mod format_toolbar;
 pub mod graph_pane;

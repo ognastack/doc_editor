@@ -563,9 +563,12 @@ fn agent_changes_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     let k = &theme.kit;
     let c = &k.c;
     let totals = s.change_totals();
-    let label = match files {
-        1 => "1 agent change".to_owned(),
-        n => format!("{n} agent changes"),
+    // Files still to review; once all were reviewed, the files left listed.
+    let label = match (s.review_pending_count(), files) {
+        (0, 1) => "1 agent change reviewed".to_owned(),
+        (0, n) => format!("{n} agent changes reviewed"),
+        (1, _) => "1 agent change to review".to_owned(),
+        (n, _) => format!("{n} agent changes to review"),
     };
     Some(
         k.interactive(
@@ -636,6 +639,10 @@ fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
         } else {
             " (some folders)"
         });
+    }
+    // Where they could write, say when each change waits for the user.
+    if access == ApiAccess::ReadWrite && s.asks_before_changes() {
+        label.push_str(" · Ask first");
     }
     let icon_color = match access {
         ApiAccess::Off => c.icon_faint,
