@@ -14,7 +14,7 @@ use doc_agent::{
     AgentCommand, AgentEvent, AgentHandle, AuthMethodInfo, ChangeLog, PRESETS, SpawnOptions,
     Transcript, acp, file_uri, find_program, preset_by_id,
 };
-use doc_kernel::{AUTOSAVE_DEBOUNCE, AgentFsError};
+use doc_kernel::{AUTOSAVE_DEBOUNCE, ActivityAction, ActivityEntry, ActivitySource, AgentFsError};
 use doc_markdown::editor_ops::{byte_offset_to_line_col, snap_char_boundary};
 use rune::TextEdit;
 
@@ -183,12 +183,51 @@ impl AppState {
     /// offered for them).
     pub fn agent_keep_changes(&mut self) {
         let kept = self.agent.changes.active_count();
+        let now = self.activity_now();
+        let entries: Vec<ActivityEntry> = self
+            .agent
+            .changes
+            .changes()
+            .iter()
+            .filter(|c| !c.reverted)
+            .map(|c| {
+                let mut e = ActivityEntry::change(
+                    now,
+                    ActivitySource::User,
+                    ActivityAction::Kept,
+                    &c.rel_path,
+                    c.before.as_deref(),
+                    Some(&c.after),
+                );
+                // What was kept: the change's own size.
+                (e.added, e.removed) = (c.stats.added, c.stats.removed);
+                e
+            })
+            .collect();
+        for e in entries {
+            self.log_activity(e);
+        }
+        self.flush_activity();
         self.agent.changes.clear();
         if kept > 0 {
             self.set_status(match kept {
                 1 => "Kept 1 agent change".to_owned(),
                 n => format!("Kept {n} agent changes"),
             });
+        }
+    }
+
+    /// The Agent panel's agent as the activity log names it: its preset's name, or the
+    /// custom command (the name the agent reports is its own, so it isn't used).
+    pub fn panel_agent_source(&self) -> ActivitySource {
+        let prefs = &self.kernel.config.agent;
+        let name = match prefs.preset.as_deref() {
+            Some(CUSTOM_PRESET) => self.agent_command().map(|c| c.display()),
+            Some(id) => preset_by_id(id).map(|p| p.name.to_owned()),
+            None => None,
+        };
+        ActivitySource::Panel {
+            name: name.unwrap_or_else(|| "Agent panel".to_owned()),
         }
     }
 
@@ -502,6 +541,16 @@ impl AppState {
                     self.reload_viewer_docs(&[rel.to_path_buf()], true);
                 }
                 self.agent.changes.mark_reverted(rel);
+                let entry = ActivityEntry::change(
+                    self.activity_now(),
+                    ActivitySource::User,
+                    ActivityAction::Reverted,
+                    rel,
+                    Some(&change.after),
+                    change.before.as_deref(),
+                );
+                self.log_activity(entry);
+                self.flush_activity();
                 self.rebuild_file_tree();
                 self.refresh_all_previews();
                 self.set_status(format!("Reverted {}", rel.display()));
@@ -676,11 +725,53 @@ impl AppState {
     /// Serve the agent's `fs/write_text_file`: the kernel writes it (inside the vault, and the
     /// allowed folders if it has any), and the change is listed for review.
     fn agent_write_file(&mut self, path: &Path, content: &str) -> Result<(), acp::Error> {
-        let write = self
-            .kernel
-            .agent_write(path, content)
-            .map_err(|e| fs_error(e, path))?;
+        let result = self.agent_write_file_logged(path, content);
+        self.flush_activity();
+        result
+    }
+
+    /// [`Self::agent_write_file`], recording the write (or its refusal) in the activity log.
+    fn agent_write_file_logged(&mut self, path: &Path, content: &str) -> Result<(), acp::Error> {
+        let source = self.panel_agent_source();
+        let write = match self.kernel.agent_write(path, content) {
+            Ok(w) => w,
+            Err(e) => {
+                if let Some(reason) = doc_kernel::activity::fs_refusal_reason(&e) {
+                    let note = match &e {
+                        AgentFsError::NotAllowed { path, .. } | AgentFsError::Hidden(path) => {
+                            path.clone()
+                        }
+                        _ => self
+                            .kernel
+                            .agent_rel_path(path)
+                            .unwrap_or_else(|_| path.to_path_buf()),
+                    };
+                    let entry = ActivityEntry::refused(
+                        self.activity_now(),
+                        source,
+                        &doc_storage::normalize_slash_path(&note),
+                        "write",
+                        reason,
+                    );
+                    self.log_activity(entry);
+                }
+                return Err(fs_error(e, path));
+            }
+        };
         let created = write.before.is_none();
+        let entry = ActivityEntry::change(
+            self.activity_now(),
+            source,
+            if created {
+                ActivityAction::Created
+            } else {
+                ActivityAction::Edited
+            },
+            &write.rel_path,
+            write.before.as_deref(),
+            Some(content),
+        );
+        self.log_activity(entry);
         if write.before.as_deref() != Some(content) {
             self.agent
                 .changes
@@ -876,5 +967,108 @@ mod tests {
         // (The note is open in a tab: the edit is in it, autosaved later.)
         assert_eq!(read(&s).unwrap(), "agent\n");
         assert!(s.agent.changes.get(Path::new("Note.md")).is_some());
+    }
+
+    /// The panel agent's writes and refusals, and the user's Revert and Keep all, are in the
+    /// activity log, named after the agent's preset.
+    #[test]
+    fn panel_agent_writes_refusals_reverts_and_keeps_are_logged() {
+        use doc_kernel::{ActivityAction, ActivitySource, RefusalReason};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Drafts")).unwrap();
+        std::fs::write(dir.path().join("Top.md"), "top\n").unwrap();
+        std::fs::write(dir.path().join("Drafts/Plan.md"), "plan\n").unwrap();
+        let logs = tempfile::tempdir().unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.kernel.activity.set_dir(Some(logs.path().to_path_buf()));
+        s.open_vault_path(dir.path().to_path_buf());
+        s.kernel.config.agent.preset = Some("gemini".into());
+        let root = s.kernel.agent_vault_root().unwrap();
+
+        // Read only (the default): refused.
+        assert!(s.agent_write_file(&root.join("Top.md"), "agent\n").is_err());
+        s.set_api_access(doc_storage::config::ApiAccess::ReadWrite);
+        assert!(s.agent_add_write_folder("Drafts"));
+        assert!(s.agent_write_file(&root.join("Top.md"), "agent\n").is_err());
+        assert!(
+            s.agent_write_file(&dir.path().join("../Outside.md"), "x")
+                .is_err()
+        );
+        assert!(
+            s.agent_write_file(&root.join("Drafts/.hidden/x.md"), "x")
+                .is_err()
+        );
+        // A write that changes nothing isn't logged.
+        s.agent_write_file(&root.join("Drafts/Plan.md"), "plan\n")
+            .unwrap();
+        s.agent_write_file(&root.join("Drafts/Plan.md"), "plan\nmore\n")
+            .unwrap();
+        s.agent_write_file(&root.join("Drafts/New.md"), "new\n")
+            .unwrap();
+        // A read through the kernel is never logged.
+        s.kernel
+            .agent_read(&root.join("Drafts/Plan.md"), None, None)
+            .unwrap();
+        s.agent_revert_change(Path::new("Drafts/Plan.md"));
+        s.agent_keep_changes();
+
+        let file = s.kernel.activity.file().unwrap();
+        let entries = doc_kernel::activity::parse_log(&file.read_current().unwrap()).entries;
+        let got: Vec<_> = entries
+            .iter()
+            .map(|e| (e.action, e.note.as_str(), e.reason))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    ActivityAction::Refused,
+                    "Top.md",
+                    Some(RefusalReason::ReadOnly)
+                ),
+                (
+                    ActivityAction::Refused,
+                    "Top.md",
+                    Some(RefusalReason::OutsideAllowedFolders)
+                ),
+                (
+                    ActivityAction::Refused,
+                    got[2].1,
+                    Some(RefusalReason::OutsideVault)
+                ),
+                (
+                    ActivityAction::Refused,
+                    "Drafts/.hidden/x.md",
+                    Some(RefusalReason::HiddenPath)
+                ),
+                (ActivityAction::Edited, "Drafts/Plan.md", None),
+                (ActivityAction::Created, "Drafts/New.md", None),
+                (ActivityAction::Reverted, "Drafts/Plan.md", None),
+                (ActivityAction::Kept, "Drafts/New.md", None),
+            ]
+        );
+        assert!(got[2].1.ends_with("Outside.md"), "{}", got[2].1);
+        let gemini = ActivitySource::Panel {
+            name: "Gemini CLI".into(),
+        };
+        assert!(
+            entries[..6].iter().all(|e| e.source == gemini),
+            "{entries:?}"
+        );
+        assert!(
+            entries[6..]
+                .iter()
+                .all(|e| e.source == ActivitySource::User)
+        );
+        assert_eq!((entries[4].added, entries[4].removed), (1, 0));
+        // The revert undoes the edit: its hashes are the edit's, swapped.
+        assert_eq!(entries[6].before, entries[4].after);
+        assert_eq!(entries[6].after, entries[4].before);
+        assert_eq!((entries[6].added, entries[6].removed), (0, 1));
+        assert_eq!(entries[7].added, 1);
     }
 }

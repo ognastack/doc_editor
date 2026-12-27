@@ -629,6 +629,40 @@ fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     )
 }
 
+/// Writes the editor refused since the user last looked at the Agent Activity window,
+/// beside the access chip: a small count that opens the window.
+fn agent_refusals_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
+    let refused = s.unseen_agent_refusals();
+    if refused == 0 || !s.has_vault() {
+        return None;
+    }
+    let k = &theme.kit;
+    let c = &k.c;
+    Some(
+        k.interactive(
+            row()
+                .key("status-agent-refusals")
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .fill(c.danger.bg)
+                .child(
+                    text(format!(
+                        "{refused} {} refused",
+                        if refused == 1 { "write" } else { "writes" }
+                    ))
+                    .font(k.ty.small)
+                    .color(c.danger.fg),
+                )
+                .help(
+                    "Agent writes the editor refused (your Access settings, or paths outside \
+                     the vault): show the activity log",
+                )
+                .on_press(|s: &mut AppState| s.open_agent_activity()),
+        ),
+    )
+}
+
 fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
@@ -713,6 +747,9 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
     }
 
     if let Some(chip) = agent_access_chip(s, theme) {
+        left_group = left_group.child(chip);
+    }
+    if let Some(chip) = agent_refusals_chip(s, theme) {
         left_group = left_group.child(chip);
     }
     if let Some(chip) = agent_changes_chip(s, theme) {

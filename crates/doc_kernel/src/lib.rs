@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod agent_access;
 pub mod agent_fs;
 pub mod api;
@@ -18,12 +19,16 @@ pub mod search;
 pub mod slots;
 pub mod workspace;
 
+pub use activity::{
+    ActivityAction, ActivityEntry, ActivityFilter, ActivityLog, ActivityPage, ActivitySource,
+    RefusalReason, RenameTracker, SourceFilter,
+};
 pub use agent_access::{
     AccessRefusal, AgentOp, FolderError, check_agent_access, folder_within, folders_after_removal,
     folders_after_rename, normalize_folder, write_allowed,
 };
 pub use agent_fs::{AgentFsError, AgentWrite, simplify_verbatim};
-pub use api::{ApiError, LinkIssue, LinkProblem, NoteRename, NoteWrite, text_hash};
+pub use api::{ApiError, LinkIssue, LinkProblem, NoteCapture, NoteRename, NoteWrite, text_hash};
 pub use buffers::{AUTOSAVE_DEBOUNCE, BufferManager, DocumentBuffer};
 pub use clip::{
     ClipFailure, DownloadedClip, SavedClip, SourceEntry, cite_link, clip_address,

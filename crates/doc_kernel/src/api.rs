@@ -37,8 +37,12 @@ pub enum ApiError {
     },
     /// A note is already there.
     Exists(PathBuf),
-    /// Not a path a note can have (outside the vault, hidden, not Markdown, empty).
+    /// Not a path a note can have (not Markdown, empty, a name a link can't take…).
     InvalidPath(String),
+    /// A path outside the vault (`../x.md`, or through a link that leads out of it).
+    OutsideVault(String),
+    /// A hidden path (`.git/…`, `.doc-editor/…`), never a note.
+    Hidden(String),
     /// Replacing a whole note needs the hash of the version it is based on.
     BaseHashRequired,
     /// The note changed since the hash the caller gave; here is its hash now.
@@ -82,7 +86,9 @@ impl fmt::Display for ApiError {
                 f,
                 "replacing a whole note needs the hash of the version you read (base_hash)"
             ),
-            ApiError::InvalidPath(p) => write!(f, "not a note path in this vault: {p}"),
+            ApiError::InvalidPath(p) | ApiError::OutsideVault(p) | ApiError::Hidden(p) => {
+                write!(f, "not a note path in this vault: {p}")
+            }
             ApiError::Conflict { path, current_hash } => write!(
                 f,
                 "{} changed since that version (its hash is now {current_hash}); read it again",
@@ -114,6 +120,7 @@ impl From<StorageError> for ApiError {
             StorageError::NotFound(p) => ApiError::NotFound(normalize_slash_path(&p)),
             StorageError::AlreadyExists(p) => ApiError::Exists(p),
             StorageError::InvalidName(n) => ApiError::InvalidPath(n),
+            StorageError::PathTraversal(p) => ApiError::OutsideVault(normalize_slash_path(&p)),
             StorageError::UnsavedChanges(mut paths) if paths.len() == 1 => {
                 ApiError::DiskConflict(paths.remove(0))
             }
@@ -130,9 +137,9 @@ impl From<AgentFsError> for ApiError {
             AgentFsError::Conflict(p) => ApiError::DiskConflict(p),
             AgentFsError::NotAllowed { path, folders } => ApiError::NotAllowed { path, folders },
             AgentFsError::Refused(why) => ApiError::Refused(why),
+            AgentFsError::OutsideVault(p) => ApiError::OutsideVault(normalize_slash_path(&p)),
+            AgentFsError::Hidden(p) => ApiError::Hidden(normalize_slash_path(&p)),
             AgentFsError::NotAbsolute(p)
-            | AgentFsError::OutsideVault(p)
-            | AgentFsError::Hidden(p)
             | AgentFsError::NotText(p)
             | AgentFsError::Changed(p)
             | AgentFsError::Gone(p) => ApiError::InvalidPath(normalize_slash_path(&p)),
@@ -195,6 +202,16 @@ pub struct NoteWrite {
     pub buffer_index: Option<usize>,
     /// Links in the written text that don't clearly point at one note.
     pub link_issues: Vec<LinkIssue>,
+}
+
+/// What a capture through the API did: the note, whether it was created, and its text
+/// before (`None` if it was created) and after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteCapture {
+    pub path: PathBuf,
+    pub created: bool,
+    pub before: Option<String>,
+    pub after: String,
 }
 
 /// What a rename did.
@@ -581,17 +598,23 @@ impl WorkspaceKernel {
 
     /// Quick capture for an API caller: [`Self::append_capture`], refused when the capture note
     /// is outside the vault's allowed folders.
-    pub fn api_capture(
-        &mut self,
-        text: &str,
-        now: NaiveDateTime,
-    ) -> Result<crate::notes::CaptureOutcome, ApiError> {
+    pub fn api_capture(&mut self, text: &str, now: NaiveDateTime) -> Result<NoteCapture, ApiError> {
+        let path = self.capture_note_path(now)?;
         if self.agent_writes_limited() {
-            let path = self.capture_note_path(now)?;
             let rel = self.api_note_path(&path)?;
             self.api_check_write(&rel)?;
         }
-        Ok(self.append_capture(text, now)?)
+        let before = self
+            .existing_note(&path)
+            .and_then(|p| self.current_text(&p).ok());
+        let outcome = self.append_capture(text, now)?;
+        let after = self.current_text(&outcome.path).unwrap_or_default();
+        Ok(NoteCapture {
+            before: if outcome.created { None } else { before },
+            path: outcome.path,
+            created: outcome.created,
+            after,
+        })
     }
 
     /// Move a note to `to` (a vault path; a bare name keeps the folder) and rewrite every

@@ -28,6 +28,8 @@ const MAX_HELLO: usize = 4096;
 const MAX_CONNECTIONS: usize = 32;
 /// The protocol's version, sent in `hello`'s answer.
 pub const PROTOCOL_VERSION: u32 = 1;
+/// The longest client name kept from `hello` (in characters).
+pub const MAX_CLIENT_NAME: usize = 64;
 
 /// Called after a request is queued, to wake the app's event loop.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -36,6 +38,9 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 pub struct Call {
     pub method: String,
     pub params: Value,
+    /// The name the connection gave in `hello`'s optional `client` (`doc`, `doc mcp`), if
+    /// any. Self-declared, so only informational: any program with the token may say anything.
+    pub client: Option<String>,
     reply: SyncSender<Result<Value, RpcError>>,
     cancelled: Arc<AtomicBool>,
 }
@@ -64,6 +69,7 @@ impl Call {
             Call {
                 method: method.to_owned(),
                 params,
+                client: None,
                 reply,
                 cancelled: Arc::new(AtomicBool::new(false)),
             },
@@ -204,6 +210,7 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
     });
     let mut send = &conn;
     let mut authorized = false;
+    let mut client: Option<String> = None;
     loop {
         let line = if authorized {
             read_line(&mut reader)?
@@ -237,6 +244,9 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
                 if !authorized {
                     reader.get_mut().deadline = None;
                     let _ = conn.set_recv_timeout(None);
+                    // The name is the first hello's: a repeated hello answers the same but
+                    // can't rename the connection mid-way.
+                    client = client_name(&params);
                 }
                 authorized = true;
                 Ok(json!({ "server": "doc-editor", "protocol": PROTOCOL_VERSION }))
@@ -251,7 +261,7 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
         } else if method.is_empty() {
             Err(RpcError::new(codes::INVALID_REQUEST, "no method"))
         } else {
-            ask_app(calls, wake, method, params)
+            ask_app(calls, wake, method, params, client.clone())
         };
         let refused = matches!(&answer, Err(e) if e.code == codes::UNAUTHORIZED);
         send.write_all(response_line(&id, &answer).as_bytes())?;
@@ -263,11 +273,25 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
     Ok(())
 }
 
+/// The client name a `hello` gives, cleaned up for showing: control characters dropped,
+/// spaces trimmed, at most [`MAX_CLIENT_NAME`] characters. `None` without one (older clients).
+pub fn client_name(hello_params: &Value) -> Option<String> {
+    let raw = hello_params.get("client").and_then(Value::as_str)?;
+    let clean: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_CLIENT_NAME)
+        .collect();
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| clean.to_owned())
+}
+
 fn ask_app(
     calls: &Sender<Call>,
     wake: &Wake,
     method: &str,
     params: Value,
+    client: Option<String>,
 ) -> Result<Value, RpcError> {
     let unavailable = || RpcError::new(codes::UNAVAILABLE, "the editor is not answering");
     let (reply, answer) = mpsc::sync_channel(1);
@@ -276,6 +300,7 @@ fn ask_app(
         .send(Call {
             method: method.to_owned(),
             params,
+            client,
             reply,
             cancelled: cancelled.clone(),
         })

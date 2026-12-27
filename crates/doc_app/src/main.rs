@@ -24,6 +24,10 @@ const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 14.0);
 fn init() -> AppState {
     let runtime = ThreadedPluginRuntime::new(PluginManager::new());
     let mut s = AppState::with_plugin_runtime(Box::new(runtime));
+    // A scene (or any headless run) never writes the user's agent activity log.
+    if !scenes::requested() {
+        s.use_activity_data_dir();
+    }
     s.files.pdf_text = pdf_helper::read_pdf_text;
     // Folders or Markdown files passed on the command line (e.g. Linux `Exec=doc-editor %F`).
     let paths: Vec<PathBuf> = rune::extra_args()

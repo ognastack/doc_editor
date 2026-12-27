@@ -18,6 +18,16 @@ pub struct Client {
 impl Client {
     /// Connect and say hello with `token`.
     pub fn connect(endpoint: &str, token: &str) -> Result<Client, RpcError> {
+        Client::connect_as(endpoint, token, None)
+    }
+
+    /// Connect and say hello with `token`, naming this client (`doc`, `doc mcp`) so the
+    /// editor's agent activity log can say who made a change. The name is informational.
+    pub fn connect_as(
+        endpoint: &str,
+        token: &str,
+        client_name: Option<&str>,
+    ) -> Result<Client, RpcError> {
         let unavailable = |e: std::io::Error| {
             RpcError::new(
                 codes::UNAVAILABLE,
@@ -30,16 +40,25 @@ impl Client {
             conn: BufReader::new(stream),
             next_id: 1,
         };
-        client.call("hello", json!({ "token": token }))?;
+        let mut hello = json!({ "token": token });
+        if let Some(name) = client_name {
+            hello["client"] = json!(name);
+        }
+        client.call("hello", hello)?;
         Ok(client)
     }
 
     /// Connect to the editor this process was started from (its terminal sets the variables).
     pub fn from_env() -> Result<Client, RpcError> {
+        Client::from_env_as(None)
+    }
+
+    /// [`Client::from_env`], naming this client in `hello` (see [`Client::connect_as`]).
+    pub fn from_env_as(client_name: Option<&str>) -> Result<Client, RpcError> {
         let endpoint = std::env::var(ENV_ENDPOINT).ok().filter(|e| !e.is_empty());
         let token = std::env::var(ENV_TOKEN).ok().filter(|t| !t.is_empty());
         match (endpoint, token) {
-            (Some(endpoint), Some(token)) => Client::connect(&endpoint, &token),
+            (Some(endpoint), Some(token)) => Client::connect_as(&endpoint, &token, client_name),
             _ => Err(RpcError::new(
                 codes::UNAVAILABLE,
                 format!(

@@ -178,6 +178,49 @@ mod tests {
         assert!(rest.is_empty());
     }
 
+    /// `hello` may name the client; each of its calls carries the name (the first hello's).
+    /// A client that names none (an older `doc`) still connects, and its calls carry none.
+    #[test]
+    fn calls_carry_the_client_name_from_hello() {
+        let (server, _) = running_server();
+        let (endpoint, token) = (server.endpoint().to_owned(), server.token().to_owned());
+        let client = std::thread::spawn(move || {
+            let mut named = Client::connect_as(&endpoint, &token, Some(" doc\u{7} mcp ")).unwrap();
+            // A second hello can't rename the connection.
+            named
+                .call("hello", json!({ "token": token, "client": "You" }))
+                .unwrap();
+            named.call("one", json!({})).unwrap();
+            let mut plain = Client::connect(&endpoint, &token).unwrap();
+            plain.call("two", json!({})).unwrap();
+        });
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while seen.len() < 2 {
+            if let Some(call) = server.try_recv() {
+                seen.push((call.method.clone(), call.client.clone()));
+                call.reply(Ok(json!({})));
+            }
+            assert!(std::time::Instant::now() < deadline, "no call arrived");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        client.join().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                ("one".to_owned(), Some("doc mcp".to_owned())),
+                ("two".to_owned(), None)
+            ]
+        );
+        let long = "x".repeat(200);
+        assert_eq!(
+            server::client_name(&json!({ "client": long })).map(|n| n.len()),
+            Some(server::MAX_CLIENT_NAME)
+        );
+        assert_eq!(server::client_name(&json!({ "client": "  " })), None);
+        assert_eq!(server::client_name(&json!({ "client": 3 })), None);
+    }
+
     #[test]
     fn a_cancelled_call_says_so() {
         let (call, _rx) = Call::for_test("note.append", json!({}));

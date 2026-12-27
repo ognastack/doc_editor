@@ -232,7 +232,7 @@ fn read_stdin() -> Result<String, String> {
 }
 
 fn run(method: &str, params: Value, json_out: bool, spec: Option<&MethodSpec>) -> ExitCode {
-    let result = Client::from_env().and_then(|mut c| c.call(method, params));
+    let result = Client::from_env_as(Some("doc")).and_then(|mut c| c.call(method, params));
     match result {
         Ok(value) => {
             if json_out || spec.is_none() {

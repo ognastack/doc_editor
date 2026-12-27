@@ -1,3 +1,4 @@
+pub mod activity_window;
 pub mod agent_pane;
 pub mod backlinks_pane;
 pub mod clip;

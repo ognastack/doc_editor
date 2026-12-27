@@ -49,6 +49,8 @@ pub enum WindowContent {
     FileViewer { path: PathBuf },
     /// The whole vault's connection graph: every note and what it links to.
     VaultGraph,
+    /// The open vault's agent activity log: what agents changed, and what was refused.
+    AgentActivity,
     /// A live editor for the `index`th Mermaid block of `note`: its source beside the drawn
     /// diagram, written back into the note. It follows renames, and closes when the note goes
     /// to the Trash.
@@ -116,6 +118,7 @@ impl WindowContent {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string()),
             WindowContent::VaultGraph => "Graph".to_owned(),
+            WindowContent::AgentActivity => "Agent Activity".to_owned(),
             WindowContent::Diagram { note, .. } => {
                 format!("Diagram in {}", doc_storage::note_title(note))
             }
@@ -143,7 +146,8 @@ impl WindowContent {
             WindowContent::Probe { note, .. } => note.as_deref(),
             WindowContent::PluginSlot { .. }
             | WindowContent::QuickCapture
-            | WindowContent::VaultGraph => None,
+            | WindowContent::VaultGraph
+            | WindowContent::AgentActivity => None,
         }
     }
 
@@ -156,7 +160,8 @@ impl WindowContent {
             | WindowContent::FileViewer { .. }
             | WindowContent::Probe { .. }
             | WindowContent::PluginSlot { .. }
-            | WindowContent::VaultGraph => WindowScope::Vault,
+            | WindowContent::VaultGraph
+            | WindowContent::AgentActivity => WindowScope::Vault,
             WindowContent::QuickCapture => WindowScope::App,
         }
     }
@@ -171,6 +176,7 @@ impl WindowContent {
             WindowContent::QuickCapture => (480.0, 240.0),
             WindowContent::FileViewer { .. } => (860.0, 720.0),
             WindowContent::VaultGraph => (1040.0, 760.0),
+            WindowContent::AgentActivity => (760.0, 640.0),
             WindowContent::Diagram { .. } => (1100.0, 720.0),
             WindowContent::Drawing { .. } => (1080.0, 780.0),
         }
@@ -214,7 +220,8 @@ impl WindowContent {
             // Follows no note; `react` never asks for this.
             WindowContent::PluginSlot { .. }
             | WindowContent::QuickCapture
-            | WindowContent::VaultGraph => self.clone(),
+            | WindowContent::VaultGraph
+            | WindowContent::AgentActivity => self.clone(),
         }
     }
 }

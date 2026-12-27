@@ -157,7 +157,7 @@ fn call_tool(params: &Value, client: &mut Option<Client>) -> Value {
     // the editor may have taken is not sent again: a write would happen twice.
     for attempt in 0..2 {
         if client.is_none() {
-            match Client::from_env() {
+            match Client::from_env_as(Some("doc mcp")) {
                 Ok(c) => *client = Some(c),
                 Err(e) => return tool_error(&crate::error_text(&e)),
             }

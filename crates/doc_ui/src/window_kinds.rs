@@ -70,7 +70,7 @@ pub enum FileLeft {
 /// Every kind, in the order their `sync` runs: diagram windows before editor windows, so a
 /// closed diagram window's last edits reach its note's buffer before that buffer is closed.
 pub static KINDS: &[&WindowKind] = &[
-    &DIAGRAM, &DRAWING, &NOTE, &FILE, &PLUGIN, &CAPTURE, &GRAPH, &PROBE,
+    &DIAGRAM, &DRAWING, &NOTE, &FILE, &PLUGIN, &CAPTURE, &GRAPH, &ACTIVITY, &PROBE,
 ];
 
 /// The kind of window showing `content`.
@@ -81,6 +81,7 @@ pub fn kind_of(content: &WindowContent) -> &'static WindowKind {
         WindowContent::QuickCapture => &CAPTURE,
         WindowContent::FileViewer { .. } => &FILE,
         WindowContent::VaultGraph => &GRAPH,
+        WindowContent::AgentActivity => &ACTIVITY,
         WindowContent::Diagram { .. } => &DIAGRAM,
         WindowContent::Drawing { .. } => &DRAWING,
         WindowContent::Probe { .. } => &PROBE,
@@ -171,6 +172,18 @@ pub static GRAPH: WindowKind = WindowKind {
     sync: None,
     files_changed: None,
     poll: Some(|s, tx| s.poll_graph_in(crate::state::graph::GraphWhich::Vault, tx)),
+    file_left: FileLeft::Stays,
+};
+
+/// The open vault's agent activity log.
+pub static ACTIVITY: WindowKind = WindowKind {
+    name: "activity",
+    view: view::activity_content,
+    command: None,
+    key: None,
+    sync: Some(AppState::sync_activity_window),
+    files_changed: None,
+    poll: None,
     file_left: FileLeft::Stays,
 };
 
@@ -359,6 +372,7 @@ mod tests {
             | WindowContent::QuickCapture
             | WindowContent::FileViewer { .. }
             | WindowContent::VaultGraph
+            | WindowContent::AgentActivity
             | WindowContent::Diagram { .. }
             | WindowContent::Drawing { .. }
             | WindowContent::Probe { .. } => {}
@@ -380,6 +394,7 @@ mod tests {
                 path: "a.png".into(),
             },
             WindowContent::VaultGraph,
+            WindowContent::AgentActivity,
             WindowContent::Diagram {
                 note: "a.md".into(),
                 index: 0,
@@ -621,6 +636,7 @@ mod tests {
             r#"{"kind":"quick_capture"}"#,
             r#"{"kind":"file_viewer","path":"a.png"}"#,
             r#"{"kind":"vault_graph"}"#,
+            r#"{"kind":"agent_activity"}"#,
             r#"{"kind":"diagram","note":"a.md","index":0}"#,
             r#"{"kind":"drawing","file":"Drawings/a.svg"}"#,
             r#"{"kind":"probe","label":"p","note":null}"#,

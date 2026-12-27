@@ -233,6 +233,14 @@ impl AppState {
         if self.windows.registry.set_focus(&key, focused) {
             self.close_transient_overlays();
         }
+        if self
+            .windows
+            .registry
+            .get(&key)
+            .is_some_and(|e| e.content == WindowContent::AgentActivity)
+        {
+            self.activity_focus_changed(focused);
+        }
         // A late event from a window that is already gone says nothing about where the
         // user is: it must not drop work handed to the main window.
         if !focused || (key != MAIN_WINDOW && self.windows.registry.get(&key).is_none()) {
