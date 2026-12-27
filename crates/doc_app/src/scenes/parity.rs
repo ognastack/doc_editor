@@ -47,6 +47,17 @@ fn headless(scene: fn(&mut AppState), mode: ThemeMode) -> Runtime<AppState> {
     let mut rt = App::new(spec).headless_runtime(SIZE, Env::new(true, 1.0));
     scene(&mut rt.state);
     rt.state.kernel.config.theme = mode;
+    // A diagram window writes its draft into the note 350 ms after the last edit, so whether
+    // a scene settles before or after that write would depend on the machine's speed. Make
+    // every pending write due now, so it lands on the first frame on every machine.
+    let due = std::time::Instant::now()
+        .checked_sub(doc_ui::state::diagrams::DIAGRAM_WRITE_DELAY * 2)
+        .unwrap_or_else(std::time::Instant::now);
+    for draft in rt.state.windows.diagram_drafts.values_mut() {
+        if draft.pending_since.is_some() {
+            draft.pending_since = Some(due);
+        }
+    }
     rt
 }
 
