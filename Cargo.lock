@@ -541,6 +541,7 @@ dependencies = [
  "doc_markdown",
  "doc_plugin_api",
  "doc_storage",
+ "doc_theme",
  "doc_web",
  "encoding_rs",
  "pdf-extract",
@@ -624,6 +625,9 @@ dependencies = [
 [[package]]
 name = "doc_theme"
 version = "0.1.0"
+dependencies = [
+ "rune-toml",
+]
 
 [[package]]
 name = "doc_ui"
@@ -2497,6 +2501,11 @@ dependencies = [
 
 [[package]]
 name = "rune-time"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=a2c59a478a24bd14e40f8fa09a563a23b5135cd9#a2c59a478a24bd14e40f8fa09a563a23b5135cd9"
+
+[[package]]
+name = "rune-toml"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=a2c59a478a24bd14e40f8fa09a563a23b5135cd9#a2c59a478a24bd14e40f8fa09a563a23b5135cd9"
 

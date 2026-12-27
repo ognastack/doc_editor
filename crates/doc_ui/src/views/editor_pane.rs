@@ -110,6 +110,7 @@ pub fn note_code_editor(
             Some(key) => format!("window-editor-{key}"),
         })
         .language("markdown")
+        .style(theme.editor_style)
         .wrap(true)
         .tab_width(2)
         // The editor only makes its own scroll viewport when given a fixed height; the pane's

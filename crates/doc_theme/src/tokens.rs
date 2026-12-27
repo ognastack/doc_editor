@@ -195,7 +195,7 @@ group! {
 // Tier 3: parts.
 
 /// A control's box at one size.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ControlBox {
     pub height: f32,
     pub padding_x: f32,
@@ -218,7 +218,7 @@ impl Dense for ControlBox {
 pub type BySize<T> = [T; 5];
 
 /// A switch's track and knob.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SwitchBox {
     pub track_width: f32,
     pub track_height: f32,
@@ -932,6 +932,26 @@ group! {
 }
 
 plain_group! {
+    /// The Appearance window.
+    pub struct AppearanceTokens {
+        /// The settings column's widest.
+        dim content_width: f32,
+        /// Between the window's sections, and between a section's title and its body.
+        dim section_gap: f32,
+        dim heading_gap: f32,
+        /// A theme card: its width, its mock-up's height, the gap between cards.
+        dim card_width: f32,
+        dim mock_height: f32,
+        dim card_gap: f32,
+        /// An accent swatch's side.
+        value swatch: f32,
+        /// A setting's label column, and a text field's width.
+        dim label_width: f32,
+        dim field_width: f32,
+    }
+}
+
+plain_group! {
     /// The review and agent activity windows.
     pub struct ReviewTokens {
         /// A notice on a change (not undone, can't be applied, changed since shown); its colours
@@ -1017,7 +1037,7 @@ group! {
 // ---------------------------------------------------------------------------------------------
 
 /// Every design value of one theme in one mode.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tokens<C = crate::Rgba> {
     /// The theme's name.
     pub name: String,
@@ -1071,6 +1091,7 @@ pub struct Tokens<C = crate::Rgba> {
     pub sidebar: SidebarTokens<C>,
     pub file_view: FileViewTokens<C>,
     pub review: ReviewTokens,
+    pub appearance: AppearanceTokens,
     pub links: LinkTokens<C>,
     pub welcome: WelcomeTokens<C>,
     pub plugin_ui: PluginUiTokens<C>,
@@ -1135,6 +1156,7 @@ impl<C: Copy> Tokens<C> {
             sidebar: self.sidebar.densified(k),
             file_view: self.file_view.densified(k),
             review: self.review.densified(k),
+            appearance: self.appearance.densified(k),
             links: self.links.densified(k),
             welcome: self.welcome.densified(k),
             agent: self.agent.densified(k),
@@ -1193,6 +1215,7 @@ impl<C: Copy> Tokens<C> {
             sidebar: self.sidebar.map_colors(f),
             file_view: self.file_view.map_colors(f),
             review: self.review.map_colors(f),
+            appearance: self.appearance.map_colors(f),
             links: self.links.map_colors(f),
             welcome: self.welcome.map_colors(f),
             agent: self.agent.map_colors(f),

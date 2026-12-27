@@ -17,7 +17,7 @@ pub enum R {
 }
 
 /// Corner radii, in points.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RadiusScale {
     pub none: f32,
     pub xs: f32,
@@ -93,7 +93,7 @@ impl Space {
 }
 
 /// Spacing between and inside elements, in points, before [`Density`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpaceScale {
     /// One value per [`Space::ALL`] step.
     pub steps: [f32; 15],
@@ -158,7 +158,7 @@ pub enum IconSize {
 }
 
 /// Icon sizes, in points.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct IconScale {
     pub xs: f32,
     pub sm: f32,
@@ -220,7 +220,7 @@ impl<C: Copy> Shadow<C> {
 }
 
 /// Shadows as data: lists of layers painted in order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Elevation<C = crate::Rgba> {
     /// Cards and raised controls.
     pub raised: Vec<Shadow<C>>,
@@ -258,7 +258,7 @@ impl<C: Copy> Elevation<C> {
 }
 
 /// One text style: size, weight and line height in points.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextStyle {
     pub size: f32,
     pub weight: f32,
@@ -291,7 +291,7 @@ pub struct Fonts {
 }
 
 /// The type scale (data only; the UI layer turns it into its text styles).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Typography {
     pub fonts: Fonts,
     /// Controls and body copy.
@@ -309,19 +309,21 @@ pub struct Typography {
     pub text_xsmall: TextStyle,
     pub text_xsmall_medium: TextStyle,
     pub mono: TextStyle,
+    /// The note editor's text (monospaced in Classic).
+    pub editor: TextStyle,
     /// The UI's overall zoom (1 is as designed).
     pub ui_scale: f32,
 }
 
 /// A spring: perceptual duration in seconds and bounce (−1 to 1, 0 critically damped).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spring {
     pub duration: f32,
     pub bounce: f32,
 }
 
 /// How things move.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Motion {
     /// Controls changing state (switches, checkboxes, colours).
     pub control: Spring,

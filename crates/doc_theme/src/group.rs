@@ -13,6 +13,9 @@
 //! - `dim name: Type` — a spacing or a size ([`Dense`]): scaled by the theme's density;
 //! - `value name: Type` — any other `Clone` value (a stroke, a radius, an amount), copied as
 //!   is.
+//!
+//! Each group also gets a [`crate::Visit`] impl from the same list, so every field has a key in
+//! a theme file (`row.radius`, `states.danger.bg`) without a second list to keep in step.
 
 /// A spacing or a size, which [`crate::Density`] scales.
 pub trait Dense: Sized {
@@ -57,7 +60,7 @@ macro_rules! group {
     };
     (@munch [$($meta:tt)*] $name:ident [$($fields:tt)*] [$(($kind:ident $f:ident))*]) => {
         $($meta)*
-        #[derive(Clone, Debug, PartialEq)]
+        #[derive(Clone, Debug, PartialEq, Default)]
         pub struct $name<C = $crate::Rgba> {
             $($fields)*
         }
@@ -80,6 +83,14 @@ macro_rules! group {
                         $f: $crate::group!(@map $kind self.$f, f),
                     )*
                 }
+            }
+        }
+
+        impl $crate::Visit for $name<$crate::Rgba> {
+            fn visit(&mut self, path: &mut String, f: &mut dyn FnMut(&str, $crate::Slot<'_>)) {
+                $(
+                    $crate::visit::field(path, stringify!($f), &mut self.$f, f);
+                )*
             }
         }
     };
@@ -110,7 +121,7 @@ macro_rules! plain_group {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Clone, Debug, PartialEq)]
+        #[derive(Clone, Debug, PartialEq, Default)]
         pub struct $name {
             $(
                 $(#[$fmeta])*
@@ -132,6 +143,14 @@ macro_rules! plain_group {
             /// A copy: the group has no colours.
             pub fn map_colors<C, D>(&self, _f: &mut impl FnMut(C) -> D) -> $name {
                 self.clone()
+            }
+        }
+
+        impl $crate::Visit for $name {
+            fn visit(&mut self, path: &mut String, f: &mut dyn FnMut(&str, $crate::Slot<'_>)) {
+                $(
+                    $crate::visit::field(path, stringify!($field), &mut self.$field, f);
+                )*
             }
         }
     };
