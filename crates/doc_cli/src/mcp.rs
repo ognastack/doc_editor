@@ -7,7 +7,7 @@
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use doc_api::{Client, METHODS, MethodSpec, RpcError, codes};
+use doc_api::{Client, METHODS, MethodKind, MethodSpec, RpcError, codes};
 use serde_json::{Map, Value, json};
 
 /// The MCP version answered when the client asks for one we don't know.
@@ -70,7 +70,7 @@ fn handle(line: &str, client: &mut Option<Client>) -> Option<Value> {
                 "protocolVersion": asked,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "doc-editor", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": crate::guide(),
+                "instructions": crate::guide(true),
             })
         }
         "ping" => json!({}),
@@ -116,12 +116,27 @@ fn tool(m: &MethodSpec) -> Value {
         .filter(|p| p.required)
         .map(|p| p.name)
         .collect();
+    // Every tool is listed whatever the user allows; one the user's settings can refuse says
+    // so, so an agent isn't surprised (and tells the user why).
+    let description = match m.kind {
+        MethodKind::Write => format!(
+            "{} Changes notes: refused when the user lets agents only read this vault, or \
+             change notes only in some folders.",
+            m.summary
+        ),
+        MethodKind::Ui => format!(
+            "{} Changes no note, but can be refused when the user has turned agent access \
+             off.",
+            m.summary
+        ),
+        MethodKind::Read => m.summary.to_owned(),
+    };
     json!({
         "name": m.tool_name(),
-        "description": m.summary,
+        "description": description,
         "inputSchema": { "type": "object", "properties": properties, "required": required },
         "annotations": {
-            "readOnlyHint": !m.writes,
+            "readOnlyHint": !m.writes(),
             // Replacing text or moving a note changes what was there; adding doesn't.
             "destructiveHint": matches!(m.name, "note.write" | "note.edit" | "note.rename"),
         },
@@ -156,7 +171,7 @@ fn call_tool(params: &Value, client: &mut Option<Client>) -> Value {
                     "isError": false,
                 });
             }
-            Err(e) if e.code == codes::UNAVAILABLE && attempt == 0 && !m.writes => {
+            Err(e) if e.code == codes::UNAVAILABLE && attempt == 0 && !m.writes() => {
                 *client = None;
             }
             Err(e) if e.code == codes::UNAVAILABLE => {
@@ -173,8 +188,16 @@ fn tool_error(message: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": message }], "isError": true })
 }
 
+/// What starts a tool error the user's access settings caused, so the agent stops trying.
+const FORBIDDEN_PREFIX: &str = "Refused by the user's settings (don't retry): ";
+
 fn rpc_tool_error(e: &RpcError) -> Value {
-    tool_error(&crate::error_text(e))
+    let text = crate::error_text(e);
+    if e.code == codes::FORBIDDEN {
+        let text = text.strip_prefix("doc: ").unwrap_or(&text);
+        return tool_error(&format!("{FORBIDDEN_PREFIX}{text}"));
+    }
+    tool_error(&text)
 }
 
 #[cfg(test)]
@@ -206,6 +229,34 @@ mod tests {
         let append = tools.iter().find(|t| t["name"] == "note_append").unwrap();
         assert_eq!(append["inputSchema"]["required"], json!(["note", "text"]));
         assert_eq!(append["annotations"]["readOnlyHint"], false);
+        assert!(append["description"].as_str().unwrap().contains("refused"));
+        let read = tools.iter().find(|t| t["name"] == "note_read").unwrap();
+        assert!(!read["description"].as_str().unwrap().contains("refused"));
+        let open = tools.iter().find(|t| t["name"] == "editor_open").unwrap();
+        assert!(open["description"].as_str().unwrap().contains("refused"));
+    }
+
+    #[test]
+    fn a_refusal_by_the_users_settings_says_not_to_retry() {
+        let e = RpcError::new(
+            codes::FORBIDDEN,
+            "Agents can only read this vault. You can allow writing in the Agent panel's \
+             Access settings.",
+        );
+        let r = rpc_tool_error(&e);
+        assert_eq!(r["isError"], true);
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("Refused by the user's settings (don't retry): Agents can only"),
+            "{text}"
+        );
+        let other = rpc_tool_error(&RpcError::new(codes::NOT_FOUND, "no note"));
+        assert!(
+            !other["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Refused")
+        );
     }
 
     #[test]

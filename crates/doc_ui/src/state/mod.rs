@@ -1,4 +1,5 @@
 mod agent;
+pub mod agent_access;
 mod callouts;
 mod capture;
 pub mod clip;
@@ -218,6 +219,9 @@ pub struct AppState {
     pub terminal: terminal::TerminalPanel,
     /// The editor API's server, started with the first terminal (see `state::api`).
     pub api: Option<doc_api::Server>,
+    /// An `editor.open` held for the next frame: at most one is answered per frame, so a
+    /// caller can't flick the user's tabs (and run plugins' on-open hooks) many times a frame.
+    pub api_deferred: Option<doc_api::Call>,
     pub agent_detection_done: bool,
     /// Login-shell `PATH`, resolved once in the background (GUI launches get a minimal `PATH`).
     pub login_path: agent::LoginPath,
@@ -245,6 +249,11 @@ pub struct AppState {
 
     // Disable disk config persistence during headless test scenes
     pub persist_enabled: bool,
+    /// The config file saves go to (the user's, unless a test points elsewhere).
+    pub config_path: Option<PathBuf>,
+    /// Vaults whose agent access change couldn't be saved: it applies until the app quits, so
+    /// re-reading the access settings from the file keeps this process's entries for them.
+    pub unsaved_access_roots: Vec<PathBuf>,
 }
 
 impl AppState {
@@ -293,6 +302,7 @@ impl AppState {
             agent: AgentPanel::default(),
             terminal: terminal::TerminalPanel::default(),
             api: None,
+            api_deferred: None,
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
             windows: Default::default(),
@@ -305,6 +315,8 @@ impl AppState {
             status_message: None,
             quit_held_at: None,
             persist_enabled: true,
+            config_path: AppConfig::default_config_path(),
+            unsaved_access_roots: Vec::new(),
         };
         {
             let prefs = &state.kernel.config.agent;
@@ -725,9 +737,14 @@ impl AppState {
         }
     }
 
+    /// Write the config to disk (when `persist_enabled`). The agent access settings are
+    /// taken from the file as it is: they are saved on their own when they change (see
+    /// `state::agent_access`), so this never undoes another app process's access change.
     pub fn persist_config(&self) {
-        if self.persist_enabled {
-            let _ = self.kernel.config.save_default();
+        if self.persist_enabled
+            && let Some(path) = &self.config_path
+        {
+            let _ = self.kernel.config.save_keeping_agent_access_to(path);
         }
     }
 }

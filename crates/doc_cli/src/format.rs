@@ -45,7 +45,11 @@ pub fn help(m: &MethodSpec) -> String {
     out.push_str(&format!(
         "\nMethod: {}{}",
         m.name,
-        if m.writes { " (changes the vault)" } else { "" }
+        if m.writes() {
+            " (changes the vault)"
+        } else {
+            ""
+        }
     ));
     out
 }
@@ -64,10 +68,38 @@ pub fn error(e: &RpcError) -> String {
             codes::CONFLICT => {
                 out.push_str(&format!("\n  current hash: {}", s(&data["current_hash"])));
             }
+            codes::FORBIDDEN => {
+                let folders: Vec<&str> = list(data, "allowed_folders").map(s).collect();
+                if data.get("allowed_folders").is_some() {
+                    match folders.as_slice() {
+                        [] => out.push_str("\n  allowed folders: none"),
+                        some => out.push_str(&format!("\n  allowed folders: {}", some.join(", "))),
+                    }
+                }
+                let notes: Vec<&str> = list(data, "notes").map(s).collect();
+                if !notes.is_empty() {
+                    out.push_str("\n  notes outside them:");
+                    for n in notes {
+                        out.push_str(&format!("\n    {n}"));
+                    }
+                }
+            }
             _ => {}
         }
     }
     out
+}
+
+/// `doc info`'s access line: the level, and where writes may go when folders limit them.
+fn access_line(access: &str, write_folders: &Value) -> String {
+    let Some(folders) = write_folders.as_array() else {
+        return format!("access: {access}");
+    };
+    let folders: Vec<&str> = folders.iter().filter_map(Value::as_str).collect();
+    match folders.as_slice() {
+        [] => format!("access: {access} (writes nowhere: no folders allowed)"),
+        some => format!("access: {access} (writes only in {})", some.join(", ")),
+    }
 }
 
 fn issues(v: &Value) -> String {
@@ -108,6 +140,9 @@ pub fn print(method: &str, v: &Value) {
             println!("folder: {}", s(&v["root"]));
             if let Some(active) = v["active"].as_str() {
                 println!("active: {active}");
+            }
+            if let Some(access) = v["access"].as_str() {
+                println!("{}", access_line(access, &v["write_folders"]));
             }
         }
         "notes.list" => {
@@ -252,6 +287,35 @@ pub fn print(method: &str, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_lists_the_allowed_folders_and_the_notes_outside() {
+        let e = RpcError::new(codes::FORBIDDEN, "Agents can only change notes in Drafts.")
+            .with_data(json!({"path": "Top.md", "allowed_folders": ["Drafts", "Research"]}));
+        assert_eq!(
+            error(&e),
+            "doc: Agents can only change notes in Drafts.\n  allowed folders: Drafts, Research"
+        );
+        let e = RpcError::new(codes::FORBIDDEN, "Renaming would rewrite links.")
+            .with_data(json!({"notes": ["Private/Diary.md"], "allowed_folders": []}));
+        assert_eq!(
+            error(&e),
+            "doc: Renaming would rewrite links.\n  allowed folders: none\n  notes outside \
+             them:\n    Private/Diary.md"
+        );
+        assert_eq!(
+            access_line("read_write", &Value::Null),
+            "access: read_write"
+        );
+        assert_eq!(
+            access_line("read_write", &json!([])),
+            "access: read_write (writes nowhere: no folders allowed)"
+        );
+        assert_eq!(
+            access_line("read_only", &json!(["Drafts"])),
+            "access: read_only (writes only in Drafts)"
+        );
+    }
     use serde_json::json;
 
     #[test]

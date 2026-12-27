@@ -20,6 +20,7 @@ use doc_storage::{
     StorageError, is_markdown_path, normalize_slash_path, should_ignore_entry, word_and_char_count,
 };
 
+use crate::agent_access::{AccessRefusal, AgentOp};
 use crate::workspace::WorkspaceKernel;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +37,14 @@ pub enum AgentFsError {
     Changed(PathBuf),
     /// The file no longer exists at this path (renamed or deleted).
     Gone(PathBuf),
+    /// The user lets agents write only in some folders, and `path` is in none of them.
+    NotAllowed {
+        path: PathBuf,
+        /// The allowed folders, as the user entered them.
+        folders: Vec<String>,
+    },
+    /// The vault's access level doesn't allow it (off, or read only for a write).
+    Refused(AccessRefusal),
     Io(String),
 }
 
@@ -63,6 +72,10 @@ impl fmt::Display for AgentFsError {
                 p.display()
             ),
             Self::Gone(p) => write!(f, "{} no longer exists (renamed or deleted)", p.display()),
+            Self::NotAllowed { path, folders } => {
+                f.write_str(&crate::agent_access::not_allowed_message(path, folders))
+            }
+            Self::Refused(why) => why.fmt(f),
             Self::Io(e) => write!(f, "{e}"),
         }
     }
@@ -207,6 +220,8 @@ impl WorkspaceKernel {
         line: Option<u32>,
         limit: Option<u32>,
     ) -> Result<String, AgentFsError> {
+        self.check_agent_op(AgentOp::Read)
+            .map_err(AgentFsError::Refused)?;
         let rel = self.agent_rel_path(abs)?;
         let content = match self.buffers.position_by_path(&rel) {
             Some(idx) => self.buffers.buffers[idx].content.clone(),
@@ -224,9 +239,25 @@ impl WorkspaceKernel {
     }
 
     /// Serve `fs/write_text_file`. Open notes are edited in their buffer; other files are written
-    /// to disk (atomically) and re-indexed.
+    /// to disk (atomically) and re-indexed. Refused unless the vault's access level allows
+    /// writing, and outside the allowed folders when writes are limited to them (see
+    /// [`Self::check_agent_write`]). The write goes to the path that was checked.
     pub fn agent_write(&mut self, abs: &Path, content: &str) -> Result<AgentWrite, AgentFsError> {
+        self.check_agent_op(AgentOp::Write)
+            .map_err(AgentFsError::Refused)?;
         let rel = self.agent_rel_path(abs)?;
+        self.check_agent_write(&rel)?;
+        self.write_agent_text(rel, content)
+    }
+
+    /// Write `content` to vault path `rel` (already confined by [`Self::agent_rel_path`]) as an
+    /// agent's edit, to exactly that path, without the access checks: the caller has made them
+    /// on this `rel`.
+    pub(crate) fn write_agent_text(
+        &mut self,
+        rel: PathBuf,
+        content: &str,
+    ) -> Result<AgentWrite, AgentFsError> {
         if let Some(idx) = self.buffers.position_by_path(&rel) {
             if self.buffers.buffers[idx].conflict_on_disk {
                 // Neither side would be safe: autosave is paused for this note, and the user's
@@ -399,6 +430,10 @@ mod tests {
         }
         let mut k = WorkspaceKernel::default();
         k.open_local_vault(dir.path(), None).unwrap();
+        // These tests are about what a write does; the access level has its own tests.
+        let vault = k.vault_root().unwrap().to_path_buf();
+        k.config
+            .set_api_access_for(&vault, doc_storage::config::ApiAccess::ReadWrite);
         let root = k.agent_vault_root().unwrap();
         (dir, k, root)
     }

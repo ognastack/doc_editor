@@ -31,6 +31,10 @@ pub mod codes {
     pub const DISK_CONFLICT: i64 = -32013;
     /// The editor didn't answer in time, or is closing.
     pub const UNAVAILABLE: i64 = -32014;
+    /// The user's settings for this vault don't let agents do this (access is off, read only,
+    /// or writes are limited to some folders). Only the user can change it, in the editor; a
+    /// caller shouldn't retry. `doc` exits with code 4.
+    pub const FORBIDDEN: i64 = -32015;
 }
 
 /// An error answer.

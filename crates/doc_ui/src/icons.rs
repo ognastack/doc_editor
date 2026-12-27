@@ -305,3 +305,16 @@ pub static OUTLINE: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2.5 3.5h11M5 6.5h8.5M5 9.5h8.5M7.5 12.5h6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" fill="none"/>"#,
 };
+
+pub static FOLDER: Icon = Icon {
+    name: "doc-folder",
+    view: 16.0,
+    body: r#"<path d="M2.25 4.25A1.25 1.25 0 0 1 3.5 3h2.6l1.35 1.5h5.05a1.25 1.25 0 0 1 1.25 1.25v6a1.25 1.25 0 0 1-1.25 1.25h-9a1.25 1.25 0 0 1-1.25-1.25v-7.5Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// What agents may do in the vault (the status bar's access indicator).
+pub static SHIELD: Icon = Icon {
+    name: "doc-shield",
+    view: 16.0,
+    body: r#"<path d="M8 1.75 13 3.5v4.1c0 3-2.1 5.4-5 6.65-2.9-1.25-5-3.65-5-6.65V3.5L8 1.75Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/>"#,
+};

@@ -24,7 +24,14 @@ Usage:
   doc call <method> [json-params]
 
 Give - for a text argument to read it from standard input.
---json prints the editor's whole answer as JSON.";
+--json prints the editor's whole answer as JSON.
+
+Exit codes: 0 done, 1 the editor refused or failed the request, 2 wrong arguments,
+3 the editor isn't reachable, 4 the user's settings don't allow it (don't retry; tell the
+user, who can change it in the Agent panel's Access settings).";
+
+/// The exit code for a request the user's access settings refuse.
+const EXIT_FORBIDDEN: u8 = 4;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,7 +56,7 @@ fn main() -> ExitCode {
             }
         },
         Some("guide") => {
-            println!("{}", guide());
+            println!("{}", guide(false));
             ExitCode::SUCCESS
         }
         Some("mcp") => mcp::serve(),
@@ -250,13 +257,28 @@ fn run(method: &str, params: Value, json_out: bool, spec: Option<&MethodSpec>) -
             } else {
                 eprintln!("{}", format::error(&e));
             }
-            ExitCode::from(if e.code == codes::UNAVAILABLE { 3 } else { 1 })
+            ExitCode::from(match e.code {
+                codes::UNAVAILABLE => 3,
+                codes::FORBIDDEN => EXIT_FORBIDDEN,
+                _ => 1,
+            })
         }
     }
 }
 
-/// How an agent should use the vault: printed by `doc guide`, and given to MCP clients.
-pub fn guide() -> String {
+/// How an agent should use the vault: printed by `doc guide`, and given to MCP clients
+/// (`for_mcp`: naming the MCP tools where it matters).
+pub fn guide(for_mcp: bool) -> String {
+    let info = if for_mcp {
+        "The vault_info tool"
+    } else {
+        "`doc info`"
+    };
+    let refused = if for_mcp {
+        "A refused tool call says \"Refused by the user's settings (don't retry)\""
+    } else {
+        "A refused command exits with code 4"
+    };
     format!(
         "\
 This folder is a Doc Editor vault: Markdown notes linked with [[wikilinks]]. The editor is open
@@ -279,6 +301,12 @@ the files directly:
 
 A <note> is a vault path (Research/Editors.md) or a link name (Editors). Text arguments given
 as - are read from standard input. Changes go into the editor (undoable, listed for review).
+
+The user decides what you may do in this vault. {info} shows it: access read_only or
+read_write, and write_folders, the only folders you may change notes in (null: anywhere; an
+empty list: nowhere). When access is off, every request is refused, that one included.
+{refused} and says why: tell the user instead of working around it (only they can change it,
+in the Agent panel's Access settings). Reading isn't limited by folders.
 
 Commands:
 {}",
@@ -384,7 +412,10 @@ mod tests {
 
     #[test]
     fn every_command_has_help_and_the_guide_lists_them() {
-        let g = guide();
+        let g = guide(false);
+        assert!(g.contains("doc info") && g.contains("code 4"));
+        let m = guide(true);
+        assert!(m.contains("vault_info") && !m.contains("`doc info`"));
         for m in METHODS {
             assert!(format::help(m).contains(m.command));
             assert!(g.contains(&format!("doc {}", m.command)));

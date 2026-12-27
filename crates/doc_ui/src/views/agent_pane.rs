@@ -2,9 +2,13 @@
 
 use doc_agent::transcript::{PermissionEntry, ToolEntry};
 use doc_agent::{AgentCommand, PRESETS, TranscriptItem, acp};
+use doc_storage::config::{ApiAccess, WriteScope};
 use rune::{El, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, TextArea, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Markdown, RadioGroup, RadioItem, TextArea, TextInput,
+};
 
+use crate::state::agent_access::access_label;
 use crate::state::{AgentStatus, AppState, CUSTOM_PRESET, NoteJump};
 use crate::theme::EditorTheme;
 
@@ -15,6 +19,8 @@ pub fn agent_view(s: &AppState, theme: &EditorTheme) -> El {
     let running = s.agent.handle.is_some();
     let body = if !s.has_vault() {
         message_body(theme, "Open a vault to use a coding agent.")
+    } else if s.agent.settings_open {
+        settings_body(s, theme)
     } else if !running && s.agent.transcript.items.is_empty() {
         setup_body(s, theme)
     } else {
@@ -31,10 +37,306 @@ pub fn agent_view(s: &AppState, theme: &EditorTheme) -> El {
     if !s.agent.changes.is_empty() {
         pane = pane.child(changes_section(s, theme));
     }
-    if running || !s.agent.transcript.items.is_empty() {
+    if (running || !s.agent.transcript.items.is_empty()) && !s.agent.settings_open {
         pane = pane.child(composer(s, theme));
     }
     pane
+}
+
+/// The access settings on their own, from the panel's Access button or the status bar.
+fn settings_body(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let content = col()
+        .w_full()
+        .padding(14.0)
+        .gap(12.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    text(format!("What agents can do in “{}”", s.kernel.vault_name()))
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    Button::new("Done")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .on_press(|s: &mut AppState| s.close_agent_settings())
+                        .build(k)
+                        .key("agent-settings-done"),
+                ),
+        )
+        .child(access_section(s, theme));
+    col()
+        .key("agent-settings-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(content)
+}
+
+/// What agents may do in this vault: the access level, and where they may change notes. Both
+/// cover the agent panel's agent and terminal tools (`doc`, its MCP server) alike.
+fn access_section(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let access = s.api_access();
+    let item = |level: ApiAccess, key: &'static str, detail: &'static str| {
+        RadioItem::new(access_label(level), access == level)
+            .key(key)
+            .description(detail)
+            .on_select(move |s: &mut AppState| s.set_api_access(level))
+    };
+    let levels = RadioGroup::new()
+        .key("agent-access-level")
+        .label("Agents can")
+        .hide_label()
+        .gap(8.0)
+        .item(item(
+            ApiAccess::Off,
+            "agent-access-off",
+            "Nothing: every request is refused.",
+        ))
+        .item(item(
+            ApiAccess::ReadOnly,
+            "agent-access-read",
+            "Read, search and follow links, and show you a note. No changes.",
+        ))
+        .item(item(
+            ApiAccess::ReadWrite,
+            "agent-access-write",
+            "Also create, edit and rename notes. You can review and revert each change.",
+        ))
+        .build(k);
+    let small = |t: &str| {
+        text(t.to_owned())
+            .font(k.ty.text_small)
+            .color(c.text_muted)
+            .wrap()
+    };
+
+    let mut section = col()
+        .key("agent-access")
+        .w_full()
+        .gap(10.0)
+        .child(
+            text("AGENTS CAN")
+                .font(k.ty.small_medium)
+                .color(c.text_faint),
+        )
+        .child(small(
+            "Covers changes made through the editor: this panel's agent and terminal tools (the \
+             doc command and its MCP server).",
+        ))
+        .child(levels)
+        .child(
+            col()
+                .key("agent-access-not-a-sandbox")
+                .w_full()
+                .px(10.0)
+                .py(7.0)
+                .radius(6.0)
+                .fill(c.layer_01)
+                .child(small(
+                    "Agents that run their own commands or file tools aren't limited by these \
+                     settings: use the agent's own permission settings for those. These settings \
+                     are kept out of the vault, so writing notes can't change them.",
+                )),
+        )
+        .child(
+            text("WHERE AGENTS CAN CHANGE NOTES")
+                .font(k.ty.small_medium)
+                .color(c.text_faint),
+        );
+
+    let scope = s.agent_write_scope();
+    let scope_item = |value: WriteScope, label: &'static str, key: &'static str, detail| {
+        RadioItem::new(label, scope == value)
+            .key(key)
+            .description(detail)
+            .on_select(move |s: &mut AppState| s.set_agent_write_scope(value))
+    };
+    section = section.child(
+        RadioGroup::new()
+            .key("agent-write-scope")
+            .label("Where agents can change notes")
+            .hide_label()
+            .gap(8.0)
+            .item(scope_item(
+                WriteScope::Anywhere,
+                "Anywhere in this vault",
+                "agent-scope-anywhere",
+                "Any note, in any folder.",
+            ))
+            .item(scope_item(
+                WriteScope::OnlyFolders,
+                "Only in these folders",
+                "agent-scope-folders",
+                "Notes inside the folders listed below. With none listed, nowhere.",
+            ))
+            .build(k),
+    );
+    section = section.child(
+        row()
+            .key("agent-reading-not-limited")
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .child(rune::icon(&crate::icons::FOLDER, 12.0).color(c.icon_muted))
+            .child(
+                text("Reading isn't limited by folders: agents can read the whole vault.")
+                    .font(k.ty.small_medium)
+                    .color(c.text_base)
+                    .wrap(),
+            ),
+    );
+    if scope == WriteScope::Anywhere {
+        return section;
+    }
+
+    let rows = s.agent_folder_rows();
+    if rows.is_empty() {
+        section = section.child(
+            row()
+                .key("agent-folders-empty")
+                .w_full()
+                .px(10.0)
+                .py(7.0)
+                .radius(6.0)
+                .fill(c.layer_01)
+                .child(
+                    text("No folders yet: agents can't change any note")
+                        .font(k.ty.text_small)
+                        .color(c.text_faint),
+                ),
+        );
+    }
+    for folder in rows {
+        let remove = folder.name.clone();
+        let mut name = row().gap(6.0).center_y().shrink().min_w(0.0).child(
+            rune::icon(&crate::icons::FOLDER, 12.0).color(if folder.missing {
+                c.icon_faint
+            } else {
+                c.icon_muted
+            }),
+        );
+        name = name.child(
+            text(format!("{}/", folder.name))
+                .font(k.ty.mono)
+                .color(if folder.missing {
+                    c.text_faint
+                } else {
+                    c.text_base
+                })
+                .truncate(),
+        );
+        if folder.missing {
+            name = name.child(
+                text("(not found)")
+                    .font(k.ty.small)
+                    .color(c.warning.fg)
+                    .help("This folder isn't in the vault now (renamed or deleted)"),
+            );
+        }
+        section = section.child(
+            row()
+                .key(format!("agent-folder-{}", folder.name))
+                .w_full()
+                .pl(10.0)
+                .pr(4.0)
+                .py(3.0)
+                .gap(8.0)
+                .radius(6.0)
+                .center_y()
+                .justify_between()
+                .fill(c.layer_01)
+                .border(1.0, c.border_muted.alpha(0.6))
+                .child(name)
+                .child(
+                    Button::new("Remove")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut AppState| s.agent_remove_write_folder(&remove))
+                        .build(k)
+                        .key(format!("agent-folder-remove-{}", folder.name)),
+                ),
+        );
+    }
+
+    section = section.child(
+        row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .child(
+                row().grow(1.0).min_w(0.0).child(
+                    TextInput::new(&s.agent.folder_input)
+                        .placeholder("Folder, e.g. Research")
+                        .width(None)
+                        .on_edit(|s: &mut AppState| {
+                            s.agent.folder_error = None;
+                            &mut s.agent.folder_input
+                        })
+                        .on_submit(|s: &mut AppState, _| s.agent_add_typed_folder())
+                        .build(k)
+                        .key("agent-folder-input"),
+                ),
+            )
+            .child(
+                Button::new("Add")
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .disabled(s.agent.folder_input.text.trim().is_empty())
+                    .on_press(|s: &mut AppState| s.agent_add_typed_folder())
+                    .build(k)
+                    .key("agent-folder-add"),
+            ),
+    );
+    if let Some(err) = &s.agent.folder_error {
+        section = section.child(
+            text(err.clone())
+                .font(k.ty.text_small)
+                .color(c.danger.fg)
+                .wrap(),
+        );
+    }
+    let suggestions = s.agent_folder_suggestions();
+    if !suggestions.is_empty() {
+        let mut chips = row()
+            .key("agent-folder-suggestions")
+            .w_full()
+            .gap(6.0)
+            .flex_wrap();
+        for folder in suggestions {
+            let add = folder.clone();
+            chips = chips.child(
+                k.interactive(
+                    row()
+                        .key(format!("agent-folder-suggest-{folder}"))
+                        .px(8.0)
+                        .py(3.0)
+                        .gap(4.0)
+                        .radius(999.0)
+                        .center_y()
+                        .fill(c.layer_02)
+                        .child(text("+").font(k.ty.small_medium).color(c.text_faint))
+                        .child(text(folder).font(k.ty.small).color(c.text_muted))
+                        .on_press(move |s: &mut AppState| {
+                            s.agent_add_write_folder(&add);
+                        }),
+                ),
+            );
+        }
+        section = section.child(chips);
+    }
+    section
 }
 
 fn message_body(theme: &EditorTheme, message: &str) -> El {
@@ -113,6 +415,27 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
                     .build(k)
                     .key("agent-setup"),
             );
+    }
+    if s.has_vault() {
+        actions = actions.child(
+            Button::new("Access")
+                .variant(if s.agent.settings_open {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::GhostMuted
+                })
+                .control_size(ControlSize::Small)
+                .help("Access: what agents can do in this vault")
+                .on_press(|s: &mut AppState| {
+                    if s.agent.settings_open {
+                        s.close_agent_settings();
+                    } else {
+                        s.open_agent_settings();
+                    }
+                })
+                .build(k)
+                .key("agent-access-toggle"),
+        );
     }
     if running || !s.agent.log.is_empty() {
         actions = actions.child(
@@ -301,8 +624,9 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
         content = content
             .child(
                 text(format!(
-                    "The agent will run in “{vault_name}”. It can read and edit its notes, and use \
-                     any other tools its own permission settings allow."
+                    "The agent will run in “{vault_name}”. What it can do through the editor \
+                     (reading and changing notes) is set below. Its own tools, such as a shell, \
+                     follow its own permission settings."
                 ))
                 .font(k.ty.text_small)
                 .color(c.text_muted)
@@ -317,6 +641,8 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
                     .key("agent-vault-enable"),
             );
     }
+
+    content = content.child(access_section(s, theme));
 
     content = content.child(
         Button::new("Start agent")

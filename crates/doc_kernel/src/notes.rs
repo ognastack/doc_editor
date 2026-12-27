@@ -179,6 +179,20 @@ impl WorkspaceKernel {
         })
     }
 
+    /// The note a capture at `now` goes to: the inbox, or today's daily note, whether or not it
+    /// exists yet.
+    pub fn capture_note_path(&self, now: NaiveDateTime) -> Result<PathBuf> {
+        let path = match self.config.notes.capture_target {
+            doc_storage::config::CaptureTarget::DailyNote => {
+                Self::note_path(&self.daily_note_path(now))?
+            }
+            doc_storage::config::CaptureTarget::Inbox => {
+                Self::note_path(&self.config.notes.inbox_note.clone())?
+            }
+        };
+        Ok(self.existing_note(&path).unwrap_or(path))
+    }
+
     /// Add `text` to the capture note (the inbox, or today's daily note) as a timestamped
     /// list item. A note open in a tab takes it as an edit, autosaved like typing.
     pub fn append_capture(&mut self, text: &str, now: NaiveDateTime) -> Result<CaptureOutcome> {

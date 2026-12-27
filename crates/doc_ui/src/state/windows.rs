@@ -58,6 +58,10 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         | TOGGLE_SIDEBAR
         | TOGGLE_BACKLINKS
         | STOP_AGENT
+        // The access level is an app setting; the status bar shows it in the main window.
+        | AGENT_ACCESS_OFF
+        | AGENT_ACCESS_READ_ONLY
+        | AGENT_ACCESS_READ_WRITE
         | TOGGLE_THEME
         | OPEN_COMMAND_PALETTE
         | OPEN_PLUGIN_MANAGER

@@ -18,7 +18,7 @@ pub mod server;
 
 pub use client::Client;
 pub use endpoint::{ENV_ENDPOINT, ENV_TOKEN, new_token};
-pub use methods::{METHODS, MethodSpec, ParamKind, ParamSpec, method};
+pub use methods::{METHODS, MethodKind, MethodSpec, ParamKind, ParamSpec, method};
 pub use protocol::{RpcError, codes};
 pub use server::{Call, Server};
 

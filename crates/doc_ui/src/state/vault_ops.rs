@@ -146,8 +146,13 @@ impl AppState {
     fn reset_vault_ui(&mut self) {
         // Windows showing the old vault close; they were saved with its session.
         self.close_vault_windows();
-        // The agent session belongs to the previous vault.
+        // The agent session belongs to the previous vault, and so do its access settings
+        // as shown (the settings themselves are read per vault on every call).
         self.agent_reset();
+        self.agent.settings_open = false;
+        self.agent.folder_error = None;
+        self.agent.folder_input.replace_text("");
+        self.agent.vault_folders.clear();
         self.tab_views.clear();
         // Drafts were written before the vault closed; their paths could name the next
         // vault's notes.
@@ -212,6 +217,8 @@ impl AppState {
             self.set_status(format!("Could not open folder: {}", root.display()));
             return;
         };
+        // Another app process may have changed what agents may do here.
+        self.reload_agent_access();
         self.open_vault_store(Arc::new(store));
     }
 
@@ -355,6 +362,11 @@ impl AppState {
         if let Ok(nodes) = self.kernel.scan_tree() {
             collect_dir_paths(&nodes, &mut dirs);
         }
+
+        // The access settings' folder suggestions, current whenever the tree is.
+        let mut sorted = dirs.clone();
+        sorted.sort_by_key(|d| d.to_lowercase());
+        self.agent.vault_folders = sorted;
 
         let mut builder = FileTree::new()
             .key("vault-tree")
@@ -769,6 +781,8 @@ impl AppState {
             {
                 // Agent change records follow the file, so Revert acts on its new location.
                 self.agent.changes.rename_prefix(old_rel, final_rel);
+                // So do the folders agents may write in, when a folder moves.
+                self.agent_folders_follow_rename(old_rel, final_rel);
                 // Re-key view state for the renamed note or every open note inside a renamed folder.
                 let new_id = normalize_slash_path(&final_rel);
                 let child_prefix = format!("{old_id}/");
@@ -806,6 +820,7 @@ impl AppState {
         };
         match self.kernel.trash_entry(&rel) {
             Ok(()) => {
+                self.agent_folders_follow_removal(&rel);
                 self.notify_windows(WindowEvent::Removed { path: rel.clone() });
                 self.sync_viewer_docs();
                 let prefix = normalize_slash_path(&rel);
@@ -898,6 +913,18 @@ impl AppState {
                     w();
                 }
             });
+    }
+}
+
+impl AppState {
+    /// Every folder the vault shows, as `/`-separated vault paths, sorted ignoring case.
+    pub fn vault_folder_paths(&self) -> Vec<String> {
+        let mut dirs = Vec::new();
+        if let Ok(nodes) = self.kernel.scan_tree() {
+            collect_dir_paths(&nodes, &mut dirs);
+        }
+        dirs.sort_by_key(|d| d.to_lowercase());
+        dirs
     }
 }
 

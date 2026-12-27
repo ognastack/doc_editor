@@ -78,6 +78,14 @@ pub struct AgentPanel {
     /// The user pressed Stop; permission requests that arrive before the turn ends are answered
     /// "cancelled" automatically (they may already be queued when Stop is pressed).
     pub cancel_requested: bool,
+    /// The access settings (what agents may do in this vault) are shown in place of the
+    /// conversation.
+    pub settings_open: bool,
+    /// The allowed-folders field, and why the last folder couldn't be added.
+    pub folder_input: TextEdit,
+    pub folder_error: Option<String>,
+    /// The vault's folders when the settings were opened, for the field's suggestions.
+    pub vault_folders: Vec<String>,
 }
 
 impl Default for AgentPanel {
@@ -98,6 +106,10 @@ impl Default for AgentPanel {
             detected: vec![None; PRESETS.len()],
             custom_detected: None,
             cancel_requested: false,
+            settings_open: false,
+            folder_input: TextEdit::new(""),
+            folder_error: None,
+            vault_folders: Vec::new(),
         }
     }
 }
@@ -137,6 +149,10 @@ pub fn split_command_line(line: &str) -> Vec<String> {
 fn fs_error(err: AgentFsError, path: &Path) -> acp::Error {
     match err {
         AgentFsError::NotFound(_) => acp::Error::resource_not_found(Some(file_uri(path))),
+        // The user's access settings: the same code the editor API answers them with.
+        AgentFsError::Refused(_) | AgentFsError::NotAllowed { .. } => {
+            acp::Error::new(doc_api::codes::FORBIDDEN as i32, err.to_string())
+        }
         AgentFsError::Io(_)
         | AgentFsError::NotText(_)
         | AgentFsError::Conflict(_)
@@ -631,33 +647,15 @@ impl AppState {
                 }
             }
             acp::AgentRequest::WriteTextFileRequest(req) => {
-                let result = match self.kernel.agent_write(&req.path, &req.content) {
-                    Ok(write) => {
-                        let created = write.before.is_none();
-                        if write.before.as_deref() != Some(req.content.as_str()) {
-                            self.agent.changes.record(
-                                &write.rel_path,
-                                write.before,
-                                req.content.clone(),
-                            );
-                        }
-                        if let Some(idx) = write.buffer_index {
-                            self.sync_buffer_view(idx);
-                        }
-                        if created {
-                            // Links to the new note resolve now.
-                            self.refresh_all_previews();
-                        }
-                        Ok(())
-                    }
-                    Err(e) => Err(fs_error(e, &req.path)),
-                };
+                let result = self.agent_write_file(&req.path, &req.content);
                 if let Some(h) = &self.agent.handle {
                     h.respond_write(id, result);
                 }
             }
             acp::AgentRequest::RequestPermissionRequest(req) => {
                 self.agent.transcript.push_permission(id.clone(), &req);
+                // The prompt is in the conversation, which the access settings would hide.
+                self.agent.settings_open = false;
                 if self.agent.cancel_requested {
                     self.agent.transcript.resolve_permission(&id, "Cancelled");
                     if let Some(h) = &self.agent.handle {
@@ -675,6 +673,29 @@ impl AppState {
 }
 
 impl AppState {
+    /// Serve the agent's `fs/write_text_file`: the kernel writes it (inside the vault, and the
+    /// allowed folders if it has any), and the change is listed for review.
+    fn agent_write_file(&mut self, path: &Path, content: &str) -> Result<(), acp::Error> {
+        let write = self
+            .kernel
+            .agent_write(path, content)
+            .map_err(|e| fs_error(e, path))?;
+        let created = write.before.is_none();
+        if write.before.as_deref() != Some(content) {
+            self.agent
+                .changes
+                .record(&write.rel_path, write.before, content.to_owned());
+        }
+        if let Some(idx) = write.buffer_index {
+            self.sync_buffer_view(idx);
+        }
+        if created {
+            // Links to the new note resolve now.
+            self.refresh_all_previews();
+        }
+        Ok(())
+    }
+
     /// Open a link from an agent reply: `file://` links into the vault open the note; everything
     /// else follows the same rules as links in notes.
     pub fn agent_open_link(&mut self, url: &str, tx: &mut rune::Tx) {
@@ -764,5 +785,96 @@ mod tests {
         let p = Path::new("/Users/me/My Vault/Café note.md");
         assert_eq!(path_from_file_uri(&file_uri(p)).as_deref(), Some(p));
         assert_eq!(path_from_file_uri("https://example.com"), None);
+    }
+
+    #[test]
+    fn the_panel_agent_cannot_write_outside_the_allowed_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("Drafts")).unwrap();
+        std::fs::write(dir.path().join("Top.md"), "top\n").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s.set_api_access(doc_storage::config::ApiAccess::ReadWrite);
+        assert!(s.agent_add_write_folder("Drafts"));
+        let root = s.kernel.agent_vault_root().unwrap();
+
+        let err = s
+            .agent_write_file(&root.join("Top.md"), "agent\n")
+            .unwrap_err();
+        assert!(
+            err.message
+                .contains("only change notes in these folders of this vault: Drafts")
+                && err.message.contains("Agent panel's Access settings"),
+            "{}",
+            err.message
+        );
+        assert!(s.agent_write_file(&root.join("New.md"), "x\n").is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Top.md")).unwrap(),
+            "top\n"
+        );
+        assert!(!dir.path().join("New.md").exists());
+        assert!(s.agent.changes.is_empty());
+
+        s.agent_write_file(&root.join("Drafts/Plan.md"), "plan\n")
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Drafts/Plan.md")).unwrap(),
+            "plan\n"
+        );
+        assert!(s.agent.changes.get(Path::new("Drafts/Plan.md")).is_some());
+    }
+
+    /// The access level governs the panel agent's file requests as it does terminal tools.
+    #[test]
+    fn the_panel_agent_follows_the_access_level() {
+        use doc_storage::config::ApiAccess;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Note.md"), "note\n").unwrap();
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        let root = s.kernel.agent_vault_root().unwrap();
+        let note = root.join("Note.md");
+        let read = |s: &AppState| {
+            s.kernel
+                .agent_read(&note, None, None)
+                .map_err(|e| fs_error(e, &note))
+        };
+
+        // The default, read only: reads work, writes are refused with the user's way out.
+        assert_eq!(read(&s).unwrap(), "note\n");
+        let err = s.agent_write_file(&note, "agent\n").unwrap_err();
+        assert_eq!(err.code, (doc_api::codes::FORBIDDEN as i32).into());
+        assert_eq!(
+            err.message,
+            "Agents can only read this vault. You can allow writing in the Agent panel's \
+             Access settings."
+        );
+        assert!(s.agent_write_file(&root.join("New.md"), "x").is_err());
+
+        s.set_api_access(ApiAccess::Off);
+        let err = read(&s).unwrap_err();
+        assert!(err.message.contains("access is off"), "{}", err.message);
+        assert!(s.agent_write_file(&note, "agent\n").is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Note.md")).unwrap(),
+            "note\n"
+        );
+        assert!(!dir.path().join("New.md").exists());
+        assert!(s.agent.changes.is_empty());
+
+        s.set_api_access(ApiAccess::ReadWrite);
+        s.agent_write_file(&note, "agent\n").unwrap();
+        // (The note is open in a tab: the edit is in it, autosaved later.)
+        assert_eq!(read(&s).unwrap(), "agent\n");
+        assert!(s.agent.changes.get(Path::new("Note.md")).is_some());
     }
 }
