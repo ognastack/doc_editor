@@ -23,6 +23,7 @@ mod graph;
 mod navigation;
 mod plugins;
 mod research;
+mod states;
 mod tables;
 mod templates;
 mod terminal;
@@ -51,6 +52,7 @@ const GROUPS: &[&[Scene]] = &[
     tables::SCENES,
     research::SCENES,
     terminal::SCENES,
+    states::SCENES,
 ];
 
 /// Every scene, for the app's `--scene`.

@@ -3,7 +3,7 @@
 use super::*;
 use doc_storage::config::{ApiAccess, WriteScope};
 
-fn agent_scene_base(s: &mut AppState) {
+pub(super) fn agent_scene_base(s: &mut AppState) {
     load_demo_vault(s);
     s.kernel.config.theme = ThemeMode::Dark;
     s.kernel.config.view_mode = ViewMode::Split;
@@ -424,27 +424,11 @@ pub fn scene_agent_header_working(s: &mut AppState) {
     agent_scene_base(s);
     s.layout.backlinks_ratio = 0.95;
     s.agent.log.push_back("agent: started".into());
-    let fake = std::env::current_exe().ok().and_then(|exe| {
-        let dir = exe.parent()?;
-        let name = format!("doc-agent-fake{}", std::env::consts::EXE_SUFFIX);
-        [dir.join(&name), dir.parent()?.join(&name)]
-            .into_iter()
-            .find(|p| p.is_file())
-    });
-    if let (Some(fake), Some(root)) = (fake, s.kernel.vault_root().map(Path::to_path_buf)) {
-        s.kernel.config.agent.preset = Some(doc_ui::state::CUSTOM_PRESET.into());
-        s.kernel.config.agent.custom_program = fake.to_string_lossy().into_owned();
-        s.kernel.config.set_agent_enabled_for(&root, true);
-        s.agent_start();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !s.agent_can_send() && std::time::Instant::now() < deadline {
-            s.poll_agent();
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        s.agent.input = TextEdit::new("slow");
-        s.agent_send();
-        s.poll_agent();
-    }
+    // Connected, mid-turn: a handle with no process behind it, so the scene never depends on
+    // an agent being installed or built.
+    s.agent.handle = Some(doc_agent::AgentHandle::idle("doc-agent-fake"));
+    s.agent.agent_name = Some("Custom agent".into());
+    s.agent.transcript.push_user("slow", Vec::new());
     s.agent.status = doc_ui::AgentStatus::Working;
 }
 

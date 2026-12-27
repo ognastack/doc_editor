@@ -1,6 +1,7 @@
 //! Render parity for every scene: each scene is drawn headlessly in the dark and the light
 //! theme, every window it opens included, and the instance list the renderer would draw
-//! (rects, radii, fills, borders, glyph boxes and colours, clips) is reduced to a digest. The digests are kept
+//! (rects, radii, fills, borders, glyph boxes and colours, clips) and every laid-out element's
+//! box are reduced to a digest. The digests are kept
 //! in `parity_digests.txt`, so a change that moves a single pixel of a built-in theme shows
 //! up here.
 //!
@@ -73,8 +74,10 @@ fn digest(instances: &[rune::render::Instance], dump: Option<&mut String>) -> (u
     let mut dump = dump;
     for i in instances {
         // `uv` is left out: where a glyph lands in the atlas depends on what was drawn first.
-        // So is a glyph's left edge and width, which move by a pixel with the cache's
-        // subpixel bins; its line, colour and clip still count.
+        // So are a glyph's left edge and width: the glyph cache's subpixel bins move them by
+        // up to a point from run to run (rounding them still flips at the half point). Its
+        // line, colour and clip count exactly, and where its text sits horizontally is in
+        // the layout digest, as the text element's box.
         let rect = if i.kind() == Some(Kind::Glyph) {
             [0.0, i.rect[1], 0.0, i.rect[3]]
         } else {
@@ -88,11 +91,58 @@ fn digest(instances: &[rune::render::Instance], dump: Option<&mut String>) -> (u
             let _ = writeln!(
                 out,
                 "rect={:?} radii={:?} fill={:?} border={:?} params={:?} clip={:?} fade={:?}",
-                i.rect, i.radii, i.fill, i.border, i.params, i.clip, i.fade
+                rect, i.radii, i.fill, i.border, i.params, i.clip, i.fade
             );
         }
     }
     (instances.len(), h.0)
+}
+
+/// Every on-screen element's visible box, corner radius and role, in tree order: a change
+/// of padding, gap or size moves these even where nothing is painted (text-only rows,
+/// transparent boxes). Only what is on screen counts: how tall a scrolled pane's content
+/// runs below the window depends on what has loaded off screen.
+fn layout_digest(rt: &Runtime<AppState>, dump: Option<&mut String>) -> (usize, u64) {
+    let mut h = Fnv::new();
+    let mut n = 0;
+    let mut dump = dump;
+    rt.visit_layout(|node| {
+        if node.visible[2] <= 0.0 || node.visible[3] <= 0.0 {
+            return;
+        }
+        n += 1;
+        // A box wholly on screen counts as laid out; a clipped one by what shows of it.
+        let whole = node.rect == node.visible;
+        h.words(&[u32::from(whole)]);
+        h.words(&bits(&node.visible));
+        h.words(&[node.radius.to_bits(), node.role.len() as u32]);
+        for b in node.role.bytes() {
+            h.words(&[u32::from(b)]);
+        }
+        if let Some(out) = dump.as_deref_mut() {
+            let _ = writeln!(
+                out,
+                "layout role={} visible={:?} whole={} radius={}",
+                node.role, node.visible, whole, node.radius
+            );
+        }
+    });
+    (n, h.0)
+}
+
+/// A window's whole digest: what it paints, then how it is laid out.
+fn window_digest(rt: &Runtime<AppState>, mut dump: Option<&mut String>) -> (usize, u64) {
+    let (count, paint) = digest(&rt.instances, dump.as_deref_mut());
+    let (nodes, layout) = layout_digest(rt, dump);
+    let mut h = Fnv::new();
+    h.words(&[
+        paint as u32,
+        (paint >> 32) as u32,
+        layout as u32,
+        (layout >> 32) as u32,
+        nodes as u32,
+    ]);
+    (count, h.0)
 }
 
 /// Steps `rt` until its instances stop changing, then digests them.
@@ -102,7 +152,7 @@ fn settle(rt: &mut Runtime<AppState>) -> u64 {
     rt.frame(0.0);
     for _ in 0..MAX_FRAMES {
         rt.frame(1.0 / 60.0);
-        let d = digest(&rt.instances, None).1;
+        let d = window_digest(rt, None).1;
         if Some(d) == last && !rt.animating {
             same += 1;
             if same >= STABLE_FRAMES {
@@ -128,7 +178,9 @@ fn render_one(
     let label = if mode.is_dark() { "dark" } else { "light" };
     let mut rt = headless(scene, mode);
     settle(&mut rt);
-    let mut windows = vec![("main".to_owned(), rt.instances.clone())];
+    let mut digests = Vec::new();
+    let mut text = dump_dir.map(|_| String::new());
+    digests.push(("main".to_owned(), window_digest(&rt, text.as_mut()), text));
     // Windows the scene opened.
     let keys: Vec<String> = rt
         .shared_window_keys()
@@ -136,17 +188,16 @@ fn render_one(
         .map(|k| k.to_string())
         .collect();
     for key in keys {
-        if let Some(instances) = rt.with_window(&key, |w| {
+        let mut text = dump_dir.map(|_| String::new());
+        if let Some(d) = rt.with_window(&key, |w| {
             settle_window(w);
-            w.instances.clone()
+            window_digest(w, text.as_mut())
         }) {
-            windows.push((key, instances));
+            digests.push((key, d, text));
         }
     }
     let mut out = Vec::new();
-    for (key, instances) in windows {
-        let mut text = dump_dir.map(|_| String::new());
-        let (count, d) = digest(&instances, text.as_mut());
+    for (key, (count, d), text) in digests {
         if let (Some(dir), Some(text)) = (dump_dir, text) {
             let _ = std::fs::write(dir.join(format!("{name}.{label}.{key}.txt")), text);
         }
@@ -162,7 +213,7 @@ fn settle_window(w: &mut Runtime<AppState>) {
     let mut same = 0;
     for _ in 0..MAX_FRAMES {
         w.frame(1.0 / 60.0);
-        let d = digest(&w.instances, None).1;
+        let d = window_digest(w, None).1;
         if Some(d) == last && !w.animating {
             same += 1;
             if same >= STABLE_FRAMES {
@@ -190,15 +241,9 @@ fn format(map: &BTreeMap<String, String>) -> String {
 /// (a draft written "Saved" a frame later) or the glyph cache, whatever the theme.
 const ATTEMPTS: usize = 3;
 
-/// Scenes left out: they start a real process (the fake agent, when it has been built), so
-/// what they show depends on the build directory rather than on the code.
-const SKIPPED: &[&str] = &["agent-header-working"];
-
 /// The scenes compared.
 fn scenes() -> impl Iterator<Item = &'static super::Scene> {
-    super::all()
-        .iter()
-        .filter(|(name, _)| !SKIPPED.contains(name))
+    super::all().iter()
 }
 
 #[test]
