@@ -3,6 +3,7 @@
 //! adds a module and a line in [`GROUPS`].
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use doc_plugin_host::PluginManager;
 use doc_storage::VaultStore;
@@ -30,7 +31,8 @@ mod terminal;
 mod vaults;
 mod windows;
 
-#[cfg(test)]
+// Linux only: see `parity::scene_parity`.
+#[cfg(all(test, target_os = "linux"))]
 mod parity;
 
 /// A scene: its `--scene` name, and what sets it up.
@@ -68,6 +70,51 @@ pub fn requested() -> bool {
     rune::is_headless() || std::env::args().any(|a| a == "--scene" || a.starts_with("--scene="))
 }
 
+/// Where scenes run, when set: a folder at a fixed path holding a copy of the demo vault
+/// (`demo_vault`) and empty stand-in vaults beside it. The parity test sets it, so no screen
+/// shows where the repository is checked out. Unset (`--snap`, `--scene`), scenes run on the
+/// repository's own `fixtures/demo_vault`, as the reference screenshots were taken.
+static SCENE_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// The stand-in vaults listed after the demo vault among recent vaults.
+const STAND_IN_VAULTS: [&str; 3] = ["docs", "examples", "packaging"];
+
+/// Copies the demo vault to `root`, emptied first, with empty stand-in vaults beside it, and
+/// makes every scene in this process run there. Fails if scenes already run elsewhere.
+#[cfg(all(test, target_os = "linux"))]
+fn run_scenes_at(root: &Path) -> std::io::Result<()> {
+    let src = find_demo_vault_dir()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no demo vault"))?;
+    if root.exists() {
+        std::fs::remove_dir_all(root)?;
+    }
+    copy_dir(&src, &root.join("demo_vault"))?;
+    for name in STAND_IN_VAULTS {
+        std::fs::create_dir_all(root.join(name))?;
+    }
+    let root = std::fs::canonicalize(root)?;
+    if SCENE_ROOT.get_or_init(|| root.clone()) != &root {
+        return Err(std::io::Error::other(
+            "scenes already run in another folder",
+        ));
+    }
+    Ok(())
+}
+
+/// The demo vault scenes open: the copy under [`SCENE_ROOT`] if set, else the repository's.
+fn demo_vault_dir() -> Option<PathBuf> {
+    match SCENE_ROOT.get() {
+        Some(root) => Some(root.join("demo_vault")),
+        None => find_demo_vault_dir(),
+    }
+}
+
+/// The folder scenes keep their own files in: [`SCENE_ROOT`] if set, else the system's
+/// temporary folder.
+fn scene_scratch_dir() -> PathBuf {
+    SCENE_ROOT.get().cloned().unwrap_or_else(std::env::temp_dir)
+}
+
 fn load_demo_vault(s: &mut AppState) {
     load_demo_vault_with_trust(s, true);
 }
@@ -77,11 +124,11 @@ fn load_demo_vault_with_trust(s: &mut AppState, trust_plugins: bool) {
     // The agent activity log stays in memory: a scene never writes the user's data folder.
     s.kernel.activity.set_dir(None);
     s.plugins = Box::new(PluginManager::new());
-    if let Some(dir) = find_demo_vault_dir() {
+    if let Some(dir) = demo_vault_dir() {
         if let Ok(canonical) = std::fs::canonicalize(&dir) {
             s.kernel.config.set_vault_trusted(&canonical, trust_plugins);
         }
-        // Scenes run on `fixtures/` in place: nothing they do (an autosave, a diagram window
+        // Scenes may run on `fixtures/` in place: nothing they do (an autosave, a diagram window
         // writing its draft) may reach it, so the vault opens read-only from the start.
         if let Ok(store) = doc_storage::LocalFsStore::open(&dir) {
             s.open_vault_store(std::sync::Arc::new(ReadOnlyStore(std::sync::Arc::new(
@@ -187,15 +234,20 @@ fn vault_scene_base(s: &mut AppState) {
     s.open_note(Path::new("Welcome.md"), None);
 }
 
-/// Demo vault first, then other existing folders of this repository as stand-in vaults.
+/// Demo vault first, then stand-in vaults: the empty folders beside the copy under
+/// [`SCENE_ROOT`], or else other existing folders of this repository.
 fn seed_recent_vaults(s: &mut AppState) {
-    let Some(demo) = find_demo_vault_dir().and_then(|d| std::fs::canonicalize(d).ok()) else {
+    let Some(demo) = demo_vault_dir().and_then(|d| std::fs::canonicalize(d).ok()) else {
         return;
     };
     let mut recent = vec![demo.clone()];
-    if let Some(repo) = demo.parent().and_then(Path::parent) {
-        for name in ["docs", "examples", "packaging"] {
-            let dir = repo.join(name);
+    let stand_ins = match SCENE_ROOT.get() {
+        Some(root) => Some(root.as_path()),
+        None => demo.parent().and_then(Path::parent),
+    };
+    if let Some(parent) = stand_ins {
+        for name in STAND_IN_VAULTS {
+            let dir = parent.join(name);
             if dir.is_dir() {
                 recent.push(dir);
             }
