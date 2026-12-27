@@ -638,10 +638,12 @@ dependencies = [
  "doc_storage",
  "doc_terminal",
  "doc_theme",
+ "proc-macro2",
  "rune",
  "rune-kit",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tempfile",
  "urlencoding",
 ]
