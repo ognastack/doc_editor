@@ -115,6 +115,7 @@ impl AppState {
         let name = self.kernel.vault_name();
         self.flush_all_dirty();
         self.save_current_session();
+        self.withdraw_proposals_before_leaving();
         match self.kernel.close_store() {
             Ok(()) => {}
             Err(doc_storage::StorageError::UnsavedChanges(paths)) => {
@@ -140,6 +141,16 @@ impl AppState {
         self.refresh_recent_vaults();
         self.persist_config();
         self.set_status(format!("Closed {name}"));
+    }
+
+    /// The vault is about to close (or another to open): its changes waiting for the user
+    /// are withdrawn, each caller told so and each logged in this vault's log, while it is
+    /// still the one open. Not when the switch will be refused (a note's edits aren't on
+    /// disk): the vault stays, and so do they.
+    fn withdraw_proposals_before_leaving(&mut self) {
+        if self.has_vault() && self.kernel.unsaved_paths().is_empty() {
+            self.withdraw_all_proposals(super::proposals::Withdrawal::VaultClosed);
+        }
     }
 
     /// Clear presentation state that belongs to the vault being left.
@@ -200,6 +211,10 @@ impl AppState {
         self.dialogs.vault_change = None;
         // Terminals run in the vault they were opened in.
         self.terminal.clear();
+        // Changes waiting for the user were asked for in the vault that is closing (they
+        // were withdrawn, and logged there, before it closed; this is in case one was not).
+        self.withdraw_all_proposals(super::proposals::Withdrawal::VaultClosed);
+        self.review = Default::default();
         // Their shells (and anything they left running) hold the API's token: stop that
         // server, so they can't reach the next vault. The next terminal starts a new one.
         self.api = None;
@@ -270,6 +285,7 @@ impl AppState {
     pub fn open_vault_store(&mut self, store: Arc<dyn VaultStore>) {
         self.flush_all_dirty();
         self.save_current_session();
+        self.withdraw_proposals_before_leaving();
 
         let wake = self.waker.clone();
         let session = match self.kernel.open_store(store, wake) {
@@ -784,6 +800,8 @@ impl AppState {
             {
                 // Agent change records follow the file, so Revert acts on its new location.
                 self.agent.changes.rename_prefix(old_rel, final_rel);
+                // So do their diffs and review marks (a part undone stays undone).
+                self.review.rename_prefix(old_rel, final_rel);
                 // So do the folders agents may write in, when a folder moves.
                 self.agent_folders_follow_rename(old_rel, final_rel);
                 // Re-key view state for the renamed note or every open note inside a renamed folder.

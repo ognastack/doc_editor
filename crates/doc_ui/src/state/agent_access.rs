@@ -272,7 +272,9 @@ impl AppState {
 
     /// Save the access settings of vault `root`, merged into the config file. Returns whether
     /// it was saved; if not, the status bar says the change applies until the app quits.
-    fn persist_agent_access(&mut self, root: &Path) -> bool {
+    pub(crate) fn persist_agent_access(&mut self, root: &Path) -> bool {
+        // Changes waiting for the user that the settings no longer allow are refused now.
+        self.access_changed_for_proposals();
         let result = match (&self.config_path, self.persist_enabled) {
             (Some(path), true) => self.kernel.config.save_agent_access_to(path, root),
             _ => Ok(()),

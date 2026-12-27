@@ -14,6 +14,8 @@ pub mod formatting;
 pub mod graph;
 pub mod images;
 pub mod layout;
+pub mod proposals;
+pub mod review;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 pub mod api;
 mod new_vault;
@@ -218,6 +220,11 @@ pub struct AppState {
     pub agent: AgentPanel,
     /// The Agent Activity window's list and filters (`state::activity`).
     pub activity: activity::ActivityWindow,
+    /// The Review Agent Changes window's selection, diffs and marks (`state::review`).
+    pub review: review::ReviewWindow,
+    /// Changes waiting for the user, when the vault asks before each change
+    /// (`state::proposals`).
+    pub proposals: proposals::Proposals,
     /// The terminal panel under the editor.
     pub terminal: terminal::TerminalPanel,
     /// The editor API's server, started with the first terminal (see `state::api`).
@@ -237,6 +244,9 @@ pub struct AppState {
     pub template_parent_dir: Option<PathBuf>,
     /// A fixed time for templates and daily notes, in tests and snapshot scenes.
     pub clock_override: Option<chrono::NaiveDateTime>,
+    /// The time an API create or capture is dated, while a change the user approved is
+    /// applied: when it was asked for (`state::proposals`).
+    pub api_time: Option<chrono::NaiveDateTime>,
     /// The index's `(properties_generation, modified_generation)` that open property tables
     /// were last drawn from.
     pub tables_generation: (u64, u64, u64),
@@ -306,6 +316,8 @@ impl AppState {
             recent_vaults: Vec::new(),
             agent: AgentPanel::default(),
             activity: Default::default(),
+            review: Default::default(),
+            proposals: Default::default(),
             terminal: terminal::TerminalPanel::default(),
             api: None,
             api_deferred: None,
@@ -315,6 +327,7 @@ impl AppState {
             capture: Default::default(),
             template_parent_dir: None,
             clock_override: None,
+            api_time: None,
             tables_generation: (0, 0, 0),
             viewer_docs: HashMap::new(),
             slash: Default::default(),
@@ -391,8 +404,19 @@ impl AppState {
         self.kernel.config.view_mode
     }
 
+    /// Show `msg` in the status bar. It often names a note or an agent, so characters that
+    /// would hide or disguise text are shown as markers, and it stays on one line.
     pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.status_message = Some((msg.into(), Instant::now()));
+        let msg = msg.into();
+        let msg = if msg
+            .chars()
+            .any(|c| c == '\n' || doc_agent::transcript::is_hiding_char(c))
+        {
+            doc_agent::transcript::one_line_revealed(&msg, 400)
+        } else {
+            msg
+        };
+        self.status_message = Some((msg, Instant::now()));
     }
 
     pub fn has_vault(&self) -> bool {
@@ -762,6 +786,8 @@ pub enum WakeKind {
     Note,
     /// A diagram window's draft going into its note.
     Diagram,
+    /// The first change waiting for the user to expire.
+    Proposal,
 }
 
 impl AppState {
@@ -780,10 +806,11 @@ impl AppState {
 /// (a diagram's shorter delay) never replaces a later one still to come, or that note would
 /// wait for the next key.
 fn run_wake_timer(rx: mpsc::Receiver<(WakeKind, Instant)>, wake: impl Fn()) {
-    let mut deadlines: [Option<Instant>; 2] = [None, None];
+    let mut deadlines: [Option<Instant>; 3] = [None, None, None];
     let slot = |kind: WakeKind| match kind {
         WakeKind::Note => 0,
         WakeKind::Diagram => 1,
+        WakeKind::Proposal => 2,
     };
     loop {
         let next = deadlines.iter().flatten().min().copied();
@@ -794,7 +821,13 @@ fn run_wake_timer(rx: mpsc::Receiver<(WakeKind, Instant)>, wake: impl Fn()) {
         match received {
             Ok((kind, deadline)) => {
                 let d = &mut deadlines[slot(kind)];
-                *d = Some(d.map_or(deadline, |old| old.max(deadline)));
+                *d = Some(match (kind, *d) {
+                    (_, None) => deadline,
+                    // The earliest expiry is the one to wake for (each wake reschedules
+                    // the next).
+                    (WakeKind::Proposal, Some(old)) => old.min(deadline),
+                    (_, Some(old)) => old.max(deadline),
+                });
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let now = Instant::now();

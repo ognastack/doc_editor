@@ -27,10 +27,13 @@ Give - for a text argument to read it from standard input.
 --json prints the editor's whole answer as JSON.
 
 Exit codes: 0 done, 1 the editor refused or failed the request, 2 wrong arguments,
-3 the editor isn't reachable, 4 the user's settings don't allow it (don't retry; tell the
-user, who can change it in the Agent panel's Access settings).";
+3 the editor isn't reachable, 4 the user didn't allow it: their settings refuse it or they
+rejected the change (don't retry; tell the user), or, when the vault asks before each
+change, it wasn't approved (not answered in time, or too many waiting; nothing changed: ask
+the user before trying again).";
 
-/// The exit code for a request the user's access settings refuse.
+/// The exit code for a request the user didn't allow: refused by their access settings,
+/// rejected, or not approved.
 const EXIT_FORBIDDEN: u8 = 4;
 
 fn main() -> ExitCode {
@@ -259,7 +262,7 @@ fn run(method: &str, params: Value, json_out: bool, spec: Option<&MethodSpec>) -
             }
             ExitCode::from(match e.code {
                 codes::UNAVAILABLE => 3,
-                codes::FORBIDDEN => EXIT_FORBIDDEN,
+                codes::FORBIDDEN | codes::NOT_APPROVED => EXIT_FORBIDDEN,
                 _ => 1,
             })
         }
@@ -278,6 +281,14 @@ pub fn guide(for_mcp: bool) -> String {
         "A refused tool call says \"Refused by the user's settings (don't retry)\""
     } else {
         "A refused command exits with code 4"
+    };
+    let unanswered = if for_mcp {
+        "a rejected one says \"Rejected by the user (don't retry)\", and one not approved in \
+         time says \"Not approved in time (nothing changed)\": ask the user before trying again"
+    } else {
+        "a rejected change, or one not approved in time, exits with code 4 and changes \
+         nothing: don't retry a rejected one, and ask the user before trying one not approved \
+         again"
     };
     format!(
         "\
@@ -306,7 +317,9 @@ The user decides what you may do in this vault. {info} shows it: access read_onl
 read_write, and write_folders, the only folders you may change notes in (null: anywhere; an
 empty list: nowhere). When access is off, every request is refused, that one included.
 {refused} and says why: tell the user instead of working around it (only they can change it,
-in the Agent panel's Access settings). Reading isn't limited by folders.
+in the Agent panel's Access settings). Reading isn't limited by folders. When
+ask_before_changes is true, each change waits until the user applies or rejects it (a few
+minutes at most); {unanswered}.
 
 Commands:
 {}",

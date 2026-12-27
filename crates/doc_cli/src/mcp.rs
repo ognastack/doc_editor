@@ -1,11 +1,14 @@
 //! `doc mcp`: the API as MCP tools, over stdin/stdout (one JSON-RPC message per line).
 //!
 //! An agent registers it once (`claude mcp add doc-editor -- doc mcp`); each tool forwards to
-//! the editor the agent's terminal belongs to. Tools are made from [`METHODS`], so the CLI and
+//! the editor the agent's terminal belongs to, several at once, each on its own connection. Tools are made from [`METHODS`], so the CLI and
 //! MCP never drift apart.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use doc_api::{Client, METHODS, MethodKind, MethodSpec, RpcError, codes};
 use serde_json::{Map, Value, json};
@@ -14,33 +17,144 @@ use serde_json::{Map, Value, json};
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const KNOWN_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
 
+/// Most tool calls run at once (each on its own connection to the editor); more are
+/// answered with an error at once.
+const MAX_PARALLEL_CALLS: usize = 8;
+
+/// The tool calls running, by request id, each with the flag that cancels it.
+type Running = Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>;
+
+/// Serve MCP until stdin ends. Tool calls run side by side, each on its own connection, so a
+/// change waiting for the user doesn't hold up reads; `notifications/cancelled` gives up on
+/// one, dropping its connection (which withdraws a change waiting for the user).
 pub fn serve() -> ExitCode {
     let stdin = io::stdin();
-    let mut stdout = io::stdout().lock();
-    let mut client: Option<Client> = None;
+    let out = Arc::new(Mutex::new(io::stdout()));
+    let running: Running = Arc::default();
+    let mut threads = Vec::new();
     let mut reader = stdin.lock();
     loop {
         let line = match doc_api::protocol::read_line(&mut reader) {
             Ok(Some(line)) => line,
-            Ok(None) => return ExitCode::SUCCESS,
+            Ok(None) => break,
             Err(e) => {
                 eprintln!("doc mcp: {e}");
+                cancel_all(&running);
                 return ExitCode::FAILURE;
             }
         };
         if line.trim().is_empty() {
             continue;
         }
-        let Some(reply) = handle(&line, &mut client) else {
+        let msg: Option<Value> = serde_json::from_str(&line).ok();
+        if let Some(msg) = &msg {
+            if cancel_requested(msg, &running) {
+                continue;
+            }
+            if let Some(started) = start_tool_call(msg, &running, &out) {
+                threads.retain(|t: &std::thread::JoinHandle<()>| !t.is_finished());
+                if let Some(thread) = started {
+                    threads.push(thread);
+                } else {
+                    let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                    let reply = json!({ "jsonrpc": "2.0", "id": id, "result": tool_error(
+                        "Too many tool calls are running at once; wait for one to finish"
+                    ) });
+                    if !write_reply(&out, &reply) {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        let Some(reply) = handle(&line, &mut None) else {
             continue;
         };
-        if writeln!(stdout, "{reply}")
-            .and_then(|_| stdout.flush())
-            .is_err()
-        {
-            return ExitCode::SUCCESS;
+        if !write_reply(&out, &reply) {
+            break;
         }
     }
+    // Stdin ended: the calls still running are answered before exiting.
+    for thread in threads {
+        let _ = thread.join();
+    }
+    ExitCode::SUCCESS
+}
+
+/// Write one message; `false` once stdout is gone.
+fn write_reply(out: &Mutex<io::Stdout>, reply: &Value) -> bool {
+    let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
+    writeln!(out, "{reply}").and_then(|_| out.flush()).is_ok()
+}
+
+/// The key a request id is kept under.
+fn id_key(id: &Value) -> String {
+    id.to_string()
+}
+
+/// If `msg` is `notifications/cancelled`, cancel the call it names (if it still runs).
+fn cancel_requested(msg: &Value, running: &Running) -> bool {
+    if msg.get("method").and_then(Value::as_str) != Some("notifications/cancelled") {
+        return false;
+    }
+    if let Some(id) = msg.get("params").and_then(|p| p.get("requestId")) {
+        let running = running.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(flag) = running.get(&id_key(id)) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+    true
+}
+
+fn cancel_all(running: &Running) {
+    for flag in running.lock().unwrap_or_else(|e| e.into_inner()).values() {
+        flag.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Start a `tools/call` request for a known tool on its own thread: `None` when `msg` is
+/// something else (answered in turn), `Some(None)` when too many run already, else its
+/// thread.
+fn start_tool_call(
+    msg: &Value,
+    running: &Running,
+    out: &Arc<Mutex<io::Stdout>>,
+) -> Option<Option<std::thread::JoinHandle<()>>> {
+    if msg.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    let id = msg.get("id").filter(|v| !v.is_null()).cloned()?;
+    let params = msg.get("params").cloned().unwrap_or(json!({}));
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    if !METHODS.iter().any(|m| m.tool_name() == name) {
+        return None;
+    }
+    let flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut calls = running.lock().unwrap_or_else(|e| e.into_inner());
+        if calls.len() >= MAX_PARALLEL_CALLS {
+            return Some(None);
+        }
+        calls.insert(id_key(&id), flag.clone());
+    }
+    let (running, out) = (running.clone(), out.clone());
+    Some(Some(std::thread::spawn(move || {
+        let mut client = None;
+        let result = call_tool(&params, &mut client, &|| flag.load(Ordering::SeqCst));
+        // Dropped first: the editor sees the caller gone if it was cancelled.
+        drop(client);
+        running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id_key(&id));
+        // A cancelled request is not answered.
+        if !flag.load(Ordering::SeqCst) {
+            write_reply(
+                &out,
+                &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            );
+        }
+    })))
 }
 
 /// The answer to one message, if it needs one.
@@ -84,7 +198,7 @@ fn handle(line: &str, client: &mut Option<Client>) -> Option<Value> {
                     &format!("no tool {name}"),
                 ));
             }
-            call_tool(&params, client)
+            call_tool(&params, client, &|| false)
         }
         other => {
             return Some(error_reply(
@@ -143,7 +257,9 @@ fn tool(m: &MethodSpec) -> Value {
     })
 }
 
-fn call_tool(params: &Value, client: &mut Option<Client>) -> Value {
+/// Run tool `params.name` on `client` (connecting when there is none), given up when `stop`
+/// says so.
+fn call_tool(params: &Value, client: &mut Option<Client>, stop: &dyn Fn() -> bool) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let Some(m) = METHODS.iter().find(|m| m.tool_name() == name) else {
         return tool_error(&format!("no tool {name}"));
@@ -163,7 +279,7 @@ fn call_tool(params: &Value, client: &mut Option<Client>) -> Value {
             }
         }
         let c = client.as_mut().expect("connected above");
-        match c.call(m.name, args.clone()) {
+        match c.call_until(m.name, args.clone(), stop) {
             Ok(v) => {
                 return json!({
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }],
@@ -174,7 +290,7 @@ fn call_tool(params: &Value, client: &mut Option<Client>) -> Value {
             Err(e) if e.code == codes::UNAVAILABLE && attempt == 0 && !m.writes() => {
                 *client = None;
             }
-            Err(e) if e.code == codes::UNAVAILABLE => {
+            Err(e) if matches!(e.code, codes::UNAVAILABLE | codes::CANCELLED) => {
                 *client = None;
                 return rpc_tool_error(&e);
             }
@@ -190,14 +306,27 @@ fn tool_error(message: &str) -> Value {
 
 /// What starts a tool error the user's access settings caused, so the agent stops trying.
 const FORBIDDEN_PREFIX: &str = "Refused by the user's settings (don't retry): ";
+/// What starts a tool error for a change the user rejected when asked.
+const REJECTED_PREFIX: &str = "Rejected by the user (don't retry): ";
+/// What starts a tool error for a change that waited for the user and wasn't approved.
+const NOT_APPROVED_PREFIX: &str =
+    "Not approved in time (nothing changed). Ask the user before trying again: ";
 
 fn rpc_tool_error(e: &RpcError) -> Value {
     let text = crate::error_text(e);
-    if e.code == codes::FORBIDDEN {
-        let text = text.strip_prefix("doc: ").unwrap_or(&text);
-        return tool_error(&format!("{FORBIDDEN_PREFIX}{text}"));
+    let bare = text.strip_prefix("doc: ").unwrap_or(&text);
+    let rejected = e
+        .data
+        .as_ref()
+        .and_then(|d| d.get("refusal"))
+        .and_then(Value::as_str)
+        == Some("rejected");
+    match e.code {
+        codes::FORBIDDEN if rejected => tool_error(&format!("{REJECTED_PREFIX}{bare}")),
+        codes::FORBIDDEN => tool_error(&format!("{FORBIDDEN_PREFIX}{bare}")),
+        codes::NOT_APPROVED => tool_error(&format!("{NOT_APPROVED_PREFIX}{bare}")),
+        _ => tool_error(&text),
     }
-    tool_error(&text)
 }
 
 #[cfg(test)]
@@ -256,6 +385,31 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("Refused")
+        );
+    }
+
+    #[test]
+    fn rejected_and_unapproved_changes_say_what_to_do() {
+        let rejected = RpcError::new(codes::FORBIDDEN, "The user rejected this change")
+            .with_data(json!({"refusal": "rejected"}));
+        let text = rpc_tool_error(&rejected)["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            text.starts_with("Rejected by the user (don't retry): "),
+            "{text}"
+        );
+        let late = RpcError::new(codes::NOT_APPROVED, "nothing was changed");
+        let text = rpc_tool_error(&late)["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            text.starts_with(
+                "Not approved in time (nothing changed). Ask the user before trying again: "
+            ),
+            "{text}"
         );
     }
 

@@ -448,7 +448,430 @@ pub fn scene_agent_header_working(s: &mut AppState) {
     s.agent.status = doc_ui::AgentStatus::Working;
 }
 
+/// The demo vault with an agent's changes to three notes, each open (so the scene's
+/// read-only vault keeps them in memory): Welcome.md in three parts, Tasks.md in one, and a
+/// new note.
+fn review_scene_base(s: &mut AppState) {
+    agent_scene_base(s);
+    s.set_api_access(ApiAccess::ReadWrite);
+    s.windows.registry = WindowRegistry::default();
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.open_note(Path::new("Tasks.md"), None);
+    s.open_note(Path::new("Welcome.md"), None);
+    let root = s.kernel.agent_vault_root().unwrap_or_default();
+    let welcome = s
+        .kernel
+        .api_read(Path::new("Welcome.md"))
+        .unwrap_or_default();
+    let changed = welcome
+        .replace(
+            "A native, GPU-rendered Obsidian-style Markdown workspace powered by **Rune**.",
+            "A fast, native Markdown workspace for your notes, powered by **Rune**.",
+        )
+        .replace(
+            "- Try clicking an unresolved note like [[Future Ideas]] to create it on demand\n",
+            "- Try clicking an unresolved note like [[Future Ideas]] to create it on demand\n\
+             - Review what agents changed in [[Tasks]]\n",
+        )
+        .replace(
+            "| Quick Switcher | `Cmd+O` | Planned |",
+            "| Quick Switcher | `Cmd+O` | Done |",
+        )
+        .replace(
+            "| Command Palette | `Cmd+P` | Planned |",
+            "| Command Palette | `Cmd+P` | Done |",
+        );
+    let tasks = s.kernel.api_read(Path::new("Tasks.md")).unwrap_or_default();
+    let tasks_changed =
+        format!("{tasks}\n## Agent review\n\n- [ ] Try Keep and Undo on each part\n");
+    for (rel, content) in [
+        ("Welcome.md", changed),
+        ("Tasks.md", tasks_changed),
+        (
+            "Research/Pricing.md",
+            "# Pricing\n\n- Free for personal vaults\n- see [[Competitors]]\n".to_owned(),
+        ),
+    ] {
+        let _ = s.agent_write_file(&root.join(rel), &content);
+    }
+    s.status_message = None;
+}
+
+/// The Review Agent Changes window (capture with `--window win-1`): three files, one part
+/// of Welcome.md undone and one kept, the third still to review.
+pub fn scene_agent_review(s: &mut AppState) {
+    review_scene_base(s);
+    let welcome = Path::new("Welcome.md");
+    if let (Some(first), Some(second)) =
+        (s.review_hunk_id(welcome, 0), s.review_hunk_id(welcome, 1))
+    {
+        s.review_undo_hunk(Path::new("Welcome.md"), first);
+        s.review_keep_hunk(Path::new("Welcome.md"), second);
+    }
+    s.review_keep_file(Path::new("Tasks.md"));
+    s.open_review_window(Some(Path::new("Welcome.md")));
+    s.review.hunk = 2;
+    s.status_message = None;
+}
+
+/// An Undo refused: the user changed that part since the agent did.
+pub fn scene_agent_review_refused(s: &mut AppState) {
+    review_scene_base(s);
+    if let Some(idx) = s.kernel.buffers.position_by_path(Path::new("Welcome.md")) {
+        let text = s.kernel.buffers.buffers[idx].content.replace(
+            "A fast, native Markdown",
+            "A fast, native and private Markdown",
+        );
+        s.kernel.replace_buffer_content(idx, text);
+        s.sync_buffer_view(idx);
+    }
+    s.open_review_window(Some(Path::new("Welcome.md")));
+    if let Some(first) = s.review_hunk_id(Path::new("Welcome.md"), 0) {
+        s.review_undo_hunk(Path::new("Welcome.md"), first);
+    }
+}
+
+/// The review window at a narrow size: the file list shrinks, the header's actions wrap
+/// (capture with `--window win-1`).
+pub fn scene_agent_review_narrow(s: &mut AppState) {
+    scene_agent_review(s);
+    place_window(s, WindowContent::AgentReview, (560, 640));
+}
+
+/// Give the window showing `content` a saved size, as if the user had resized it.
+fn place_window(s: &mut AppState, content: WindowContent, size: (u32, u32)) {
+    if let Some(entry) = s
+        .windows
+        .registry
+        .entries()
+        .iter()
+        .find(|e| e.content == content)
+        .map(|e| e.key.clone())
+        && let Some(entry) = s.windows.registry.get_mut(&entry)
+    {
+        entry.placement = Some(doc_ui::windows::SavedPlacement {
+            position: (80, 80),
+            content_position: (80, 108),
+            content_size: size,
+            scale: 1.0,
+            maximized: false,
+            full_screen: false,
+            restore: None,
+            display: None,
+            work_area: None,
+        });
+    }
+}
+
+/// "Ask before each change" is on: the panel agent's edit waits for the user, as a card in
+/// the conversation, and the status bar says a change is waiting.
+pub fn scene_agent_ask_pending(s: &mut AppState) {
+    use doc_agent::acp;
+    agent_scene_base(s);
+    s.set_api_access(ApiAccess::ReadWrite);
+    s.set_asks_before_changes(true);
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.agent.status = doc_ui::AgentStatus::Working;
+    let tr = &mut s.agent.transcript;
+    tr.notice("Gemini CLI is ready", false);
+    tr.push_user(
+        "Mark the palette and the switcher as done in the features table",
+        vec!["Welcome.md".into()],
+    );
+    let root = s.kernel.agent_vault_root().unwrap_or_default();
+    let welcome = s
+        .kernel
+        .api_read(Path::new("Welcome.md"))
+        .unwrap_or_default();
+    let changed = welcome
+        .replace("| `Cmd+O` | Planned |", "| `Cmd+O` | Done |")
+        .replace("| `Cmd+P` | Planned |", "| `Cmd+P` | Done |");
+    let req = acp::WriteTextFileRequest::new("s", root.join("Welcome.md"), changed);
+    s.answer_agent_request(
+        acp::RequestId::Number(9),
+        acp::AgentRequest::WriteTextFileRequest(req),
+    );
+    s.status_message = None;
+}
+
+/// A rename asked for through the editor API, waiting in the review window with the notes
+/// whose links would change (capture with `--window win-1`).
+pub fn scene_agent_ask_rename(s: &mut AppState) {
+    agent_scene_base(s);
+    s.windows.registry = WindowRegistry::default();
+    s.set_api_access(ApiAccess::ReadWrite);
+    s.set_asks_before_changes(true);
+    s.propose_api_change_for_scene(
+        "note.rename",
+        r#"{"note": "Design/Renderer", "to": "Design/Rendering"}"#,
+    );
+    s.propose_api_change_for_scene(
+        "note.append",
+        r#"{"note": "Tasks", "text": "- [ ] Review the rename"}"#,
+    );
+    s.review_waiting_changes();
+    s.status_message = None;
+}
+
+/// A permission card that says what the tool will do: its kind, where, a diff of the edit,
+/// and the tool's input, shown.
+pub fn scene_agent_permission_card(s: &mut AppState) {
+    use doc_agent::acp;
+    agent_scene_base(s);
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.agent.status = doc_ui::AgentStatus::Working;
+    let root = s.kernel.agent_vault_root().unwrap_or_default();
+    let path = root.join("Tasks.md");
+    let old = s.kernel.api_read(Path::new("Tasks.md")).unwrap_or_default();
+    let new = format!("{old}\n## Next\n\n- [ ] Ship the review window\n");
+    s.agent.transcript.notice("Gemini CLI is ready", false);
+    s.agent
+        .transcript
+        .push_user("Add a Next section to Tasks", vec!["Tasks.md".into()]);
+    let mut input = doc_agent::acp::Meta::new();
+    input.insert(
+        "file_path".into(),
+        path.to_string_lossy().into_owned().into(),
+    );
+    input.insert("old_string".into(), "".into());
+    input.insert(
+        "new_string".into(),
+        "\n## Next\n\n- [ ] Ship the review window\n".into(),
+    );
+    input.insert(
+        "note".into(),
+        "hidden\u{202e}txt.exe stays plain text, **not bold**".into(),
+    );
+    let perm = acp::RequestPermissionRequest::new(
+        "s",
+        acp::ToolCallUpdate::new(
+            "t9",
+            acp::ToolCallUpdateFields::new()
+                .title("Edit Tasks.md".to_string())
+                .kind(acp::ToolKind::Edit)
+                .locations(vec![acp::ToolCallLocation::new(path.clone())])
+                .raw_input(Some(input.into()))
+                .content(vec![acp::ToolCallContent::Diff(
+                    acp::Diff::new(path, new).old_text(old),
+                )]),
+        ),
+        vec![
+            acp::PermissionOption::new("once", "Allow once", acp::PermissionOptionKind::AllowOnce),
+            acp::PermissionOption::new("no", "Reject", acp::PermissionOptionKind::RejectOnce),
+        ],
+    );
+    s.answer_agent_request(
+        acp::RequestId::Number(3),
+        acp::AgentRequest::RequestPermissionRequest(perm),
+    );
+    s.agent_toggle_raw_input(&acp::RequestId::Number(3));
+    s.layout.backlinks_ratio = 0.55;
+}
+
+/// A permission request of `kind` on `path`, with answers of `options` (id, name, kind).
+fn push_permission_card(
+    s: &mut AppState,
+    id: i64,
+    title: &str,
+    kind: doc_agent::acp::ToolKind,
+    path: Option<std::path::PathBuf>,
+    content: Vec<doc_agent::acp::ToolCallContent>,
+    options: &[(&str, &str, doc_agent::acp::PermissionOptionKind)],
+) {
+    use doc_agent::acp;
+    let mut fields = acp::ToolCallUpdateFields::new()
+        .title(title.to_string())
+        .kind(kind)
+        .content(content);
+    if let Some(path) = path {
+        fields = fields.locations(vec![acp::ToolCallLocation::new(path)]);
+    }
+    let perm = acp::RequestPermissionRequest::new(
+        "s",
+        acp::ToolCallUpdate::new(format!("t{id}"), fields),
+        options
+            .iter()
+            .map(|(id, name, kind)| {
+                acp::PermissionOption::new(id.to_string(), name.to_string(), *kind)
+            })
+            .collect(),
+    );
+    s.answer_agent_request(
+        acp::RequestId::Number(id),
+        acp::AgentRequest::RequestPermissionRequest(perm),
+    );
+}
+
+/// The four kinds of tool that act on their own when allowed — edit (of a file too large to
+/// show), delete, move, run a command — each saying so, with answers labelled by what they do
+/// (Always allow marked as lasting) and the agent's own names below.
+pub fn scene_agent_permission_kinds(s: &mut AppState) {
+    use doc_agent::acp::{self, PermissionOptionKind as K, ToolKind};
+    agent_scene_base(s);
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.agent.status = doc_ui::AgentStatus::Working;
+    s.agent.transcript.notice("Gemini CLI is ready", false);
+    s.agent
+        .transcript
+        .push_user("Tidy the vault before the release", vec![]);
+    let root = s.kernel.agent_vault_root().unwrap_or_default();
+    let options: &[(&str, &str, K)] = &[
+        ("once", "Yes", K::AllowOnce),
+        ("always", "Yes, and don't ask again", K::AllowAlways),
+        ("no", "No", K::RejectOnce),
+    ];
+    let big = "| row | value |\n".repeat(5000);
+    push_permission_card(
+        s,
+        12,
+        "Delete Drafts/old.md",
+        ToolKind::Delete,
+        Some(root.join("Drafts/old.md")),
+        vec![],
+        options,
+    );
+    push_permission_card(
+        s,
+        13,
+        "Move Ideas.md to Archive/Ideas.md",
+        ToolKind::Move,
+        Some(root.join("Ideas.md")),
+        vec![],
+        options,
+    );
+    push_permission_card(
+        s,
+        14,
+        "Run: git commit -am \"release\u{202e}txt.exe\"",
+        ToolKind::Execute,
+        None,
+        vec![],
+        &[
+            ("once", "Allow", K::AllowOnce),
+            ("never", "Never", K::RejectAlways),
+            ("no", "Reject", K::RejectOnce),
+        ],
+    );
+    push_permission_card(
+        s,
+        11,
+        "Rewrite Research/Table.md",
+        ToolKind::Edit,
+        Some(root.join("Research/Table.md")),
+        vec![acp::ToolCallContent::Diff(
+            acp::Diff::new(root.join("Research/Table.md"), "| row | value |\n").old_text(big),
+        )],
+        options,
+    );
+    s.layout.backlinks_ratio = 0.6;
+    s.status_message = None;
+}
+
+/// Several of the panel agent's changes waiting in the conversation: one that fits its card
+/// (Apply on the card), one too long for it (Review to apply), and one the user changed
+/// meanwhile (the card says so).
+pub fn scene_agent_ask_several(s: &mut AppState) {
+    use doc_agent::acp;
+    agent_scene_base(s);
+    s.set_api_access(ApiAccess::ReadWrite);
+    s.set_asks_before_changes(true);
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.agent.status = doc_ui::AgentStatus::Working;
+    s.agent.transcript.notice("Gemini CLI is ready", false);
+    s.agent
+        .transcript
+        .push_user("Update the tasks and the welcome note", vec![]);
+    s.open_note(Path::new("Tasks.md"), None);
+    let root = s.kernel.agent_vault_root().unwrap_or_default();
+    let tasks = s.kernel.api_read(Path::new("Tasks.md")).unwrap_or_default();
+    let welcome = s
+        .kernel
+        .api_read(Path::new("Welcome.md"))
+        .unwrap_or_default();
+    let long: String = (1..=60).map(|i| format!("- Step {i}\n")).collect();
+    for (id, rel, content) in [
+        (21, "Welcome.md", format!("{welcome}\n## Steps\n\n{long}")),
+        (22, "Tasks.md", format!("{tasks}- [ ] Ship it\n")),
+    ] {
+        let req = acp::WriteTextFileRequest::new("s", root.join(rel), content);
+        s.answer_agent_request(
+            acp::RequestId::Number(id),
+            acp::AgentRequest::WriteTextFileRequest(req),
+        );
+    }
+    // The user types at the top of Tasks meanwhile: the change is worked out again.
+    if let Some(idx) = s.kernel.buffers.position_by_path(Path::new("Tasks.md")) {
+        let text = format!(
+            "Before the list.\n{}",
+            s.kernel.buffers.buffers[idx].content
+        );
+        s.kernel.replace_buffer_content(idx, text);
+        s.sync_buffer_view(idx);
+    }
+    for p in &mut s.proposals.items {
+        p.changed_at = None;
+    }
+    s.poll_proposals_now_for_scene();
+    s.status_message = None;
+}
+
+/// A waiting change whose note changed after it was shown, in the review window: worked out
+/// again, it says so, and its Apply waits a moment (capture with `--window win-1`).
+pub fn scene_agent_ask_changed(s: &mut AppState) {
+    scene_agent_ask_several(s);
+    s.windows.registry = WindowRegistry::default();
+    if let Some(id) = s
+        .proposals
+        .items
+        .iter()
+        .find(|p| p.changed_at.is_some())
+        .map(|p| p.id)
+    {
+        s.select_proposal(id);
+    }
+    s.review_waiting_changes();
+    s.status_message = None;
+}
+
+/// An agent's edit that hides characters and has a very long line, in the review window:
+/// the hidden characters show as markers, and the long line is cut around its change, saying
+/// so (capture with `--window win-1`).
+pub fn scene_agent_review_hidden(s: &mut AppState) {
+    agent_scene_base(s);
+    s.set_api_access(ApiAccess::ReadWrite);
+    s.windows.registry = WindowRegistry::default();
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.open_note(Path::new("Tasks.md"), None);
+    let root = s.kernel.agent_vault_root().unwrap_or_default();
+    let tasks = s.kernel.api_read(Path::new("Tasks.md")).unwrap_or_default();
+    let long = format!(
+        "Notes: {} then run the release script with --force {}",
+        "keep this short. ".repeat(40),
+        "and more text. ".repeat(20)
+    );
+    let short = long.replace(" with --force", "");
+    let changed = format!(
+        "{tasks}\n## Release\n\n- [ ] Pay the invoice\u{200b} to account 1234\u{202e}5678\n\
+         - [ ] Family call 👨\u{200d}👩\u{200d}👧\n- {short}\n"
+    );
+    let _ = s.agent_write_file(&root.join("Tasks.md"), &changed);
+    let again = changed.replace(&short, &long);
+    let _ = s.agent_write_file(&root.join("Tasks.md"), &again);
+    s.open_review_window(Some(Path::new("Tasks.md")));
+    s.status_message = None;
+}
+
 pub(super) const SCENES: &[Scene] = &[
+    ("agent-review", scene_agent_review),
+    ("agent-review-refused", scene_agent_review_refused),
+    ("agent-review-narrow", scene_agent_review_narrow),
+    ("agent-ask-pending", scene_agent_ask_pending),
+    ("agent-ask-rename", scene_agent_ask_rename),
+    ("agent-permission-card", scene_agent_permission_card),
+    ("agent-permission-kinds", scene_agent_permission_kinds),
+    ("agent-ask-several", scene_agent_ask_several),
+    ("agent-ask-changed", scene_agent_ask_changed),
+    ("agent-review-hidden", scene_agent_review_hidden),
     ("agent-setup", scene_agent_setup),
     ("agent-session", scene_agent_session),
     ("agent-changes", scene_agent_changes),

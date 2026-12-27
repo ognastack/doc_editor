@@ -51,11 +51,12 @@ impl AppState {
 
     /// Answer waiting requests. Returns whether any did something to show.
     pub fn poll_api(&mut self) -> bool {
-        let mut changed = false;
+        // Changes waiting for the user: expired, withdrawn, or worked out again.
+        let mut changed = self.poll_proposals();
         let mut caught_up = false;
         let mut opened = false;
         for _ in 0..CALLS_PER_FRAME {
-            let Some(call) = self
+            let Some(mut call) = self
                 .api_deferred
                 .take()
                 .or_else(|| self.api.as_ref().and_then(|s| s.try_recv()))
@@ -72,6 +73,17 @@ impl AppState {
             if !caught_up {
                 self.poll_note_updates(true);
                 caught_up = true;
+            }
+            // The vault asks before each change: a write waits for the user (held, so this
+            // connection's next call waits behind it, and other clients' calls go on).
+            if self.api_call_needs_approval(&call) {
+                match self.propose_api_call(call) {
+                    None => {
+                        changed = true;
+                        continue;
+                    }
+                    Some(not_held) => call = not_held,
+                }
             }
             // Full-text search reads every note: on a worker, so the editor stays responsive.
             if call.method == "search.text" {
@@ -224,7 +236,7 @@ impl AppState {
 
     /// Record a write the editor refused: the note it named (as the index resolves a link
     /// name, so the entry opens it) and why.
-    fn log_api_refusal(
+    pub(crate) fn log_api_refusal(
         &mut self,
         source: ActivitySource,
         name: &str,
@@ -278,6 +290,8 @@ impl AppState {
                     "access": if k.api_access() == ApiAccess::ReadWrite { "read_write" } else { "read_only" },
                     // Where writes may go: null for anywhere, else the folders (maybe none).
                     "write_folders": k.agent_writes_limited().then(|| k.agent_write_folder_names()),
+                    // Each change waits for the user to apply or reject it.
+                    "ask_before_changes": k.asks_before_changes(),
                 })
             }
             "notes.list" => {
@@ -317,7 +331,7 @@ impl AppState {
                         p.opt_str("folder")?,
                         p.opt_str("template")?,
                         p.opt_str("content")?,
-                        chrono::Local::now().naive_local(),
+                        self.api_now(),
                     )
                     .map_err(api_error)?;
                 self.after_api_write(&w);
@@ -510,7 +524,7 @@ impl AppState {
                 let text = p.str("text")?;
                 let outcome = self
                     .kernel
-                    .api_capture(text, chrono::Local::now().naive_local())
+                    .api_capture(text, self.api_now())
                     .map_err(api_error)?;
                 let entry = ActivityEntry::change(
                     self.activity_now(),
@@ -649,14 +663,14 @@ fn agent_op(kind: MethodKind) -> AgentOp {
 }
 
 /// The access level's refusal as an answer.
-fn refusal(why: AccessRefusal) -> RpcError {
+pub(crate) fn refusal(why: AccessRefusal) -> RpcError {
     RpcError::new(codes::FORBIDDEN, why.to_string()).with_data(json!({
         "refusal": doc_kernel::activity::access_reason(why).as_str(),
     }))
 }
 
 /// Why the editor refused a request, as its error's data says (`refusal`), if it did.
-fn refusal_reason(e: &RpcError) -> Option<RefusalReason> {
+pub(crate) fn refusal_reason(e: &RpcError) -> Option<RefusalReason> {
     e.data
         .as_ref()?
         .get("refusal")?
@@ -722,7 +736,7 @@ fn issue_json(i: &LinkIssue) -> Value {
 /// A kernel refusal as an API error, with what the caller needs to recover.
 /// The API's error for `e`. A refusal (the access settings, or a path outside the vault or
 /// hidden) says why in its data's `refusal` (`read_only`, `outside_vault`…).
-fn api_error(e: ApiError) -> RpcError {
+pub(crate) fn api_error(e: ApiError) -> RpcError {
     let refused = doc_kernel::activity::api_refusal(&e);
     let err = api_error_of(e);
     let Some((reason, path)) = refused else {
@@ -1180,11 +1194,13 @@ mod tests {
         .join("\n");
         let (out, err, code) = run_doc(&mut s, &bin, &["mcp"], &session);
         assert_eq!(code, 0, "{err}");
-        let replies: Vec<Value> = out
+        let mut replies: Vec<Value> = out
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         assert_eq!(replies.len(), 3, "{out}");
+        // Tool calls run side by side: their answers come in either order.
+        replies.sort_by_key(|r| r["id"].as_i64());
         assert_eq!(replies[1]["result"]["isError"], true, "no note Nope: {out}");
         assert_eq!(
             replies[2]["result"]["structuredContent"]["link"],

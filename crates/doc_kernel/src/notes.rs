@@ -104,6 +104,19 @@ impl WorkspaceKernel {
 
     /// Create note `name` from `template`. It goes in the template's `template-folder:`, else
     /// in `parent_dir` (the vault root if `None`). `name` may contain folders.
+    /// `template` rendered for a note named `name` at `now`.
+    pub(crate) fn render_template_for(
+        &self,
+        template: &Path,
+        name: &str,
+        now: NaiveDateTime,
+    ) -> Result<RenderedTemplate> {
+        let source = self.current_text(template)?;
+        // "Release 1.2" is titled "Release 1.2", not "Release 1" (its file is `Release 1.2.md`).
+        let title = note_title(&Self::note_path(Path::new(name.trim()))?);
+        Ok(render_template(&source, &TemplateContext { title, now }))
+    }
+
     pub fn create_note_from_template(
         &mut self,
         template: &Path,
@@ -115,14 +128,11 @@ impl WorkspaceKernel {
         if name.is_empty() {
             return Err(StorageError::InvalidName(String::new()));
         }
-        let source = self.current_text(template)?;
-        // "Release 1.2" is titled "Release 1.2", not "Release 1" (its file is `Release 1.2.md`).
-        let title = note_title(&Self::note_path(Path::new(name))?);
         let RenderedTemplate {
             text,
             cursor,
             folder,
-        } = render_template(&source, &TemplateContext { title, now });
+        } = self.render_template_for(template, name, now)?;
         let dir = match (&folder, parent_dir) {
             // `template-folder: .` (or `/`) is the vault root.
             (Some(folder), _) if is_root_folder(folder) => PathBuf::new(),
@@ -224,35 +234,76 @@ impl WorkspaceKernel {
         {
             return Err(StorageError::UnsavedChanges(vec![path]));
         }
-        let mut content = self.current_text(&path)?;
-        // Keep a note's line endings.
-        let nl = if content.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        if !content.is_empty() && !content.ends_with('\n') {
-            content.push_str(nl);
-        }
-        // A list right after a heading or paragraph needs a blank line to be a list.
-        let last_line = content
-            .trim_end_matches(['\r', '\n'])
-            .lines()
-            .last()
-            .unwrap_or("");
-        if !last_line.is_empty()
-            // A list item, or a continuation line of one.
-            && !last_line.trim_start().starts_with("- ")
-            && !last_line.starts_with(char::is_whitespace)
-            && !content.ends_with("\n\n")
-            && !content.ends_with("\r\n\r\n")
-        {
-            content.push_str(nl);
-        }
-        content.push_str(&entry.replace('\n', nl));
+        let content = with_capture(self.current_text(&path)?, &entry);
         self.write_note_text(&path, &content)?;
         Ok(CaptureOutcome { path, created })
     }
+
+    /// What [`Self::append_capture`] would do to the capture note: its text before (`None`
+    /// if it would be created) and after. Nothing is written.
+    pub fn capture_texts(
+        &self,
+        text: &str,
+        now: NaiveDateTime,
+    ) -> Result<(Option<String>, String)> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(StorageError::InvalidName(String::new()));
+        }
+        let entry = capture_entry(text, now);
+        let path = self.capture_note_path(now)?;
+        if let Some(existing) = self.existing_note(&path) {
+            let before = self.current_text(&existing)?;
+            return Ok((Some(before.clone()), with_capture(before, &entry)));
+        }
+        // A file the index doesn't have yet is taken as it is, as the capture itself does.
+        if let Some(Ok((before, _))) = self.store.as_ref().map(|s| s.read_note(&path)) {
+            return Ok((Some(before.clone()), with_capture(before, &entry)));
+        }
+        let start = match self.config.notes.capture_target {
+            doc_storage::config::CaptureTarget::DailyNote => {
+                let template = self.config.notes.daily_template.clone();
+                let source = if self.index.contains_note(&template) {
+                    self.current_text(&template)?
+                } else {
+                    "# {{date:dddd, MMMM D, YYYY}}\n\n{{cursor}}".to_owned()
+                };
+                let title = note_title(&path);
+                render_template(&source, &TemplateContext { title, now }).text
+            }
+            doc_storage::config::CaptureTarget::Inbox => format!("# {}\n", note_title(&path)),
+        };
+        Ok((None, with_capture(start, &entry)))
+    }
+}
+
+/// `content` with a capture `entry` added at its end, keeping its line endings.
+fn with_capture(mut content: String, entry: &str) -> String {
+    let nl = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push_str(nl);
+    }
+    // A list right after a heading or paragraph needs a blank line to be a list.
+    let last_line = content
+        .trim_end_matches(['\r', '\n'])
+        .lines()
+        .last()
+        .unwrap_or("");
+    if !last_line.is_empty()
+        // A list item, or a continuation line of one.
+        && !last_line.trim_start().starts_with("- ")
+        && !last_line.starts_with(char::is_whitespace)
+        && !content.ends_with("\n\n")
+        && !content.ends_with("\r\n\r\n")
+    {
+        content.push_str(nl);
+    }
+    content.push_str(&entry.replace('\n', nl));
+    content
 }
 
 /// `- HH:mm text`, with any further lines indented under the item.

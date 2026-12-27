@@ -23,6 +23,16 @@ use doc_storage::{
 use crate::agent_access::{AccessRefusal, AgentOp};
 use crate::workspace::WorkspaceKernel;
 
+/// What [`WorkspaceKernel::text_stamp`] gives: compare two to tell whether a file's text may
+/// have changed between them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextStamp {
+    /// Its open buffer's length, last edit and whether it is unsaved.
+    open: Option<(usize, Option<Instant>, bool)>,
+    /// The file's modification time on disk.
+    modified: Option<std::time::SystemTime>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentFsError {
     NoVault,
@@ -211,6 +221,34 @@ impl WorkspaceKernel {
             return Err(AgentFsError::Hidden(canonical));
         }
         Ok(canonical)
+    }
+
+    /// The text of vault file `rel` now, for any text file (not only notes): its open buffer,
+    /// unsaved edits included, else the file on disk; `None` when there is no such file. The
+    /// same reads the agent's own reads and writes make.
+    pub fn file_text_now(&self, rel: &Path) -> Result<Option<String>, AgentFsError> {
+        if let Some(idx) = self.buffers.position_by_path(rel) {
+            return Ok(Some(self.buffers.buffers[idx].content.clone()));
+        }
+        let store = self.store.as_ref().ok_or(AgentFsError::NoVault)?;
+        match store.read_note(rel) {
+            Ok((text, _)) => Ok(Some(text)),
+            Err(StorageError::NotFound(_)) => Ok(None),
+            Err(StorageError::InvalidUtf8(_)) => Err(AgentFsError::NotText(rel.to_path_buf())),
+            Err(e) => Err(AgentFsError::Io(e.to_string())),
+        }
+    }
+
+    /// A cheap stamp of vault file `rel`'s text: it changes whenever the text may have (its
+    /// open buffer edited, the file written). Equal stamps mean there is no need to read the
+    /// text again.
+    pub fn text_stamp(&self, rel: &Path) -> TextStamp {
+        let open = self.buffers.position_by_path(rel).map(|idx| {
+            let b = &self.buffers.buffers[idx];
+            (b.content.len(), b.last_edit_at, b.dirty)
+        });
+        let modified = self.store.as_ref().and_then(|s| s.modified_time(rel));
+        TextStamp { open, modified }
     }
 
     /// Serve `fs/read_text_file`: the open buffer (with unsaved edits) or the file on disk.
@@ -476,6 +514,30 @@ mod tests {
                 Err(AgentFsError::OutsideVault(_))
             ));
         }
+    }
+
+    #[test]
+    fn file_text_now_reads_any_text_file_and_says_when_there_is_none() {
+        let (dir, k, _root) = kernel_with(&[
+            ("Note.md", "note\n"),
+            ("data.json", "{}\n"),
+            ("notes.txt", "plain\n"),
+        ]);
+        fs::write(dir.path().join("bin.dat"), [0xff_u8, 0xfe, 0x00]).unwrap();
+        // Files the note index doesn't list are read too.
+        assert_eq!(
+            k.file_text_now(Path::new("data.json")).unwrap().as_deref(),
+            Some("{}\n")
+        );
+        assert_eq!(
+            k.file_text_now(Path::new("notes.txt")).unwrap().as_deref(),
+            Some("plain\n")
+        );
+        assert_eq!(k.file_text_now(Path::new("Missing.md")).unwrap(), None);
+        assert!(matches!(
+            k.file_text_now(Path::new("bin.dat")),
+            Err(AgentFsError::NotText(_))
+        ));
     }
 
     #[test]

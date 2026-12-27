@@ -562,10 +562,13 @@ fn agent_changes_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     }
     let k = &theme.kit;
     let c = &k.c;
-    let totals = s.agent.changes.active_totals();
-    let label = match files {
-        1 => "1 agent change".to_owned(),
-        n => format!("{n} agent changes"),
+    let totals = s.change_totals();
+    // Files still to review; once all were reviewed, the files left listed.
+    let label = match (s.review_pending_count(), files) {
+        (0, 1) => "1 agent change reviewed".to_owned(),
+        (0, n) => format!("{n} agent changes reviewed"),
+        (1, _) => "1 agent change to review".to_owned(),
+        (n, _) => format!("{n} agent changes to review"),
     };
     Some(
         k.interactive(
@@ -589,6 +592,36 @@ fn agent_changes_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     )
 }
 
+/// Changes waiting for the user (the vault asks before each change): "1 change waiting for
+/// you", which opens the review window on them.
+fn proposals_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
+    let n = s.proposals.len();
+    if n == 0 {
+        return None;
+    }
+    let k = &theme.kit;
+    Some(
+        k.interactive(
+            row()
+                .key("status-agent-waiting")
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .gap(5.0)
+                .center_y()
+                .fill(theme.accent.alpha(0.14))
+                .child(icon(&icons::SPARKLE, 11.0).color(theme.accent))
+                .child(
+                    text(crate::state::proposals::waiting_label(n))
+                        .font(k.ty.small_medium)
+                        .color(theme.accent),
+                )
+                .help("An agent asked to change notes: apply or reject each change")
+                .on_press(|s: &mut AppState| s.review_waiting_changes()),
+        ),
+    )
+}
+
 /// What agents and terminal tools may do in this vault, always shown while a vault is open:
 /// a chip that opens the agent panel's access settings.
 fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
@@ -606,6 +639,10 @@ fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
         } else {
             " (some folders)"
         });
+    }
+    // Where they could write, say when each change waits for the user.
+    if access == ApiAccess::ReadWrite && s.asks_before_changes() {
+        label.push_str(" · Ask first");
     }
     let icon_color = match access {
         ApiAccess::Off => c.icon_faint,
@@ -753,6 +790,9 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
         left_group = left_group.child(chip);
     }
     if let Some(chip) = agent_changes_chip(s, theme) {
+        left_group = left_group.child(chip);
+    }
+    if let Some(chip) = proposals_chip(s, theme) {
         left_group = left_group.child(chip);
     }
 

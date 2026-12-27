@@ -216,6 +216,12 @@ pub fn action_label(action: ActivityAction) -> &'static str {
         ActivityAction::Refused => "refused",
         ActivityAction::Reverted => "reverted",
         ActivityAction::Kept => "kept",
+        ActivityAction::PartKept => "kept part of",
+        ActivityAction::PartUndone => "undid part of",
+        ActivityAction::Approved => "applied a change to",
+        ActivityAction::Rejected => "rejected a change to",
+        ActivityAction::Expired => "got no answer in time to change",
+        ActivityAction::Withdrawn => "withdrew a change to",
         ActivityAction::Other => "changed",
     }
 }
@@ -529,7 +535,14 @@ impl AppState {
             let open = self.openable_note(&now_path);
             let show = |p: &str| clean_untrusted(p, MAX_PATH);
             let note = match (&e.from, e.action) {
-                (Some(from), ActivityAction::Renamed) => {
+                (
+                    Some(from),
+                    ActivityAction::Renamed
+                    | ActivityAction::Approved
+                    | ActivityAction::Rejected
+                    | ActivityAction::Expired
+                    | ActivityAction::Withdrawn,
+                ) => {
                     format!("{} → {}", show(from), show(&e.note))
                 }
                 _ if e.note.is_empty() => "(no note named)".to_owned(),

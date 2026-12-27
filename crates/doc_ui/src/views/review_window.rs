@@ -1,0 +1,1177 @@
+//! The Review Agent Changes window: on the left the files agents changed (with their line
+//! counts and where each is in the review) and the changes waiting for the user; on the
+//! right the selected one as a unified diff, with Keep and Undo for each part, Keep file,
+//! Revert file and Open note, or Apply and Reject for a waiting change.
+//!
+//! Note and agent text is drawn as plain text (never as markup), exactly: characters that
+//! hide or disguise text are shown as markers (see [`super::exact_text`]), and a long line is
+//! cut around where it differs, saying so, with a way to see all of it.
+
+use std::path::Path;
+
+use doc_agent::transcript::{clean_agent_text, reveal_hidden};
+use doc_kernel::PlannedChange;
+use doc_markdown::diff::{DiffRow, DisplayItem, HunkState, LineDiff, RowKind};
+use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize};
+
+use crate::state::AppState;
+use crate::state::proposals::{Proposal, asker_label};
+use crate::state::review::{FileStatus, MAX_DRAWN_ROWS};
+use crate::theme::EditorTheme;
+use crate::views::exact_text::{
+    LineCut, MAX_LINE_CHARS, diff_line_text, exact_text, line_cut, revealed_text,
+};
+
+/// Width of the file list (it shrinks in a narrow window).
+const LIST_WIDTH: f32 = 250.0;
+const LINE_NO_WIDTH: f32 = 34.0;
+
+/// Below this window width the file list goes above the diff, a few rows high, so the diff
+/// keeps the window's width.
+pub const NARROW_WIDTH: f32 = 700.0;
+/// How high the file list is above the diff in a narrow window.
+const NARROW_LIST_HEIGHT: f32 = 150.0;
+
+/// The review window, `width` wide.
+pub fn review_window_view(s: &AppState, theme: &EditorTheme, width: f32) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let showing_proposal = s.review.show_proposal
+        && s.proposals
+            .selected
+            .is_some_and(|id| s.proposals.get(id).is_some());
+    let right = if showing_proposal {
+        let id = s.proposals.selected.unwrap_or_default();
+        proposal_detail(s, theme, s.proposals.get(id).expect("checked above"))
+    } else if let Some(done) = answered_notice(s, theme) {
+        done
+    } else {
+        file_detail(s, theme)
+    };
+    let narrow = width > 0.0 && width < NARROW_WIDTH;
+    let scroll = col()
+        .key("review-list-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(file_list(s, theme, showing_proposal));
+    let detail = col()
+        .key("review-detail")
+        .grow(1.0)
+        .min_w(0.0)
+        .w_full()
+        .min_h(0.0)
+        .child(right);
+    if narrow {
+        return col()
+            .key("review-window")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .fill(theme.sidebar_bg)
+            .child(
+                col()
+                    .key("review-list")
+                    .w_full()
+                    .h(NARROW_LIST_HEIGHT)
+                    .min_h(0.0)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+                    .child(scroll),
+            )
+            .child(detail.h_full());
+    }
+    row()
+        .key("review-window")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(theme.sidebar_bg)
+        .child(
+            col()
+                .key("review-list")
+                .w(LIST_WIDTH)
+                .shrink()
+                .min_w(150.0)
+                .h_full()
+                .min_h(0.0)
+                .border_sides([0.0, 1.0, 0.0, 0.0], c.border_muted)
+                .child(scroll)
+                .child(list_footer(s, theme)),
+        )
+        .child(detail.h_full())
+}
+
+/// After a waiting change was answered (and no other is shown): what was done, and Next
+/// for the ones still waiting. The next one isn't shown by itself, so a second click
+/// doesn't land on it.
+fn answered_notice(s: &AppState, theme: &EditorTheme) -> Option<El> {
+    if !s.review.show_proposal {
+        return None;
+    }
+    let (done, _) = s.proposals.last_answered.as_ref()?;
+    let k = &theme.kit;
+    let c = &k.c;
+    let left = s.proposals.len();
+    let mut out = col()
+        .key("review-answered")
+        .w_full()
+        .pt(60.0)
+        .px(40.0)
+        .gap(10.0)
+        .center()
+        .child(
+            exact_text(theme, done, true)
+                .font(k.ty.body_medium)
+                .color(c.text_base)
+                .wrap()
+                .align(rune::Align::Center)
+                .max_w(480.0),
+        )
+        .child(
+            text(match left {
+                0 => "No other change is waiting.".to_owned(),
+                1 => "1 more change is waiting for you.".to_owned(),
+                n => format!("{n} more changes are waiting for you."),
+            })
+            .font(k.ty.text_small)
+            .color(c.text_muted),
+        );
+    if left > 0 {
+        out = out.child(
+            Button::new("Show the next change")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.select_next_proposal())
+                .build(k)
+                .key("review-next-proposal"),
+        );
+    }
+    Some(out)
+}
+
+fn section_heading(theme: &EditorTheme, label: &str, key: &str) -> El {
+    let k = &theme.kit;
+    row().key(key).w_full().px(12.0).pt(12.0).pb(4.0).child(
+        text(label.to_uppercase())
+            .font(k.ty.small_medium)
+            .color(k.c.text_faint),
+    )
+}
+
+fn file_list(s: &AppState, theme: &EditorTheme, showing_proposal: bool) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let mut list = col().w_full().pb(8.0);
+    if !s.proposals.is_empty() {
+        list = list.child(section_heading(
+            theme,
+            "Waiting for you",
+            "review-waiting-heading",
+        ));
+        for p in &s.proposals.items {
+            let selected = showing_proposal && s.proposals.selected == Some(p.id);
+            list = list.child(proposal_list_item(theme, p, selected));
+        }
+    }
+    let changes = s.agent.changes.changes();
+    list = list.child(section_heading(
+        theme,
+        "Changed by agents",
+        "review-files-heading",
+    ));
+    if changes.is_empty() {
+        list = list.child(
+            text("No changes to review. What agents change in this vault through the editor is listed here.")
+                .font(k.ty.small)
+                .color(c.text_faint)
+                .wrap()
+                .px(12.0)
+                .py(4.0)
+                .key("review-no-files"),
+        );
+    }
+    for (i, change) in changes.iter().enumerate() {
+        let status = s.review.status(change);
+        let selected =
+            !showing_proposal && s.review.selected.as_deref() == Some(change.rel_path.as_path());
+        // Exact counts from the diff, as everywhere else.
+        let stats = s.change_stats(change);
+        let (added, removed) = (stats.added, stats.removed);
+        let (status_color, status_label) = match status {
+            FileStatus::Pending => (c.warning.fg, status.label()),
+            FileStatus::Reviewed => (c.success.fg, status.label()),
+            FileStatus::Reverted => (c.text_faint, status.label()),
+        };
+        let summary = if change.is_new_file() {
+            format!("new · +{added}")
+        } else {
+            format!("+{added} −{removed}")
+        };
+        let rel = change.rel_path.clone();
+        let item = col()
+            .key(format!("review-file-{i}"))
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .gap(2.0)
+            .fill(if selected {
+                c.layer_02
+            } else {
+                theme.sidebar_bg
+            })
+            .border_sides(
+                [0.0, 0.0, 0.0, if selected { 2.0 } else { 0.0 }],
+                theme.accent,
+            )
+            .child(
+                exact_text(theme, &change.rel_path.to_string_lossy(), true)
+                    .font(k.ty.text_small_medium)
+                    .color(if status == FileStatus::Reverted {
+                        c.text_muted
+                    } else {
+                        c.text_base
+                    })
+                    .truncate()
+                    .min_w(0.0),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .center_y()
+                    .child(text(summary).font(k.ty.mono).color(c.text_faint))
+                    .child(row().grow(1.0).min_w(0.0))
+                    .child(text(status_label).font(k.ty.small).color(status_color)),
+            )
+            .help(reveal_hidden(&change.rel_path.to_string_lossy(), true).text)
+            .on_press(move |s: &mut AppState| s.review_select_file(&rel));
+        list = list.child(k.interactive(item));
+    }
+    list
+}
+
+fn proposal_list_item(theme: &EditorTheme, p: &Proposal, selected: bool) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let id = p.id;
+    let (what, lines) = proposal_summary(p);
+    let item = col()
+        .key(format!("review-proposal-{id}"))
+        .w_full()
+        .px(12.0)
+        .py(6.0)
+        .gap(2.0)
+        .fill(if selected {
+            c.layer_02
+        } else {
+            theme.sidebar_bg
+        })
+        .border_sides(
+            [0.0, 0.0, 0.0, if selected { 2.0 } else { 0.0 }],
+            theme.accent,
+        )
+        .child(
+            exact_text(theme, &what, true)
+                .font(k.ty.text_small_medium)
+                .color(c.text_base)
+                .truncate()
+                .min_w(0.0),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(text(lines).font(k.ty.mono).color(c.text_faint))
+                .child(row().grow(1.0).min_w(0.0))
+                .child(
+                    text(if p.stale.is_some() {
+                        "Can't apply"
+                    } else {
+                        "Waiting"
+                    })
+                    .font(k.ty.small)
+                    .color(if p.stale.is_some() {
+                        c.danger.fg
+                    } else {
+                        theme.accent
+                    }),
+                ),
+        )
+        .on_press(move |s: &mut AppState| s.select_proposal(id));
+    k.interactive(item)
+}
+
+/// A proposal's one-line title (as it is: draw it with [`exact_text`], which shows its
+/// hidden characters) and line counts, for lists and cards.
+pub(crate) fn proposal_summary(p: &Proposal) -> (String, String) {
+    let show = |p: &Path| p.to_string_lossy().into_owned();
+    match &p.shown {
+        PlannedChange::Write {
+            rel_path, before, ..
+        } => {
+            let (added, removed) = p.diff.stats();
+            let lines = if before.is_none() {
+                format!("new · +{added}")
+            } else {
+                format!("+{added} −{removed}")
+            };
+            (show(rel_path), lines)
+        }
+        PlannedChange::Rename { from, to, links_in } => (
+            format!("{} → {}", show(from), show(to)),
+            match links_in.len() {
+                0 => "no links to update".to_owned(),
+                1 => "1 note's links to update".to_owned(),
+                n => format!("{n} notes' links to update"),
+            },
+        ),
+    }
+}
+
+fn list_footer(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let any = s.agent.changes.active_count() > 0;
+    col()
+        .key("review-list-footer")
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(4.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .child(
+            Button::new("Keep all")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(s.agent.changes.is_empty())
+                .help("Clear the list, keeping every change as it is now")
+                .on_press(|s: &mut AppState| s.agent_keep_changes())
+                .build(k)
+                .key("review-keep-all"),
+        )
+        .child(
+            text(if any {
+                "j / k: next and previous part"
+            } else {
+                "Nothing left to review"
+            })
+            .font(k.ty.small)
+            .color(c.text_faint),
+        )
+}
+
+/// The selected file: its header with Keep file, Revert file and Open note, then its diff.
+fn file_detail(s: &AppState, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let Some((change, cached)) = s.review_selected() else {
+        return empty_detail(theme);
+    };
+    let rel = change.rel_path.clone();
+    let status = s.review.status(change);
+    let reverted = status == FileStatus::Reverted;
+    let (rel_keep, rel_revert, rel_open) = (rel.clone(), rel.clone(), rel.clone());
+    let mut actions = row().gap(4.0).center_y().flex_wrap();
+    if !reverted {
+        actions = actions
+            .child(
+                Button::new("Keep file")
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .disabled(status == FileStatus::Reviewed)
+                    .help("Keep every part not yet reviewed")
+                    .on_press(move |s: &mut AppState| s.review_keep_file(&rel_keep))
+                    .build(k)
+                    .key("review-keep-file"),
+            )
+            .child(
+                Button::new("Revert file")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .help(if change.is_new_file() {
+                        "Move this new file to the Trash"
+                    } else {
+                        "Undo every part not yet undone, keeping what others typed since"
+                    })
+                    .on_press(move |s: &mut AppState| s.review_revert_file(&rel_revert))
+                    .build(k)
+                    .key("review-revert-file"),
+            );
+    }
+    actions = actions.child(
+        Button::new("Open note")
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .disabled(change.is_new_file() && reverted)
+            .on_press(move |s: &mut AppState, tx: &mut Tx| s.review_open_note(&rel_open, tx))
+            .build(k)
+            .key("review-open-note"),
+    );
+    let (added, removed) = cached.diff.stats();
+    let header = row()
+        .key("review-detail-header")
+        .w_full()
+        .px(14.0)
+        .py(8.0)
+        .gap(8.0)
+        .flex_wrap()
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(120.0)
+                .gap(1.0)
+                .child(
+                    exact_text(theme, &rel.to_string_lossy(), true)
+                        .font(k.ty.ui_medium)
+                        .color(c.text_base)
+                        .truncate()
+                        .min_w(0.0),
+                )
+                .child(
+                    text(format!(
+                        "{} · +{added} −{removed} · {}",
+                        if change.is_new_file() {
+                            "New file"
+                        } else {
+                            "Since the agent's first change"
+                        },
+                        status.label()
+                    ))
+                    .font(k.ty.small)
+                    .color(c.text_faint)
+                    .truncate()
+                    .min_w(0.0),
+                ),
+        )
+        .child(actions);
+    let mut body = col().w_full().pb(16.0);
+    // A refused Undo is said next to its part (when the part is drawn), a refused revert at
+    // the top.
+    let refused = s.review.refused.as_ref().filter(|(path, ..)| path == &rel);
+    let refused_part = refused.and_then(|(_, hunk, why)| hunk.map(|h| (h, why.clone())));
+    let part_drawn = refused_part.as_ref().is_some_and(|(h, _)| {
+        cached.items[s.review.first_row.min(cached.items.len())..]
+            .iter()
+            .take(MAX_DRAWN_ROWS)
+            .any(|item| matches!(item, DisplayItem::HunkStart(i) if cached.diff.hunks[*i].id == *h))
+    });
+    if let Some((_, hunk, why)) = refused
+        && (hunk.is_none() || !part_drawn)
+    {
+        body = body.child(refused_notice(theme, hunk.is_some(), why));
+    }
+    let items = &cached.items;
+    let total = items.len();
+    let first = s.review.first_row.min(total);
+    let last = (first + MAX_DRAWN_ROWS).min(total);
+    if first > 0 {
+        body = body.child(page_button(theme, false, first));
+    }
+    let selected_hunk = s.review.hunk;
+    let marks = |id| s.review.hunk_state(change, id);
+    let lines = DiffLines {
+        id: format!("file:{}", rel.display()),
+        full: &s.review.full_lines,
+    };
+    body = body.child(diff_rows_noted(
+        theme,
+        &lines,
+        &cached.diff,
+        &items[first..last],
+        Some(&|i: usize| {
+            let h = &cached.diff.hunks[i];
+            hunk_actions(
+                theme,
+                &rel,
+                i,
+                h.id,
+                marks(h.id),
+                reverted,
+                i == selected_hunk,
+            )
+        }),
+        &|i: usize| reverted || marks(cached.diff.hunks[i].id) == HunkState::Undone,
+        &|i: usize| {
+            refused_part
+                .as_ref()
+                .filter(|(h, _)| *h == cached.diff.hunks[i].id)
+                .map(|(_, why)| refused_notice(theme, true, why))
+        },
+        "review",
+    ));
+    if last < total {
+        body = body.child(page_button(theme, true, total - last));
+    }
+    if cached.diff.hunks.is_empty() {
+        body = body.child(
+            text("No line differs from before the agent's first change.")
+                .font(k.ty.text_small)
+                .color(c.text_muted)
+                .px(14.0)
+                .py(12.0),
+        );
+    }
+    col().w_full().h_full().min_h(0.0).child(header).child(
+        col()
+            .key("review-diff-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(body),
+    )
+}
+
+fn empty_detail(theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    col()
+        .key("review-empty")
+        .w_full()
+        .pt(80.0)
+        .px(40.0)
+        .gap(8.0)
+        .center()
+        .child(
+            text("Nothing to review")
+                .font(k.ty.body_medium)
+                .color(k.c.text_base),
+        )
+        .child(
+            text("When an agent changes a note through the editor, its changes show here, part by part, to keep or undo.")
+                .font(k.ty.text_small)
+                .color(k.c.text_muted)
+                .wrap()
+                .align(rune::Align::Center)
+                .max_w(420.0),
+        )
+}
+
+fn refused_notice(theme: &EditorTheme, part: bool, why: &str) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let lead = if part { "Not undone" } else { "Not reverted" };
+    let why = why.strip_prefix("Not reverted: ").unwrap_or(why).to_owned();
+    let notice = row()
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .gap(6.0)
+        .radius(4.0)
+        .fill(c.danger.bg)
+        .border(1.0, c.danger.border)
+        .child(
+            text(format!(
+                "{lead}: {}. Nothing was changed.",
+                clean_agent_text(&why)
+            ))
+            .font(k.ty.text_small)
+            .color(c.text_base)
+            .wrap()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0),
+        );
+    row()
+        .key("review-refused")
+        .w_full()
+        .px(14.0)
+        .pt(10.0)
+        .child(notice)
+}
+
+fn page_button(theme: &EditorTheme, forward: bool, hidden: usize) -> El {
+    let k = &theme.kit;
+    let label = if forward {
+        format!("Show later lines ({hidden} not drawn)")
+    } else {
+        format!("Show earlier lines ({hidden} not drawn)")
+    };
+    row().w_full().px(14.0).py(4.0).child(
+        Button::new(label)
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut AppState| s.review_page(forward))
+            .build(k)
+            .key(if forward {
+                "review-show-later"
+            } else {
+                "review-show-earlier"
+            }),
+    )
+}
+
+/// A part's header actions: Keep and Undo, or what was done with it.
+fn hunk_actions(
+    theme: &EditorTheme,
+    rel: &Path,
+    i: usize,
+    id: doc_markdown::diff::HunkId,
+    state: HunkState,
+    reverted: bool,
+    selected: bool,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let mut actions = row().gap(4.0).center_y();
+    if selected {
+        actions = actions.child(text("●").font(k.ty.small).color(theme.accent));
+    }
+    match (state, reverted) {
+        (HunkState::Undone, _) | (_, true) => {
+            actions = actions.child(text("Undone").font(k.ty.small).color(c.text_faint));
+        }
+        (HunkState::Kept, _) => {
+            actions = actions.child(text("Kept").font(k.ty.small).color(c.success.fg));
+        }
+        (HunkState::Pending, false) => {
+            let (keep_rel, undo_rel) = (rel.to_path_buf(), rel.to_path_buf());
+            actions = actions
+                .child(
+                    Button::new("Keep")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |s: &mut AppState| s.review_keep_hunk(&keep_rel, id))
+                        .build(k)
+                        .key(format!("review-keep-{i}")),
+                )
+                .child(
+                    Button::new("Undo")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Small)
+                        .help("Put these lines back as they were (keeps what you typed elsewhere)")
+                        .on_press(move |s: &mut AppState| s.review_undo_hunk(&undo_rel, id))
+                        .build(k)
+                        .key(format!("review-undo-{i}")),
+                );
+        }
+    }
+    actions
+}
+
+/// Diff rows as the window and the cards draw them: a header per part (with `actions`, if
+/// given), then its lines, numbered, added in muted green and removed in muted red. A part
+/// `undone` says is drawn as its header alone.
+/// `lines` names the diff for the long lines shown in full ([`DiffLines`]).
+pub(crate) fn diff_rows(
+    theme: &EditorTheme,
+    lines: &DiffLines,
+    diff: &LineDiff,
+    items: &[DisplayItem],
+    actions: Option<&dyn Fn(usize) -> El>,
+    undone: &dyn Fn(usize) -> bool,
+    key: &str,
+) -> El {
+    diff_rows_noted(theme, lines, diff, items, actions, undone, &|_| None, key)
+}
+
+/// [`diff_rows`], with `note(i)` drawn under part `i`'s header when it gives one.
+#[allow(clippy::too_many_arguments)]
+fn diff_rows_noted(
+    theme: &EditorTheme,
+    lines: &DiffLines,
+    diff: &LineDiff,
+    items: &[DisplayItem],
+    actions: Option<&dyn Fn(usize) -> El>,
+    undone: &dyn Fn(usize) -> bool,
+    note: &dyn Fn(usize) -> Option<El>,
+    key: &str,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let mut out = col().w_full();
+    // The part the rows being drawn belong to (context rows belong to none).
+    let mut part = None;
+    for item in items {
+        match item {
+            DisplayItem::HunkStart(i) => {
+                part = Some(*i);
+                let h = &diff.hunks[*i];
+                let label = match (h.removed(), h.added()) {
+                    (0, n) => format!("Adds {n} {}", lines_word(n)),
+                    (n, 0) => format!("Removes {n} {}", lines_word(n)),
+                    (r, a) => format!("Changes {r} {} to {a}", lines_word(r)),
+                };
+                let at = format!("line {}", h.new.start + 1);
+                let mut header = row()
+                    .key(format!("{key}-hunk-{i}"))
+                    .w_full()
+                    .mt(if *i == 0 { 8.0 } else { 12.0 })
+                    .px(14.0)
+                    .py(4.0)
+                    .gap(8.0)
+                    .center_y()
+                    .fill(c.layer_01)
+                    .border_sides([1.0, 0.0, 1.0, 0.0], c.border_muted)
+                    .child(
+                        text(label)
+                            .font(k.ty.small_medium)
+                            .color(c.text_muted)
+                            .shrink()
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(text(at).font(k.ty.small).color(c.text_faint))
+                    .child(row().grow(1.0).min_w(0.0));
+                if let Some(actions) = actions {
+                    header = header.child(actions(*i));
+                }
+                out = out.child(header);
+                if let Some(note) = note(*i) {
+                    out = out.child(note);
+                }
+            }
+            DisplayItem::Gap(n) => {
+                part = None;
+                out = out.child(
+                    row().w_full().px(14.0).py(2.0).child(
+                        text(format!("⋯ {n} unchanged {}", lines_word(*n)))
+                            .font(k.ty.small)
+                            .color(c.text_faint),
+                    ),
+                );
+            }
+            DisplayItem::Line(r) => {
+                if r.kind == RowKind::Context {
+                    part = None;
+                }
+                // An undone part is its header alone: its lines are back as they were.
+                if part.is_some_and(undone) {
+                    continue;
+                }
+                out = out.child(diff_line(theme, lines, r));
+            }
+        }
+    }
+    out
+}
+
+fn lines_word(n: usize) -> &'static str {
+    if n == 1 { "line" } else { "lines" }
+}
+
+/// Which diff the rows are of, and its long lines the user asked to see in full.
+pub(crate) struct DiffLines<'a> {
+    /// Names the diff (a file, a waiting change), so a line's key is its own.
+    pub id: String,
+    pub full: &'a std::collections::HashSet<String>,
+}
+
+impl DiffLines<'_> {
+    fn key(&self, r: &DiffRow) -> String {
+        format!("{}:{:?}:{:?}", self.id, r.old_no, r.new_no)
+    }
+}
+
+/// One diff row. A line too long to draw whole is cut around where it differs, and says so.
+fn diff_line(theme: &EditorTheme, lines: &DiffLines, r: &DiffRow) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let (sign, fill, sign_color) = match r.kind {
+        RowKind::Context => (" ", None, c.text_faint),
+        RowKind::Added => (
+            "+",
+            Some(c.success.bg.mix(theme.sidebar_bg, 0.35)),
+            c.success.fg,
+        ),
+        RowKind::Removed => (
+            "−",
+            Some(c.danger.bg.mix(theme.sidebar_bg, 0.35)),
+            c.danger.fg,
+        ),
+    };
+    let number = |n: Option<usize>| {
+        text(n.map(|n| n.to_string()).unwrap_or_default())
+            .font(k.ty.mono)
+            .color(c.text_faint)
+            .w(LINE_NO_WIDTH)
+            .align(rune::Align::End)
+    };
+    let key = lines.key(r);
+    let full = lines.full.contains(&key);
+    let max = if full { usize::MAX } else { MAX_LINE_CHARS };
+    let cut = line_cut(&r.text, r.differs_at, max);
+    let shown = diff_line_text(&r.text, r.differs_at, cut);
+    let mut body = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+        revealed_text(theme, shown)
+            .font(k.ty.mono)
+            .color(if r.kind == RowKind::Context {
+                c.text_muted
+            } else {
+                c.text_base
+            })
+            .wrap()
+            .w_full()
+            .min_w(0.0),
+    );
+    if cut.is_cut() || full {
+        body = body.child(line_cut_toggle(theme, key, cut, full));
+    }
+    let mut line = row()
+        .w_full()
+        .px(8.0)
+        .gap(6.0)
+        .child(number(r.old_no))
+        .child(number(r.new_no))
+        .child(text(sign).font(k.ty.mono).color(sign_color).w(10.0))
+        .child(body);
+    if r.no_newline {
+        line = line.child(
+            text("no newline at end")
+                .font(k.ty.small)
+                .color(c.text_faint),
+        );
+    }
+    match fill {
+        Some(f) => line.fill(f),
+        None => line,
+    }
+}
+
+/// Under a cut line: how much of it is drawn, and Show full line (or Show less).
+fn line_cut_toggle(theme: &EditorTheme, key: String, cut: LineCut, full: bool) -> El {
+    let k = &theme.kit;
+    let label = if full {
+        "Show less".to_owned()
+    } else {
+        format!(
+            "Line cut: {} of {} characters shown · Show full line",
+            cut.end - cut.start,
+            cut.total
+        )
+    };
+    let toggle = key.clone();
+    let button = text(label)
+        .font(k.ty.small_medium)
+        .color(if full { k.c.text_muted } else { k.c.warning.fg })
+        .key(format!("line-cut-{key}"))
+        .on_press(move |s: &mut AppState| s.review_toggle_full_line(&toggle));
+    row().child(k.interactive(button))
+}
+
+/// A waiting change: who asked for it, the diff (or the rename), and Apply and Reject.
+fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let (_, lines) = proposal_summary(p);
+    let header = row()
+        .key("review-proposal-header")
+        .w_full()
+        .px(14.0)
+        .py(8.0)
+        .gap(8.0)
+        .flex_wrap()
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(120.0)
+                .gap(1.0)
+                .child(
+                    proposal_title(theme, p)
+                        .font(k.ty.ui_medium)
+                        .color(c.text_base)
+                        .truncate()
+                        .min_w(0.0),
+                )
+                .child(
+                    text(format!(
+                        "{} asks to {} · {lines} · {}",
+                        asker_label(&p.source),
+                        request_words(&p.request),
+                        expiry_words(p),
+                    ))
+                    .font(k.ty.small)
+                    .color(c.text_faint)
+                    .truncate()
+                    .min_w(0.0),
+                ),
+        )
+        .child(proposal_buttons(s, theme, p, "review", true));
+    let mut body = col().w_full().pb(16.0);
+    if let Some(why) = &p.stale {
+        body = body.child(stale_notice(theme, why));
+    } else if p.changed_at.is_some() {
+        body = body.child(changed_notice(theme));
+    }
+    let total = p.items.len();
+    let first = s.review.proposal_first_row.min(total);
+    let last = (first + MAX_DRAWN_ROWS).min(total);
+    if first > 0 {
+        body = body.child(page_button(theme, false, first));
+    }
+    body = body.child(proposal_body(s, theme, p, first..last, "review-proposal"));
+    if last < total {
+        body = body.child(page_button(theme, true, total - last));
+    }
+    col().w_full().h_full().min_h(0.0).child(header).child(
+        col()
+            .key("review-proposal-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(body),
+    )
+}
+
+/// How long a waiting change has left: "expires in 7 min".
+pub(crate) fn expiry_words(p: &Proposal) -> String {
+    let left = p
+        .deadline
+        .saturating_duration_since(std::time::Instant::now());
+    match left.as_secs().div_ceil(60) {
+        0 | 1 => "expires within a minute".to_owned(),
+        n => format!("expires in {n} min"),
+    }
+}
+
+/// A waiting change's title (its note, or from → to), its hidden characters shown.
+pub(crate) fn proposal_title(theme: &EditorTheme, p: &Proposal) -> El {
+    let (what, _) = proposal_summary(p);
+    exact_text(theme, &what, true)
+}
+
+/// What a request does, in plain words.
+pub(crate) fn request_words(request: &str) -> &'static str {
+    match request {
+        "note.create" => "create a note",
+        "note.append" => "add to a note",
+        "note.edit" => "edit a note",
+        "note.write" | "write" => "write a note",
+        "note.rename" => "rename a note",
+        "capture" => "capture into the inbox",
+        _ => "change a note",
+    }
+}
+
+/// Whether every row of `p` is drawn whole when rows `range` are: Apply is offered only
+/// where the whole change can be seen.
+fn shown_whole(s: &AppState, p: &Proposal, range: std::ops::Range<usize>) -> bool {
+    match &p.shown {
+        PlannedChange::Rename { .. } => true,
+        PlannedChange::Write { .. } => {
+            let lines = proposal_lines(s, p);
+            range.start == 0
+                && range.end >= p.items.len()
+                && p.items.iter().all(|item| match item {
+                    DisplayItem::Line(r) => {
+                        lines.full.contains(&lines.key(r))
+                            || r.text.chars().count() <= MAX_LINE_CHARS
+                    }
+                    _ => true,
+                })
+        }
+    }
+}
+
+/// Whether a card drawing at most `max_rows` rows of `p` shows all of it (every row, and
+/// every line whole).
+pub(crate) fn card_shows_whole(s: &AppState, p: &Proposal, max_rows: usize) -> bool {
+    p.items.len() <= max_rows && shown_whole(s, p, 0..p.items.len())
+}
+
+fn proposal_lines<'a>(s: &'a AppState, p: &Proposal) -> DiffLines<'a> {
+    DiffLines {
+        id: format!("proposal:{}", p.id),
+        full: &s.review.full_lines,
+    }
+}
+
+/// Apply and Reject (only Reject when the change no longer fits the note). Where the change
+/// isn't all on screen (`whole` is false: a card, a long diff, a cut line), Apply is
+/// replaced by a word saying where to see all of it. Apply waits a moment after the change
+/// was worked out anew, and its press names the change it was pressed on.
+pub(crate) fn proposal_buttons(
+    s: &AppState,
+    theme: &EditorTheme,
+    p: &Proposal,
+    key: &str,
+    in_window: bool,
+) -> El {
+    let k = &theme.kit;
+    let id = p.id;
+    let mut buttons = row().gap(4.0).center_y();
+    let whole = in_window
+        && match &p.shown {
+            PlannedChange::Rename { .. } => true,
+            PlannedChange::Write { .. } => shown_whole(s, p, 0..p.items.len()),
+        };
+    if p.stale.is_none() {
+        if whole {
+            let revision = p.revision;
+            let settling = p.settling(std::time::Instant::now());
+            buttons = buttons.child(
+                Button::new("Apply")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Small)
+                    .disabled(settling)
+                    .help(if settling {
+                        "The change was just worked out again: read it first"
+                    } else {
+                        "Make this change"
+                    })
+                    .on_press(move |s: &mut AppState| s.press_apply(id, revision))
+                    .build(k)
+                    .key(format!("{key}-apply-{id}")),
+            );
+        } else if in_window {
+            buttons = buttons.child(
+                text("Show every line to apply")
+                    .font(k.ty.small)
+                    .color(k.c.warning.fg)
+                    .key(format!("{key}-apply-hidden-{id}")),
+            );
+        }
+    }
+    buttons.child(
+        Button::new("Reject")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .help("Change nothing, and tell the agent you rejected it")
+            .on_press(move |s: &mut AppState| s.press_reject(id))
+            .build(k)
+            .key(format!("{key}-reject-{id}")),
+    )
+}
+
+pub(crate) fn stale_notice(theme: &EditorTheme, why: &str) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    row()
+        .key("proposal-stale")
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .radius(4.0)
+        .fill(c.danger.bg)
+        .border(1.0, c.danger.border)
+        .child(
+            text(format!(
+                "This change can't be applied any more ({}). You can only reject it.",
+                clean_agent_text(why)
+            ))
+            .font(k.ty.text_small)
+            .color(c.text_base)
+            .wrap()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0),
+        )
+}
+
+/// Shown on a waiting change worked out again since it was first shown.
+pub(crate) fn changed_notice(theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    row()
+        .key("proposal-changed")
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .radius(4.0)
+        .fill(c.warning.bg)
+        .border(1.0, c.warning.border)
+        .child(
+            text(
+                "Changed since first shown: the note changed while this waited, so this is \
+                 the change as it would be made now.",
+            )
+            .font(k.ty.text_small)
+            .color(c.text_base)
+            .wrap()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0),
+        )
+}
+
+/// A waiting change's diff rows `range`, or for a rename its from → to and the notes whose
+/// links would change.
+pub(crate) fn proposal_body(
+    s: &AppState,
+    theme: &EditorTheme,
+    p: &Proposal,
+    range: std::ops::Range<usize>,
+    key: &str,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    match &p.shown {
+        PlannedChange::Write { .. } => {
+            let end = range.end.min(p.items.len());
+            let start = range.start.min(end);
+            col().w_full().child(diff_rows(
+                theme,
+                &proposal_lines(s, p),
+                &p.diff,
+                &p.items[start..end],
+                None,
+                &|_| false,
+                key,
+            ))
+        }
+        PlannedChange::Rename { from, to, links_in } => {
+            let show = |p: &Path| exact_text(theme, &p.to_string_lossy(), true);
+            let mut out = col()
+                .w_full()
+                .px(14.0)
+                .py(10.0)
+                .gap(4.0)
+                .child(
+                    row()
+                        .gap(6.0)
+                        .flex_wrap()
+                        .child(show(from).font(k.ty.mono).color(c.text_base))
+                        .child(text("→").font(k.ty.mono).color(c.text_faint))
+                        .child(show(to).font(k.ty.mono).color(c.text_base)),
+                )
+                .child(
+                    text(match links_in.len() {
+                        0 => "No other note links to it.".to_owned(),
+                        1 => "1 note's links to it would be updated:".to_owned(),
+                        n => format!("{n} notes' links to it would be updated:"),
+                    })
+                    .font(k.ty.text_small)
+                    .color(c.text_muted)
+                    .pt(4.0),
+                );
+            // A rename has no diff rows: `range` empty means as many as fit (50).
+            let most = if range.is_empty() {
+                50
+            } else {
+                (range.end - range.start).min(50)
+            };
+            for note in links_in.iter().take(most) {
+                out = out.child(
+                    show(note)
+                        .font(k.ty.text_small)
+                        .color(c.text_muted)
+                        .truncate()
+                        .min_w(0.0),
+                );
+            }
+            if links_in.len() > most {
+                out = out.child(
+                    text(format!("… and {} more", links_in.len() - most))
+                        .font(k.ty.small)
+                        .color(c.text_faint),
+                );
+            }
+            out
+        }
+    }
+}
