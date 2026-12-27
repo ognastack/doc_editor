@@ -8,6 +8,9 @@
 //! When a look is meant to change, write the digests again with
 //! `UPDATE_SCENE_DIGESTS=1 cargo test -p doc_app scene_parity`, and look at the scenes it
 //! names. `SCENE_PARITY_DUMP=<dir>` also writes every instance as text, to diff two runs.
+//!
+//! The scenes run on a fresh copy of the demo vault at [`SCENE_ROOT`], so no path of the
+//! checkout (a recent vault, an agent's working folder) reaches the screen.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -237,6 +240,9 @@ fn format(map: &BTreeMap<String, String>) -> String {
     s
 }
 
+/// Where the scenes run: a fixed folder, the same on every machine and checkout.
+const SCENE_ROOT: &str = "/tmp/doc-editor-parity-scenes";
+
 /// How many times a scene is drawn before a difference counts: a few scenes race a timer
 /// (a draft written "Saved" a frame later) or the glyph cache, whatever the theme.
 const ATTEMPTS: usize = 3;
@@ -246,8 +252,13 @@ fn scenes() -> impl Iterator<Item = &'static super::Scene> {
     super::all().iter()
 }
 
+/// The baseline is Linux's rendering, and only Linux compares against it: other platforms
+/// draw different text by design (shortcut labels such as ⌘ for Ctrl, path separators,
+/// font fallback and metrics), so their digests differ without anything having regressed.
+#[cfg(target_os = "linux")]
 #[test]
 fn scene_parity() {
+    super::run_scenes_at(Path::new(SCENE_ROOT)).expect("scene folder set up");
     let dump = std::env::var_os("SCENE_PARITY_DUMP").map(PathBuf::from);
     if let Some(dir) = &dump {
         std::fs::create_dir_all(dir).unwrap();

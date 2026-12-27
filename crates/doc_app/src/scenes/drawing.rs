@@ -116,11 +116,11 @@ pub fn scene_drawing_in_note(s: &mut AppState) {
     else {
         return;
     };
-    let Some(src) = find_demo_vault_dir() else {
+    let Some(src) = demo_vault_dir() else {
         return;
     };
     // One fixed folder, emptied first, so runs leave one copy behind at most.
-    let copy = std::env::temp_dir().join("doc-editor-drawing-scene");
+    let copy = scene_scratch_dir().join("doc-editor-drawing-scene");
     let _ = std::fs::remove_dir_all(&copy);
     if copy_dir(&src, &copy).is_err() {
         return;

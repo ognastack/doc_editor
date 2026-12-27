@@ -36,7 +36,7 @@ pub fn scene_terminal_exited(s: &mut AppState) {
             "sh".into(),
             vec!["-c".into(), "printf 'build failed\\n'; exit 2".into()],
         )),
-        cwd: std::env::temp_dir(),
+        cwd: scene_scratch_dir(),
         env: Vec::new(),
         cols: 100,
         rows: 11,
