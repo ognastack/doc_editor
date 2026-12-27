@@ -4,6 +4,7 @@ pub mod insert_tools;
 pub mod plugin_ui;
 pub mod shortcuts;
 pub mod state;
+pub mod style;
 pub mod theme;
 pub mod views;
 pub mod window_kinds;
