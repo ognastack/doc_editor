@@ -29,6 +29,9 @@ mod terminal;
 mod vaults;
 mod windows;
 
+#[cfg(test)]
+mod parity;
+
 /// A scene: its `--scene` name, and what sets it up.
 pub type Scene = (&'static str, fn(&mut AppState));
 
