@@ -6,7 +6,9 @@ use doc_kernel::core_commands;
 use doc_storage::config::{AppearanceMode, CornerChoice, DensityChoice};
 use doc_theme::{IconSize, R, Severity, Space};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, SegmentedControl, Switch, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Kit, SegmentedControl, SegmentedLook, Switch, TextInput,
+};
 
 use crate::icons;
 use crate::state::AppState;
@@ -32,8 +34,9 @@ pub fn appearance_view(s: &AppState, theme: &EditorTheme) -> El {
     }
     // Problems come first while there are any, last (saying there are none) otherwise.
     let problems = s.theme_problems();
+    let problems: &[doc_theme::Diagnostic] = &problems;
     if !problems.is_empty() {
-        body = body.child(problems_section(&problems, theme));
+        body = body.child(problems_section(problems, theme));
     }
     body = body
         .child(themes_section(s, theme))
@@ -42,7 +45,7 @@ pub fn appearance_view(s: &AppState, theme: &EditorTheme) -> El {
         .child(fonts_section(s, theme))
         .child(styles_section(s, theme));
     if problems.is_empty() {
-        body = body.child(problems_section(&problems, theme));
+        body = body.child(problems_section(problems, theme));
     }
     col()
         .key(APPEARANCE_KEY)
@@ -142,10 +145,10 @@ pub fn vault_theme_banner(theme: &EditorTheme) -> El {
                 .gap(t.banner.actions_gap)
                 .center_y()
                 .child(
-                    Button::new("Not now")
+                    Button::new("Keep mine")
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Small)
-                        .help("Keep your theme; you can pick the vault's later in Appearance")
+                        .help("Keep your theme; you can switch to the vault's in Appearance")
                         .on_press(|s: &mut AppState| s.choose_vault_theme(false))
                         .build(k)
                         .key("vault-theme-no"),
@@ -190,17 +193,37 @@ fn section(theme: &EditorTheme, key: &str, title: &str, note: Option<&str>, body
 fn themes_section(s: &AppState, theme: &EditorTheme) -> El {
     let dark = s.theme_mode().is_dark();
     let chosen = s.chosen_theme_id();
-    let mut cards = row().w_full().flex_wrap().gap(theme.t.appearance.card_gap);
+    let mut cards = row()
+        .w_full()
+        .flex_wrap()
+        .gap(theme.t.appearance.card_gap)
+        .role("radiogroup")
+        .label("Theme");
     for (idx, choice) in s.theme_choices().into_iter().enumerate() {
         let selected = choice.id == chosen;
         cards = cards.child(theme_card(s, theme, &choice, idx, dark, selected));
+    }
+    let mut body = col().w_full().gap(theme.sp(Space::S4)).child(cards);
+    if s.vault_has_theme() {
+        body = body.child(
+            Switch::new(s.vault_theme_in_use())
+                .label("Use this vault's theme")
+                .description("While this vault is open, draw the app in the theme it carries")
+                .control_size(ControlSize::Small)
+                .on_toggle(|s: &mut AppState| {
+                    let on = s.vault_theme_in_use();
+                    s.choose_vault_theme(!on);
+                })
+                .build(&theme.kit)
+                .key("vault-theme-switch"),
+        );
     }
     section(
         theme,
         "appearance-themes",
         "Theme",
         Some("Each card is drawn in its own theme. Click one to use it."),
-        cards,
+        body,
     )
 }
 
@@ -262,6 +285,10 @@ fn theme_card(
             a.mock_height,
         ))
         .child(name)
+        .role("radio")
+        .label(format!("{}, {}", choice.name, choice.source))
+        .checked(selected)
+        .focusable(true)
         .on_press(move |s: &mut AppState| s.select_theme(&id));
     k.interactive(card)
 }
@@ -369,8 +396,25 @@ fn setting(theme: &EditorTheme, label: &str, control: El) -> El {
         .child(control)
 }
 
+/// The kit the Appearance window's segmented controls are drawn with: in the light mode, a
+/// darker track and edges, so the chosen segment stands out from the rest.
+fn segmented_kit(theme: &EditorTheme) -> Kit {
+    let mut k = theme.kit.clone();
+    if !theme.kit.dark {
+        let c = &theme.kit.c;
+        k.metrics.segmented_look = Some(SegmentedLook {
+            track_fill: theme.t.palette.control_off,
+            track_border_color: c.border_strong,
+            indicator_border_color: c.border_strong,
+            inactive_ink: c.text_base,
+            ..SegmentedLook::kit(&theme.kit)
+        });
+    }
+    k
+}
+
 fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
-    let k = &theme.kit;
+    let k = &segmented_kit(theme);
     let ap = &s.kernel.config.appearance;
     let mode = SegmentedControl::new(
         &["Follow the system", "Light", "Dark"],
@@ -392,7 +436,7 @@ fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
     })
     .build(k);
     let density = SegmentedControl::new(
-        &["Theme's", "Compact", "Regular", "Comfortable"],
+        &["Theme default", "Compact", "Regular", "Comfortable"],
         Some(match ap.density {
             None => 0,
             Some(DensityChoice::Compact) => 1,
@@ -413,10 +457,10 @@ fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
     })
     .build(k);
     let corners = SegmentedControl::new(
-        &["Sharp", "Theme's", "Round"],
+        &["Theme default", "Sharp", "Round"],
         Some(match ap.corners {
-            CornerChoice::Sharp => 0,
-            CornerChoice::Default => 1,
+            CornerChoice::Default => 0,
+            CornerChoice::Sharp => 1,
             CornerChoice::Round => 2,
         }),
     )
@@ -425,7 +469,7 @@ fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
     .fit()
     .on_pick(|s: &mut AppState, idx, _| {
         s.set_corners(match idx {
-            0 => CornerChoice::Sharp,
+            1 => CornerChoice::Sharp,
             2 => CornerChoice::Round,
             _ => CornerChoice::Default,
         })
@@ -450,29 +494,33 @@ fn accent_section(s: &AppState, theme: &EditorTheme) -> El {
     let c = &k.c;
     let current = s.kernel.config.appearance.accent.as_deref();
     let side = theme.t.appearance.swatch;
-    let mut swatches = row().gap(theme.sp(Space::S3)).center_y().child(
-        Button::new("Theme's")
-            .variant(if current.is_none() {
-                ButtonVariant::Neutral
-            } else {
-                ButtonVariant::Ghost
-            })
-            .control_size(ControlSize::Small)
-            .help("Use the theme's own accent")
-            .on_press(|s: &mut AppState| {
-                let _ = s.set_accent(None);
-                s.look.drafts.accent = TextEdit::new("");
-            })
-            .build(k)
-            .key("accent-theme"),
-    );
-    for (name, literal, color) in s.accent_presets() {
-        let picked = current == Some(literal.as_str());
-        let set = literal.clone();
+    let mut swatches = row()
+        .gap(theme.sp(Space::S3))
+        .center_y()
+        .role("radiogroup")
+        .label("Accent colour")
+        .child(
+            Button::new("Theme default")
+                .variant(if current.is_none() {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .control_size(ControlSize::Small)
+                .help("Use the theme's own accent")
+                .on_press(|s: &mut AppState| {
+                    let _ = s.set_accent(None);
+                    s.look.drafts.accent = TextEdit::new("");
+                })
+                .build(k)
+                .key("accent-theme"),
+        );
+    for (label, name, color) in s.accent_presets() {
+        let picked = current == Some(name);
         swatches = swatches.child(
             k.interactive(
                 row()
-                    .key(format!("accent-{name}"))
+                    .key(format!("accent-{label}"))
                     .w(side)
                     .h(side)
                     .radius(theme.radius(R::Full))
@@ -485,10 +533,16 @@ fn accent_section(s: &AppState, theme: &EditorTheme) -> El {
                         },
                         if picked { c.text_base } else { c.border_muted },
                     )
-                    .help(name.to_owned())
+                    .help(label.to_owned())
+                    .role("radio")
+                    .label(label.to_owned())
+                    .checked(picked)
+                    .focusable(true)
                     .on_press(move |s: &mut AppState| {
-                        let _ = s.set_accent(Some(&set));
-                        s.look.drafts.accent = TextEdit::new(&set);
+                        // A preset is shown by its swatch; the field is for colours typed in.
+                        if s.set_accent(Some(name)).is_ok() {
+                            s.look.drafts.accent = TextEdit::new("");
+                        }
                     }),
             ),
         );
@@ -559,14 +613,14 @@ fn fonts_section(s: &AppState, theme: &EditorTheme) -> El {
             .child(setting(
                 theme,
                 "Interface font",
-                field(s, theme, "ui_font", &d.ui_font, "Theme's font", |s| {
+                field(s, theme, "ui_font", &d.ui_font, "Theme default", |s| {
                     &mut s.look.drafts.ui_font
                 }),
             ))
             .child(setting(
                 theme,
                 "Code font",
-                field(s, theme, "mono_font", &d.mono_font, "Theme's font", |s| {
+                field(s, theme, "mono_font", &d.mono_font, "Theme default", |s| {
                     &mut s.look.drafts.mono_font
                 }),
             ))
@@ -578,7 +632,7 @@ fn fonts_section(s: &AppState, theme: &EditorTheme) -> El {
                     theme,
                     "editor_size",
                     &d.editor_size,
-                    "Theme's size",
+                    "Theme default",
                     |s| &mut s.look.drafts.editor_size,
                 ),
             ))
@@ -590,7 +644,7 @@ fn fonts_section(s: &AppState, theme: &EditorTheme) -> El {
                     theme,
                     "prose_width",
                     &d.prose_width,
-                    "Theme's width",
+                    "Theme default",
                     |s| &mut s.look.drafts.prose_width,
                 ),
             )),
@@ -636,11 +690,17 @@ fn styles_section(s: &AppState, theme: &EditorTheme) -> El {
             Button::new("New snippet")
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
-                .on_press(|s: &mut AppState| {
-                    if let Err(e) = s.new_style_snippet() {
-                        s.set_status(e);
-                    }
-                })
+                .on_press(
+                    |s: &mut AppState, tx: &mut Tx| match s.new_style_snippet() {
+                        // Opened at once, to be written.
+                        Ok(path) => {
+                            if let Err(e) = tx.open_path(&path) {
+                                s.set_status(format!("Couldn't open {}: {e}", path.display()));
+                            }
+                        }
+                        Err(e) => s.set_status(e),
+                    },
+                )
                 .build(k)
                 .key("style-new"),
         )
@@ -715,7 +775,154 @@ fn problems_section(problems: &[doc_theme::Diagnostic], theme: &EditorTheme) -> 
         theme,
         "appearance-problems",
         "Problems",
-        Some("A theme file with an error keeps its last good version until it's fixed."),
+        Some(
+            "A theme file with an error keeps its last good version, if it had one, until it's fixed.",
+        ),
         list,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use doc_kernel::core_commands;
+    use doc_storage::config::{AppConfig, AppearanceMode};
+    use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
+
+    use crate::state::AppState;
+    use crate::views::shell::app_view;
+    use crate::views::window::secondary_window_view;
+    use crate::windows::WindowContent;
+
+    fn frames(rt: &mut Runtime<AppState>) {
+        for i in 0..3 {
+            rt.frame(i as f64 * 0.016);
+        }
+    }
+
+    fn press(rt: &mut Runtime<AppState>, key: Key) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        frames(rt);
+    }
+
+    fn element(rt: &Runtime<AppState>, key: &str) -> ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element {key}"))
+    }
+
+    fn write(path: PathBuf, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// A state reading themes from `dir` and saving its config there.
+    fn state(dir: &tempfile::TempDir) -> AppState {
+        let path = dir.path().join("config.json");
+        let mut config = AppConfig::default();
+        config.appearance.mode = AppearanceMode::Dark;
+        config.save_to(&path).unwrap();
+        let mut s = AppState::with_config(config, Box::new(doc_kernel::NoopPluginRuntime));
+        s.use_theme_dir(Some(dir.path()));
+        s.persist_enabled = true;
+        s.config_path = Some(path);
+        s
+    }
+
+    /// The theme picker, driven by its keys: it opens on the theme in use, Down previews the
+    /// next, Escape goes back, and the config file isn't touched.
+    #[test]
+    fn the_picker_previews_by_key_and_escape_leaves_the_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("themes/big.toml"),
+            "name = \"Big\"\n[row]\nradius = 20\n",
+        );
+        let s = state(&dir);
+        let config = dir.path().join("config.json");
+        let bytes = std::fs::read(&config).unwrap();
+        let mut rt = Runtime::new(s, app_view, (1200.0, 800.0), Env::default());
+        frames(&mut rt);
+        let key_before = rt.state.theme_key();
+        rt.update(|s, tx| s.execute_command(core_commands::SELECT_THEME, tx));
+        frames(&mut rt);
+        assert_eq!(
+            rt.state.look.picker_highlight.as_deref(),
+            Some(doc_theme::CLASSIC_ID)
+        );
+        press(&mut rt, Key::Down);
+        assert_eq!(rt.state.active_theme_id(), "user:big");
+        assert_eq!(rt.state.theme().t.row.radius, 20.0);
+        assert_ne!(
+            rt.state.theme_key(),
+            key_before,
+            "the preview is in the key"
+        );
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.palette.mode.is_none());
+        assert_eq!(rt.state.theme_key(), key_before);
+        assert_eq!(rt.state.theme().t.row.radius, 7.0);
+        assert_eq!(std::fs::read(&config).unwrap(), bytes, "byte for byte");
+
+        // Enter keeps the highlighted theme.
+        rt.update(|s, tx| s.execute_command(core_commands::SELECT_THEME, tx));
+        frames(&mut rt);
+        press(&mut rt, Key::Down);
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.kernel.config.appearance.theme, "user:big");
+    }
+
+    /// The Appearance window: cards and swatches are radios that say which is chosen, a
+    /// swatch picks a preset, and the vault's switch shows only with a vault theme.
+    #[test]
+    fn appearance_cards_and_swatches_are_radios() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(&dir);
+        let key = s.windows.registry.open(WindowContent::Appearance, None);
+        s.reset_appearance_drafts();
+        let mut rt = Runtime::new(s, secondary_window_view, (900.0, 1400.0), Env::default());
+        rt.set_window_key(Some(&key));
+        frames(&mut rt);
+        let card = element(&rt, "theme-card-0");
+        assert_eq!(card.role, "radio");
+        assert!(card.focusable);
+        assert!(
+            card.accessible_name
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Classic")),
+            "{:?}",
+            card.accessible_name
+        );
+        let swatch = element(&rt, "accent-Purple");
+        assert_eq!(swatch.role, "radio");
+        assert!(swatch.focusable);
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some("vault-theme-switch"))
+        );
+
+        // A bad colour typed, then a swatch: the error goes, and the preset is saved.
+        rt.update(|s, _| {
+            s.look.drafts.accent = rune::TextEdit::new("nope(");
+            s.commit_appearance_field("accent");
+        });
+        frames(&mut rt);
+        element(&rt, "appearance-error-accent");
+        rt.click("accent-Purple");
+        frames(&mut rt);
+        assert!(rt.state.look.drafts.errors.is_empty());
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| e.exiting || e.key.as_deref() != Some("appearance-error-accent"))
+        );
+        let disk = AppConfig::load_from(&dir.path().join("config.json")).unwrap();
+        assert_eq!(disk.appearance.accent.as_deref(), Some("violet"));
+    }
 }

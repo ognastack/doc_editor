@@ -40,6 +40,14 @@ group! {
         color purple,
         color white,
         color black,
+        /// The accent colours offered in Appearance, by name, with a value for each mode.
+        color red,
+        color yellow,
+        color green,
+        color cyan,
+        color azure,
+        color violet,
+        color magenta,
         /// The editor, preview, sidebar, window chrome and status bar.
         color editor,
         color preview,

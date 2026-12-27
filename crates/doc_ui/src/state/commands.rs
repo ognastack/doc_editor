@@ -18,6 +18,7 @@ impl AppState {
 
     pub fn close_palette(&mut self) {
         self.palette.mode = None;
+        self.look.picker_highlight = None;
         self.dialogs.sources.replace(None);
         self.palette.selected = 0;
     }
@@ -123,7 +124,8 @@ impl AppState {
             core_commands::OPEN_DAILY_NOTE => self.open_daily_note(),
             core_commands::QUICK_CAPTURE => self.open_quick_capture(),
             core_commands::OPEN_APPEARANCE => self.open_appearance(),
-            core_commands::SELECT_THEME => self.open_palette(PaletteMode::ThemePicker, tx),
+            core_commands::SELECT_THEME => self.open_theme_picker(tx),
+            core_commands::RESET_APPEARANCE => self.reset_appearance(),
             core_commands::MODE_LIGHT => self.set_appearance_mode(AppearanceMode::Light),
             core_commands::MODE_DARK => self.set_appearance_mode(AppearanceMode::Dark),
             core_commands::MODE_SYSTEM => self.set_appearance_mode(AppearanceMode::System),

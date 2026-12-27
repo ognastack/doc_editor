@@ -72,6 +72,7 @@ pub(crate) fn command_target(command_id: &str) -> CommandTarget {
         | RELOAD_THEMES
         | OPEN_THEMES_FOLDER
         | DUPLICATE_THEME
+        | RESET_APPEARANCE
         | OPEN_COMMAND_PALETTE
         | OPEN_PLUGIN_MANAGER
         | RELOAD_PLUGINS

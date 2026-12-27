@@ -88,7 +88,13 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         })
         .clear_button()
         .on_edit(|s: &mut AppState| &mut s.palette.query)
-        .on_change(|s: &mut AppState, _| s.palette.selected = 0)
+        .on_change(move |s: &mut AppState, _| {
+            if mode == PaletteMode::ThemePicker {
+                s.theme_picker_query_changed();
+            } else {
+                s.palette.selected = 0;
+            }
+        })
         .on_key_preview(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
             handle_palette_key(s, mode, ev, tx)
         })
@@ -600,7 +606,7 @@ fn theme_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El
     let dark = s.theme_mode().is_dark();
     let chosen = s.chosen_theme_id();
     for (idx, choice) in choices.into_iter().enumerate() {
-        let selected = idx == s.palette.selected;
+        let selected = s.look.picker_highlight.as_deref() == Some(choice.id.as_str());
         let own = s.theme_preview(&choice.id, dark);
         let swatch = |fill| {
             row()
@@ -685,12 +691,18 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
         Key::Down => {
             if total > 0 {
                 s.palette.selected = (s.palette.selected + 1) % total;
+                if mode == PaletteMode::ThemePicker {
+                    s.theme_picker_moved();
+                }
             }
             true
         }
         Key::Up => {
             if total > 0 {
                 s.palette.selected = (s.palette.selected + total - 1) % total;
+                if mode == PaletteMode::ThemePicker {
+                    s.theme_picker_moved();
+                }
             }
             true
         }
@@ -736,8 +748,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                     }
                 }
                 PaletteMode::ThemePicker => {
-                    if let Some(choice) = s.theme_picker_items().get(s.palette.selected) {
-                        let id = choice.id.clone();
+                    if let Some(id) = s.look.picker_highlight.clone() {
                         s.close_palette();
                         s.select_theme(&id);
                     }

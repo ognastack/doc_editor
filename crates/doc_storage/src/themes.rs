@@ -44,22 +44,35 @@ pub struct ThemeFile {
     pub text: Result<String, String>,
 }
 
-/// Reads one theme file: UTF-8 text no larger than [`MAX_THEME_FILE_BYTES`].
+fn too_big(len: u64) -> String {
+    format!(
+        "it is {} KB; theme files are at most {} KB",
+        len / 1024,
+        MAX_THEME_FILE_BYTES / 1024
+    )
+}
+
+/// Reads one theme file: UTF-8 text no larger than [`MAX_THEME_FILE_BYTES`], without a
+/// byte order mark. The size is checked again after reading, for a file that grew (or a
+/// special file that reports no size).
 pub fn read_theme_file(path: &Path) -> Result<String, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     if len > MAX_THEME_FILE_BYTES {
-        return Err(format!(
-            "it is {} KB; theme files are at most {} KB",
-            len / 1024,
-            MAX_THEME_FILE_BYTES / 1024
-        ));
+        return Err(too_big(len));
     }
     let mut bytes = Vec::new();
     file.take(MAX_THEME_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    String::from_utf8(bytes).map_err(|_| "it isn't UTF-8 text".to_owned())
+    if bytes.len() as u64 > MAX_THEME_FILE_BYTES {
+        return Err(too_big(bytes.len() as u64));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "it isn't UTF-8 text".to_owned())?;
+    Ok(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    })
 }
 
 /// Every `*.toml` file directly in `dir`, by name; none when the folder doesn't exist.
@@ -94,15 +107,51 @@ fn is_theme_file_name(p: &Path) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
 }
 
-/// A vault's own theme, if it has one.
+/// Whether the vault at `vault_root` carries a theme: its `.doc-editor/theme.toml` is there
+/// (a link counts; [`read_vault_theme`] refuses it). Nothing is read.
+pub fn vault_has_theme(vault_root: &Path) -> bool {
+    fs::symlink_metadata(vault_theme_path(vault_root)).is_ok()
+}
+
+/// A vault's own theme, if it has one. A theme file (or `.doc-editor` folder) that is a link
+/// is refused, so a vault can't make the app read a file outside it.
 pub fn read_vault_theme(vault_root: &Path) -> Option<ThemeFile> {
     let path = vault_theme_path(vault_root);
-    path.is_file().then(|| ThemeFile {
+    let meta = fs::symlink_metadata(&path).ok()?;
+    let dir_is_link = path
+        .parent()
+        .and_then(|d| fs::symlink_metadata(d).ok())
+        .is_some_and(|m| m.file_type().is_symlink());
+    let text = if meta.file_type().is_symlink() || dir_is_link {
+        Err("it is a link to another file; a vault's theme must be a file in the vault".into())
+    } else if !meta.is_file() {
+        return None;
+    } else {
+        read_theme_file(&path)
+    };
+    Some(ThemeFile {
         stem: "theme".into(),
-        text: read_theme_file(&path),
+        text,
         path,
     })
 }
+
+/// Makes the folders theme files are kept in, so a theme put there later is seen.
+pub fn ensure_theme_dirs<'a>(dirs: impl IntoIterator<Item = &'a Path>) -> crate::Result<()> {
+    for dir in dirs {
+        fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+/// File names Windows keeps for devices: a theme can't be called these.
+const RESERVED_STEMS: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// The longest file name (without `.toml`) given to a new theme.
+const MAX_STEM: usize = 60;
 
 /// A file name in `dir` for a new theme called `name`: lower case, words joined with `-`,
 /// and a number added if that file exists.
@@ -120,8 +169,15 @@ pub fn new_theme_path(dir: &Path, name: &str) -> PathBuf {
     while slug.contains("--") {
         slug = slug.replace("--", "-");
     }
-    let slug = slug.trim_matches('-');
-    let slug = if slug.is_empty() { "theme" } else { slug };
+    let slug: String = slug.trim_matches('-').chars().take(MAX_STEM).collect();
+    let slug = slug.trim_end_matches('-');
+    let slug = if slug.is_empty() {
+        "theme".to_owned()
+    } else if RESERVED_STEMS.contains(&slug) {
+        format!("{slug}-theme")
+    } else {
+        slug.to_owned()
+    };
     (1..)
         .map(|n| {
             if n == 1 {
@@ -155,19 +211,34 @@ pub const THEME_DEBOUNCE: Duration = Duration::from_millis(150);
 pub struct ThemeWatcher {
     _watcher: RecommendedWatcher,
     rx: Receiver<()>,
+    /// Folders that didn't exist when watching began (a vault's `.doc-editor`): their parent
+    /// is watched until they appear, and then the watcher must be started again to watch them.
+    pending: Vec<PathBuf>,
 }
 
 impl ThemeWatcher {
     /// Watches `dirs` (each folder's own files) for theme files changing; `wake` is called
-    /// once per settled batch of changes. Folders that don't exist are skipped.
+    /// once per settled batch of changes. A folder that doesn't exist yet is waited for: its
+    /// parent is watched, and its appearing counts as a change (then see
+    /// [`Self::needs_restart`]).
     pub fn start(
         dirs: &[PathBuf],
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> crate::Result<Self> {
+        let pending: Vec<PathBuf> = dirs
+            .iter()
+            .filter(|d| !d.is_dir() && d.parent().is_some_and(Path::is_dir))
+            .cloned()
+            .collect();
+        let waited = pending.clone();
         let (raw_tx, raw_rx) = mpsc::channel::<()>();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             if let Ok(event) = res
-                && (event.need_rescan() || event.paths.iter().any(|p| is_theme_file_name(p)))
+                && (event.need_rescan()
+                    || event
+                        .paths
+                        .iter()
+                        .any(|p| is_theme_file_name(p) || waited.iter().any(|w| p.starts_with(w))))
             {
                 let _ = raw_tx.send(());
             }
@@ -177,6 +248,11 @@ impl ThemeWatcher {
                 watcher.watch(dir, RecursiveMode::NonRecursive)?;
             }
         }
+        for dir in &pending {
+            if let Some(parent) = dir.parent() {
+                watcher.watch(parent, RecursiveMode::NonRecursive)?;
+            }
+        }
         let (out_tx, out_rx) = mpsc::channel();
         thread::Builder::new()
             .name("theme-watcher-debounce".into())
@@ -184,7 +260,13 @@ impl ThemeWatcher {
         Ok(Self {
             _watcher: watcher,
             rx: out_rx,
+            pending,
         })
+    }
+
+    /// Whether a folder that was waited for now exists: start a new watcher to watch it.
+    pub fn needs_restart(&self) -> bool {
+        self.pending.iter().any(|d| d.is_dir())
     }
 
     /// Whether theme files changed since the last call.
@@ -327,5 +409,93 @@ mod tests {
             }
         }
         assert!(seen, "a change to a theme file is reported");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bom.toml");
+        fs::write(&path, "\u{feff}name = \"B\"").unwrap();
+        assert_eq!(read_theme_file(&path).as_deref(), Ok("name = \"B\""));
+        // Exactly at the limit is fine; one byte more isn't.
+        let at = dir.path().join("at.toml");
+        fs::write(&at, vec![b'#'; MAX_THEME_FILE_BYTES as usize]).unwrap();
+        assert!(read_theme_file(&at).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_theme_that_is_a_link_is_refused() {
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.toml");
+        fs::write(&secret, "name = \"Outside\"").unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let path = vault_theme_path(vault.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&secret, &path).unwrap();
+        assert!(vault_has_theme(vault.path()));
+        let f = read_vault_theme(vault.path()).unwrap();
+        assert!(f.text.unwrap_err().contains("link"));
+
+        // A `.doc-editor` folder that is a link is refused too.
+        let vault2 = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), vault2.path().join(".doc-editor")).unwrap();
+        fs::write(outside.path().join("theme.toml"), "name = \"X\"").unwrap();
+        let f = read_vault_theme(vault2.path()).unwrap();
+        assert!(f.text.unwrap_err().contains("link"));
+    }
+
+    #[test]
+    fn new_theme_names_avoid_reserved_and_long_names() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            new_theme_path(dir.path(), "CON"),
+            dir.path().join("con-theme.toml")
+        );
+        assert_eq!(
+            new_theme_path(dir.path(), "nul"),
+            dir.path().join("nul-theme.toml")
+        );
+        let long = new_theme_path(dir.path(), &"word ".repeat(100));
+        let stem = long.file_stem().unwrap().to_string_lossy().into_owned();
+        assert!(stem.chars().count() <= 60, "{stem}");
+        assert!(!stem.ends_with('-'));
+    }
+
+    #[test]
+    fn the_folders_are_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (themes_dir(dir.path()), styles_dir(dir.path()));
+        ensure_theme_dirs([a.as_path(), b.as_path()]).unwrap();
+        assert!(a.is_dir() && b.is_dir());
+    }
+
+    #[test]
+    fn a_vault_folder_made_later_is_seen() {
+        let vault = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(vault.path()).unwrap();
+        let theme_dir = vault_theme_path(&root).with_file_name("");
+        let watcher = ThemeWatcher::start(&[theme_dir.clone()], None).unwrap();
+        assert!(!watcher.needs_restart());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = false;
+        fs::create_dir_all(&theme_dir).unwrap();
+        let mut n = 0;
+        while Instant::now() < deadline && !seen {
+            fs::write(theme_dir.join("theme.toml"), format!("name = \"{n}\"")).unwrap();
+            n += 1;
+            let wait = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < wait && !seen {
+                thread::sleep(Duration::from_millis(50));
+                seen = watcher.take_changed();
+            }
+        }
+        assert!(seen, "the folder appearing is a change");
+        assert!(
+            watcher.needs_restart(),
+            "and the folder is now watched by a new watcher"
+        );
+        let again = ThemeWatcher::start(&[theme_dir], None).unwrap();
+        assert!(!again.needs_restart());
     }
 }

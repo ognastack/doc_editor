@@ -15,9 +15,20 @@ use crate::tokens::{PanelStyle, Tokens};
 use crate::visit::{RADIUS_NAMES, SPACE_NAMES, Slot};
 use crate::{Density, Rgba, Source};
 
-/// A number in the shortest form that reads back as the same `f32`.
+/// A number in the shortest form that reads back as the same `f32`, and is valid TOML: very
+/// large or small numbers with an exponent (`1e30`, not thirty-one digits that are too big
+/// for a TOML integer). A number that isn't finite is written as 0, since nothing reads it.
 pub fn number(v: f32) -> String {
-    format!("{v}")
+    if !v.is_finite() {
+        return "0".into();
+    }
+    let a = v.abs();
+    if a != 0.0 && !(1e-5..1e15).contains(&a) {
+        // `{:e}` gives `1e30` or `1.5e-7`: a float in TOML.
+        format!("{v:e}")
+    } else {
+        format!("{v}")
+    }
 }
 
 /// A colour literal that reads back exactly: `#rrggbb[aa]`, `oklch(…)` or `linear(…)`, as it
@@ -79,17 +90,30 @@ fn shadow(s: &Shadow, palette: &[(String, Rgba)]) -> String {
     out
 }
 
-fn quoted(s: &str) -> String {
+/// `s` as a TOML basic string: quotes, backslashes and control characters escaped, so any
+/// text (a theme's name with a quote or a line break in it) reads back as itself and can't
+/// end the string early.
+pub fn toml_string(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
             c => out.push(c),
         }
     }
     out.push('"');
     out
+}
+
+fn quoted(s: &str) -> String {
+    toml_string(s)
 }
 
 /// Whether a number at `key` is a spacing (padding, a gap…) that may be written as a step.
@@ -232,4 +256,48 @@ pub fn write_theme(name: &str, header: &str, light: &Tokens, dark: &Tokens) -> S
     let _ = writeln!(out, "\n# The dark mode.");
     write_tables(&mut out, "dark.", &only_dark);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_valid_toml_that_reads_back() {
+        for v in [0.0f32, 4.0, 0.5, -1.0, 1e30, -3.4e38, 1.5e-7, 123456.75] {
+            let text = format!("v = {}\n", number(v));
+            let parsed = rune_toml::parse(&text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            let rune_toml::Value::Table(t) = &parsed else {
+                panic!()
+            };
+            let back = match &t[0].1 {
+                rune_toml::Value::Float(f) => *f as f32,
+                rune_toml::Value::Integer(i) => *i as f32,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(back, v, "{text}");
+        }
+        assert_eq!(number(f32::NAN), "0");
+        assert_eq!(number(f32::INFINITY), "0");
+    }
+
+    #[test]
+    fn strings_escape_what_toml_needs() {
+        for s in [
+            "plain",
+            "a \"quote\"",
+            "back\\slash",
+            "line\nbreak\ttab",
+            "bell\u{7}",
+            "é ünïcode",
+        ] {
+            let text = format!("v = {}\n", toml_string(s));
+            let parsed = rune_toml::parse(&text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            let rune_toml::Value::Table(t) = &parsed else {
+                panic!()
+            };
+            assert_eq!(t.len(), 1, "{text}");
+            assert_eq!(t[0].1, rune_toml::Value::String(s.to_owned()), "{text}");
+        }
+    }
 }

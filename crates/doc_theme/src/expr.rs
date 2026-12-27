@@ -5,6 +5,41 @@
 use crate::visit::{Kind, RADIUS_NAMES, SPACE_NAMES};
 use crate::{Density, PanelStyle, Rgba};
 
+/// Colour functions (`mix`, `alpha`) nest at most this deep: deeper is a mistake, or a file
+/// written to exhaust the app.
+pub const MAX_EXPR_DEPTH: usize = 16;
+
+/// A value lists at most this many shadow layers.
+pub const MAX_SHADOWS: usize = 16;
+
+/// The text shown for `s` in a message: at most [`SHOWN_CHARS`] characters, on one line.
+pub fn shown(s: &str) -> String {
+    let flat: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if flat.chars().count() > SHOWN_CHARS {
+        let cut: String = flat.chars().take(SHOWN_CHARS).collect();
+        format!("{cut}…")
+    } else {
+        flat
+    }
+}
+
+/// How many characters of a key or value a message repeats.
+pub const SHOWN_CHARS: usize = 60;
+
+/// `n` as an `f32`, if it is a finite one (`1e300` isn't).
+fn finite(n: f64) -> Option<f32> {
+    let v = n as f32;
+    v.is_finite().then_some(v)
+}
+
+/// Text read as a finite `f32` (`"inf"`, `"NaN"` and `"1e99"` aren't).
+fn parse_finite(s: &str) -> Option<f32> {
+    s.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
 /// A colour as written.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ColorExpr {
@@ -57,7 +92,9 @@ pub enum Raw {
     Num(f64),
     Bool(bool),
     Array(Vec<Raw>),
-    /// A table or a date: never a theme value.
+    /// A date or a time: never a theme value.
+    Date,
+    /// A table: never a theme value.
     Other,
 }
 
@@ -68,6 +105,7 @@ impl Raw {
             Raw::Num(_) => "a number",
             Raw::Bool(_) => "true or false",
             Raw::Array(_) => "a list",
+            Raw::Date => "a date",
             Raw::Other => "a table",
         }
     }
@@ -105,7 +143,9 @@ pub fn expr_for(kind: Kind, raw: &Raw) -> Result<Expr, String> {
             _ => wrong("a colour or \"none\""),
         },
         Kind::Number => match raw {
-            Raw::Num(n) if n.is_finite() => Ok(Expr::Number(*n as f32)),
+            Raw::Num(n) => finite(*n)
+                .map(Expr::Number)
+                .ok_or_else(|| "is too large a number".to_owned()),
             Raw::Str(s) => {
                 let s = s.trim();
                 if let Some(step) = RADIUS_NAMES.iter().find(|n| **n == s) {
@@ -114,12 +154,13 @@ pub fn expr_for(kind: Kind, raw: &Raw) -> Result<Expr, String> {
                     Ok(Expr::Ref(format!("space.{step}")))
                 } else if is_key_path(s) {
                     Ok(Expr::Ref(s.to_owned()))
-                } else if let Ok(n) = s.parse::<f32>() {
+                } else if let Some(n) = parse_finite(s) {
                     Ok(Expr::Number(n))
                 } else {
                     Err(format!(
-                        "\"{s}\" isn't a number, a radius step (none, xs, sm, md, lg, xl, xxl, \
-                         full), a spacing step (hair, s1 … s40) or another value's key"
+                        "\"{}\" isn't a number, a radius step (none, xs, sm, md, lg, xl, xxl, \
+                         full), a spacing step (hair, s1 … s40) or another value's key",
+                        shown(s)
                     ))
                 }
             }
@@ -143,7 +184,8 @@ pub fn expr_for(kind: Kind, raw: &Raw) -> Result<Expr, String> {
                 "regular" => Ok(Expr::Density(Density::Regular)),
                 "comfortable" => Ok(Expr::Density(Density::Comfortable)),
                 other => Err(format!(
-                    "\"{other}\" isn't a density: use compact, regular or comfortable"
+                    "\"{}\" isn't a density: use compact, regular or comfortable",
+                    shown(other)
                 )),
             },
             _ => wrong("compact, regular or comfortable"),
@@ -152,19 +194,29 @@ pub fn expr_for(kind: Kind, raw: &Raw) -> Result<Expr, String> {
             Raw::Str(s) => match s.trim() {
                 "flat" => Ok(Expr::PanelStyle(PanelStyle::Flat)),
                 "card" => Ok(Expr::PanelStyle(PanelStyle::Card)),
-                other => Err(format!("\"{other}\" isn't a panel style: use flat or card")),
+                other => Err(format!(
+                    "\"{}\" isn't a panel style: use flat or card",
+                    shown(other)
+                )),
             },
             _ => wrong("flat or card"),
         },
         Kind::Pair => match raw {
             Raw::Str(s) if s.trim().eq_ignore_ascii_case("none") => Ok(Expr::Pair(None)),
             Raw::Array(items) => match items.as_slice() {
-                [Raw::Num(a), Raw::Num(b)] => Ok(Expr::Pair(Some([*a as f32, *b as f32]))),
+                [Raw::Num(a), Raw::Num(b)] => match (finite(*a), finite(*b)) {
+                    (Some(a), Some(b)) => Ok(Expr::Pair(Some([a, b]))),
+                    _ => Err("has a number too large to use".into()),
+                },
                 _ => Err("expects two numbers, [width, offset]".into()),
             },
             _ => wrong("[width, offset] or \"none\""),
         },
         Kind::Shadows => match raw {
+            Raw::Array(items) if items.len() > MAX_SHADOWS => Err(format!(
+                "lists {} shadows; a value has at most {MAX_SHADOWS}",
+                items.len()
+            )),
             Raw::Array(items) => items
                 .iter()
                 .map(|item| match item {
@@ -198,20 +250,27 @@ pub fn parse_shadow(s: &str) -> Result<ShadowExpr, String> {
     while nums.len() < 4 {
         let (word, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
         match word.parse::<f32>() {
-            Ok(n) => {
+            Ok(n) if n.is_finite() => {
                 nums.push(n);
                 rest = tail.trim_start();
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "the shadow \"{}\" has a number too large to use",
+                    shown(s)
+                ));
             }
             Err(_) => break,
         }
     }
     if nums.len() < 2 {
         return Err(format!(
-            "\"{s}\" isn't a shadow: write \"x y blur spread colour\", like \"0 1 3 0 alpha(black, 0.2)\""
+            "\"{}\" isn't a shadow: write \"x y blur spread colour\", like \"0 1 3 0 alpha(black, 0.2)\"",
+            shown(s)
         ));
     }
     if rest.is_empty() {
-        return Err(format!("the shadow \"{s}\" has no colour"));
+        return Err(format!("the shadow \"{}\" has no colour", shown(s)));
     }
     let color = parse_color(rest)?;
     let at = |i: usize| nums.get(i).copied().unwrap_or(0.0);
@@ -229,13 +288,14 @@ pub fn parse_shadow(s: &str) -> Result<ShadowExpr, String> {
 /// `rgb(r g b [/ a])`, `linear(r g b [/ a])`, a palette name, another key, `mix(a, b, t)` or
 /// `alpha(c, a)`. Lightness, `t` and opacities may be percentages.
 pub fn parse_color(s: &str) -> Result<ColorExpr, String> {
-    let mut p = Parser { s, i: 0 };
+    let mut p = Parser { s, i: 0, depth: 0 };
     let c = p.color()?;
     p.ws();
     if p.i < s.len() {
         return Err(format!(
-            "unexpected \"{}\" after the colour in \"{s}\"",
-            &s[p.i..]
+            "unexpected \"{}\" after the colour in \"{}\"",
+            shown(&s[p.i..]),
+            shown(s)
         ));
     }
     Ok(c)
@@ -244,6 +304,8 @@ pub fn parse_color(s: &str) -> Result<ColorExpr, String> {
 struct Parser<'a> {
     s: &'a str,
     i: usize,
+    /// How many colour functions the parser is inside.
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -271,7 +333,7 @@ impl Parser<'_> {
         if self.eat(c) {
             Ok(())
         } else {
-            Err(format!("expected \"{c}\" {what} in \"{}\"", self.s))
+            Err(format!("expected \"{c}\" {what} in \"{}\"", shown(self.s)))
         }
     }
 
@@ -300,9 +362,8 @@ impl Parser<'_> {
             }
         }
         let text = &self.s[start..self.i];
-        let n: f32 = text
-            .parse()
-            .map_err(|_| format!("expected a number in \"{}\"", self.s))?;
+        let n: f32 = parse_finite(text)
+            .ok_or_else(|| format!("expected a number in \"{}\"", shown(self.s)))?;
         if self.peek() == Some('%') {
             self.i += 1;
             return Ok(n / 100.0 * pct_of);
@@ -320,7 +381,7 @@ impl Parser<'_> {
             *v = self.number(pct[i])?;
         }
         let alpha = if self.eat('/') || self.eat(',') {
-            self.number(1.0)?
+            self.number(1.0)?.clamp(0.0, 1.0)
         } else {
             1.0
         };
@@ -340,7 +401,7 @@ impl Parser<'_> {
         }
         let word = self.word().to_owned();
         if word.is_empty() {
-            return Err(format!("expected a colour in \"{}\"", self.s));
+            return Err(format!("expected a colour in \"{}\"", shown(self.s)));
         }
         self.ws();
         if self.peek() != Some('(') {
@@ -351,7 +412,24 @@ impl Parser<'_> {
             });
         }
         self.i += 1;
-        match word.as_str() {
+        if matches!(word.as_str(), "mix" | "alpha") {
+            if self.depth >= MAX_EXPR_DEPTH {
+                return Err(format!(
+                    "colour functions nest more than {MAX_EXPR_DEPTH} deep in \"{}\"",
+                    shown(self.s)
+                ));
+            }
+            self.depth += 1;
+            let c = self.function(&word);
+            self.depth -= 1;
+            return c;
+        }
+        self.function(&word)
+    }
+
+    /// The colour function `word(…)`, its `(` read.
+    fn function(&mut self, word: &str) -> Result<ColorExpr, String> {
+        match word {
             "oklch" => {
                 let ([l, c, h], a) = self.channels([1.0, 0.4, 360.0])?;
                 Ok(ColorExpr::Lit(Rgba::oklcha(l, c, h, a)))
@@ -372,19 +450,20 @@ impl Parser<'_> {
                 self.expect(',', "between mix's colours")?;
                 let b = self.color()?;
                 self.expect(',', "before mix's amount")?;
-                let t = self.number(1.0)?;
+                let t = self.number(1.0)?.clamp(0.0, 1.0);
                 self.expect(')', "to close mix(…)")?;
                 Ok(ColorExpr::Mix(Box::new(a), Box::new(b), t))
             }
             "alpha" => {
                 let c = self.color()?;
                 self.expect(',', "before the opacity")?;
-                let a = self.number(1.0)?;
+                let a = self.number(1.0)?.clamp(0.0, 1.0);
                 self.expect(')', "to close alpha(…)")?;
                 Ok(ColorExpr::Alpha(Box::new(c), a))
             }
             other => Err(format!(
-                "\"{other}(…)\" isn't a colour function: use oklch, rgb, linear, mix or alpha"
+                "\"{}(…)\" isn't a colour function: use oklch, rgb, linear, mix or alpha",
+                shown(other)
             )),
         }
     }
@@ -406,7 +485,8 @@ fn hex(digits: &str) -> Result<Rgba, String> {
         6 => Ok(Rgba::srgb_u8(byte(0), byte(2), byte(4))),
         8 => Ok(Rgba::srgba_u8(byte(0), byte(2), byte(4), byte(6))),
         _ => Err(format!(
-            "\"#{digits}\" isn't a colour: use #rgb, #rrggbb or #rrggbbaa"
+            "\"#{}\" isn't a colour: use #rgb, #rrggbb or #rrggbbaa",
+            shown(digits)
         )),
     }
 }
@@ -533,5 +613,76 @@ mod tests {
         assert_eq!(s.color, ColorExpr::Name("card_border".into()));
         assert!(parse_shadow("0 #000").is_err());
         assert!(parse_shadow("0 1 2 0").is_err());
+    }
+
+    #[test]
+    fn colour_functions_nest_only_so_deep() {
+        let nest = |n: usize| {
+            let mut s = "accent".to_owned();
+            for _ in 0..n {
+                s = format!("alpha({s}, 0.5)");
+            }
+            s
+        };
+        assert!(parse_color(&nest(MAX_EXPR_DEPTH)).is_ok());
+        let err = parse_color(&nest(MAX_EXPR_DEPTH + 1)).unwrap_err();
+        assert!(err.contains("nest more than"), "{err}");
+        // A hostile file's worth of nesting is refused without running out of stack, and the
+        // message doesn't repeat it all.
+        let deep = "mix(".repeat(200_000);
+        let err = parse_color(&deep).unwrap_err();
+        assert!(err.chars().count() < 200, "{}", err.len());
+    }
+
+    #[test]
+    fn numbers_that_are_not_finite_are_refused() {
+        assert!(expr_for(Kind::Number, &Raw::Num(1e300)).is_err());
+        for s in ["inf", "NaN", "-inf", "1e99"] {
+            assert!(expr_for(Kind::Number, &Raw::Str(s.into())).is_err(), "{s}");
+        }
+        assert!(
+            expr_for(
+                Kind::Pair,
+                &Raw::Array(vec![Raw::Num(1e300), Raw::Num(0.0)])
+            )
+            .is_err()
+        );
+        assert!(parse_shadow("0 inf 2 0 #000").is_err());
+        assert!(parse_shadow("0 1e99 2 0 #000").is_err());
+        assert!(parse_color("oklch(1e99 0 0)").is_err());
+        assert!(parse_color("mix(#000, #fff, NaN)").is_err());
+        let many = Raw::Array(vec![Raw::Str("0 1 2 0 #000".into()); MAX_SHADOWS + 1]);
+        assert!(expr_for(Kind::Shadows, &many).is_err());
+    }
+
+    #[test]
+    fn opacities_and_amounts_are_kept_to_zero_to_one() {
+        assert_eq!(lit("oklch(0.5 0.1 20 / 7)").alpha, 1.0);
+        assert_eq!(lit("rgb(1 2 3 / -2)").alpha, 0.0);
+        assert_eq!(lit("linear(1 1 1 / 3)").alpha, 1.0);
+        assert_eq!(
+            parse_color("alpha(accent, 5)"),
+            Ok(ColorExpr::Alpha(
+                Box::new(ColorExpr::Name("accent".into())),
+                1.0
+            ))
+        );
+        assert_eq!(
+            parse_color("mix(#000, #fff, -1)"),
+            Ok(ColorExpr::Mix(
+                Box::new(ColorExpr::Lit(Rgba::srgb_u8(0, 0, 0))),
+                Box::new(ColorExpr::Lit(Rgba::srgb_u8(255, 255, 255))),
+                0.0
+            ))
+        );
+    }
+
+    #[test]
+    fn long_values_are_cut_short_in_messages() {
+        let long = "x".repeat(10_000);
+        let err = expr_for(Kind::Density, &Raw::Str(long)).unwrap_err();
+        assert!(err.chars().count() < 200, "{}", err.len());
+        assert!(err.contains('…'));
+        assert_eq!(shown("a\nb"), "a b");
     }
 }

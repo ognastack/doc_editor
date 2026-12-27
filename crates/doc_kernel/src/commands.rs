@@ -38,6 +38,7 @@ pub mod core_commands {
     pub const RELOAD_THEMES: &str = "appearance.reload_themes";
     pub const OPEN_THEMES_FOLDER: &str = "appearance.open_themes_folder";
     pub const DUPLICATE_THEME: &str = "appearance.duplicate_theme";
+    pub const RESET_APPEARANCE: &str = "appearance.reset";
     pub const FOCUS_VAULT_SEARCH: &str = "core.search.vault";
     pub const OPEN_QUICK_SWITCHER: &str = "core.nav.quick_switcher";
     pub const OPEN_COMMAND_PALETTE: &str = "core.nav.command_palette";
@@ -409,7 +410,13 @@ impl CommandRegistry {
                 core_commands::OPEN_APPEARANCE,
                 "Appearance: Settings…",
                 "Appearance",
-                "",
+                primary!(","),
+            ),
+            (
+                core_commands::RESET_APPEARANCE,
+                "Appearance: Reset to Classic",
+                "Appearance",
+                alt_primary!("0"),
             ),
             (
                 core_commands::SELECT_THEME,

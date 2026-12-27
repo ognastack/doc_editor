@@ -24,9 +24,9 @@
 //! reports what it can't use as [`Diagnostic`]s with a line and column; nothing in a file can
 //! fail the whole theme except TOML that doesn't parse at all.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::expr::{Expr, Raw, expr_for};
+use crate::expr::{Expr, Raw, expr_for, shown};
 use crate::visit::{Kind, keys, kind_of};
 
 /// How bad a problem is.
@@ -126,38 +126,121 @@ impl ThemeDoc {
 /// Keys a file may set besides design values.
 const META: [&str; 3] = ["name", "extends", "description"];
 
+/// A file sets at most this many values; the rest are ignored (Classic sets about 1,300).
+pub const MAX_ENTRIES: usize = 5000;
+
+/// A file names at most this many palette colours of each mode.
+pub const MAX_PALETTE: usize = 256;
+
+/// At most this many problems are listed per file; the rest are counted in one more.
+pub const MAX_DIAGNOSTICS: usize = 50;
+
+/// Keys longer than this get no "did you mean": no key is that long, and comparing one with
+/// every key would take a while.
+pub const MAX_SUGGEST_LEN: usize = 64;
+
+/// A file's problems, at most [`MAX_DIAGNOSTICS`] of them, with the rest counted.
+struct Problems<'a> {
+    file: &'a str,
+    list: Vec<Diagnostic>,
+    more: usize,
+}
+
+impl<'a> Problems<'a> {
+    fn new(file: &'a str) -> Self {
+        Problems {
+            file,
+            list: Vec::new(),
+            more: 0,
+        }
+    }
+
+    /// Whether another problem would be listed (so its message is worth writing).
+    fn room(&self) -> bool {
+        self.list.len() < MAX_DIAGNOSTICS
+    }
+
+    fn push(&mut self, d: impl FnOnce() -> Diagnostic) {
+        if self.room() {
+            self.list.push(d());
+        } else {
+            self.more += 1;
+        }
+    }
+
+    fn finish(mut self) -> Vec<Diagnostic> {
+        if self.more > 0 {
+            self.list.push(Diagnostic::warning(
+                self.file,
+                (0, 0),
+                format!(
+                    "…and {} more {}",
+                    self.more,
+                    if self.more == 1 {
+                        "problem"
+                    } else {
+                        "problems"
+                    }
+                ),
+            ));
+        }
+        self.list
+    }
+}
+
 /// Reads the theme file `src`; `file` names it in diagnostics.
 pub fn parse(src: &str, file: &str) -> (ThemeDoc, Vec<Diagnostic>) {
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     let mut doc = ThemeDoc {
         file: file.to_owned(),
         ..ThemeDoc::default()
     };
-    let mut diags = Vec::new();
+    let mut diags = Problems::new(file);
     let value = match rune_toml::parse(src) {
         Ok(v) => v,
         Err(e) => {
             doc.broken = true;
-            diags.push(Diagnostic::error(
-                file,
-                (e.line, e.col),
-                format!("this isn't valid TOML ({}); the theme is not used", e.kind),
-            ));
-            return (doc, diags);
+            diags.push(|| {
+                Diagnostic::error(
+                    file,
+                    (e.line, e.col),
+                    format!("this isn't valid TOML ({}); the theme is not used", e.kind),
+                )
+            });
+            return (doc, diags.finish());
         }
     };
     let places = locate(src);
-    let at = |key: &str| places.get(key).copied().unwrap_or((1, 1));
+    let at = |key: &str| place_of(&places, key);
 
     let mut leaves = Vec::new();
     flatten(&value, &mut Vec::new(), &mut leaves);
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut entries = 0;
+    let mut palette = [0usize; 3];
     for (key, raw) in leaves {
         let place = at(&key);
+        // `"row.radius" = 1` and `[row] radius = 2` are the same key to a theme.
+        if !seen.insert(key.clone()) {
+            diags.push(|| {
+                Diagnostic::warning(
+                    file,
+                    place,
+                    format!(
+                        "{} is set more than once; the last one is used",
+                        shown(&key)
+                    ),
+                )
+            });
+        }
         if META.contains(&key.as_str()) {
             match (key.as_str(), raw) {
-                ("name", Raw::Str(s)) => doc.name = Some(s),
+                ("name", Raw::Str(s)) => doc.name = Some(clean_name(&s)),
                 ("extends", Raw::Str(s)) => doc.extends = Some(s.trim().to_owned()),
                 ("description", Raw::Str(s)) => doc.description = Some(s),
-                (k, _) => diags.push(Diagnostic::error(file, place, format!("{k} must be text"))),
+                (k, _) => {
+                    diags.push(|| Diagnostic::error(file, place, format!("{k} must be text")))
+                }
             }
             continue;
         }
@@ -167,11 +250,42 @@ pub fn parse(src: &str, file: &str) -> (ThemeDoc, Vec<Diagnostic>) {
             _ => (None, key.as_str()),
         };
         let Some(kind) = key_kind(rest) else {
-            diags.push(Diagnostic::warning(file, place, unknown_key_message(rest)));
+            diags.push(|| Diagnostic::warning(file, place, unknown_key_message(rest)));
             continue;
         };
+        if entries >= MAX_ENTRIES {
+            diags.push(|| {
+                Diagnostic::warning(
+                    file,
+                    place,
+                    format!(
+                        "{} is ignored: a file sets at most {MAX_ENTRIES} values",
+                        shown(rest)
+                    ),
+                )
+            });
+            continue;
+        }
+        if rest.starts_with("palette.") {
+            let n = &mut palette[section.map_or(0, |dark| 1 + usize::from(dark))];
+            if *n >= MAX_PALETTE {
+                diags.push(|| {
+                    Diagnostic::warning(
+                        file,
+                        place,
+                        format!(
+                            "{} is ignored: a palette has at most {MAX_PALETTE} colours",
+                            shown(rest)
+                        ),
+                    )
+                });
+                continue;
+            }
+            *n += 1;
+        }
         match expr_for(kind, &raw) {
             Ok(expr) => {
+                entries += 1;
                 let entry = Entry {
                     key: rest.to_owned(),
                     expr,
@@ -183,10 +297,36 @@ pub fn parse(src: &str, file: &str) -> (ThemeDoc, Vec<Diagnostic>) {
                     Some(true) => doc.dark.push(entry),
                 }
             }
-            Err(msg) => diags.push(Diagnostic::error(file, place, format!("{rest} {msg}"))),
+            Err(msg) => diags.push(|| Diagnostic::error(file, place, format!("{rest} {msg}"))),
         }
     }
-    (doc, diags)
+    (doc, diags.finish())
+}
+
+/// A theme's name as shown: on one line, without control characters, and not too long.
+pub fn clean_name(name: &str) -> String {
+    const MAX_NAME: usize = 80;
+    let one_line: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let words: Vec<&str> = one_line.split_whitespace().collect();
+    words.join(" ").chars().take(MAX_NAME).collect()
+}
+
+/// Where `key` is written: its own place, else the place of the nearest table or key it is
+/// inside (a value in an inline table, `row = { radius = 4 }`, is where `row` is).
+fn place_of(places: &HashMap<String, (usize, usize)>, key: &str) -> (usize, usize) {
+    let mut k = key;
+    loop {
+        if let Some(p) = places.get(k) {
+            return *p;
+        }
+        match k.rsplit_once('.') {
+            Some((head, _)) => k = head,
+            None => return (1, 1),
+        }
+    }
 }
 
 /// The kind of value `key` holds: a design value's, or a colour for any `palette.<name>`.
@@ -203,31 +343,39 @@ fn key_kind(key: &str) -> Option<Kind> {
 }
 
 fn unknown_key_message(key: &str) -> String {
+    let shown_key = shown(key);
     match suggest(key) {
-        Some(near) => format!("there's no value called {key}: did you mean {near}?"),
-        None => format!("there's no value called {key}; it is ignored"),
+        Some(near) => format!("there's no value called {shown_key}: did you mean {near}?"),
+        None => format!("there's no value called {shown_key}; it is ignored"),
     }
 }
 
-/// The known key closest to `key`, if one is close enough to be a likely typo.
+/// The known key closest to `key`, if one is close enough to be a likely typo. Keys longer
+/// than [`MAX_SUGGEST_LEN`] get none.
 pub fn suggest(key: &str) -> Option<&'static str> {
+    let len = key.chars().count();
+    if len > MAX_SUGGEST_LEN {
+        return None;
+    }
     let last = key.rsplit('.').next().unwrap_or(key);
-    let mut best: Option<(usize, &'static str)> = None;
+    // Ranked by the distance as it counts (a key with the same last name in another group
+    // counts as close), then by the plain distance, so among keys ending in the same name the
+    // nearest one wins, not the first declared.
+    let mut best: Option<((usize, usize), &'static str)> = None;
     for (k, _) in keys() {
         let d = distance(key, k);
-        // The same name in another group (`row.radus` → `row.radius`, `radius` under the
-        // wrong group) counts as close too.
-        let d = if k.rsplit('.').next() == Some(last) {
+        let counted = if k.rsplit('.').next() == Some(last) {
             d.min(2)
         } else {
             d
         };
-        if best.is_none_or(|(bd, _)| d < bd) {
-            best = Some((d, k.as_str()));
+        let rank = (counted, d);
+        if best.is_none_or(|(b, _)| rank < b) {
+            best = Some((rank, k.as_str()));
         }
     }
-    let (d, k) = best?;
-    (d <= (key.len() / 4).clamp(2, 4)).then_some(k)
+    let ((d, _), k) = best?;
+    (d <= (len / 4).clamp(2, 4)).then_some(k)
 }
 
 /// Levenshtein distance, by characters.
@@ -271,7 +419,8 @@ fn raw(v: &rune_toml::Value) -> Raw {
         Value::Float(f) => Raw::Num(*f),
         Value::Bool(b) => Raw::Bool(*b),
         Value::Array(items) => Raw::Array(items.iter().map(raw).collect()),
-        _ => Raw::Other,
+        Value::Datetime(_) => Raw::Date,
+        Value::Table(_) => Raw::Other,
     }
 }
 
@@ -499,5 +648,92 @@ chip.radius = 3
         let (doc, diags) = parse("[palette]\nbrand-2 = \"#000\"\n", "t.toml");
         assert!(diags.is_empty());
         assert_eq!(doc.shared[0].key, "palette.brand-2");
+    }
+
+    #[test]
+    fn problems_are_capped_per_file() {
+        let mut src = String::from("[row]\n");
+        for i in 0..500 {
+            src.push_str(&format!("nothing_{i} = 1\n"));
+        }
+        let (_, diags) = parse(&src, "t.toml");
+        assert_eq!(diags.len(), MAX_DIAGNOSTICS + 1);
+        let last = diags.last().unwrap();
+        assert!(
+            last.message
+                .contains(&format!("and {} more", 500 - MAX_DIAGNOSTICS)),
+            "{last}"
+        );
+    }
+
+    #[test]
+    fn long_keys_get_no_suggestion_and_are_cut_short() {
+        let key = format!("row.{}", "radius".repeat(50));
+        assert_eq!(suggest(&key), None);
+        let (_, diags) = parse(&format!("\"{key}\" = 1\n"), "t.toml");
+        assert_eq!(diags.len(), 1);
+        assert!(diags[0].message.chars().count() < 120, "{}", diags[0]);
+        assert!(!diags[0].message.contains("did you mean"));
+    }
+
+    #[test]
+    fn suggestions_prefer_the_nearest_key_with_the_same_name() {
+        // Many groups have a `radius`; a typo of the group picks the nearest group's.
+        assert_eq!(suggest("chipp.radius"), Some("chip.radius"));
+        assert_eq!(suggest("roww.radius"), Some("row.radius"));
+        // Characters, not bytes, set how far a suggestion may be.
+        assert_eq!(suggest("ŕöw.ŕäðïüš"), None);
+    }
+
+    #[test]
+    fn files_set_at_most_so_much() {
+        let mut src = String::from("[palette]\n");
+        for i in 0..(MAX_PALETTE + 10) {
+            src.push_str(&format!("c{i} = \"#000\"\n"));
+        }
+        let (doc, diags) = parse(&src, "t.toml");
+        assert_eq!(doc.shared.len(), MAX_PALETTE);
+        assert!(diags.iter().all(|d| d.severity == Severity::Warning));
+        assert!(diags[0].message.contains("at most"), "{}", diags[0]);
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_skipped() {
+        let (doc, diags) = parse("\u{feff}name = \"B\"\n", "t.toml");
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(doc.name.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn names_are_one_line() {
+        let (doc, _) = parse("name = \"My\\n\\tTheme\\u0007\"\n", "t.toml");
+        assert_eq!(doc.name.as_deref(), Some("My Theme"));
+        assert_eq!(clean_name(&"x".repeat(500)).len(), 80);
+    }
+
+    #[test]
+    fn a_key_set_twice_is_a_warning() {
+        let (doc, diags) = parse("\"row.radius\" = 1\n[row]\nradius = 2\n", "t.toml");
+        assert_eq!(doc.shared.len(), 2);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0].severity, Severity::Warning);
+        assert!(diags[0].message.contains("more than once"), "{}", diags[0]);
+    }
+
+    #[test]
+    fn inline_tables_are_found_where_they_are_written() {
+        let src = "name = \"T\"\n\nrow = { radius = true, padding_x = 4 }\n";
+        let (doc, diags) = parse(src, "t.toml");
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!((diags[0].line, diags[0].col), (3, 1));
+        assert_eq!(doc.shared[0].at, (3, 1));
+    }
+
+    #[test]
+    fn dates_and_tables_are_named_as_such() {
+        let (_, diags) = parse("[row]\nradius = 2024-01-01\n", "t.toml");
+        assert!(diags[0].message.contains("not a date"), "{}", diags[0]);
+        let (_, diags) = parse("[[row.radius]]\nx = 1\n", "t.toml");
+        assert!(diags[0].message.contains("a list"), "{}", diags[0]);
     }
 }

@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::expr::{ColorExpr, Expr, ShadowExpr, parse_color};
-use crate::file::{Diagnostic, Entry, ThemeDoc};
+use crate::file::{Diagnostic, Entry, MAX_DIAGNOSTICS, ThemeDoc};
 use crate::scale::Shadow;
 use crate::tokens::{PanelStyle, Tokens};
 use crate::visit::{Kind, Slot, kind_of};
@@ -58,6 +58,9 @@ pub const PREFS_FILE: &str = "Appearance settings";
 
 /// Inheritance deeper than this is a mistake (or a loop).
 pub const MAX_DEPTH: usize = 8;
+
+/// A value that names another value, which names another… is followed at most this deep.
+pub const MAX_REF_DEPTH: usize = 64;
 
 /// A value, worked out.
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +111,8 @@ struct Ctx {
     stacks: HashMap<String, Vec<Setting>>,
     done: HashMap<String, Result<Val, String>>,
     busy: HashSet<String>,
+    /// How many values [`Self::get`] is inside.
+    depth: usize,
     diags: Vec<Diagnostic>,
 }
 
@@ -117,6 +122,7 @@ impl Ctx {
             stacks: HashMap::new(),
             done: HashMap::new(),
             busy: HashSet::new(),
+            depth: 0,
             diags: Vec::new(),
         }
     }
@@ -140,9 +146,20 @@ impl Ctx {
         if self.busy.contains(key) {
             return Err(format!("{key} refers back to itself"));
         }
+        if self.depth >= MAX_REF_DEPTH {
+            // Not kept: from a shallower start the same key may work out.
+            return Err(format!(
+                "{key} is reached through more than {MAX_REF_DEPTH} other values"
+            ));
+        }
         self.busy.insert(key.to_owned());
+        self.depth += 1;
         let settings = self.stacks.get(key).cloned().unwrap_or_default();
-        let mut result = Err(format!("nothing sets {key}"));
+        let mut result = Err(if settings.is_empty() {
+            format!("nothing sets {key}")
+        } else {
+            format!("{key} can't be worked out")
+        });
         for s in settings.iter().rev() {
             match self.eval(key, &s.entry.expr) {
                 Ok(v) => {
@@ -163,6 +180,7 @@ impl Ctx {
                 }
             }
         }
+        self.depth -= 1;
         self.busy.remove(key);
         self.done.insert(key.to_owned(), result.clone());
         result
@@ -290,11 +308,56 @@ pub fn resolve(
             _ => {}
         }
     });
+    // Keep every value drawable, saying where each one that had to move was set.
+    for (key, why) in t.sanitize() {
+        let (file, at) = ctx
+            .stacks
+            .get(&key)
+            .and_then(|s| s.last())
+            .map(|s| (s.file.clone(), s.entry.at))
+            .unwrap_or_else(|| (PREFS_FILE.to_owned(), (0, 0)));
+        ctx.diags
+            .push(Diagnostic::warning(&file, at, format!("{key}: {why}")));
+    }
     let mut diags = ctx.diags;
     let mut seen = HashSet::new();
     diags.retain(|d| seen.insert(d.clone()));
-    diags.sort_by(|a, b| (&a.file, a.line, a.col).cmp(&(&b.file, b.line, b.col)));
+    sort_problems(&mut diags);
     (t.densified(), diags)
+}
+
+/// Sorts problems the way they are listed: by file, then where in it, then by message, with
+/// repeats dropped.
+pub fn sort_problems(diags: &mut Vec<Diagnostic>) {
+    diags.sort_by(|a, b| {
+        (&a.file, a.line, a.col, &a.message).cmp(&(&b.file, b.line, b.col, &b.message))
+    });
+    diags.dedup();
+    // At most so many per file, with the rest counted.
+    let mut out: Vec<Diagnostic> = Vec::with_capacity(diags.len());
+    let mut i = 0;
+    while i < diags.len() {
+        let file = diags[i].file.clone();
+        let end = diags[i..]
+            .iter()
+            .position(|d| d.file != file)
+            .map_or(diags.len(), |n| i + n);
+        let n = end - i;
+        out.extend(diags[i..end].iter().take(MAX_DIAGNOSTICS).cloned());
+        if n > MAX_DIAGNOSTICS {
+            let more = n - MAX_DIAGNOSTICS;
+            out.push(Diagnostic::warning(
+                &file,
+                (0, 0),
+                format!(
+                    "…and {more} more {}",
+                    if more == 1 { "problem" } else { "problems" }
+                ),
+            ));
+        }
+        i = end;
+    }
+    *diags = out;
 }
 
 /// Puts the preferences on top of every file: as values of their own, so whatever names the
@@ -367,15 +430,16 @@ fn apply_prefs(ctx: &mut Ctx, prefs: &Prefs) {
 }
 
 /// The chain of themes `leaf` builds on, the first one first and `leaf` last, found with
-/// `lookup`. A theme that names no theme to build on builds on `fallback` (Classic), unless
-/// it is `fallback`. A missing theme, a loop, or a chain deeper than [`MAX_DEPTH`] is
-/// reported, and the chain stops there and builds on `fallback`.
+/// `lookup` (which says why when it can't give a theme: "which isn't a theme here"). A theme
+/// that names no theme to build on builds on `fallback` (Classic), unless it is `fallback`. A
+/// missing theme, a loop, or a chain deeper than [`MAX_DEPTH`] is reported, and the chain
+/// stops there and builds on `fallback`.
 pub fn chain<'a>(
     leaf: &'a ThemeDoc,
     leaf_id: &str,
     fallback: &'a ThemeDoc,
     fallback_id: &str,
-    lookup: impl Fn(&str) -> Option<&'a ThemeDoc>,
+    lookup: impl Fn(&str) -> Result<&'a ThemeDoc, String>,
 ) -> (Vec<&'a ThemeDoc>, Vec<Diagnostic>) {
     let mut out = vec![leaf];
     let mut ids = vec![leaf_id.to_owned()];
@@ -394,9 +458,13 @@ pub fn chain<'a>(
                 &cur.file,
                 (0, 0),
                 format!(
-                    "the themes build on each other in a loop ({} → {parent_id}); building on \
+                    "the themes build on each other in a loop ({} → {}); building on \
                      {fallback_id} instead",
-                    ids.join(" → ")
+                    ids.iter()
+                        .map(|id| crate::expr::shown(id))
+                        .collect::<Vec<_>>()
+                        .join(" → "),
+                    crate::expr::shown(&parent_id)
                 ),
             ));
             out.push(fallback);
@@ -415,23 +483,23 @@ pub fn chain<'a>(
             break;
         }
         let parent = if parent_id == fallback_id {
-            Some(fallback)
+            Ok(fallback)
         } else {
             lookup(&parent_id)
         };
         match parent {
-            Some(p) => {
+            Ok(p) => {
                 out.push(p);
                 ids.push(parent_id);
                 cur = p;
             }
-            None => {
+            Err(why) => {
                 diags.push(Diagnostic::error(
                     &cur.file,
                     (0, 0),
                     format!(
-                        "it builds on \"{parent_id}\", which isn't a theme here; building on \
-                         {fallback_id} instead"
+                        "it builds on \"{}\", {why}; building on {fallback_id} instead",
+                        crate::expr::shown(&parent_id)
                     ),
                 ));
                 out.push(fallback);
@@ -600,10 +668,10 @@ selected_fill = "mix(#000000, #ffffff, 0.5)"
         let b = doc("name = \"B\"\nextends = \"a\"\n");
         let c = doc("name = \"C\"\n");
         let lookup = |id: &str| match id {
-            "a" => Some(&a),
-            "b" => Some(&b),
-            "c" => Some(&c),
-            _ => None,
+            "a" => Ok(&a),
+            "b" => Ok(&b),
+            "c" => Ok(&c),
+            _ => Err("which isn't a theme here".to_owned()),
         };
         let (ch, diags) = chain(&c, "c", classic_doc(), CLASSIC_ID, lookup);
         assert!(diags.is_empty());
@@ -631,9 +699,55 @@ selected_fill = "mix(#000000, #ffffff, 0.5)"
             id.strip_prefix('t')
                 .and_then(|n| n.parse::<usize>().ok())
                 .and_then(|n| docs.get(n))
+                .ok_or_else(|| "which isn't a theme here".to_owned())
         };
         let (ch, diags) = chain(&docs[0], "t0", classic_doc(), CLASSIC_ID, lookup);
         assert!(ch.len() <= MAX_DEPTH + 2);
         assert!(diags[0].message.contains("more than 8"), "{}", diags[0]);
+    }
+
+    #[test]
+    fn long_chains_of_names_stop_without_running_out_of_stack() {
+        // Each palette colour names the next: far more than any theme needs.
+        let mut src = String::from("[palette]\n");
+        for i in 0..(crate::MAX_PALETTE - 1) {
+            src.push_str(&format!("a{i} = \"a{}\"\n", i + 1));
+        }
+        src.push_str(&format!("a{} = \"#123456\"\n", crate::MAX_PALETTE - 1));
+        src.push_str("[surface]\npage = \"a0\"\n");
+        let (doc, _) = parse(&src, "t.toml");
+        let (t, diags) = resolve(&[classic_doc(), &doc], &[], true, &Prefs::default());
+        assert_eq!(t.surface.page, classic(true).surface.page);
+        // The values the chain passes through are reported, at most so many.
+        assert_eq!(diags.len(), crate::MAX_DIAGNOSTICS + 1);
+        assert!(
+            diags[0].message.contains("can't be worked out"),
+            "{}",
+            diags[0]
+        );
+        assert!(diags.last().unwrap().message.contains("more problems"));
+        // A short chain works.
+        let (doc, _) = parse(
+            "[palette]\na = \"b\"\nb = \"#123456\"\n[surface]\npage = \"a\"\n",
+            "t.toml",
+        );
+        let (t, _) = resolve(&[classic_doc(), &doc], &[], true, &Prefs::default());
+        assert_eq!(t.surface.page, Rgba::hex(0x123456));
+    }
+
+    #[test]
+    fn values_out_of_range_are_clamped_and_reported_where_they_are() {
+        let (t, diags) = on_classic(
+            "[typography]\nui_scale = 0.02\n[row]\nradius = 50000\n",
+            true,
+            &Prefs::default(),
+        );
+        assert_eq!(t.typography.ui_scale, 0.5);
+        assert_eq!(t.row.radius, 999.0);
+        assert_eq!(diags.len(), 2, "{diags:?}");
+        assert_eq!((diags[0].file.as_str(), diags[0].line), ("t.toml", 2));
+        assert!(diags[0].message.contains("out of range"), "{}", diags[0]);
+        assert_eq!(diags[1].line, 4);
+        assert!(diags.iter().all(|d| d.severity == Severity::Warning));
     }
 }

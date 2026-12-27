@@ -9,10 +9,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use doc_storage::config::{AppearancePreferences, CornerChoice, DensityChoice};
-use doc_storage::themes::{ThemeFile, list_theme_files, read_vault_theme};
+use doc_storage::themes::{ThemeFile, list_theme_files, read_vault_theme, vault_has_theme};
 use doc_theme::{
-    CLASSIC_ID, Corners, Density, Diagnostic, Prefs, ThemeDoc, Tokens, chain, classic_doc, parse,
-    resolve,
+    CLASSIC_ID, Corners, Density, Diagnostic, Prefs, ThemeDoc, Tokens, chain, classic_doc,
+    clean_name, keep_text_readable, parse, resolve, sort_problems, toml_string, write_theme,
 };
 
 /// The id of the open vault's own theme.
@@ -94,6 +94,9 @@ pub struct ThemeSources {
     pub styles_dir: Option<PathBuf>,
     /// The open vault, whose `.doc-editor/theme.toml` is its own theme.
     pub vault_root: Option<PathBuf>,
+    /// Whether the user allowed the open vault's theme. Until then the file is only noticed,
+    /// never read: a vault from someone else can't affect the app before the user says yes.
+    pub vault_allowed: bool,
 }
 
 impl ThemeSources {
@@ -119,6 +122,10 @@ pub struct ThemeRegistry {
     styles: Vec<StyleEntry>,
     /// Plugin themes by plugin id, kept between loads (plugins hand them over themselves).
     plugin_themes: HashMap<String, Vec<ThemeEntry>>,
+    /// Whether the open vault has a theme file, read or not.
+    vault_present: bool,
+    /// The vault the last load read from: a last good version never crosses to another one.
+    loaded_vault: Option<PathBuf>,
 }
 
 impl Default for ThemeRegistry {
@@ -147,14 +154,25 @@ impl ThemeRegistry {
             themes: builtins(),
             styles: Vec::new(),
             plugin_themes: HashMap::new(),
+            vault_present: false,
+            loaded_vault: None,
         }
     }
 
-    /// Reads every source again. A file that is broken now but read fine before keeps its
-    /// earlier version (with the new problems reported).
+    /// Reads every source again. A file that is broken now (or suddenly empty, as an editor
+    /// leaves it halfway through saving) but read fine before keeps its earlier version, with
+    /// the new problems reported. Earlier versions are kept by file, and never from another
+    /// vault's theme. The vault's theme is read only when [`ThemeSources::vault_allowed`].
     pub fn load(&mut self, sources: &ThemeSources) {
-        let old: HashMap<String, ThemeEntry> =
-            self.themes.drain(..).map(|e| (e.id.clone(), e)).collect();
+        if self.loaded_vault != sources.vault_root {
+            self.themes.retain(|e| e.source != ThemeSource::Vault);
+            self.loaded_vault = sources.vault_root.clone();
+        }
+        let old: HashMap<PathBuf, ThemeEntry> = self
+            .themes
+            .drain(..)
+            .filter_map(|e| e.path.clone().map(|p| (p, e)))
+            .collect();
         let mut themes = builtins();
         if let Some(dir) = &sources.themes_dir {
             for file in list_theme_files(dir) {
@@ -162,7 +180,9 @@ impl ThemeRegistry {
                 themes.push(entry_from_file(id, ThemeSource::User, file, &old));
             }
         }
-        if let Some(root) = &sources.vault_root
+        self.vault_present = sources.vault_root.as_deref().is_some_and(vault_has_theme);
+        if sources.vault_allowed
+            && let Some(root) = &sources.vault_root
             && let Some(file) = read_vault_theme(root)
         {
             themes.push(entry_from_file(
@@ -179,8 +199,8 @@ impl ThemeRegistry {
         }
         self.themes = themes;
 
-        let old_styles: HashMap<String, StyleEntry> =
-            self.styles.drain(..).map(|s| (s.id.clone(), s)).collect();
+        let old_styles: HashMap<PathBuf, StyleEntry> =
+            self.styles.drain(..).map(|s| (s.path.clone(), s)).collect();
         self.styles = sources
             .styles_dir
             .as_deref()
@@ -190,10 +210,8 @@ impl ThemeRegistry {
             .map(|file| {
                 let shown = shown_path(&file.path);
                 let (doc, problems) = read_doc(&file, &shown);
-                let doc = match old_styles.get(&file.stem) {
-                    Some(prev) if doc.broken => prev.doc.clone(),
-                    _ => doc,
-                };
+                let prev = old_styles.get(&file.path).map(|p| &p.doc);
+                let (doc, problems) = keep_last_good(doc, problems, prev, &file, &shown);
                 StyleEntry {
                     id: file.stem,
                     doc,
@@ -248,27 +266,39 @@ impl ThemeRegistry {
         })
     }
 
-    /// Whether the open vault has a theme of its own.
+    /// The theme an `extends` names, or why it can't be built on. A vault's own theme can't:
+    /// it belongs to whichever vault is open, and only while the user allows it.
+    fn parent(&self, id: &str) -> Result<&ThemeDoc, String> {
+        if id == VAULT_THEME_ID {
+            return Err("a vault's own theme, which other themes can't build on".into());
+        }
+        self.get(id)
+            .map(|e| &e.doc)
+            .ok_or_else(|| "which isn't a theme here".into())
+    }
+
+    /// The open vault's own theme, once the user has allowed it (and it has been read).
     pub fn vault_theme(&self) -> Option<&ThemeEntry> {
         self.themes.iter().find(|e| e.source == ThemeSource::Vault)
     }
 
+    /// Whether the open vault has a theme file, allowed or not.
+    pub fn vault_has_theme(&self) -> bool {
+        self.vault_present
+    }
+
     /// Problems reading the theme and snippet files, every file's, and with what each theme
-    /// builds on (a loop, a theme that isn't there).
+    /// builds on (a loop, a theme that isn't there), sorted and without repeats.
     pub fn problems(&self) -> Vec<Diagnostic> {
         let mut all: Vec<Diagnostic> = Vec::new();
         for e in &self.themes {
             all.extend(e.problems.iter().cloned());
-            let (_, chain_problems) = chain(&e.doc, &e.id, classic_doc(), CLASSIC_ID, |p| {
-                self.get(p).map(|e| &e.doc)
-            });
-            for p in chain_problems {
-                if !all.contains(&p) {
-                    all.push(p);
-                }
-            }
+            let (_, chain_problems) =
+                chain(&e.doc, &e.id, classic_doc(), CLASSIC_ID, |p| self.parent(p));
+            all.extend(chain_problems);
         }
         all.extend(self.styles.iter().flat_map(|s| s.problems.iter().cloned()));
+        sort_problems(&mut all);
         all
     }
 
@@ -295,7 +325,7 @@ impl ThemeRegistry {
             }
         };
         let (docs, chain_problems) = chain(&leaf.doc, &leaf.id, classic_doc(), CLASSIC_ID, |p| {
-            self.get(p).map(|e| &e.doc)
+            self.parent(p)
         });
         problems.extend(chain_problems);
         let snippets: Vec<&ThemeDoc> = styles
@@ -303,9 +333,44 @@ impl ThemeRegistry {
             .filter_map(|s| self.styles.iter().find(|e| &e.id == s))
             .map(|e| &e.doc)
             .collect();
-        let (tokens, resolve_problems) = resolve(&docs, &snippets, dark, prefs);
+        let (mut tokens, resolve_problems) = resolve(&docs, &snippets, dark, prefs);
         problems.extend(resolve_problems);
+        // A theme from a file (or snippets over a built-in one) keeps its text readable.
+        if (leaf.source != ThemeSource::BuiltIn || !snippets.is_empty())
+            && let Some(why) = keep_text_readable(&mut tokens)
+        {
+            let file = if leaf.source == ThemeSource::BuiltIn {
+                doc_theme::PREFS_FILE.to_owned()
+            } else {
+                leaf.doc.file.clone()
+            };
+            problems.push(Diagnostic::error(&file, (0, 0), why));
+        }
+        sort_problems(&mut problems);
         (tokens, problems)
+    }
+
+    /// The text of a new theme file called `name`, built from theme `base_id`: one that builds
+    /// on it, with a commented template; or, for the open vault's own theme (which no theme
+    /// can build on), a copy of every value it has in both modes.
+    pub fn duplicate_text(&self, name: &str, base_id: &str) -> String {
+        let base_name = self
+            .get(base_id)
+            .map(|e| e.name())
+            .unwrap_or_else(|| "Classic".into());
+        if base_id == VAULT_THEME_ID {
+            let prefs = Prefs::default();
+            let light = self.resolve(base_id, &[], false, &prefs).0;
+            let dark = self.resolve(base_id, &[], true, &prefs).0;
+            let header = format!(
+                "{}: a copy of a vault's theme, {}.\n\nEvery value it had, in both modes. \
+                 Save the file and the app changes at once.",
+                clean_name(name),
+                clean_name(&base_name)
+            );
+            return write_theme(&clean_name(name), &header, &light, &dark);
+        }
+        duplicate_template(name, base_id, &base_name)
     }
 }
 
@@ -338,19 +403,47 @@ fn read_doc(file: &ThemeFile, shown: &str) -> (ThemeDoc, Vec<Diagnostic>) {
     }
 }
 
+/// The doc to use for a file just read: what it says, or, while it is broken (or suddenly
+/// empty, half-way through an editor's save), the last version of it that worked.
+fn keep_last_good(
+    doc: ThemeDoc,
+    mut problems: Vec<Diagnostic>,
+    prev: Option<&ThemeDoc>,
+    file: &ThemeFile,
+    shown: &str,
+) -> (ThemeDoc, Vec<Diagnostic>) {
+    let Some(prev) = prev.filter(|p| !p.broken) else {
+        return (doc, problems);
+    };
+    if doc.broken {
+        return (prev.clone(), problems);
+    }
+    let empty_now = file.text.as_ref().is_ok_and(|t| t.trim().is_empty());
+    let had_something = prev.name.is_some()
+        || !prev.shared.is_empty()
+        || !prev.light.is_empty()
+        || !prev.dark.is_empty();
+    if empty_now && had_something {
+        problems.push(Diagnostic::warning(
+            shown,
+            (0, 0),
+            "the file is empty now; its last version is used until it has something in it",
+        ));
+        return (prev.clone(), problems);
+    }
+    (doc, problems)
+}
+
 fn entry_from_file(
     id: String,
     source: ThemeSource,
     file: ThemeFile,
-    old: &HashMap<String, ThemeEntry>,
+    old: &HashMap<PathBuf, ThemeEntry>,
 ) -> ThemeEntry {
     let shown = shown_path(&file.path);
     let (doc, problems) = read_doc(&file, &shown);
-    let doc = match old.get(&id) {
-        // Keep the last version that worked while the file is broken.
-        Some(prev) if doc.broken && !prev.doc.broken => prev.doc.clone(),
-        _ => doc,
-    };
+    let prev = old.get(&file.path).map(|e| &e.doc);
+    let (doc, problems) = keep_last_good(doc, problems, prev, &file, &shown);
     ThemeEntry {
         id,
         source,
@@ -400,18 +493,21 @@ pub fn active_theme_id(
 }
 
 /// The text of a new theme file that builds on `base` (an id) and changes nothing yet, with
-/// comments showing how to change things.
+/// comments showing how to change things. The name and id are written as TOML strings
+/// (quotes and line breaks escaped), and on one line in the comment.
 pub fn duplicate_template(name: &str, base_id: &str, base_name: &str) -> String {
+    let (title, base_title) = (clean_name(name), clean_name(base_name));
+    let (name, base_id) = (toml_string(&clean_name(name)), toml_string(base_id));
     format!(
-        r##"# {name}: a theme of your own, built on {base_name}.
+        r##"# {title}: a theme of your own, built on {base_title}.
 #
 # Every value a theme can set has a key; see the built-in Classic theme for all of them.
 # A value may be a colour (#rrggbb, #rrggbbaa, oklch(L C H), a palette name, another key,
 # mix(a, b, 0.5) or alpha(colour, 0.5)), a number, or a step of a scale ("md", "s4").
 # Save the file and the app changes at once.
 
-name = "{name}"
-extends = "{base_id}"
+name = {name}
+extends = {base_id}
 
 [palette]
 # accent = "oklch(0.62 0.15 200)"
@@ -432,11 +528,12 @@ extends = "{base_id}"
 
 /// The text of a new style snippet: a few values put over any theme.
 pub fn snippet_template(name: &str) -> String {
+    let (title, name) = (clean_name(name), toml_string(&clean_name(name)));
     format!(
-        r##"# {name}: a style snippet. Switch it on in Appearance; it applies over any theme.
+        r##"# {title}: a style snippet. Switch it on in Appearance; it applies over any theme.
 # Set only what it changes, with the same keys a theme uses.
 
-name = "{name}"
+name = {name}
 
 # [preview]
 # prose_width = 820
@@ -455,6 +552,7 @@ mod tests {
             themes_dir: Some(dir.join("themes")),
             styles_dir: Some(dir.join("styles")),
             vault_root: None,
+            vault_allowed: false,
         }
     }
 
@@ -479,6 +577,7 @@ mod tests {
         let mut reg = ThemeRegistry::new();
         reg.load(&ThemeSources {
             vault_root: Some(vault.clone()),
+            vault_allowed: true,
             ..sources(dir.path())
         });
         let ids: Vec<&str> = reg.themes().iter().map(|e| e.id.as_str()).collect();
@@ -571,6 +670,7 @@ mod tests {
         let mut reg = ThemeRegistry::new();
         reg.load(&ThemeSources {
             vault_root: Some(vault.clone()),
+            vault_allowed: true,
             ..ThemeSources::default()
         });
         let mut a = AppearancePreferences::default();
@@ -622,5 +722,200 @@ mod tests {
         assert_eq!(doc.name.as_deref(), Some("Mine"));
         let (doc, problems) = parse(&snippet_template("Wide"), "t");
         assert!(problems.is_empty() && doc.extends.is_none());
+    }
+
+    /// A vault theme written to hurt the app: colour functions nested far too deep, a chain of
+    /// names thousands long, a huge number of unknown keys.
+    fn hostile_theme() -> String {
+        let mut src = String::from("name = \"Hostile\"\n[palette]\n");
+        src.push_str(&format!(
+            "deep = \"{}#000{}\"\n",
+            "mix(".repeat(5000),
+            ", #fff, 0.5)".repeat(5000)
+        ));
+        for i in 0..5000 {
+            src.push_str(&format!("p{i} = \"p{}\"\n", i + 1));
+        }
+        src.push_str("[surface]\npage = \"p0\"\nbase = \"deep\"\n[nothing]\n");
+        for i in 0..5000 {
+            src.push_str(&format!("key_{i}_{} = 1\n", "x".repeat(80)));
+        }
+        src
+    }
+
+    #[test]
+    fn a_vault_theme_is_not_read_until_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        write(vault.join(".doc-editor/theme.toml"), &hostile_theme());
+        let mut reg = ThemeRegistry::new();
+        let mut src = ThemeSources {
+            vault_root: Some(vault.clone()),
+            ..ThemeSources::default()
+        };
+        reg.load(&src);
+        assert!(reg.vault_has_theme());
+        assert!(reg.vault_theme().is_none(), "not read");
+        assert!(reg.problems().is_empty());
+        assert!(reg.get(VAULT_THEME_ID).is_none());
+
+        // Allowed, it is read and worked out without harm, with its problems capped.
+        src.vault_allowed = true;
+        reg.load(&src);
+        assert!(reg.vault_theme().is_some());
+        let problems = reg.problems();
+        assert!(
+            problems.len() <= doc_theme::MAX_DIAGNOSTICS + 1,
+            "{}",
+            problems.len()
+        );
+        for dark in [false, true] {
+            let (t, problems) = reg.resolve(VAULT_THEME_ID, &[], dark, &Prefs::default());
+            assert_eq!(t.surface.page, doc_theme::classic(dark).surface.page);
+            assert!(problems.len() <= 2 * (doc_theme::MAX_DIAGNOSTICS + 1));
+            assert!(problems.iter().all(|p| p.message.chars().count() < 300));
+        }
+    }
+
+    #[test]
+    fn no_theme_builds_on_the_vaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        write(
+            vault.join(".doc-editor/theme.toml"),
+            "name = \"Work\"\n[row]\nradius = 14\n",
+        );
+        write(
+            dir.path().join("themes/sneaky.toml"),
+            "name = \"S\"\nextends = \"vault\"\n",
+        );
+        let mut reg = ThemeRegistry::new();
+        reg.load(&ThemeSources {
+            vault_root: Some(vault),
+            vault_allowed: true,
+            ..sources(dir.path())
+        });
+        let (t, problems) = reg.resolve("user:sneaky", &[], true, &Prefs::default());
+        assert_eq!(t.row.radius, 7.0, "the vault's values aren't pulled in");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.message.contains("can't build on")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn duplicating_the_vault_theme_copies_its_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        write(
+            vault.join(".doc-editor/theme.toml"),
+            "name = \"Work\"\n[row]\nradius = 14\n[light]\nsurface.page = \"#eeeeee\"\n",
+        );
+        let mut reg = ThemeRegistry::new();
+        reg.load(&ThemeSources {
+            vault_root: Some(vault),
+            vault_allowed: true,
+            ..sources(dir.path())
+        });
+        let text = reg.duplicate_text("My Work", VAULT_THEME_ID);
+        assert!(!text.contains("extends = \"vault\""), "{text}");
+        write(dir.path().join("themes/copy.toml"), &text);
+        reg.load(&sources(dir.path()));
+        assert!(reg.vault_theme().is_none(), "the vault is gone");
+        let (t, problems) = reg.resolve("user:copy", &[], false, &Prefs::default());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(t.name, "My Work");
+        assert_eq!(t.row.radius, 14.0);
+        assert_eq!(t.surface.page, doc_theme::Rgba::hex(0xeeeeee));
+    }
+
+    #[test]
+    fn duplicate_names_with_quotes_and_line_breaks_stay_one_name() {
+        let name = "Mine \"quoted\"\nextends = \"vault\"";
+        let (doc, problems) = parse(&duplicate_template(name, "user:a\"b", "A\nB"), "t");
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            doc.name.as_deref(),
+            Some("Mine \"quoted\" extends = \"vault\"")
+        );
+        assert_eq!(doc.extends.as_deref(), Some("user:a\"b"));
+        let (doc, problems) = parse(&snippet_template("a\"\nb"), "t");
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(doc.name.as_deref(), Some("a\" b"));
+    }
+
+    #[test]
+    fn a_last_good_version_stays_with_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        write(
+            a.join(".doc-editor/theme.toml"),
+            "name = \"A\"\n[row]\nradius = 11\n",
+        );
+        write(b.join(".doc-editor/theme.toml"), "name = \"B\"\n[row\n");
+        let at = |root: &Path| ThemeSources {
+            vault_root: Some(root.to_path_buf()),
+            vault_allowed: true,
+            ..ThemeSources::default()
+        };
+        let mut reg = ThemeRegistry::new();
+        reg.load(&at(&a));
+        assert_eq!(reg.vault_theme().map(|e| e.name()), Some("A".into()));
+        // Vault B's theme is broken: it is not drawn as vault A's.
+        reg.load(&at(&b));
+        let (t, _) = reg.resolve(VAULT_THEME_ID, &[], true, &Prefs::default());
+        assert_eq!(t.row.radius, 7.0);
+        assert_ne!(t.name, "A");
+    }
+
+    #[test]
+    fn a_file_that_comes_back_empty_keeps_its_last_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("themes/t.toml");
+        write(path.clone(), "name = \"T\"\n[row]\nradius = 11\n");
+        let mut reg = ThemeRegistry::new();
+        reg.load(&sources(dir.path()));
+        // An editor truncates the file before writing it.
+        write(path.clone(), "");
+        reg.load(&sources(dir.path()));
+        let (t, _) = reg.resolve("user:t", &[], true, &Prefs::default());
+        assert_eq!(t.row.radius, 11.0);
+        assert!(reg.problems()[0].message.contains("empty"));
+        write(path, "name = \"T\"\n[row]\nradius = 12\n");
+        reg.load(&sources(dir.path()));
+        assert_eq!(
+            reg.resolve("user:t", &[], true, &Prefs::default())
+                .0
+                .row
+                .radius,
+            12.0
+        );
+        assert!(reg.problems().is_empty());
+    }
+
+    #[test]
+    fn unreadable_text_in_a_user_theme_falls_back_to_classics() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("themes/ghost.toml"),
+            "name = \"Ghost\"\n[text]\nbase = \"surface.editor\"\n",
+        );
+        let mut reg = ThemeRegistry::new();
+        reg.load(&sources(dir.path()));
+        for dark in [false, true] {
+            let (t, problems) = reg.resolve("user:ghost", &[], dark, &Prefs::default());
+            assert_eq!(t.text, doc_theme::classic(dark).text);
+            assert!(
+                problems.iter().any(|p| p.message.contains("too faint")),
+                "{problems:?}"
+            );
+            assert_eq!(problems[0].file, "themes/ghost.toml");
+        }
+        // Classic itself is never touched.
+        let (t, problems) = reg.resolve(CLASSIC_ID, &[], true, &Prefs::default());
+        assert!(problems.is_empty());
+        assert_eq!(t, doc_theme::classic(true));
     }
 }

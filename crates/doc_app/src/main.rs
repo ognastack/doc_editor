@@ -17,6 +17,10 @@ use doc_ui::{
 };
 use rune::{App, AppSpec, Chrome, Tx, Waker};
 
+/// Launch flag: draw this run in Classic, without the chosen theme and style snippets (the way
+/// out of a theme that makes the app hard to use). Nothing saved changes.
+const SAFE_APPEARANCE_FLAG: &str = "--safe-appearance";
+
 /// Close button's top-left in window points: vertically centred in the 42 pt top bar
 /// ((42 − 14) / 2 = 14) with a matching left margin.
 const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 14.0);
@@ -31,9 +35,14 @@ fn init() -> AppState {
         s.use_theme_dir(doc_storage::config::AppConfig::default_config_dir().as_deref());
     }
     s.files.pdf_text = pdf_helper::read_pdf_text;
+    let args = rune::extra_args();
+    if args.iter().any(|a| a == SAFE_APPEARANCE_FLAG) {
+        s.use_safe_appearance();
+    }
     // Folders or Markdown files passed on the command line (e.g. Linux `Exec=doc-editor %F`).
-    let paths: Vec<PathBuf> = rune::extra_args()
+    let paths: Vec<PathBuf> = args
         .iter()
+        .filter(|a| *a != SAFE_APPEARANCE_FLAG)
         .map(PathBuf::from)
         .filter(|p| p.exists())
         .collect();
@@ -76,6 +85,17 @@ fn main() {
 
     let app = App::new(spec);
     menus::install(app.handle());
+    // Title bars in the saved mode from the first frame, before the state is made (a dark
+    // app under light title bars flashes otherwise). A scene sets its own.
+    if !scenes::requested()
+        && let Some(path) = doc_storage::config::AppConfig::default_config_path()
+        && let Ok(config) = doc_storage::config::AppConfig::load_from(&path)
+    {
+        app.handle()
+            .set_color_scheme(doc_ui::state::look::color_scheme_for(
+                config.appearance.mode,
+            ));
+    }
     app
         // macOS: content runs under a transparent titlebar; centre the window buttons in the
         // 42 pt top bar (the bar leaves `Cx::titlebar_inset` points free for them).
