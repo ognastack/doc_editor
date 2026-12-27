@@ -1,0 +1,3 @@
+# A theme that extends itself.
+name = "Loop"
+extends = "user:loop"

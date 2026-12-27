@@ -1,0 +1,5 @@
+# A theme that isn't valid TOML: the table header is never closed.
+name = "Unclosed"
+
+[row
+radius = 4

@@ -15,6 +15,7 @@ use doc_ui::{
 use rune::TextEdit;
 
 mod agent;
+mod appearance;
 mod diagrams;
 mod drawing;
 mod editor;
@@ -53,6 +54,7 @@ const GROUPS: &[&[Scene]] = &[
     research::SCENES,
     terminal::SCENES,
     states::SCENES,
+    appearance::SCENES,
 ];
 
 /// Every scene, for the app's `--scene`.

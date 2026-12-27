@@ -1,0 +1,20 @@
+# A user theme for the scenes: Classic with big round corners and a teal accent.
+name = "Round"
+extends = "builtin:classic"
+
+[radius]
+xs = 4
+sm = 8
+md = 12
+lg = 16
+xl = 20
+xxl = 24
+
+[row]
+radius = 12
+
+[light.palette]
+accent = "#0f766e"
+
+[dark.palette]
+accent = "#2dd4bf"

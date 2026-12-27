@@ -1,0 +1,19 @@
+# A user theme for the scenes: deep blue surfaces and an amber accent.
+name = "Ink"
+extends = "builtin:classic"
+
+[dark.palette]
+accent = "#f59e0b"
+editor = "#0f172a"
+preview = "#111a2e"
+sidebar = "#0b1222"
+chrome = "#091020"
+statusbar = "#091020"
+
+[light.palette]
+accent = "#b45309"
+editor = "#fbfaf6"
+preview = "#fbfaf6"
+sidebar = "#f3f1ea"
+chrome = "#ece9df"
+statusbar = "#ece9df"

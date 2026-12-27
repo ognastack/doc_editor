@@ -1,0 +1,5 @@
+# Rows a little tighter.
+name = "Tight rows"
+
+[row]
+padding_y = "s2"
