@@ -58,7 +58,21 @@ fn headless(scene: fn(&mut AppState), mode: ThemeMode) -> Runtime<AppState> {
             draft.pending_since = Some(due);
         }
     }
+    hold_autosave(&mut rt.state);
     rt
+}
+
+/// Keeps every unsaved note unsaved while a scene settles. Notes autosave 500 ms after the
+/// last edit, so whether a scene (a diagram window writing into its note, say) settled before
+/// or after that save would depend on the machine's speed: a slow CI runner drew "Saved"
+/// where a fast machine drew "Not saved yet". The scene's own state is what is compared.
+fn hold_autosave(state: &mut AppState) {
+    let now = std::time::Instant::now();
+    for buffer in &mut state.kernel.buffers.buffers {
+        if buffer.dirty {
+            buffer.last_edit_at = Some(now);
+        }
+    }
 }
 
 /// FNV-1a, so digests stay the same across Rust versions and machines.
@@ -165,6 +179,7 @@ fn settle(rt: &mut Runtime<AppState>) -> u64 {
     let mut same = 0;
     rt.frame(0.0);
     for _ in 0..MAX_FRAMES {
+        hold_autosave(&mut rt.state);
         rt.frame(1.0 / 60.0);
         let d = window_digest(rt, None).1;
         if Some(d) == last && !rt.animating {
@@ -226,6 +241,7 @@ fn settle_window(w: &mut Runtime<AppState>) {
     let mut last = None;
     let mut same = 0;
     for _ in 0..MAX_FRAMES {
+        hold_autosave(&mut w.state);
         w.frame(1.0 / 60.0);
         let d = window_digest(w, None).1;
         if Some(d) == last && !w.animating {
