@@ -190,6 +190,17 @@ fn format(map: &BTreeMap<String, String>) -> String {
 /// (a draft written "Saved" a frame later) or the glyph cache, whatever the theme.
 const ATTEMPTS: usize = 3;
 
+/// Scenes left out: they start a real process (the fake agent, when it has been built), so
+/// what they show depends on the build directory rather than on the code.
+const SKIPPED: &[&str] = &["agent-header-working"];
+
+/// The scenes compared.
+fn scenes() -> impl Iterator<Item = &'static super::Scene> {
+    super::all()
+        .iter()
+        .filter(|(name, _)| !SKIPPED.contains(name))
+}
+
 #[test]
 fn scene_parity() {
     let dump = std::env::var_os("SCENE_PARITY_DUMP").map(PathBuf::from);
@@ -199,7 +210,7 @@ fn scene_parity() {
     let path = digests_path();
     if std::env::var_os("UPDATE_SCENE_DIGESTS").is_some() {
         let mut got = BTreeMap::new();
-        for (name, scene) in super::all() {
+        for (name, scene) in scenes() {
             for mode in MODES {
                 got.extend(render_one(name, *scene, mode, dump.as_deref()));
             }
@@ -216,7 +227,7 @@ fn scene_parity() {
         .collect();
     let mut seen = std::collections::BTreeSet::new();
     let mut diffs = Vec::new();
-    for (name, scene) in super::all() {
+    for (name, scene) in scenes() {
         for mode in MODES {
             let mut last = Vec::new();
             for _ in 0..ATTEMPTS {

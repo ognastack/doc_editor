@@ -49,8 +49,6 @@ agent-ask-several dark main: 1953 ba867d5292e324dd
 agent-ask-several light main: 1953 842bfd1c67cff1d1
 agent-changes dark main: 1898 d691ebfb46905cb9
 agent-changes light main: 1898 ed87f42391a2e3c1
-agent-header-working dark main: 2007 648a90727df3dea4
-agent-header-working light main: 2007 f70d3602d5a50a52
 agent-permission-card dark main: 2350 e1fabbaeb5126f63
 agent-permission-card light main: 2350 ac9a65f5a7636808
 agent-permission-kinds dark main: 2782 2ccfb0f4f6656d53
