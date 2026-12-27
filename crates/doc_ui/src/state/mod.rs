@@ -14,6 +14,7 @@ pub mod formatting;
 pub mod graph;
 pub mod images;
 pub mod layout;
+pub mod look;
 pub mod proposals;
 pub mod review;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
@@ -267,6 +268,8 @@ pub struct AppState {
     /// Vaults whose agent access change couldn't be saved: it applies until the app quits, so
     /// re-reading the access settings from the file keeps this process's entries for them.
     pub unsaved_access_roots: Vec<PathBuf>,
+    /// The theme, built once per mode and theme change (`AppState::theme`).
+    pub look: look::LookState,
 }
 
 impl AppState {
@@ -336,6 +339,7 @@ impl AppState {
             persist_enabled: true,
             config_path: AppConfig::default_config_path(),
             unsaved_access_roots: Vec::new(),
+            look: Default::default(),
         };
         {
             let prefs = &state.kernel.config.agent;

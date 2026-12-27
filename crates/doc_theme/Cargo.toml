@@ -1,0 +1,8 @@
+[package]
+name = "doc_theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Design values (tokens) for Doc Editor's look: colours, shapes, spacing, type and motion, with no I/O."
+
+[dependencies]
