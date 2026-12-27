@@ -137,6 +137,92 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(30));
     }
 
+    /// The next call the app is sent, waiting up to a few seconds.
+    fn next_call(server: &Server) -> Call {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(call) = server.try_recv() {
+                return call;
+            }
+            assert!(std::time::Instant::now() < deadline, "no call arrived");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A raw connection past `hello`.
+    fn said_hello(server: &Server) -> std::io::BufReader<interprocess::local_socket::Stream> {
+        use std::io::{BufRead, BufReader, Write};
+        let mut stream = BufReader::new(raw_connection(server));
+        let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello",
+            "params": {"token": server.token()}});
+        stream
+            .get_mut()
+            .write_all(format!("{hello}\n").as_bytes())
+            .unwrap();
+        let mut line = String::new();
+        stream.read_line(&mut line).unwrap();
+        assert!(line.contains("doc-editor"), "{line}");
+        stream
+    }
+
+    /// A call the app holds for the user is cancelled when its client hangs up (where the
+    /// platform can tell), and the app is woken to see it.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_call_whose_client_hangs_up_is_cancelled() {
+        use std::io::Write;
+        let (server, woken) = running_server();
+        let mut stream = said_hello(&server);
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "note.append", "params": {}});
+        stream
+            .get_mut()
+            .write_all(format!("{call}\n").as_bytes())
+            .unwrap();
+        let call = next_call(&server);
+        call.hold();
+        assert!(!call.is_cancelled());
+        let wakes = woken.load(Ordering::SeqCst);
+        drop(stream);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !call.is_cancelled() {
+            assert!(std::time::Instant::now() < deadline, "never cancelled");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(woken.load(Ordering::SeqCst) > wakes);
+    }
+
+    /// While a call is held, the connection keeps what its client sends next, in order.
+    #[test]
+    fn a_held_call_keeps_the_next_request_waiting_in_order() {
+        use std::io::{BufRead, Write};
+        let (server, _) = running_server();
+        let mut stream = said_hello(&server);
+        for id in [1, 2] {
+            let call = json!({"jsonrpc": "2.0", "id": id, "method": format!("m{id}")});
+            stream
+                .get_mut()
+                .write_all(format!("{call}\n").as_bytes())
+                .unwrap();
+        }
+        let first = next_call(&server);
+        assert_eq!(first.method, "m1");
+        first.hold();
+        // Long enough for the connection to look at its client a few times.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert!(!first.is_cancelled(), "the client is still there");
+        assert!(server.try_recv().is_none(), "one request at a time");
+        first.reply(Ok(json!("one")));
+        let second = next_call(&server);
+        assert_eq!(second.method, "m2");
+        second.reply(Ok(json!("two")));
+        for want in ["one", "two"] {
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            let (_, result) = protocol::parse_response(line.trim()).unwrap();
+            assert_eq!(result.unwrap(), json!(want));
+        }
+    }
+
     /// A client that sends a byte now and then, but never `hello`, still loses its slot.
     #[cfg(unix)]
     #[test]

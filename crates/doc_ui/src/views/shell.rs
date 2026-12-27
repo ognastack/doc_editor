@@ -589,6 +589,36 @@ fn agent_changes_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     )
 }
 
+/// Changes waiting for the user (the vault asks before each change): "1 change waiting for
+/// you", which opens the review window on them.
+fn proposals_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
+    let n = s.proposals.len();
+    if n == 0 {
+        return None;
+    }
+    let k = &theme.kit;
+    Some(
+        k.interactive(
+            row()
+                .key("status-agent-waiting")
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .gap(5.0)
+                .center_y()
+                .fill(theme.accent.alpha(0.14))
+                .child(icon(&icons::SPARKLE, 11.0).color(theme.accent))
+                .child(
+                    text(crate::state::proposals::waiting_label(n))
+                        .font(k.ty.small_medium)
+                        .color(theme.accent),
+                )
+                .help("An agent asked to change notes: apply or reject each change")
+                .on_press(|s: &mut AppState| s.review_waiting_changes()),
+        ),
+    )
+}
+
 /// What agents and terminal tools may do in this vault, always shown while a vault is open:
 /// a chip that opens the agent panel's access settings.
 fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
@@ -753,6 +783,9 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
         left_group = left_group.child(chip);
     }
     if let Some(chip) = agent_changes_chip(s, theme) {
+        left_group = left_group.child(chip);
+    }
+    if let Some(chip) = proposals_chip(s, theme) {
         left_group = left_group.child(chip);
     }
 

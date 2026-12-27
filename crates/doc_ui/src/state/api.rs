@@ -51,11 +51,12 @@ impl AppState {
 
     /// Answer waiting requests. Returns whether any did something to show.
     pub fn poll_api(&mut self) -> bool {
-        let mut changed = false;
+        // Changes waiting for the user: expired, withdrawn, or worked out again.
+        let mut changed = self.poll_proposals();
         let mut caught_up = false;
         let mut opened = false;
         for _ in 0..CALLS_PER_FRAME {
-            let Some(call) = self
+            let Some(mut call) = self
                 .api_deferred
                 .take()
                 .or_else(|| self.api.as_ref().and_then(|s| s.try_recv()))
@@ -72,6 +73,17 @@ impl AppState {
             if !caught_up {
                 self.poll_note_updates(true);
                 caught_up = true;
+            }
+            // The vault asks before each change: a write waits for the user (held, so this
+            // connection's next call waits behind it, and other clients' calls go on).
+            if self.api_call_needs_approval(&call) {
+                match self.propose_api_call(call) {
+                    None => {
+                        changed = true;
+                        continue;
+                    }
+                    Some(not_held) => call = not_held,
+                }
             }
             // Full-text search reads every note: on a worker, so the editor stays responsive.
             if call.method == "search.text" {
@@ -278,6 +290,8 @@ impl AppState {
                     "access": if k.api_access() == ApiAccess::ReadWrite { "read_write" } else { "read_only" },
                     // Where writes may go: null for anywhere, else the folders (maybe none).
                     "write_folders": k.agent_writes_limited().then(|| k.agent_write_folder_names()),
+                    // Each change waits for the user to apply or reject it.
+                    "ask_before_changes": k.asks_before_changes(),
                 })
             }
             "notes.list" => {
@@ -317,7 +331,7 @@ impl AppState {
                         p.opt_str("folder")?,
                         p.opt_str("template")?,
                         p.opt_str("content")?,
-                        chrono::Local::now().naive_local(),
+                        self.api_now(),
                     )
                     .map_err(api_error)?;
                 self.after_api_write(&w);
@@ -510,7 +524,7 @@ impl AppState {
                 let text = p.str("text")?;
                 let outcome = self
                     .kernel
-                    .api_capture(text, chrono::Local::now().naive_local())
+                    .api_capture(text, self.api_now())
                     .map_err(api_error)?;
                 let entry = ActivityEntry::change(
                     self.activity_now(),

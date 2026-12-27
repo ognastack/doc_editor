@@ -41,10 +41,16 @@ pub struct AgentChange {
     pub reverted: bool,
     /// Lines added/removed versus `before` (computed once per change, not per frame).
     pub stats: LineStats,
+    /// Changes each time `before` or `after` does (unique in the log), so a view can keep
+    /// what it computed from them until then.
+    pub version: u64,
+    /// The version this record started at: the same while the agent's edits continue one
+    /// another, new when the record starts again (after a revert, or someone else's edit).
+    pub started: u64,
 }
 
 impl AgentChange {
-    fn new(rel_path: &Path, before: Option<String>, after: String) -> Self {
+    fn new(rel_path: &Path, before: Option<String>, after: String, version: u64) -> Self {
         let stats = line_stats(before.as_deref().unwrap_or(""), &after);
         Self {
             rel_path: rel_path.to_path_buf(),
@@ -52,6 +58,8 @@ impl AgentChange {
             after,
             reverted: false,
             stats,
+            version,
+            started: version,
         }
     }
 
@@ -68,10 +76,13 @@ impl AgentChange {
 #[derive(Debug, Clone, Default)]
 pub struct ChangeLog {
     changes: Vec<AgentChange>,
+    next_version: u64,
 }
 
 impl ChangeLog {
     pub fn record(&mut self, rel_path: &Path, before: Option<String>, after: String) {
+        self.next_version += 1;
+        let version = self.next_version;
         match self.changes.iter_mut().find(|c| c.rel_path == rel_path) {
             // The file still held what the agent left: one run of agent edits.
             Some(existing)
@@ -79,11 +90,19 @@ impl ChangeLog {
             {
                 existing.stats = line_stats(existing.before.as_deref().unwrap_or(""), &after);
                 existing.after = after;
+                existing.version = version;
             }
             // Reverted, or edited by someone else since: start from what the file held now.
-            Some(existing) => *existing = AgentChange::new(rel_path, before, after),
-            None => self.changes.push(AgentChange::new(rel_path, before, after)),
+            Some(existing) => *existing = AgentChange::new(rel_path, before, after, version),
+            None => self
+                .changes
+                .push(AgentChange::new(rel_path, before, after, version)),
         }
+    }
+
+    /// Drop the record of `rel_path` (its review is done).
+    pub fn remove(&mut self, rel_path: &Path) {
+        self.changes.retain(|c| c.rel_path != rel_path);
     }
 
     /// Follow a rename or move (of the file itself or of a folder containing it), so Revert
@@ -261,9 +280,11 @@ mod tests {
         let mut log = ChangeLog::default();
         let p = Path::new("Note.md");
         log.record(p, Some("v0".into()), "v1".into());
+        let first = log.get(p).unwrap().version;
         log.record(p, Some("v1".into()), "v2".into());
         let c = log.get(p).unwrap();
         assert_eq!((c.before.as_deref(), c.after.as_str()), (Some("v0"), "v2"));
+        assert!(c.version > first, "a new version for the new text");
 
         log.mark_reverted(p);
         assert_eq!(log.active_count(), 0);

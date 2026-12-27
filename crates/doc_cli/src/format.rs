@@ -144,6 +144,9 @@ pub fn print(method: &str, v: &Value) {
             if let Some(access) = v["access"].as_str() {
                 println!("{}", access_line(access, &v["write_folders"]));
             }
+            if v["ask_before_changes"].as_bool() == Some(true) {
+                println!("asks:   the user approves each change");
+            }
         }
         "notes.list" => {
             note_lines(v, "notes");

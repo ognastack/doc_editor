@@ -11,6 +11,7 @@ pub mod graph_pane;
 pub mod new_vault;
 pub mod overlays;
 pub mod preview_pane;
+pub mod review_window;
 pub mod shell;
 pub mod sidebar;
 pub mod slash_menu;

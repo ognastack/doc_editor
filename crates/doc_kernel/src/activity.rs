@@ -5,7 +5,9 @@
 //! path outside the vault) is one [`ActivityEntry`], with when (UTC), who (the Agent panel's
 //! agent by name, or a terminal tool by the client name it gave), the note, lines added and
 //! removed, and short hashes of the text before and after. The user's own Revert and Keep all
-//! are recorded too, so the log reads as a history. Reads are not recorded (too many to be
+//! (and, in the review window, each part kept or undone), and what became of the changes the
+//! vault asked the user about (applied, rejected, expired, withdrawn), are recorded too, so the
+//! log reads as a history. Reads are not recorded (too many to be
 //! useful), nor are writes that changed nothing.
 //!
 //! This module is data and logic only: the words the window shows for sources, actions and
@@ -154,8 +156,22 @@ pub enum ActivityAction {
     Refused,
     /// The user reverted an agent's change.
     Reverted,
-    /// The user kept an agent's change (Keep all).
+    /// The user kept an agent's change (Keep all, or Keep file in the review window).
     Kept,
+    /// The user kept one part (hunk) of an agent's change.
+    PartKept,
+    /// The user undid one part (hunk) of an agent's change; the counts are of that part.
+    PartUndone,
+    /// The vault asks before each change, and the user applied this one (the change itself
+    /// is the agent's own entry, next).
+    Approved,
+    /// The vault asks before each change, and the user rejected this one: nothing changed.
+    Rejected,
+    /// A change waiting for the user wasn't answered in time: nothing changed.
+    Expired,
+    /// A change waiting for the user was given up by the agent (it stopped, or its caller
+    /// stopped waiting): nothing changed.
+    Withdrawn,
     /// An action from a newer version.
     #[serde(other)]
     Other,

@@ -35,6 +35,9 @@ pub mod codes {
     /// or writes are limited to some folders). Only the user can change it, in the editor; a
     /// caller shouldn't retry. `doc` exits with code 4.
     pub const FORBIDDEN: i64 = -32015;
+    /// The vault asks the user before each change, and the user didn't answer this one in
+    /// time: nothing was changed. A caller may try again later. `doc` exits with code 4.
+    pub const NOT_APPROVED: i64 = -32016;
 }
 
 /// An error answer.

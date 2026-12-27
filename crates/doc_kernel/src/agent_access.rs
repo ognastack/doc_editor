@@ -205,6 +205,13 @@ impl WorkspaceKernel {
             .unwrap_or_default()
     }
 
+    /// Whether each agent change in the open vault waits for the user to apply or reject it
+    /// ("Ask before each change"). Off when no vault is open.
+    pub fn asks_before_changes(&self) -> bool {
+        self.vault_root()
+            .is_some_and(|root| self.config.asks_before_changes_for(root))
+    }
+
     /// Whether the open vault's access level lets an agent do `op` (see
     /// [`check_agent_access`]): the one check for the agent panel's agent and the editor API.
     pub fn check_agent_op(&self, op: AgentOp) -> Result<(), AccessRefusal> {

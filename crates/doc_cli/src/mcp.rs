@@ -197,6 +197,12 @@ fn rpc_tool_error(e: &RpcError) -> Value {
         let text = text.strip_prefix("doc: ").unwrap_or(&text);
         return tool_error(&format!("{FORBIDDEN_PREFIX}{text}"));
     }
+    if e.code == codes::NOT_APPROVED {
+        let text = text.strip_prefix("doc: ").unwrap_or(&text);
+        return tool_error(&format!(
+            "Not approved by the user (nothing changed): {text}"
+        ));
+    }
     tool_error(&text)
 }
 

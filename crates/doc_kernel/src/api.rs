@@ -227,6 +227,61 @@ pub struct NoteRename {
     pub failed: Vec<(PathBuf, String)>,
 }
 
+/// A change an API write would make, worked out without making it (for the user to approve
+/// first, when the vault asks before each change).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlannedChange {
+    /// The note at `rel_path` would go from `before` (`None`: it would be created) to `after`.
+    Write {
+        rel_path: PathBuf,
+        before: Option<String>,
+        after: String,
+    },
+    /// The note would move from `from` to `to`, and the links in `links_in` would be
+    /// rewritten to follow it.
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+        links_in: Vec<PathBuf>,
+    },
+}
+
+impl PlannedChange {
+    /// Whether making it would change nothing.
+    pub fn is_no_op(&self) -> bool {
+        match self {
+            PlannedChange::Write { before, after, .. } => before.as_deref() == Some(after),
+            PlannedChange::Rename { from, to, .. } => from == to,
+        }
+    }
+
+    /// The note it is about (a rename's new path).
+    pub fn note(&self) -> &Path {
+        match self {
+            PlannedChange::Write { rel_path, .. } => rel_path,
+            PlannedChange::Rename { to, .. } => to,
+        }
+    }
+}
+
+/// A rename's checks done and its link updates gathered, before anything moves.
+struct RenamePlan {
+    from: PathBuf,
+    to: PathBuf,
+    case_only: bool,
+    new_stem: String,
+    retarget: Vec<(PathBuf, Vec<(Range<usize>, PathBuf)>)>,
+}
+
+/// Where a new note goes and what it holds, worked out before it is created.
+struct CreatePlan {
+    wanted: PathBuf,
+    template: Option<PathBuf>,
+    dir: Option<PathBuf>,
+    /// Its text (from the template, rendered for `now`, or as given).
+    text: String,
+}
+
 /// The most notes a path search visits.
 const PATH_SEARCH_LIMIT: usize = 50_000;
 /// The most link problems reported for one text.
@@ -496,11 +551,8 @@ impl WorkspaceKernel {
         content: &str,
         base_hash: Option<&str>,
     ) -> Result<NoteWrite, ApiError> {
-        let rel = self.api_note_path(&self.resolve_note_ref(note)?)?;
-        self.api_check_write(&rel)?;
-        let current = self.api_read(&rel)?;
-        self.check_base(&rel, &current, base_hash, true)?;
-        self.api_put(&rel, content.to_owned())
+        let (rel, _, next) = self.plan_write(note, content, base_hash)?;
+        self.api_put(&rel, next)
     }
 
     /// Add `text` at the end of a note, or at the end of its section under `heading`.
@@ -511,11 +563,7 @@ impl WorkspaceKernel {
         heading: Option<&str>,
         base_hash: Option<&str>,
     ) -> Result<NoteWrite, ApiError> {
-        let rel = self.api_note_path(&self.resolve_note_ref(note)?)?;
-        self.api_check_write(&rel)?;
-        let current = self.api_read(&rel)?;
-        self.check_base(&rel, &current, base_hash, false)?;
-        let next = append_to_note(&current, text, heading)?;
+        let (rel, _, next) = self.plan_append(note, text, heading, base_hash)?;
         self.api_put(&rel, next)
     }
 
@@ -527,12 +575,107 @@ impl WorkspaceKernel {
         new: &str,
         base_hash: Option<&str>,
     ) -> Result<NoteWrite, ApiError> {
+        let (rel, _, next) = self.plan_edit(note, old, new, base_hash)?;
+        self.api_put(&rel, next)
+    }
+
+    /// The note `note` names, checked for writing, and its text now (checked against
+    /// `base_hash`).
+    fn note_to_change(
+        &self,
+        note: &str,
+        base_hash: Option<&str>,
+        base_required: bool,
+    ) -> Result<(PathBuf, String), ApiError> {
         let rel = self.api_note_path(&self.resolve_note_ref(note)?)?;
         self.api_check_write(&rel)?;
         let current = self.api_read(&rel)?;
-        self.check_base(&rel, &current, base_hash, false)?;
+        self.check_base(&rel, &current, base_hash, base_required)?;
+        Ok((rel, current))
+    }
+
+    /// What [`Self::api_write`] would do: the note, its text now, and its text after.
+    fn plan_write(
+        &self,
+        note: &str,
+        content: &str,
+        base_hash: Option<&str>,
+    ) -> Result<(PathBuf, String, String), ApiError> {
+        let (rel, current) = self.note_to_change(note, base_hash, true)?;
+        Ok((rel, current, content.to_owned()))
+    }
+
+    /// What [`Self::api_append`] would do.
+    fn plan_append(
+        &self,
+        note: &str,
+        text: &str,
+        heading: Option<&str>,
+        base_hash: Option<&str>,
+    ) -> Result<(PathBuf, String, String), ApiError> {
+        let (rel, current) = self.note_to_change(note, base_hash, false)?;
+        let next = append_to_note(&current, text, heading)?;
+        Ok((rel, current, next))
+    }
+
+    /// What [`Self::api_edit`] would do.
+    fn plan_edit(
+        &self,
+        note: &str,
+        old: &str,
+        new: &str,
+        base_hash: Option<&str>,
+    ) -> Result<(PathBuf, String, String), ApiError> {
+        let (rel, current) = self.note_to_change(note, base_hash, false)?;
         let next = replace_exactly_once(&current, old, new)?;
-        self.api_put(&rel, next)
+        Ok((rel, current, next))
+    }
+
+    /// [`Self::api_write`] worked out, not made: refused for the same reasons.
+    pub fn preview_write(
+        &self,
+        note: &str,
+        content: &str,
+        base_hash: Option<&str>,
+    ) -> Result<PlannedChange, ApiError> {
+        let (rel_path, before, after) = self.plan_write(note, content, base_hash)?;
+        Ok(PlannedChange::Write {
+            rel_path,
+            before: Some(before),
+            after,
+        })
+    }
+
+    /// [`Self::api_append`] worked out, not made.
+    pub fn preview_append(
+        &self,
+        note: &str,
+        text: &str,
+        heading: Option<&str>,
+        base_hash: Option<&str>,
+    ) -> Result<PlannedChange, ApiError> {
+        let (rel_path, before, after) = self.plan_append(note, text, heading, base_hash)?;
+        Ok(PlannedChange::Write {
+            rel_path,
+            before: Some(before),
+            after,
+        })
+    }
+
+    /// [`Self::api_edit`] worked out, not made.
+    pub fn preview_edit(
+        &self,
+        note: &str,
+        old: &str,
+        new: &str,
+        base_hash: Option<&str>,
+    ) -> Result<PlannedChange, ApiError> {
+        let (rel_path, before, after) = self.plan_edit(note, old, new, base_hash)?;
+        Ok(PlannedChange::Write {
+            rel_path,
+            before: Some(before),
+            after,
+        })
     }
 
     /// Create a note named `name` (it may include folders) in `folder`, from `template` (a
@@ -546,6 +689,50 @@ impl WorkspaceKernel {
         content: Option<&str>,
         now: NaiveDateTime,
     ) -> Result<NoteWrite, ApiError> {
+        let plan = self.plan_create(name, folder, template, content, now)?;
+        let path = match plan.template {
+            Some(template) => {
+                self.create_note_from_template(&template, name, plan.dir.as_deref(), now)?
+                    .path
+            }
+            None => self.create_note(&plan.wanted, &plan.text)?,
+        };
+        let after = self.api_read(&path)?;
+        Ok(NoteWrite {
+            hash: text_hash(&after),
+            link_issues: self.lint_links(&after),
+            buffer_index: self.buffers.position_by_path(&path),
+            rel_path: path,
+            before: None,
+            after,
+        })
+    }
+
+    /// [`Self::api_create`] worked out, not made: where the note would go and its text.
+    pub fn preview_create(
+        &self,
+        name: &str,
+        folder: Option<&str>,
+        template: Option<&str>,
+        content: Option<&str>,
+        now: NaiveDateTime,
+    ) -> Result<PlannedChange, ApiError> {
+        let plan = self.plan_create(name, folder, template, content, now)?;
+        Ok(PlannedChange::Write {
+            rel_path: plan.wanted,
+            before: None,
+            after: plan.text,
+        })
+    }
+
+    fn plan_create(
+        &self,
+        name: &str,
+        folder: Option<&str>,
+        template: Option<&str>,
+        content: Option<&str>,
+        now: NaiveDateTime,
+    ) -> Result<CreatePlan, ApiError> {
         self.api_root()?;
         let name = name.trim();
         if name.is_empty() || name.contains(['[', ']', '|', '#', '^']) {
@@ -572,27 +759,18 @@ impl WorkspaceKernel {
         if let Some(existing) = self.index.find_note_ignoring_case(&wanted) {
             return Err(ApiError::Exists(existing));
         }
-        let path = match template {
-            Some(template) => {
-                self.create_note_from_template(&template, name, dir.as_deref(), now)?
-                    .path
-            }
-            None => {
-                let text = match content {
-                    Some(c) => c.to_owned(),
-                    None => format!("# {}\n", note_title(&wanted)),
-                };
-                self.create_note(&wanted, &text)?
-            }
+        let text = match &template {
+            Some(template) => self.render_template_for(template, name, now)?.text,
+            None => match content {
+                Some(c) => c.to_owned(),
+                None => format!("# {}\n", note_title(&wanted)),
+            },
         };
-        let after = self.api_read(&path)?;
-        Ok(NoteWrite {
-            hash: text_hash(&after),
-            link_issues: self.lint_links(&after),
-            buffer_index: self.buffers.position_by_path(&path),
-            rel_path: path,
-            before: None,
-            after,
+        Ok(CreatePlan {
+            wanted,
+            template,
+            dir,
+            text,
         })
     }
 
@@ -608,11 +786,32 @@ impl WorkspaceKernel {
             .existing_note(&path)
             .and_then(|p| self.current_text(&p).ok());
         let outcome = self.append_capture(text, now)?;
+        // (`preview_capture` works the same out without writing.)
         let after = self.current_text(&outcome.path).unwrap_or_default();
         Ok(NoteCapture {
             before: if outcome.created { None } else { before },
             path: outcome.path,
             created: outcome.created,
+            after,
+        })
+    }
+
+    /// [`Self::api_capture`] worked out, not made: the capture note and its text after (a
+    /// note that doesn't exist yet shows as created).
+    pub fn preview_capture(
+        &self,
+        text: &str,
+        now: NaiveDateTime,
+    ) -> Result<PlannedChange, ApiError> {
+        let path = self.capture_note_path(now)?;
+        if self.agent_writes_limited() {
+            let rel = self.api_note_path(&path)?;
+            self.api_check_write(&rel)?;
+        }
+        let (before, after) = self.capture_texts(text, now)?;
+        Ok(PlannedChange::Write {
+            rel_path: path,
+            before,
             after,
         })
     }
@@ -624,6 +823,97 @@ impl WorkspaceKernel {
     /// Everything that could refuse the rename is checked before the file moves; once it has
     /// moved, a note whose links can't be rewritten is reported in `failed`, not as an error.
     pub fn api_rename(&mut self, note: &str, to: &str) -> Result<NoteRename, ApiError> {
+        let RenamePlan {
+            from,
+            to,
+            case_only,
+            new_stem,
+            retarget,
+        } = self.plan_rename(note, to)?;
+        if to == from {
+            return Ok(NoteRename {
+                link: self.note_link(&from, None, None)?,
+                to: from.clone(),
+                from,
+                updated: Vec::new(),
+                failed: Vec::new(),
+            });
+        }
+        let to = if case_only {
+            let temp = (1..)
+                .map(|n| from.with_file_name(format!("{new_stem} (renaming {n}).md")))
+                .find(|p| self.index.find_note_ignoring_case(p).is_none())
+                .expect("some name is free");
+            let temp = self.rename_entry(&from, &temp)?;
+            match self.rename_entry(&temp, &to) {
+                Ok(to) => to,
+                Err(e) => {
+                    let _ = self.rename_entry(&temp, &from);
+                    return Err(e.into());
+                }
+            }
+        } else {
+            self.rename_entry(&from, &to)?
+        };
+        let Some(target) = self.index.link_target_for(&to) else {
+            // No link can name it there (`x.md.md` beside `x.md`, …): put it back.
+            let _ = self.rename_entry(&to, &from);
+            return Err(ApiError::InvalidPath(normalize_slash_path(&to)));
+        };
+
+        let mut updated = Vec::new();
+        let mut failed = Vec::new();
+        for (source, links) in retarget {
+            let source = if source == from { to.clone() } else { source };
+            let Ok(text) = self.current_text(&source) else {
+                continue;
+            };
+            let Some(next) = retargeted_text(&self.index, &text, &links, &from, &to) else {
+                continue;
+            };
+            match self.api_put(&source, next) {
+                Ok(w) => updated.push(w),
+                Err(e) => failed.push((source, e.to_string())),
+            }
+        }
+        Ok(NoteRename {
+            link: wikilink_text(&target, None, None).unwrap_or_default(),
+            from,
+            to,
+            updated,
+            failed,
+        })
+    }
+
+    /// [`Self::api_rename`] worked out, not made: where the note would go, and the notes
+    /// whose links would be rewritten (the moved note itself left out).
+    pub fn preview_rename(&self, note: &str, to: &str) -> Result<PlannedChange, ApiError> {
+        let plan = self.plan_rename(note, to)?;
+        let mut links_in = Vec::new();
+        if plan.to != plan.from && !plan.retarget.is_empty() {
+            let mut moved = self.index.clone();
+            moved.rename_prefix(&plan.from, &plan.to);
+            for (source, links) in &plan.retarget {
+                if *source == plan.from {
+                    continue;
+                }
+                let changes = self.current_text(source).is_ok_and(|text| {
+                    retargeted_text(&moved, &text, links, &plan.from, &plan.to).is_some()
+                });
+                if changes {
+                    links_in.push(source.clone());
+                }
+            }
+        }
+        Ok(PlannedChange::Rename {
+            from: plan.from,
+            to: plan.to,
+            links_in,
+        })
+    }
+
+    /// Everything that could refuse a rename, checked, and its link updates gathered.
+    fn plan_rename(&self, note: &str, to: &str) -> Result<RenamePlan, ApiError> {
         let from = self.api_note_path(&self.resolve_note_ref(note)?)?;
         let to = to.trim();
         if to.is_empty() || to.contains(['[', ']', '|', '#', '^']) {
@@ -657,12 +947,12 @@ impl WorkspaceKernel {
         let to = if case_only { requested } else { confined };
         self.api_check_write(&to)?;
         if to == from {
-            return Ok(NoteRename {
-                link: self.note_link(&from, None, None)?,
+            return Ok(RenamePlan {
                 to: from.clone(),
                 from,
-                updated: Vec::new(),
-                failed: Vec::new(),
+                case_only,
+                new_stem: String::new(),
+                retarget: Vec::new(),
             });
         }
         if !case_only && let Some(existing) = self.index.find_note_ignoring_case(&to) {
@@ -724,50 +1014,12 @@ impl WorkspaceKernel {
             retarget.push((source.clone(), links));
         }
         self.refuse_link_updates_outside(&from, &to, &retarget)?;
-
-        let to = if case_only {
-            let temp = (1..)
-                .map(|n| from.with_file_name(format!("{new_stem} (renaming {n}).md")))
-                .find(|p| self.index.find_note_ignoring_case(p).is_none())
-                .expect("some name is free");
-            let temp = self.rename_entry(&from, &temp)?;
-            match self.rename_entry(&temp, &to) {
-                Ok(to) => to,
-                Err(e) => {
-                    let _ = self.rename_entry(&temp, &from);
-                    return Err(e.into());
-                }
-            }
-        } else {
-            self.rename_entry(&from, &to)?
-        };
-        let Some(target) = self.index.link_target_for(&to) else {
-            // No link can name it there (`x.md.md` beside `x.md`, …): put it back.
-            let _ = self.rename_entry(&to, &from);
-            return Err(ApiError::InvalidPath(normalize_slash_path(&to)));
-        };
-
-        let mut updated = Vec::new();
-        let mut failed = Vec::new();
-        for (source, links) in retarget {
-            let source = if source == from { to.clone() } else { source };
-            let Ok(text) = self.current_text(&source) else {
-                continue;
-            };
-            let Some(next) = retargeted_text(&self.index, &text, &links, &from, &to) else {
-                continue;
-            };
-            match self.api_put(&source, next) {
-                Ok(w) => updated.push(w),
-                Err(e) => failed.push((source, e.to_string())),
-            }
-        }
-        Ok(NoteRename {
-            link: wikilink_text(&target, None, None).unwrap_or_default(),
+        Ok(RenamePlan {
             from,
             to,
-            updated,
-            failed,
+            case_only,
+            new_stem,
+            retarget,
         })
     }
 
@@ -1132,6 +1384,107 @@ mod tests {
             );
         }
         assert!(k.api_write("../outside.md", "x", None).is_err());
+    }
+
+    /// Each write's preview is what the write then does, and changes nothing itself.
+    #[test]
+    fn previews_match_the_writes_and_change_nothing() {
+        let (dir, mut k) = kernel_with(&[
+            ("Log.md", "# Log\n"),
+            ("Ideas.md", "Self: [[Ideas]]\n"),
+            ("A.md", "[[Ideas]] and [[Other]]\n"),
+            ("Templates/Meeting.md", "# {{title}}\n\nAgenda\n"),
+            ("Other.md", ""),
+        ]);
+        let read = |rel: &str| fs::read_to_string(dir.path().join(rel)).ok();
+        let write_of = |w: &NoteWrite| PlannedChange::Write {
+            rel_path: w.rel_path.clone(),
+            before: w.before.clone(),
+            after: w.after.clone(),
+        };
+
+        let preview = k.preview_append("Log", "- one", None, None).unwrap();
+        assert_eq!(read("Log.md").as_deref(), Some("# Log\n"));
+        assert_eq!(
+            preview,
+            write_of(&k.api_append("Log", "- one", None, None).unwrap())
+        );
+
+        let preview = k.preview_edit("Log", "one", "two", None).unwrap();
+        assert_eq!(
+            preview,
+            write_of(&k.api_edit("Log", "one", "two", None).unwrap())
+        );
+
+        let hash = text_hash(&k.api_read(&p("Log.md")).unwrap());
+        let preview = k.preview_write("Log", "new\n", Some(&hash)).unwrap();
+        assert!(!preview.is_no_op());
+        assert_eq!(
+            preview,
+            write_of(&k.api_write("Log", "new\n", Some(&hash)).unwrap())
+        );
+        assert!(matches!(
+            k.preview_write("Log", "x", Some(&hash)),
+            Err(ApiError::Conflict { .. })
+        ));
+        assert!(matches!(
+            k.preview_edit("Log", "absent", "x", None),
+            Err(ApiError::Edit(_))
+        ));
+
+        let preview = k
+            .preview_create("Standup", None, Some("Meeting"), None, now())
+            .unwrap();
+        assert!(read("Standup.md").is_none());
+        let created = k
+            .api_create("Standup", None, Some("Meeting"), None, now())
+            .unwrap();
+        assert_eq!(preview, write_of(&created));
+        assert!(matches!(
+            k.preview_create("Standup", None, None, None, now()),
+            Err(ApiError::Exists(_))
+        ));
+
+        let preview = k.preview_capture("call Ann", now()).unwrap();
+        let PlannedChange::Write {
+            rel_path, after, ..
+        } = &preview
+        else {
+            panic!("{preview:?}");
+        };
+        assert!(read(&normalize_slash_path(rel_path)).is_none());
+        k.api_capture("call Ann", now()).unwrap();
+        assert_eq!(
+            read(&normalize_slash_path(rel_path)).as_deref(),
+            Some(after.as_str())
+        );
+        let preview = k.preview_capture("again", now()).unwrap();
+        let PlannedChange::Write {
+            rel_path, after, ..
+        } = preview
+        else {
+            panic!();
+        };
+        let outcome = k.api_capture("again", now()).unwrap();
+        assert_eq!((outcome.path, outcome.after), (rel_path, after));
+
+        let preview = k.preview_rename("Ideas", "Archive/Old ideas").unwrap();
+        assert_eq!(
+            preview,
+            PlannedChange::Rename {
+                from: p("Ideas.md"),
+                to: p("Archive/Old ideas.md"),
+                links_in: vec![p("A.md")],
+            }
+        );
+        assert!(read("Ideas.md").is_some(), "nothing moved");
+        let r = k.api_rename("Ideas", "Archive/Old ideas").unwrap();
+        assert_eq!(r.to, p("Archive/Old ideas.md"));
+        assert!(
+            k.preview_rename("Old ideas", "Old ideas")
+                .unwrap()
+                .is_no_op()
+        );
     }
 
     #[test]

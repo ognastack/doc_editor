@@ -28,7 +28,9 @@ pub use agent_access::{
     folders_after_rename, normalize_folder, write_allowed,
 };
 pub use agent_fs::{AgentFsError, AgentWrite, simplify_verbatim};
-pub use api::{ApiError, LinkIssue, LinkProblem, NoteCapture, NoteRename, NoteWrite, text_hash};
+pub use api::{
+    ApiError, LinkIssue, LinkProblem, NoteCapture, NoteRename, NoteWrite, PlannedChange, text_hash,
+};
 pub use buffers::{AUTOSAVE_DEBOUNCE, BufferManager, DocumentBuffer};
 pub use clip::{
     ClipFailure, DownloadedClip, SavedClip, SourceEntry, cite_link, clip_address,

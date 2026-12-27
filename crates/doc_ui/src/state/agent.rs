@@ -19,7 +19,6 @@ use doc_markdown::editor_ops::{byte_offset_to_line_col, snap_char_boundary};
 use rune::TextEdit;
 
 use super::AppState;
-use crate::windows::WindowEvent;
 
 /// Id of the user-defined command preset.
 pub const CUSTOM_PRESET: &str = "custom";
@@ -86,6 +85,11 @@ pub struct AgentPanel {
     pub folder_error: Option<String>,
     /// The vault's folders when the settings were opened, for the field's suggestions.
     pub vault_folders: Vec<String>,
+    /// Permission cards (by transcript index) whose tool input is shown.
+    pub raw_input_open: std::collections::HashSet<usize>,
+    /// Write requests answered, for tests (there is no agent process to answer).
+    #[cfg(test)]
+    pub answered_writes: Vec<(acp::RequestId, Result<(), acp::Error>)>,
 }
 
 impl Default for AgentPanel {
@@ -110,6 +114,9 @@ impl Default for AgentPanel {
             folder_input: TextEdit::new(""),
             folder_error: None,
             vault_folders: Vec::new(),
+            raw_input_open: Default::default(),
+            #[cfg(test)]
+            answered_writes: Vec::new(),
         }
     }
 }
@@ -174,7 +181,7 @@ impl AppState {
     }
 
     /// Show the files agents changed (the status bar's chip): the agent tab, whose Changes list
-    /// has Open and Revert for each.
+    /// has Open, Review and Revert for each.
     pub fn review_agent_changes(&mut self) {
         self.open_agent_panel();
     }
@@ -353,6 +360,8 @@ impl AppState {
 
     /// Stop the agent process (pending permission cards are closed).
     pub fn agent_stop(&mut self) {
+        // Its changes waiting for the user go with it.
+        self.withdraw_panel_proposals();
         if let Some(handle) = self.agent.handle.take() {
             handle.kill();
             for id in self.agent.transcript.pending_permissions() {
@@ -374,6 +383,7 @@ impl AppState {
     pub fn agent_reset(&mut self) {
         self.agent_stop();
         self.agent.transcript.clear();
+        self.agent.raw_input_open.clear();
         self.agent.changes.clear();
         self.agent.log.clear();
         self.agent.agent_name = None;
@@ -507,9 +517,12 @@ impl AppState {
         }
     }
 
-    /// Restore a file to its content from before the agent's first change in this session.
-    /// Refused (with a status message) if the file changed since, was renamed/deleted, or has an
-    /// unresolved disk conflict.
+    /// Restore a file to its content from before the agent's first change in this session,
+    /// keeping what others typed elsewhere in it since: each part of the agent's change still
+    /// to undo is put back as it was (see [`doc_markdown::diff::undo_hunks`]). Refused (with a
+    /// status message) when one of those parts changed since, or the file was renamed or
+    /// deleted, or has an unresolved disk conflict. A file the agent created goes to the
+    /// Trash, only if it still holds exactly what the agent left.
     pub fn agent_revert_change(&mut self, rel: &Path) {
         let Some(change) = self.agent.changes.get(rel).cloned() else {
             return;
@@ -517,37 +530,32 @@ impl AppState {
         if change.reverted {
             return;
         }
-        match self
-            .kernel
-            .agent_revert(rel, change.before.as_deref(), &change.after)
-        {
-            Ok(buffer_idx) => {
-                if let Some(idx) = buffer_idx {
-                    self.sync_buffer_view(idx);
+        let reverted = match change.before {
+            None => match self.kernel.agent_revert(rel, None, &change.after) {
+                Ok(buffer_idx) => {
+                    if let Some(idx) = buffer_idx {
+                        self.sync_buffer_view(idx);
+                    }
+                    // Created by the agent and now in the Trash.
+                    self.after_created_file_trashed(rel);
+                    Ok((change.after.clone(), None))
                 }
-                if change.before.is_none() {
-                    // Created by the agent and now in the Trash: same cleanup as a manual delete.
-                    self.notify_windows(WindowEvent::Removed {
-                        path: rel.to_path_buf(),
-                    });
-                    self.sync_viewer_docs();
-                    let id = doc_storage::normalize_slash_path(rel);
-                    self.tab_views.remove(&id);
-                    self.recompute_find_matches();
-                    self.sync_plugins_after_change();
-                    self.save_current_session();
-                } else {
-                    // Restored on disk: a viewer without a tab shows the restored text.
-                    self.reload_viewer_docs(&[rel.to_path_buf()], true);
-                }
+                Err(e) => Err(e.to_string()),
+            },
+            Some(_) => self
+                .review_undo_rest(&change)
+                .map(|(current, next)| (current, Some(next))),
+        };
+        match reverted {
+            Ok((from, to)) => {
                 self.agent.changes.mark_reverted(rel);
                 let entry = ActivityEntry::change(
                     self.activity_now(),
                     ActivitySource::User,
                     ActivityAction::Reverted,
                     rel,
-                    Some(&change.after),
-                    change.before.as_deref(),
+                    Some(&from),
+                    to.as_deref(),
                 );
                 self.log_activity(entry);
                 self.flush_activity();
@@ -559,8 +567,9 @@ impl AppState {
         }
     }
 
-    /// Push a buffer's (kernel-side) content into its editor view and preview.
-    pub(super) fn sync_buffer_view(&mut self, idx: usize) {
+    /// Push a buffer's (kernel-side) content into its editor view and preview, as an edit
+    /// with undo history.
+    pub fn sync_buffer_view(&mut self, idx: usize) {
         let Some(buf) = self.kernel.buffers.buffers.get(idx) else {
             return;
         };
@@ -627,6 +636,8 @@ impl AppState {
             AgentEvent::Request { id, request } => self.answer_agent_request(id, request),
             AgentEvent::TurnEnded { stop_reason, error } => {
                 self.agent.cancel_requested = false;
+                // A write still waiting for the user belongs to a turn that is over.
+                self.withdraw_panel_proposals();
                 if self.agent.handle.as_ref().is_some_and(|h| h.is_alive()) {
                     self.agent.status = AgentStatus::Ready;
                 }
@@ -670,6 +681,7 @@ impl AppState {
                 self.agent.status = AgentStatus::Failed(message);
             }
             AgentEvent::Exited { message } => {
+                self.withdraw_panel_proposals();
                 for id in self.agent.transcript.pending_permissions() {
                     self.agent
                         .transcript
@@ -684,7 +696,9 @@ impl AppState {
         }
     }
 
-    fn answer_agent_request(&mut self, id: acp::RequestId, request: acp::AgentRequest) {
+    /// Answer a request from the agent (reads, writes, permission prompts). Public for
+    /// tests and snapshot scenes, which have no agent process.
+    pub fn answer_agent_request(&mut self, id: acp::RequestId, request: acp::AgentRequest) {
         match request {
             acp::AgentRequest::ReadTextFileRequest(req) => {
                 let result = self
@@ -696,10 +710,12 @@ impl AppState {
                 }
             }
             acp::AgentRequest::WriteTextFileRequest(req) => {
-                let result = self.agent_write_file(&req.path, &req.content);
-                if let Some(h) = &self.agent.handle {
-                    h.respond_write(id, result);
+                // The vault asks before each change: answered when the user does.
+                if self.propose_panel_write(&id, &req.path, &req.content) {
+                    return;
                 }
+                let result = self.agent_write_file(&req.path, &req.content);
+                self.respond_agent_write(id, result);
             }
             acp::AgentRequest::RequestPermissionRequest(req) => {
                 self.agent.transcript.push_permission(id.clone(), &req);
@@ -722,9 +738,43 @@ impl AppState {
 }
 
 impl AppState {
+    /// A path an agent named, as the panel shows it: relative to the vault when inside it.
+    pub fn agent_display_path(&self, path: &Path) -> String {
+        match self
+            .kernel
+            .vault_root()
+            .and_then(|root| path.strip_prefix(root).ok())
+        {
+            Some(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
+            _ => path.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Show or hide a permission card's tool input.
+    pub fn agent_toggle_raw_input(&mut self, idx: usize) {
+        if !self.agent.raw_input_open.remove(&idx) {
+            self.agent.raw_input_open.insert(idx);
+        }
+    }
+
+    /// Answer the agent's `fs/write_text_file` (now, or once the user answered a proposal).
+    pub(crate) fn respond_agent_write(
+        &mut self,
+        id: acp::RequestId,
+        result: Result<(), acp::Error>,
+    ) {
+        #[cfg(test)]
+        self.agent
+            .answered_writes
+            .push((id.clone(), result.clone()));
+        if let Some(h) = &self.agent.handle {
+            h.respond_write(id, result);
+        }
+    }
+
     /// Serve the agent's `fs/write_text_file`: the kernel writes it (inside the vault, and the
     /// allowed folders if it has any), and the change is listed for review.
-    fn agent_write_file(&mut self, path: &Path, content: &str) -> Result<(), acp::Error> {
+    pub fn agent_write_file(&mut self, path: &Path, content: &str) -> Result<(), acp::Error> {
         let result = self.agent_write_file_logged(path, content);
         self.flush_activity();
         result

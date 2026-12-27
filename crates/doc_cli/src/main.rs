@@ -259,7 +259,7 @@ fn run(method: &str, params: Value, json_out: bool, spec: Option<&MethodSpec>) -
             }
             ExitCode::from(match e.code {
                 codes::UNAVAILABLE => 3,
-                codes::FORBIDDEN => EXIT_FORBIDDEN,
+                codes::FORBIDDEN | codes::NOT_APPROVED => EXIT_FORBIDDEN,
                 _ => 1,
             })
         }
@@ -306,7 +306,9 @@ The user decides what you may do in this vault. {info} shows it: access read_onl
 read_write, and write_folders, the only folders you may change notes in (null: anywhere; an
 empty list: nowhere). When access is off, every request is refused, that one included.
 {refused} and says why: tell the user instead of working around it (only they can change it,
-in the Agent panel's Access settings). Reading isn't limited by folders.
+in the Agent panel's Access settings). Reading isn't limited by folders. When
+ask_before_changes is true, each change waits until the user applies or rejects it (a few
+minutes at most): a rejected change, or one not answered in time, changes nothing.
 
 Commands:
 {}",

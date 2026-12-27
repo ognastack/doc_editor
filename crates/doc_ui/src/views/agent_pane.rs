@@ -1,18 +1,24 @@
 //! Coding-agent panel (inspector tab): setup, transcript, permission prompts, changes, composer.
 
-use doc_agent::transcript::{PermissionEntry, ToolEntry};
+use doc_agent::transcript::{PermissionEntry, ToolEntry, clean_agent_text};
 use doc_agent::{AgentCommand, PRESETS, TranscriptItem, acp};
 use doc_storage::config::{ApiAccess, WriteScope};
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Markdown, RadioGroup,
-    RadioItem, TextArea, TextInput,
+    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Markdown,
+    RadioGroup, RadioItem, TextArea, TextInput,
 };
 
 use crate::icons;
 use crate::state::agent_access::access_label;
 use crate::state::{AgentStatus, AppState, CUSTOM_PRESET, NoteJump};
 use crate::theme::EditorTheme;
+use crate::views::review_window::{
+    proposal_body, proposal_buttons, proposal_summary, request_words, stale_notice,
+};
+
+/// Most diff rows a card in the conversation draws (the review window shows all).
+const CARD_DIFF_ROWS: usize = 40;
 
 const MAX_THOUGHT_CHARS: usize = 600;
 const MAX_LOG_LINES_SHOWN: usize = 80;
@@ -114,7 +120,7 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
         .item(item(
             ApiAccess::ReadWrite,
             "agent-access-write",
-            "Also create, edit and rename notes. You can review and revert each change.",
+            "Also create, edit and rename notes. You can review, undo and revert each change.",
         ))
         .build(k);
     let small = |t: &str| {
@@ -138,6 +144,21 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
              doc command and its MCP server).",
         ))
         .child(levels)
+        .child(
+            Checkbox::new(s.asks_before_changes())
+                .label("Ask before each change")
+                .description(
+                    "Each change an agent asks the editor for waits for you to apply or reject \
+                     it (it expires after 10 minutes).",
+                )
+                .wrap()
+                .on_toggle(|s: &mut AppState| {
+                    let ask = !s.asks_before_changes();
+                    s.set_asks_before_changes(ask)
+                })
+                .build(k)
+                .key("agent-ask-before-changes"),
+        )
         .child(
             col()
                 .key("agent-access-not-a-sandbox")
@@ -544,7 +565,9 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
         .child(
             text(
                 "Doc Editor runs an agent CLI you already use (it keeps its own sign-in and plan). \
-                 Its edits to notes go through the editor, so you can review and revert them.",
+                 Its edits to notes go through the editor, so you can review them part by part, \
+                 undo any part, or have each one wait for you (Access: Ask before each change). \
+                 Its own shell commands and file tools aren't covered.",
             )
             .font(k.ty.text_small)
             .color(c.text_muted)
@@ -762,6 +785,10 @@ fn transcript_body(s: &AppState, theme: &EditorTheme) -> El {
     for (idx, item) in s.agent.transcript.items.iter().enumerate() {
         items = items.child(item_view(s, theme, idx, item));
     }
+    // The agent's writes waiting for the user, at the end of the conversation.
+    for p in s.proposals.panel() {
+        items = items.child(proposal_card(theme, p));
+    }
 
     match &s.agent.status {
         AgentStatus::NeedsSignIn { methods, message } => {
@@ -952,7 +979,7 @@ fn item_view(s: &AppState, theme: &EditorTheme, idx: usize, item: &TranscriptIte
             }
             plan
         }
-        TranscriptItem::Permission(p) => permission_view(theme, idx, p),
+        TranscriptItem::Permission(p) => permission_view(s, theme, idx, p),
         TranscriptItem::Notice {
             text: note,
             is_error,
@@ -1043,21 +1070,79 @@ fn tool_view(s: &AppState, theme: &EditorTheme, idx: usize, tool: &ToolEntry) ->
     entry
 }
 
-fn permission_view(theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> El {
+fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> El {
     let k = &theme.kit;
     let c = &k.c;
+    let mut heading = row().w_full().gap(6.0).center_y().child(
+        text("Permission needed")
+            .font(k.ty.small_medium)
+            .color(c.warning.fg),
+    );
+    if let Some(kind) = p.kind {
+        heading = heading.child(
+            text(tool_kind_label(kind))
+                .font(k.ty.small)
+                .color(c.text_faint)
+                .px(5.0)
+                .radius(4.0)
+                .fill(c.layer_02),
+        );
+    }
+    // Agent text is drawn plain (cleaned of control and direction characters), never as
+    // markup.
     let mut entry = card(theme, &format!("agent-item-{idx}"), c.warning.fg)
-        .child(
-            text("Permission needed")
-                .font(k.ty.small_medium)
-                .color(c.warning.fg),
-        )
+        .child(heading)
         .child(
             text(p.title.clone())
                 .font(k.ty.text_small)
                 .color(c.text_base)
                 .wrap(),
         );
+    if !p.locations.is_empty() {
+        let mut where_ = col().w_full().gap(1.0);
+        for loc in &p.locations {
+            where_ = where_.child(
+                text(clean_agent_text(&s.agent_display_path(loc)))
+                    .font(k.ty.mono)
+                    .color(c.text_muted)
+                    .truncate()
+                    .min_w(0.0),
+            );
+        }
+        entry = entry.child(where_.key(format!("agent-perm-{idx}-locations")));
+    }
+    for (d, diff) in p.diffs.iter().enumerate() {
+        entry = entry.child(permission_diff(s, theme, idx, d, diff));
+    }
+    if let Some(raw) = &p.raw_input {
+        let open = s.agent.raw_input_open.contains(&idx);
+        entry = entry.child(
+            row().w_full().child(
+                Button::new(if open { "Hide details" } else { "Show details" })
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .help("What the agent sent for this tool, as it sent it")
+                    .on_press(move |s: &mut AppState| s.agent_toggle_raw_input(idx))
+                    .build(k)
+                    .key(format!("agent-perm-{idx}-details")),
+            ),
+        );
+        if open {
+            entry = entry.child(
+                col()
+                    .key(format!("agent-perm-{idx}-raw"))
+                    .w_full()
+                    .max_h(220.0)
+                    .padding(8.0)
+                    .radius(6.0)
+                    .fill(c.layer_02)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(text(raw.clone()).font(k.ty.mono).color(c.text_muted).wrap()),
+            );
+        }
+    }
     match &p.resolved {
         Some(label) => {
             entry = entry.child(text(label.clone()).font(k.ty.small).color(c.text_faint));
@@ -1073,7 +1158,7 @@ fn permission_view(theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> El {
                 let option_id = choice.id.clone();
                 let label = choice.name.clone();
                 buttons = buttons.child(
-                    Button::new(choice.name.as_str())
+                    Button::new(clean_agent_text(&choice.name))
                         .variant(if allow {
                             ButtonVariant::Contrast
                         } else {
@@ -1091,6 +1176,167 @@ fn permission_view(theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> El {
         }
     }
     entry
+}
+
+/// What kind of tool asks, in plain words.
+fn tool_kind_label(kind: acp::ToolKind) -> &'static str {
+    match kind {
+        acp::ToolKind::Read => "Reads files",
+        acp::ToolKind::Edit => "Edits files",
+        acp::ToolKind::Delete => "Deletes files",
+        acp::ToolKind::Move => "Moves files",
+        acp::ToolKind::Search => "Searches",
+        acp::ToolKind::Execute => "Runs a command",
+        acp::ToolKind::Think => "Thinks",
+        acp::ToolKind::Fetch => "Fetches from the web",
+        acp::ToolKind::SwitchMode => "Switches mode",
+        _ => "Other tool",
+    }
+}
+
+/// A permission's proposed edit, as a small diff.
+fn permission_diff(
+    s: &AppState,
+    theme: &EditorTheme,
+    idx: usize,
+    d: usize,
+    diff: &doc_agent::transcript::PermissionDiff,
+) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let path = clean_agent_text(&s.agent_display_path(&diff.path));
+    let stats = if diff.old.is_none() {
+        format!("new · +{}", diff.stats.added)
+    } else {
+        format!("+{} −{}", diff.stats.added, diff.stats.removed)
+    };
+    let mut out = col()
+        .key(format!("agent-perm-{idx}-diff-{d}"))
+        .w_full()
+        .radius(6.0)
+        .fill(theme.sidebar_bg)
+        .border(1.0, c.border_muted)
+        .pb(4.0)
+        .child(
+            row()
+                .w_full()
+                .px(8.0)
+                .py(4.0)
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(path)
+                        .font(k.ty.mono)
+                        .color(c.text_base)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(row().grow(1.0).min_w(0.0))
+                .child(text(stats).font(k.ty.mono).color(c.text_faint)),
+        );
+    match &diff.new {
+        Some(new) => {
+            let lines = doc_markdown::diff::diff(diff.old.as_deref().unwrap_or(""), new);
+            let items = doc_markdown::diff::display(&lines, 1);
+            let shown = items.len().min(CARD_DIFF_ROWS);
+            out = out.child(crate::views::review_window::diff_rows(
+                theme,
+                &lines,
+                &items[..shown],
+                None,
+                &|_| false,
+                &format!("agent-perm-{idx}-diff-{d}"),
+            ));
+            if shown < items.len() {
+                out = out.child(
+                    text(format!("… {} more rows", items.len() - shown))
+                        .font(k.ty.small)
+                        .color(c.text_faint)
+                        .px(8.0),
+                );
+            }
+        }
+        None => {
+            out = out.child(
+                text("Too large to show here.")
+                    .font(k.ty.small)
+                    .color(c.text_faint)
+                    .px(8.0),
+            );
+        }
+    }
+    out
+}
+
+/// The agent's write waiting for the user, in the conversation.
+fn proposal_card(theme: &EditorTheme, p: &crate::state::proposals::Proposal) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    let (what, lines) = proposal_summary(p);
+    let mut card = card(theme, &format!("agent-proposal-{}", p.id), theme.accent)
+        .child(
+            text("Waiting for you")
+                .font(k.ty.small_medium)
+                .color(theme.accent),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(format!(
+                        "The agent wants to {}: {what}",
+                        request_words(&p.request)
+                    ))
+                    .font(k.ty.text_small)
+                    .color(c.text_base)
+                    .shrink()
+                    .min_w(0.0)
+                    .wrap(),
+                )
+                .child(row().grow(1.0).min_w(0.0))
+                .child(text(lines).font(k.ty.mono).color(c.text_faint)),
+        );
+    if let Some(why) = &p.stale {
+        card = card.child(stale_notice(theme, why));
+    }
+    card.child(
+        col()
+            .w_full()
+            .radius(6.0)
+            .fill(theme.sidebar_bg)
+            .border(1.0, c.border_muted)
+            .pb(4.0)
+            .child(proposal_body(
+                theme,
+                p,
+                CARD_DIFF_ROWS,
+                &format!("agent-proposal-{}", p.id),
+            )),
+    )
+    .child(
+        row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .child(proposal_buttons(theme, p, "agent-proposal"))
+            .child(
+                Button::new("Review")
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press({
+                        let id = p.id;
+                        move |s: &mut AppState| {
+                            s.select_proposal(id);
+                            s.review_waiting_changes();
+                        }
+                    })
+                    .build(k)
+                    .key(format!("agent-proposal-review-{}", p.id)),
+            ),
+    )
 }
 
 fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
@@ -1111,7 +1357,17 @@ fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
         if change.reverted {
             actions = actions.child(text("Reverted").font(k.ty.small).color(c.text_faint));
         } else {
+            let rel_review = change.rel_path.clone();
             actions = actions
+                .child(
+                    Button::new("Review")
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .help("See this change part by part, to keep or undo each part")
+                        .on_press(move |s: &mut AppState| s.open_review_window(Some(&rel_review)))
+                        .build(k)
+                        .key(format!("agent-change-review-{i}")),
+                )
                 .child(
                     Button::new("Open")
                         .variant(ButtonVariant::GhostMuted)
@@ -1180,13 +1436,27 @@ fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
                         .color(c.text_faint),
                 )
                 .child(
-                    Button::new("Keep all")
-                        .variant(ButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Small)
-                        .help("Done reviewing: keep these changes and clear the list")
-                        .on_press(|s: &mut AppState| s.agent_keep_changes())
-                        .build(k)
-                        .key("agent-changes-keep"),
+                    row()
+                        .gap(2.0)
+                        .center_y()
+                        .child(
+                            Button::new("Review all")
+                                .variant(ButtonVariant::GhostMuted)
+                                .control_size(ControlSize::Small)
+                                .help("See every change part by part, to keep or undo each part")
+                                .on_press(|s: &mut AppState| s.open_review_window(None))
+                                .build(k)
+                                .key("agent-changes-review"),
+                        )
+                        .child(
+                            Button::new("Keep all")
+                                .variant(ButtonVariant::GhostMuted)
+                                .control_size(ControlSize::Small)
+                                .help("Done reviewing: keep these changes and clear the list")
+                                .on_press(|s: &mut AppState| s.agent_keep_changes())
+                                .build(k)
+                                .key("agent-changes-keep"),
+                        ),
                 ),
         )
         .child(

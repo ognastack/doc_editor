@@ -19,6 +19,12 @@ use crate::protocol::{RpcError, codes, read_line, read_line_within, response_lin
 
 /// How long a connection waits for the app to answer a request.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a connection waits for a request the app holds for the user to approve
+/// ([`Call::hold`]). The app answers well before: it gives up on its own, sooner.
+const HELD_ANSWER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// How often a connection waiting for an answer checks the app's answer, and (for a held
+/// request, where the platform allows) that its client is still connected.
+const ANSWER_CHECK: Duration = Duration::from_millis(250);
 /// How long a new connection has to say `hello`, in all (where the platform has read
 /// timeouts).
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,9 +49,17 @@ pub struct Call {
     pub client: Option<String>,
     reply: SyncSender<Result<Value, RpcError>>,
     cancelled: Arc<AtomicBool>,
+    held: Arc<AtomicBool>,
 }
 
 impl Call {
+    /// Tell the connection the app is keeping this request for the user to answer: it waits
+    /// longer than usual (up to an hour; the app answers sooner), and, where the platform
+    /// allows (Unix), marks the call cancelled if its client disconnects in the meantime.
+    pub fn hold(&self) {
+        self.held.store(true, Ordering::Release);
+    }
+
     /// Whether the caller stopped waiting (it was told the editor isn't answering). Such a
     /// call must not run: a caller that tries again would otherwise change the vault twice.
     pub fn is_cancelled(&self) -> bool {
@@ -72,6 +86,7 @@ impl Call {
                 client: None,
                 reply,
                 cancelled: Arc::new(AtomicBool::new(false)),
+                held: Arc::new(AtomicBool::new(false)),
             },
             rx,
         )
@@ -261,7 +276,9 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
         } else if method.is_empty() {
             Err(RpcError::new(codes::INVALID_REQUEST, "no method"))
         } else {
-            ask_app(calls, wake, method, params, client.clone())
+            ask_app(calls, wake, method, params, client.clone(), &mut || {
+                client_connected(&mut reader)
+            })
         };
         let refused = matches!(&answer, Err(e) if e.code == codes::UNAUTHORIZED);
         send.write_all(response_line(&id, &answer).as_bytes())?;
@@ -286,16 +303,49 @@ pub fn client_name(hello_params: &Value) -> Option<String> {
     (!clean.is_empty()).then(|| clean.to_owned())
 }
 
+/// Whether the client of a connection waiting for an answer is still there: it hasn't hung
+/// up. Anything it sent meanwhile (its next request) stays buffered for the next read. Only
+/// Unix sockets can be checked without blocking; elsewhere it is taken to be there.
+fn client_connected(reader: &mut BufReader<ConnReader<'_>>) -> bool {
+    use std::io::BufRead;
+    if !reader.buffer().is_empty() {
+        return true;
+    }
+    if !cfg!(unix) {
+        return true;
+    }
+    let conn = reader.get_ref().conn;
+    if conn.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let peeked = reader.fill_buf().map(|b| b.len());
+    let _ = conn.set_nonblocking(false);
+    match peeked {
+        Ok(0) => false,
+        Ok(_) => true,
+        Err(e) => matches!(
+            e.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted | io::ErrorKind::TimedOut
+        ),
+    }
+}
+
+/// Hand a request to the app and wait for its answer: up to [`ANSWER_TIMEOUT`], or
+/// [`HELD_ANSWER_TIMEOUT`] once the app holds it for the user, while `connected` says the
+/// client is still there. A call given up on is marked cancelled (and the app woken to see
+/// it), so the app never runs it late.
 fn ask_app(
     calls: &Sender<Call>,
     wake: &Wake,
     method: &str,
     params: Value,
     client: Option<String>,
+    connected: &mut dyn FnMut() -> bool,
 ) -> Result<Value, RpcError> {
     let unavailable = || RpcError::new(codes::UNAVAILABLE, "the editor is not answering");
     let (reply, answer) = mpsc::sync_channel(1);
     let cancelled = Arc::new(AtomicBool::new(false));
+    let held = Arc::new(AtomicBool::new(false));
     calls
         .send(Call {
             method: method.to_owned(),
@@ -303,12 +353,36 @@ fn ask_app(
             client,
             reply,
             cancelled: cancelled.clone(),
+            held: held.clone(),
         })
         .map_err(|_| unavailable())?;
     wake();
-    answer.recv_timeout(ANSWER_TIMEOUT).map_err(|_| {
-        // The app may still pick it up; it will see this and not run it.
+    let start = Instant::now();
+    let give_up = || {
+        // The app may still pick it up (or hold it); it will see this and not run it.
         cancelled.store(true, Ordering::Release);
+        wake();
         unavailable()
-    })?
+    };
+    loop {
+        let is_held = held.load(Ordering::Acquire);
+        let limit = if is_held {
+            HELD_ANSWER_TIMEOUT
+        } else {
+            ANSWER_TIMEOUT
+        };
+        let left = limit.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Err(give_up());
+        }
+        match answer.recv_timeout(left.min(ANSWER_CHECK)) {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(unavailable()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if is_held && !connected() {
+                    return Err(give_up());
+                }
+            }
+        }
+    }
 }

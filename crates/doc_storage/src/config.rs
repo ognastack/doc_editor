@@ -285,6 +285,16 @@ pub struct AgentPreferences {
         deserialize_with = "deserialize_scope_map"
     )]
     pub write_scope: HashMap<String, WriteScope>,
+    /// Per canonical vault root: whether each change an agent asks for (through the Agent
+    /// panel or the editor API) waits for the user to apply or reject it. Off unless set.
+    /// A value that isn't `true` or `false` reads as `true`: a setting that can't be
+    /// understood never allows more.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "deserialize_ask_map"
+    )]
+    pub ask_before_changes: HashMap<String, bool>,
     /// Per canonical vault root: when the user last looked at the vault's agent activity log
     /// (milliseconds since 1970, UTC). The status bar counts refused writes newer than this.
     /// A value that isn't a number is dropped (the count starts again from all refusals).
@@ -294,6 +304,18 @@ pub struct AgentPreferences {
         deserialize_with = "deserialize_seen_map"
     )]
     pub activity_seen: HashMap<String, i64>,
+}
+
+/// Read [`AgentPreferences::ask_before_changes`]: a value that isn't a boolean asks.
+fn deserialize_ask_map<'de, D>(d: D) -> std::result::Result<HashMap<String, bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: HashMap<String, serde_json::Value> = HashMap::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .map(|(k, v)| (k, v.as_bool().unwrap_or(true)))
+        .collect())
 }
 
 /// Read [`AgentPreferences::activity_seen`], dropping entries that aren't numbers.
@@ -668,6 +690,26 @@ impl AppConfig {
         }
     }
 
+    /// Whether each agent change in the vault at `vault_root` waits for the user's approval
+    /// (off unless the user turned it on).
+    pub fn asks_before_changes_for(&self, vault_root: &Path) -> bool {
+        let key = vault_root.to_string_lossy().to_string();
+        self.agent
+            .ask_before_changes
+            .get(&key)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn set_asks_before_changes_for(&mut self, vault_root: &Path, ask: bool) {
+        let key = vault_root.to_string_lossy().to_string();
+        if ask {
+            self.agent.ask_before_changes.insert(key, true);
+        } else {
+            self.agent.ask_before_changes.remove(&key);
+        }
+    }
+
     /// When the user last looked at the agent activity log of the vault at `vault_root`
     /// (milliseconds since 1970, UTC), if ever.
     pub fn activity_seen_for(&self, vault_root: &Path) -> Option<i64> {
@@ -747,6 +789,11 @@ impl AppConfig {
             &mut other.agent.write_folders,
         );
         copy(&key, &self.agent.write_scope, &mut other.agent.write_scope);
+        copy(
+            &key,
+            &self.agent.ask_before_changes,
+            &mut other.agent.ask_before_changes,
+        );
     }
 
     /// Save a change to one vault's agent access settings: the config file is read again and
@@ -767,6 +814,7 @@ impl AppConfig {
         merged.agent.api_access = on_disk.agent.api_access;
         merged.agent.write_folders = on_disk.agent.write_folders;
         merged.agent.write_scope = on_disk.agent.write_scope;
+        merged.agent.ask_before_changes = on_disk.agent.ask_before_changes;
         merged.save_to(path)
     }
 
@@ -793,6 +841,7 @@ impl AppConfig {
                 merged.agent.api_access = on_disk.agent.api_access;
                 merged.agent.write_folders = on_disk.agent.write_folders;
                 merged.agent.write_scope = on_disk.agent.write_scope;
+                merged.agent.ask_before_changes = on_disk.agent.ask_before_changes;
                 merged.save_to(path)
             }
             _ => self.save_to(path),
@@ -813,6 +862,7 @@ impl AppConfig {
         self.agent.api_access = on_disk.agent.api_access;
         self.agent.write_folders = on_disk.agent.write_folders;
         self.agent.write_scope = on_disk.agent.write_scope;
+        self.agent.ask_before_changes = on_disk.agent.ask_before_changes;
     }
 
     pub fn is_plugin_enabled(&self, plugin_id: &str) -> bool {
@@ -1205,6 +1255,34 @@ mod tests {
         cfg.clear_last_vault();
         assert_eq!(cfg.last_vault, None);
         assert_eq!(cfg.recent_vaults[0], a);
+    }
+
+    #[test]
+    fn asking_before_changes_is_per_vault_off_by_default_and_saved_like_access() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let (a, b) = (Path::new("/v/a"), Path::new("/v/b"));
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.asks_before_changes_for(a));
+        cfg.set_asks_before_changes_for(a, true);
+        assert!(cfg.asks_before_changes_for(a));
+        assert!(!cfg.asks_before_changes_for(b));
+        cfg.save_agent_access_to(&path, a).unwrap();
+        // Another process turns it on for `b`; this one's ordinary save keeps that.
+        let mut other = AppConfig::load_from(&path).unwrap();
+        assert!(other.asks_before_changes_for(a));
+        other.set_asks_before_changes_for(b, true);
+        other.save_agent_access_to(&path, b).unwrap();
+        cfg.save_keeping_agent_access_to(&path).unwrap();
+        cfg.reload_agent_access_from(&path, &[]);
+        assert!(cfg.asks_before_changes_for(b));
+        cfg.set_asks_before_changes_for(a, false);
+        assert!(!cfg.asks_before_changes_for(a));
+        assert!(!cfg.agent.ask_before_changes.contains_key("/v/a"));
+        // A value that can't be read asks.
+        let read: AgentPreferences =
+            serde_json::from_str(r#"{"ask_before_changes": {"/v/c": "yes"}}"#).unwrap();
+        assert_eq!(read.ask_before_changes.get("/v/c"), Some(&true));
     }
 
     #[test]
