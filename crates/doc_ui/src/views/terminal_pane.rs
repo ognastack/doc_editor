@@ -15,10 +15,13 @@ use rune_kit::{ControlSize, IconButton, IconButtonVariant, glyphs};
 use crate::icons;
 use crate::shortcuts::primary;
 use crate::state::AppState;
+use crate::state::look::ThemeKey;
 use crate::state::terminal::{
     TERMINAL_FONT_SIZE, TERMINAL_LINE_HEIGHT, TERMINAL_PADDING, TERMINAL_SCREEN_KEY,
 };
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
+use doc_theme::Space;
 
 /// Characters in the probe that measures the font's cell width.
 const PROBE_CHARS: usize = 40;
@@ -27,7 +30,8 @@ const PROBE_CHARS: usize = 40;
 /// rows it hasn't drawn before).
 #[derive(Default)]
 pub struct DrawnRows {
-    dark: bool,
+    /// The theme the rows were drawn in.
+    theme: Option<ThemeKey>,
     rows: HashMap<Row, Rc<GridRow>>,
 }
 
@@ -38,30 +42,20 @@ struct Palette {
     ansi: [Color; 16],
     selection: Color,
     caret: Color,
+    /// How far dim text moves toward the background.
+    dim_mix: f32,
 }
 
 impl Palette {
-    fn new(theme: &EditorTheme, dark: bool) -> Palette {
-        let hex = |v: u32| Color::srgb(v);
-        let ansi = if dark {
-            [
-                0x2a2c33, 0xf0636a, 0x5fcb8a, 0xe8c46a, 0x6ea8ff, 0xc792ea, 0x4fc4d6, 0xc9ccd4,
-                0x6b6f7a, 0xff7b82, 0x7ee0a4, 0xf5d68a, 0x8cbcff, 0xd9a8f5, 0x72d8e8, 0xf2f3f5,
-            ]
-            .map(hex)
-        } else {
-            [
-                0x24262c, 0xc4323c, 0x1f8a4c, 0x946c00, 0x2559c4, 0x8f3fb5, 0x0d7f94, 0x8a8f99,
-                0x5c606b, 0xdb3d47, 0x24a05a, 0xb08300, 0x3a6fe0, 0xa851cf, 0x1593ab, 0xb4b8c0,
-            ]
-            .map(hex)
-        };
+    fn new(theme: &EditorTheme) -> Palette {
+        let t = &theme.t.terminal;
         Palette {
-            fg: theme.kit.c.text_base,
-            bg: theme.editor_bg,
-            ansi,
-            selection: theme.accent.alpha(if dark { 0.38 } else { 0.24 }),
-            caret: theme.accent.alpha(0.75),
+            fg: t.fg,
+            bg: t.bg,
+            ansi: t.ansi,
+            selection: t.selection,
+            caret: t.caret,
+            dim_mix: t.dim_mix,
         }
     }
 
@@ -74,15 +68,16 @@ impl Palette {
                 // The 6×6×6 cube.
                 let i = i - 16;
                 let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
-                Color::srgb_u8(level(i / 36), level((i / 6) % 6), level(i % 6))
+                let (r, g, b) = (level(i / 36), level((i / 6) % 6), level(i % 6));
+                Color::srgb_u8(r, g, b) // style-ok: the xterm colour cube is fixed
             }
             TermColor::Indexed(i) => {
                 let v = 8 + (i - 232) * 10;
-                Color::srgb_u8(v, v, v)
+                Color::srgb_u8(v, v, v) // style-ok: the xterm grey ramp is fixed
             }
             TermColor::Rgb(r, g, b) => {
                 let _ = foreground;
-                Color::srgb_u8(r, g, b)
+                Color::srgb_u8(r, g, b) // style-ok: a colour the program asked for
             }
         }
     }
@@ -103,7 +98,7 @@ impl Palette {
             c => self.color(c, true),
         };
         if cell.style.dim {
-            ink = ink.mix(back.unwrap_or(self.bg), 0.4);
+            ink = ink.mix(back.unwrap_or(self.bg), self.dim_mix);
         }
         if cell.style.hidden {
             ink = Color::TRANSPARENT;
@@ -217,11 +212,11 @@ fn screen_rows(
     screen: &Screen,
     drawn: &mut DrawnRows,
     pal: &Palette,
-    dark: bool,
+    theme: ThemeKey,
 ) -> Vec<Rc<GridRow>> {
-    if drawn.dark != dark {
+    if drawn.theme != Some(theme) {
         drawn.rows.clear();
-        drawn.dark = dark;
+        drawn.theme = Some(theme);
     }
     let style = terminal_style();
     let mut next = HashMap::with_capacity(screen.rows.len());
@@ -244,8 +239,8 @@ fn screen_rows(
 pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let dark = s.theme_mode().is_dark();
-    let pal = Palette::new(theme, dark);
+    let pal = Palette::new(theme);
+    let theme_key = s.theme_key();
     let panel = &s.terminal;
 
     let tabs: Vec<TabItem<'_, AppState>> = panel
@@ -293,11 +288,11 @@ pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
         .key("terminal-header")
         .w_full()
         .h(32.0)
-        .px(6.0)
-        .gap(4.0)
+        .px(theme.sp(Space::S3))
+        .gap(theme.sp(Space::S2))
         .center_y()
         .fill(theme.chrome_bg)
-        .border_sides([1.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::TOP_BOTTOM, theme.hairline(), c.border_muted)
         .child(row().grow(1.0).min_w(0.0).h_full().center_y().child(strip))
         .child(hide_btn);
 
@@ -333,7 +328,7 @@ pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
     match panel.active_tab() {
         Some(tab) => {
             let screen = tab.screen();
-            let rows = screen_rows(&screen, &mut tab.drawn.borrow_mut(), &pal, dark);
+            let rows = screen_rows(&screen, &mut tab.drawn.borrow_mut(), &pal, theme_key);
             let mut screen_el = grid(screen.cols, panel.cell_w, TERMINAL_LINE_HEIGHT, rows)
                 .key("terminal-grid")
                 .color(pal.fg);
@@ -367,11 +362,7 @@ pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
                         .key("terminal-exited")
                         .absolute(TERMINAL_PADDING, 0.0)
                         .pin(None, None, Some(TERMINAL_PADDING), Some(TERMINAL_PADDING))
-                        .px(10.0)
-                        .py(6.0)
-                        .radius(6.0)
-                        .fill(c.surface_raised)
-                        .border(1.0, c.border_base)
+                        .surface(&theme.t.popover.tip)
                         .child(
                             text(format!(
                                 "Process exited (code {code}). Press Enter to restart."
@@ -407,13 +398,18 @@ mod tests {
     use doc_storage::config::ThemeMode;
     use doc_terminal::TerminalSession;
 
+    const DARK: ThemeKey = ThemeKey {
+        mode: ThemeMode::Dark,
+        generation: 0,
+    };
+
     fn rows_of(output: &[u8]) -> (Rc<Screen>, Vec<Rc<GridRow>>) {
         let session = TerminalSession::replay(output, 20, 3, None);
         let screen = Rc::new(session.snapshot());
         let theme = EditorTheme::build(ThemeMode::Dark);
-        let pal = Palette::new(&theme, true);
+        let pal = Palette::new(&theme);
         let mut drawn = DrawnRows::default();
-        let rows = screen_rows(&screen, &mut drawn, &pal, true);
+        let rows = screen_rows(&screen, &mut drawn, &pal, DARK);
         (screen, rows)
     }
 
@@ -445,7 +441,7 @@ mod tests {
         session.start_selection(0, 0, false, true);
         let screen = session.snapshot();
         let theme = EditorTheme::build(ThemeMode::Light);
-        let pal = Palette::new(&theme, false);
+        let pal = Palette::new(&theme);
         let r = grid_row(&screen.rows[0], &pal, terminal_style());
         // The blue run, then the selected line.
         assert_eq!(r.fill_count(), 2);
@@ -455,12 +451,12 @@ mod tests {
     fn unchanged_rows_are_reused() {
         let session = TerminalSession::replay(b"one\r\ntwo", 20, 3, None);
         let theme = EditorTheme::build(ThemeMode::Dark);
-        let pal = Palette::new(&theme, true);
+        let pal = Palette::new(&theme);
         let mut drawn = DrawnRows::default();
-        let first = screen_rows(&session.snapshot(), &mut drawn, &pal, true);
+        let first = screen_rows(&session.snapshot(), &mut drawn, &pal, DARK);
         // A new line scrolls nothing here, but changes the last row only.
         let session2 = TerminalSession::replay(b"one\r\ntwo\r\nthree", 20, 3, None);
-        let second = screen_rows(&session2.snapshot(), &mut drawn, &pal, true);
+        let second = screen_rows(&session2.snapshot(), &mut drawn, &pal, DARK);
         assert!(Rc::ptr_eq(&first[0], &second[0]));
         assert!(Rc::ptr_eq(&first[1], &second[1]));
         assert!(!Rc::ptr_eq(&first[2], &second[2]));
@@ -576,7 +572,7 @@ mod tests {
     #[test]
     fn indexed_colours_cover_the_cube_and_greys() {
         let theme = EditorTheme::build(ThemeMode::Dark);
-        let pal = Palette::new(&theme, true);
+        let pal = Palette::new(&theme);
         assert_eq!(
             pal.color(TermColor::Indexed(196), true),
             Color::srgb_u8(255, 0, 0)

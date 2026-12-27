@@ -9,6 +9,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Markdown};
 
 use crate::state::AppState;
 use crate::state::images::{ImageSource, RetainedImages};
+use crate::style::Styled;
 use crate::theme::EditorTheme;
 
 /// Render a plugin's declarative [`UiNode`] tree into native themed Rune elements.
@@ -20,6 +21,7 @@ pub fn render_ui_node(
     theme: &EditorTheme,
 ) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     match node {
@@ -61,10 +63,10 @@ pub fn render_ui_node(
             children,
         } => {
             let (bg, border, title_color) = match accent.unwrap_or(BadgeTone::Neutral) {
-                BadgeTone::Neutral => (c.layer_01, c.border_muted.alpha(0.75), c.text_base),
+                BadgeTone::Neutral => (t.plugin_ui.card.fill, t.plugin_ui.card.border, c.text_base),
                 BadgeTone::Accent => (
-                    theme.accent.alpha(0.10),
-                    theme.accent.alpha(0.42),
+                    t.plugin_ui.card_accent_fill,
+                    t.plugin_ui.card_accent_border,
                     theme.accent,
                 ),
                 BadgeTone::Success => (c.success.bg, c.success.border, c.success.fg),
@@ -74,13 +76,11 @@ pub fn render_ui_node(
             let mut card = col()
                 .key(format!("{key_prefix}-card"))
                 .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .radius(9.0)
+                .surface(&t.plugin_ui.card)
                 .fill(bg)
-                .border(1.0, border);
-            if let Some(t) = title {
-                card = card.child(text(t.clone()).font(k.ty.ui_medium).color(title_color));
+                .border(t.plugin_ui.card.border_width, border);
+            if let Some(title) = title {
+                card = card.child(text(title.clone()).font(k.ty.ui_medium).color(title_color));
             }
             for (i, ch) in children.iter().enumerate() {
                 card = card.child(render_ui_node(
@@ -115,11 +115,11 @@ pub fn render_ui_node(
             let (bg, fg, border) = badge_colors(tone.unwrap_or(BadgeTone::Neutral), theme);
             row()
                 .key(format!("{key_prefix}-badge"))
-                .px(7.0)
-                .py(2.0)
-                .radius(999.0)
+                .px(t.plugin_ui.badge_padding_x)
+                .py(t.plugin_ui.badge_padding_y)
+                .radius(t.plugin_ui.badge_radius)
                 .fill(bg)
-                .border(1.0, border)
+                .border(t.border_width, border)
                 .center_y()
                 .child(text(label.clone()).font(k.ty.small_medium).color(fg))
         }
@@ -128,7 +128,7 @@ pub fn render_ui_node(
             .w_full()
             .justify_between()
             .center_y()
-            .gap(8.0)
+            .gap(t.plugin_ui.row_gap)
             .child(
                 text(label.clone())
                     .font(k.ty.small)
@@ -143,7 +143,10 @@ pub fn render_ui_node(
         UiNode::Progress { value, label } => {
             let frac = value.clamp(0.0, 1.0);
             let pct = (frac * 100.0).round() as u32;
-            let mut out = col().key(format!("{key_prefix}-prog")).w_full().gap(4.0);
+            let mut out = col()
+                .key(format!("{key_prefix}-prog"))
+                .w_full()
+                .gap(t.plugin_ui.progress_gap);
             if let Some(lbl) = label {
                 out = out.child(
                     row()
@@ -159,16 +162,16 @@ pub fn render_ui_node(
             }
             let mut bar = row()
                 .w_full()
-                .h(6.0)
-                .radius(3.0)
+                .h(t.plugin_ui.progress_height)
+                .radius(t.plugin_ui.progress_radius)
                 .fill(c.layer_02)
-                .clip_rounded(3.0);
+                .clip_rounded(t.plugin_ui.progress_radius);
             if frac > 0.0 {
                 bar = bar.child(
                     rune::el()
                         .grow(frac)
                         .h_full()
-                        .radius(3.0)
+                        .radius(t.plugin_ui.progress_radius)
                         .fill(theme.accent),
                 );
             }
@@ -180,8 +183,8 @@ pub fn render_ui_node(
         UiNode::Divider => rune::el()
             .key(format!("{key_prefix}-div"))
             .w_full()
-            .h(1.0)
-            .fill(c.border_muted.alpha(0.65)),
+            .h(t.border_width)
+            .fill(t.plugin_ui.divider),
         UiNode::Markdown { content } => {
             let style = theme.markdown_style(2.0, None);
             Markdown::new(content.clone())
@@ -226,12 +229,7 @@ pub fn render_ui_node(
             let mut inner = col()
                 .key(format!("{key_prefix}-li"))
                 .w_full()
-                .px(10.0)
-                .py(7.0)
-                .gap(2.0)
-                .radius(7.0)
-                .fill(c.layer_01)
-                .border(1.0, c.border_muted.alpha(0.55))
+                .surface(&t.plugin_ui.list_item)
                 .child(
                     text(title.clone())
                         .font(k.ty.ui_medium)
@@ -264,6 +262,7 @@ pub fn render_block_output(
     theme: &EditorTheme,
 ) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
 
     let body = match output {
         BlockRenderOutput::Ui { node } => render_ui_node(
@@ -295,7 +294,7 @@ pub fn render_block_output(
     col()
         .key(format!("pblk-wrap-{block_id}"))
         .w_full()
-        .max_w(740.0)
+        .max_w(t.preview.prose_width)
         .self_center()
         .child(body)
 }
@@ -310,6 +309,7 @@ fn render_svg_block(
     theme: &EditorTheme,
 ) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let eff_scale = scale.max(1.0);
     let hash_hex: String = content_hash(svg)
@@ -335,11 +335,7 @@ fn render_svg_block(
     let mut box_el = col()
         .key(format!("pblk-svg-{block_id}"))
         .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .radius(9.0)
-        .fill(c.layer_01)
-        .border(1.0, c.border_muted.alpha(0.75));
+        .surface(&t.plugin_ui.card);
 
     match maybe_img {
         Some(img) if img.is_ready() && img.error().is_none() => {
@@ -358,7 +354,7 @@ fn render_svg_block(
                     .w_full()
                     .max_w(logical_w)
                     .pixels(img.pixels())
-                    .radius(6.0)
+                    .radius(t.plugin_ui.image_radius)
                     .self_center(),
             );
         }
@@ -398,9 +394,9 @@ fn badge_colors(tone: BadgeTone, theme: &EditorTheme) -> (Color, Color, Color) {
     match tone {
         BadgeTone::Neutral => (c.layer_02, c.text_muted, c.border_muted),
         BadgeTone::Accent => (
-            theme.accent.alpha(0.16),
+            theme.t.plugin_ui.badge_accent_fill,
             theme.accent,
-            theme.accent.alpha(0.38),
+            theme.t.plugin_ui.badge_accent_border,
         ),
         BadgeTone::Success => (c.success.bg, c.success.fg, c.success.border),
         BadgeTone::Warning => (c.warning.bg, c.warning.fg, c.warning.border),

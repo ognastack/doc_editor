@@ -18,10 +18,12 @@ use rune_kit::{Button, ButtonVariant, ControlSize};
 use crate::state::AppState;
 use crate::state::proposals::{Proposal, asker_label};
 use crate::state::review::{FileStatus, MAX_DRAWN_ROWS};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use crate::views::exact_text::{
     LineCut, MAX_LINE_CHARS, diff_line_text, exact_text, line_cut, revealed_text,
 };
+use doc_theme::Space;
 
 /// Width of the file list (it shrinks in a narrow window).
 const LIST_WIDTH: f32 = 250.0;
@@ -79,7 +81,7 @@ pub fn review_window_view(s: &AppState, theme: &EditorTheme, width: f32) -> El {
                     .w_full()
                     .h(NARROW_LIST_HEIGHT)
                     .min_h(0.0)
-                    .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+                    .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
                     .child(scroll),
             )
             .child(detail.h_full());
@@ -98,7 +100,7 @@ pub fn review_window_view(s: &AppState, theme: &EditorTheme, width: f32) -> El {
                 .min_w(150.0)
                 .h_full()
                 .min_h(0.0)
-                .border_sides([0.0, 1.0, 0.0, 0.0], c.border_muted)
+                .rule(edges::RIGHT, theme.hairline(), c.border_muted)
                 .child(scroll)
                 .child(list_footer(s, theme)),
         )
@@ -119,9 +121,9 @@ fn answered_notice(s: &AppState, theme: &EditorTheme) -> Option<El> {
     let mut out = col()
         .key("review-answered")
         .w_full()
-        .pt(60.0)
-        .px(40.0)
-        .gap(10.0)
+        .pt(theme.t.review.answered_top)
+        .px(theme.sp(Space::S20))
+        .gap(theme.sp(Space::S5))
         .center()
         .child(
             exact_text(theme, done, true)
@@ -155,17 +157,23 @@ fn answered_notice(s: &AppState, theme: &EditorTheme) -> Option<El> {
 
 fn section_heading(theme: &EditorTheme, label: &str, key: &str) -> El {
     let k = &theme.kit;
-    row().key(key).w_full().px(12.0).pt(12.0).pb(4.0).child(
-        text(label.to_uppercase())
-            .font(k.ty.small_medium)
-            .color(k.c.text_faint),
-    )
+    row()
+        .key(key)
+        .w_full()
+        .px(theme.sp(Space::S6))
+        .pt(theme.sp(Space::S6))
+        .pb(theme.sp(Space::S2))
+        .child(
+            text(label.to_uppercase())
+                .font(k.ty.small_medium)
+                .color(k.c.text_faint),
+        )
 }
 
 fn file_list(s: &AppState, theme: &EditorTheme, showing_proposal: bool) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let mut list = col().w_full().pb(8.0);
+    let mut list = col().w_full().pb(theme.sp(Space::S4));
     if !s.proposals.is_empty() {
         list = list.child(section_heading(
             theme,
@@ -189,8 +197,8 @@ fn file_list(s: &AppState, theme: &EditorTheme, showing_proposal: bool) -> El {
                 .font(k.ty.small)
                 .color(c.text_faint)
                 .wrap()
-                .px(12.0)
-                .py(4.0)
+                .px(theme.sp(Space::S6))
+                .py(theme.sp(Space::S2))
                 .key("review-no-files"),
         );
     }
@@ -215,16 +223,21 @@ fn file_list(s: &AppState, theme: &EditorTheme, showing_proposal: bool) -> El {
         let item = col()
             .key(format!("review-file-{i}"))
             .w_full()
-            .px(12.0)
-            .py(6.0)
-            .gap(2.0)
+            .px(theme.sp(Space::S6))
+            .py(theme.sp(Space::S3))
+            .gap(theme.sp(Space::S1))
             .fill(if selected {
                 c.layer_02
             } else {
                 theme.sidebar_bg
             })
-            .border_sides(
-                [0.0, 0.0, 0.0, if selected { 2.0 } else { 0.0 }],
+            .rule(
+                edges::LEFT,
+                if selected {
+                    theme.t.review.selected_marker
+                } else {
+                    0.0
+                },
                 theme.accent,
             )
             .child(
@@ -241,7 +254,7 @@ fn file_list(s: &AppState, theme: &EditorTheme, showing_proposal: bool) -> El {
             .child(
                 row()
                     .w_full()
-                    .gap(6.0)
+                    .gap(theme.sp(Space::S3))
                     .center_y()
                     .child(text(summary).font(k.ty.mono).color(c.text_faint))
                     .child(row().grow(1.0).min_w(0.0))
@@ -262,16 +275,21 @@ fn proposal_list_item(theme: &EditorTheme, p: &Proposal, selected: bool) -> El {
     let item = col()
         .key(format!("review-proposal-{id}"))
         .w_full()
-        .px(12.0)
-        .py(6.0)
-        .gap(2.0)
+        .px(theme.sp(Space::S6))
+        .py(theme.sp(Space::S3))
+        .gap(theme.sp(Space::S1))
         .fill(if selected {
             c.layer_02
         } else {
             theme.sidebar_bg
         })
-        .border_sides(
-            [0.0, 0.0, 0.0, if selected { 2.0 } else { 0.0 }],
+        .rule(
+            edges::LEFT,
+            if selected {
+                theme.t.review.selected_marker
+            } else {
+                0.0
+            },
             theme.accent,
         )
         .child(
@@ -284,7 +302,7 @@ fn proposal_list_item(theme: &EditorTheme, p: &Proposal, selected: bool) -> El {
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(theme.sp(Space::S3))
                 .center_y()
                 .child(text(lines).font(k.ty.mono).color(c.text_faint))
                 .child(row().grow(1.0).min_w(0.0))
@@ -340,10 +358,10 @@ fn list_footer(s: &AppState, theme: &EditorTheme) -> El {
     col()
         .key("review-list-footer")
         .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(4.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .px(theme.sp(Space::S5))
+        .py(theme.sp(Space::S4))
+        .gap(theme.sp(Space::S2))
+        .rule(edges::TOP, theme.hairline(), c.border_muted)
         .child(
             Button::new("Keep all")
                 .variant(ButtonVariant::Neutral)
@@ -376,7 +394,7 @@ fn file_detail(s: &AppState, theme: &EditorTheme) -> El {
     let status = s.review.status(change);
     let reverted = status == FileStatus::Reverted;
     let (rel_keep, rel_revert, rel_open) = (rel.clone(), rel.clone(), rel.clone());
-    let mut actions = row().gap(4.0).center_y().flex_wrap();
+    let mut actions = row().gap(theme.sp(Space::S2)).center_y().flex_wrap();
     if !reverted {
         actions = actions
             .child(
@@ -416,18 +434,18 @@ fn file_detail(s: &AppState, theme: &EditorTheme) -> El {
     let header = row()
         .key("review-detail-header")
         .w_full()
-        .px(14.0)
-        .py(8.0)
-        .gap(8.0)
+        .px(theme.sp(Space::S7))
+        .py(theme.sp(Space::S4))
+        .gap(theme.sp(Space::S4))
         .flex_wrap()
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(
             col()
                 .grow(1.0)
                 .shrink()
                 .min_w(120.0)
-                .gap(1.0)
+                .gap(theme.sp(Space::Hair))
                 .child(
                     exact_text(theme, &rel.to_string_lossy(), true)
                         .font(k.ty.ui_medium)
@@ -452,7 +470,7 @@ fn file_detail(s: &AppState, theme: &EditorTheme) -> El {
                 ),
         )
         .child(actions);
-    let mut body = col().w_full().pb(16.0);
+    let mut body = col().w_full().pb(theme.sp(Space::S8));
     // A refused Undo is said next to its part (when the part is drawn), a refused revert at
     // the top.
     let refused = s.review.refused.as_ref().filter(|(path, ..)| path == &rel);
@@ -515,8 +533,8 @@ fn file_detail(s: &AppState, theme: &EditorTheme) -> El {
             text("No line differs from before the agent's first change.")
                 .font(k.ty.text_small)
                 .color(c.text_muted)
-                .px(14.0)
-                .py(12.0),
+                .px(theme.sp(Space::S7))
+                .py(theme.sp(Space::S6)),
         );
     }
     col().w_full().h_full().min_h(0.0).child(header).child(
@@ -537,9 +555,9 @@ fn empty_detail(theme: &EditorTheme) -> El {
     col()
         .key("review-empty")
         .w_full()
-        .pt(80.0)
-        .px(40.0)
-        .gap(8.0)
+        .pt(theme.sp(Space::S40))
+        .px(theme.sp(Space::S20))
+        .gap(theme.sp(Space::S4))
         .center()
         .child(
             text("Nothing to review")
@@ -558,17 +576,18 @@ fn empty_detail(theme: &EditorTheme) -> El {
 
 fn refused_notice(theme: &EditorTheme, part: bool, why: &str) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let lead = if part { "Not undone" } else { "Not reverted" };
     let why = why.strip_prefix("Not reverted: ").unwrap_or(why).to_owned();
     let notice = row()
         .w_full()
-        .px(10.0)
-        .py(7.0)
-        .gap(6.0)
-        .radius(4.0)
+        .px(t.review.notice_padding_x)
+        .py(t.review.notice_padding_y)
+        .gap(t.review.notice_gap)
+        .radius(t.review.notice_radius)
         .fill(c.danger.bg)
-        .border(1.0, c.danger.border)
+        .border(t.border_width, c.danger.border)
         .child(
             text(format!(
                 "{lead}: {}. Nothing was changed.",
@@ -584,8 +603,8 @@ fn refused_notice(theme: &EditorTheme, part: bool, why: &str) -> El {
     row()
         .key("review-refused")
         .w_full()
-        .px(14.0)
-        .pt(10.0)
+        .px(theme.sp(Space::S7))
+        .pt(theme.sp(Space::S5))
         .child(notice)
 }
 
@@ -596,18 +615,22 @@ fn page_button(theme: &EditorTheme, forward: bool, hidden: usize) -> El {
     } else {
         format!("Show earlier lines ({hidden} not drawn)")
     };
-    row().w_full().px(14.0).py(4.0).child(
-        Button::new(label)
-            .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .on_press(move |s: &mut AppState| s.review_page(forward))
-            .build(k)
-            .key(if forward {
-                "review-show-later"
-            } else {
-                "review-show-earlier"
-            }),
-    )
+    row()
+        .w_full()
+        .px(theme.sp(Space::S7))
+        .py(theme.sp(Space::S2))
+        .child(
+            Button::new(label)
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut AppState| s.review_page(forward))
+                .build(k)
+                .key(if forward {
+                    "review-show-later"
+                } else {
+                    "review-show-earlier"
+                }),
+        )
 }
 
 /// A part's header actions: Keep and Undo, or what was done with it.
@@ -622,7 +645,7 @@ fn hunk_actions(
 ) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let mut actions = row().gap(4.0).center_y();
+    let mut actions = row().gap(theme.sp(Space::S2)).center_y();
     if selected {
         actions = actions.child(text("●").font(k.ty.small).color(theme.accent));
     }
@@ -706,12 +729,12 @@ fn diff_rows_noted(
                     .key(format!("{key}-hunk-{i}"))
                     .w_full()
                     .mt(if *i == 0 { 8.0 } else { 12.0 })
-                    .px(14.0)
-                    .py(4.0)
-                    .gap(8.0)
+                    .px(theme.sp(Space::S7))
+                    .py(theme.sp(Space::S2))
+                    .gap(theme.sp(Space::S4))
                     .center_y()
                     .fill(c.layer_01)
-                    .border_sides([1.0, 0.0, 1.0, 0.0], c.border_muted)
+                    .rule(edges::TOP_BOTTOM, theme.hairline(), c.border_muted)
                     .child(
                         text(label)
                             .font(k.ty.small_medium)
@@ -733,11 +756,15 @@ fn diff_rows_noted(
             DisplayItem::Gap(n) => {
                 part = None;
                 out = out.child(
-                    row().w_full().px(14.0).py(2.0).child(
-                        text(format!("⋯ {n} unchanged {}", lines_word(*n)))
-                            .font(k.ty.small)
-                            .color(c.text_faint),
-                    ),
+                    row()
+                        .w_full()
+                        .px(theme.sp(Space::S7))
+                        .py(theme.sp(Space::S1))
+                        .child(
+                            text(format!("⋯ {n} unchanged {}", lines_word(*n)))
+                                .font(k.ty.small)
+                                .color(c.text_faint),
+                        ),
                 );
             }
             DisplayItem::Line(r) => {
@@ -780,12 +807,20 @@ fn diff_line(theme: &EditorTheme, lines: &DiffLines, r: &DiffRow) -> El {
         RowKind::Context => (" ", None, c.text_faint),
         RowKind::Added => (
             "+",
-            Some(c.success.bg.mix(theme.sidebar_bg, 0.35)),
+            Some(
+                c.success
+                    .bg
+                    .mix(theme.sidebar_bg, theme.t.review.diff_tint_mix),
+            ),
             c.success.fg,
         ),
         RowKind::Removed => (
             "−",
-            Some(c.danger.bg.mix(theme.sidebar_bg, 0.35)),
+            Some(
+                c.danger
+                    .bg
+                    .mix(theme.sidebar_bg, theme.t.review.diff_tint_mix),
+            ),
             c.danger.fg,
         ),
     };
@@ -801,25 +836,30 @@ fn diff_line(theme: &EditorTheme, lines: &DiffLines, r: &DiffRow) -> El {
     let max = if full { usize::MAX } else { MAX_LINE_CHARS };
     let cut = line_cut(&r.text, r.differs_at, max);
     let shown = diff_line_text(&r.text, r.differs_at, cut);
-    let mut body = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
-        revealed_text(theme, shown)
-            .font(k.ty.mono)
-            .color(if r.kind == RowKind::Context {
-                c.text_muted
-            } else {
-                c.text_base
-            })
-            .wrap()
-            .w_full()
-            .min_w(0.0),
-    );
+    let mut body = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(theme.sp(Space::S1))
+        .child(
+            revealed_text(theme, shown)
+                .font(k.ty.mono)
+                .color(if r.kind == RowKind::Context {
+                    c.text_muted
+                } else {
+                    c.text_base
+                })
+                .wrap()
+                .w_full()
+                .min_w(0.0),
+        );
     if cut.is_cut() || full {
         body = body.child(line_cut_toggle(theme, key, cut, full));
     }
     let mut line = row()
         .w_full()
-        .px(8.0)
-        .gap(6.0)
+        .px(theme.sp(Space::S4))
+        .gap(theme.sp(Space::S3))
         .child(number(r.old_no))
         .child(number(r.new_no))
         .child(text(sign).font(k.ty.mono).color(sign_color).w(10.0))
@@ -866,18 +906,18 @@ fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
     let header = row()
         .key("review-proposal-header")
         .w_full()
-        .px(14.0)
-        .py(8.0)
-        .gap(8.0)
+        .px(theme.sp(Space::S7))
+        .py(theme.sp(Space::S4))
+        .gap(theme.sp(Space::S4))
         .flex_wrap()
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(
             col()
                 .grow(1.0)
                 .shrink()
                 .min_w(120.0)
-                .gap(1.0)
+                .gap(theme.sp(Space::Hair))
                 .child(
                     proposal_title(theme, p)
                         .font(k.ty.ui_medium)
@@ -899,7 +939,7 @@ fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
                 ),
         )
         .child(proposal_buttons(s, theme, p, "review", true));
-    let mut body = col().w_full().pb(16.0);
+    let mut body = col().w_full().pb(theme.sp(Space::S8));
     if let Some(why) = &p.stale {
         body = body.child(stale_notice(theme, why));
     } else if p.changed_at.is_some() {
@@ -1004,7 +1044,7 @@ pub(crate) fn proposal_buttons(
 ) -> El {
     let k = &theme.kit;
     let id = p.id;
-    let mut buttons = row().gap(4.0).center_y();
+    let mut buttons = row().gap(theme.sp(Space::S2)).center_y();
     let whole = in_window
         && match &p.shown {
             PlannedChange::Rename { .. } => true,
@@ -1050,15 +1090,16 @@ pub(crate) fn proposal_buttons(
 
 pub(crate) fn stale_notice(theme: &EditorTheme, why: &str) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     row()
         .key("proposal-stale")
         .w_full()
-        .px(10.0)
-        .py(7.0)
-        .radius(4.0)
+        .px(t.review.notice_padding_x)
+        .py(t.review.notice_padding_y)
+        .radius(t.review.notice_radius)
         .fill(c.danger.bg)
-        .border(1.0, c.danger.border)
+        .border(t.border_width, c.danger.border)
         .child(
             text(format!(
                 "This change can't be applied any more ({}). You can only reject it.",
@@ -1076,15 +1117,16 @@ pub(crate) fn stale_notice(theme: &EditorTheme, why: &str) -> El {
 /// Shown on a waiting change worked out again since it was first shown.
 pub(crate) fn changed_notice(theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     row()
         .key("proposal-changed")
         .w_full()
-        .px(10.0)
-        .py(7.0)
-        .radius(4.0)
+        .px(t.review.notice_padding_x)
+        .py(t.review.notice_padding_y)
+        .radius(t.review.notice_radius)
         .fill(c.warning.bg)
-        .border(1.0, c.warning.border)
+        .border(t.border_width, c.warning.border)
         .child(
             text(
                 "Changed since first shown: the note changed while this waited, so this is \
@@ -1128,12 +1170,12 @@ pub(crate) fn proposal_body(
             let show = |p: &Path| exact_text(theme, &p.to_string_lossy(), true);
             let mut out = col()
                 .w_full()
-                .px(14.0)
-                .py(10.0)
-                .gap(4.0)
+                .px(theme.sp(Space::S7))
+                .py(theme.sp(Space::S5))
+                .gap(theme.sp(Space::S2))
                 .child(
                     row()
-                        .gap(6.0)
+                        .gap(theme.sp(Space::S3))
                         .flex_wrap()
                         .child(show(from).font(k.ty.mono).color(c.text_base))
                         .child(text("→").font(k.ty.mono).color(c.text_faint))
@@ -1147,7 +1189,7 @@ pub(crate) fn proposal_body(
                     })
                     .font(k.ty.text_small)
                     .color(c.text_muted)
-                    .pt(4.0),
+                    .pt(theme.sp(Space::S2)),
                 );
             // A rename has no diff rows: `range` empty means as many as fit (50).
             let most = if range.is_empty() {

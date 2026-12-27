@@ -12,12 +12,14 @@ use rune_kit::{
 use crate::icons;
 use crate::state::agent_access::access_label;
 use crate::state::{AgentStatus, AppState, CUSTOM_PRESET, NoteJump};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use crate::views::exact_text::{exact_text, markers_in, revealed_text};
 use crate::views::review_window::{
     DiffLines, card_shows_whole, changed_notice, diff_rows, expiry_words, proposal_body,
     proposal_buttons, proposal_summary, request_words, stale_notice,
 };
+use doc_theme::{IconSize, Space};
 
 /// Most diff rows a card in the conversation draws (the review window shows all).
 const CARD_DIFF_ROWS: usize = 40;
@@ -58,8 +60,8 @@ fn settings_body(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let content = col()
         .w_full()
-        .padding(14.0)
-        .gap(12.0)
+        .padding(theme.sp(Space::S7))
+        .gap(theme.sp(Space::S6))
         .child(
             row()
                 .w_full()
@@ -96,6 +98,7 @@ fn settings_body(s: &AppState, theme: &EditorTheme) -> El {
 /// cover the agent panel's agent and terminal tools (`doc`, its MCP server) alike.
 fn access_section(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let access = s.api_access();
     let item = |level: ApiAccess, key: &'static str, detail: &'static str| {
@@ -108,7 +111,7 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
         .key("agent-access-level")
         .label("Agents can")
         .hide_label()
-        .gap(8.0)
+        .gap(theme.sp(Space::S4))
         .item(item(
             ApiAccess::Off,
             "agent-access-off",
@@ -135,7 +138,7 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
     let mut section = col()
         .key("agent-access")
         .w_full()
-        .gap(10.0)
+        .gap(theme.sp(Space::S5))
         .child(
             text("AGENTS CAN")
                 .font(k.ty.small_medium)
@@ -165,10 +168,9 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
             col()
                 .key("agent-access-not-a-sandbox")
                 .w_full()
-                .px(10.0)
-                .py(7.0)
-                .radius(6.0)
-                .fill(c.layer_01)
+                .boxed(&t.agent.note)
+                .px(t.agent.note.padding_x)
+                .py(t.agent.note.padding_y)
                 .child(small(
                     "Agents that run their own commands or file tools aren't limited by these \
                      settings: use the agent's own permission settings for those. These settings \
@@ -193,7 +195,7 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
             .key("agent-write-scope")
             .label("Where agents can change notes")
             .hide_label()
-            .gap(8.0)
+            .gap(theme.sp(Space::S4))
             .item(scope_item(
                 WriteScope::Anywhere,
                 "Anywhere in this vault",
@@ -212,9 +214,9 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
         row()
             .key("agent-reading-not-limited")
             .w_full()
-            .gap(6.0)
+            .gap(theme.sp(Space::S3))
             .center_y()
-            .child(rune::icon(&crate::icons::FOLDER, 12.0).color(c.icon_muted))
+            .child(rune::icon(&crate::icons::FOLDER, theme.icon(IconSize::Sm)).color(c.icon_muted))
             .child(
                 text("Reading isn't limited by folders: agents can read the whole vault.")
                     .font(k.ty.small_medium)
@@ -232,10 +234,9 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
             row()
                 .key("agent-folders-empty")
                 .w_full()
-                .px(10.0)
-                .py(7.0)
-                .radius(6.0)
-                .fill(c.layer_01)
+                .boxed(&t.agent.note)
+                .px(t.agent.note.padding_x)
+                .py(t.agent.note.padding_y)
                 .child(
                     text("No folders yet: agents can't change any note")
                         .font(k.ty.text_small)
@@ -245,13 +246,20 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
     }
     for folder in rows {
         let remove = folder.name.clone();
-        let mut name = row().gap(6.0).center_y().shrink().min_w(0.0).child(
-            rune::icon(&crate::icons::FOLDER, 12.0).color(if folder.missing {
-                c.icon_faint
-            } else {
-                c.icon_muted
-            }),
-        );
+        let mut name = row()
+            .gap(theme.sp(Space::S3))
+            .center_y()
+            .shrink()
+            .min_w(0.0)
+            .child(
+                rune::icon(&crate::icons::FOLDER, theme.icon(IconSize::Sm)).color(
+                    if folder.missing {
+                        c.icon_faint
+                    } else {
+                        c.icon_muted
+                    },
+                ),
+            );
         name = name.child(
             text(format!("{}/", folder.name))
                 .font(k.ty.mono)
@@ -274,15 +282,13 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
             row()
                 .key(format!("agent-folder-{}", folder.name))
                 .w_full()
-                .pl(10.0)
-                .pr(4.0)
-                .py(3.0)
-                .gap(8.0)
-                .radius(6.0)
+                .boxed(&t.agent.folder_row)
+                .pl(t.agent.folder_row.padding_x)
+                .pr(t.agent.folder_row_padding_right)
+                .py(t.agent.folder_row.padding_y)
+                .gap(t.agent.folder_row.gap)
                 .center_y()
                 .justify_between()
-                .fill(c.layer_01)
-                .border(1.0, c.border_muted.alpha(0.6))
                 .child(name)
                 .child(
                     Button::new("Remove")
@@ -298,7 +304,7 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
     section = section.child(
         row()
             .w_full()
-            .gap(6.0)
+            .gap(theme.sp(Space::S3))
             .center_y()
             .child(
                 row().grow(1.0).min_w(0.0).child(
@@ -337,7 +343,7 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
         let mut chips = row()
             .key("agent-folder-suggestions")
             .w_full()
-            .gap(6.0)
+            .gap(theme.sp(Space::S3))
             .flex_wrap();
         for folder in suggestions {
             let add = folder.clone();
@@ -345,12 +351,8 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
                 k.interactive(
                     row()
                         .key(format!("agent-folder-suggest-{folder}"))
-                        .px(8.0)
-                        .py(3.0)
-                        .gap(4.0)
-                        .radius(999.0)
+                        .surface(&t.agent.suggestion)
                         .center_y()
-                        .fill(c.layer_02)
                         .child(text("+").font(k.ty.small_medium).color(c.text_faint))
                         .child(text(folder).font(k.ty.small).color(c.text_muted))
                         .on_press(move |s: &mut AppState| {
@@ -370,7 +372,7 @@ fn message_body(theme: &EditorTheme, message: &str) -> El {
         .key("agent-message")
         .w_full()
         .grow(1.0)
-        .padding(16.0)
+        .padding(theme.sp(Space::S8))
         .child(
             text(message)
                 .font(k.ty.text_small)
@@ -381,6 +383,7 @@ fn message_body(theme: &EditorTheme, message: &str) -> El {
 
 fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let status = &s.agent.status;
     let dot_color = match status {
@@ -397,7 +400,7 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
         .or_else(|| selected_name(s))
         .unwrap_or_else(|| "Coding agent".into());
 
-    let mut actions = row().gap(4.0).center_y();
+    let mut actions = row().gap(theme.sp(Space::S2)).center_y();
     let running = s.agent.handle.is_some();
     if matches!(status, AgentStatus::Working) {
         actions = actions.child(
@@ -496,18 +499,24 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
         .key("agent-status-bar")
         .w_full()
         .h(36.0)
-        .px(12.0)
-        .gap(8.0)
+        .px(theme.sp(Space::S6))
+        .gap(theme.sp(Space::S4))
         .center_y()
         .justify_between()
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(
             row()
-                .gap(7.0)
+                .gap(theme.t.agent.status_gap)
                 .center_y()
                 .shrink()
                 .min_w(0.0)
-                .child(row().w(7.0).h(7.0).radius(4.0).fill(dot_color))
+                .child(
+                    row()
+                        .w(t.agent.status_dot)
+                        .h(t.agent.status_dot)
+                        .radius(t.agent.status_dot_radius)
+                        .fill(dot_color),
+                )
                 .child(
                     text(name)
                         .font(k.ty.ui_medium)
@@ -557,8 +566,8 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
 
     let mut content = col()
         .w_full()
-        .padding(14.0)
-        .gap(12.0)
+        .padding(theme.sp(Space::S7))
+        .gap(theme.sp(Space::S6))
         .child(
             text("Work on notes with an AI agent")
                 .font(k.ty.ui_medium)
@@ -643,7 +652,7 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
         content = content.child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(theme.sp(Space::S4))
                 .center_y()
                 .justify_between()
                 .child(
@@ -715,20 +724,16 @@ fn choice_card(
     on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let badge = if found {
-        row()
-            .px(6.0)
-            .py(2.0)
-            .radius(999.0)
-            .fill(c.success.bg)
-            .child(
-                text("Installed")
-                    .font(k.ty.small_medium)
-                    .color(c.success.fg),
-            )
+        row().pill_box(&t.pill).fill(c.success.bg).child(
+            text("Installed")
+                .font(k.ty.small_medium)
+                .color(c.success.fg),
+        )
     } else {
-        row().px(6.0).py(2.0).radius(999.0).fill(c.layer_02).child(
+        row().pill_box(&t.pill).fill(c.layer_02).child(
             text("Not found")
                 .font(k.ty.small_medium)
                 .color(c.text_faint),
@@ -738,28 +743,25 @@ fn choice_card(
         row()
             .key(key.to_string())
             .w_full()
-            .px(10.0)
-            .py(8.0)
-            .gap(8.0)
-            .radius(8.0)
+            .surface(&t.agent.choice)
             .center_y()
             .justify_between()
             .fill(if selected {
-                theme.accent.alpha(0.10)
+                t.card.selected_fill
             } else {
-                c.layer_01
+                t.agent.choice.fill
             })
             .border(
-                1.0,
+                t.agent.choice.border_width,
                 if selected {
-                    theme.accent.alpha(0.7)
+                    t.card.selected_border
                 } else {
-                    c.border_muted.alpha(0.6)
+                    t.agent.choice.border
                 },
             )
             .child(
                 col()
-                    .gap(2.0)
+                    .gap(theme.sp(Space::S1))
                     .shrink()
                     .min_w(0.0)
                     .child(
@@ -782,7 +784,10 @@ fn choice_card(
 fn transcript_body(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let mut items = col().w_full().padding(12.0).gap(10.0);
+    let mut items = col()
+        .w_full()
+        .padding(theme.sp(Space::S6))
+        .gap(theme.sp(Space::S5));
 
     for (idx, item) in s.agent.transcript.items.iter().enumerate() {
         items = items.child(item_view(s, theme, idx, item));
@@ -893,29 +898,27 @@ fn transcript_body(s: &AppState, theme: &EditorTheme) -> El {
 }
 
 fn card(theme: &EditorTheme, key: &str, accent: rune::Color) -> El {
-    let c = &theme.kit.c;
+    let t = &theme.t;
     col()
         .key(key.to_string())
         .w_full()
-        .padding(10.0)
-        .gap(6.0)
-        .radius(8.0)
-        .fill(c.layer_01)
-        .border(1.0, accent.alpha(0.6))
+        .surface(&t.agent.card)
+        .border(
+            t.agent.card.border_width,
+            accent.alpha(t.agent.card_border_alpha),
+        )
 }
 
 fn item_view(s: &AppState, theme: &EditorTheme, idx: usize, item: &TranscriptItem) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     match item {
         TranscriptItem::User { text: msg, context } => {
             let mut bubble = col()
                 .key(format!("agent-item-{idx}"))
                 .w_full()
-                .padding(10.0)
-                .gap(4.0)
-                .radius(10.0)
-                .fill(c.layer_02)
+                .surface(&t.agent.bubble)
                 .child(
                     text(msg.clone())
                         .font(k.ty.text_small)
@@ -951,8 +954,8 @@ fn item_view(s: &AppState, theme: &EditorTheme, idx: usize, item: &TranscriptIte
             col()
                 .key(format!("agent-item-{idx}"))
                 .w_full()
-                .px(10.0)
-                .border_sides([2.0, 0.0, 0.0, 0.0], c.border_muted)
+                .px(theme.sp(Space::S5))
+                .rule(edges::TOP, theme.t.agent.thought_rule, c.border_muted)
                 .child(text(shown).font(k.ty.small).color(c.text_faint).wrap())
         }
         TranscriptItem::Tool(tool) => tool_view(s, theme, idx, tool),
@@ -969,7 +972,7 @@ fn item_view(s: &AppState, theme: &EditorTheme, idx: usize, item: &TranscriptIte
                     row()
                         .key(format!("agent-plan-{idx}-{i}"))
                         .w_full()
-                        .gap(6.0)
+                        .gap(theme.sp(Space::S3))
                         .child(text("•").font(k.ty.text_small).color(color))
                         .child(
                             text(e.content.clone())
@@ -1018,12 +1021,12 @@ fn tool_view(s: &AppState, theme: &EditorTheme, idx: usize, tool: &ToolEntry) ->
     let mut entry = card(theme, &format!("agent-item-{idx}"), c.border_muted).child(
         row()
             .w_full()
-            .gap(6.0)
+            .gap(theme.sp(Space::S3))
             .center_y()
             .justify_between()
             .child(
                 row()
-                    .gap(6.0)
+                    .gap(theme.sp(Space::S3))
                     .center_y()
                     .shrink()
                     .min_w(0.0)
@@ -1050,7 +1053,7 @@ fn tool_view(s: &AppState, theme: &EditorTheme, idx: usize, tool: &ToolEntry) ->
         let line = row()
             .key(format!("agent-diff-{idx}-{i}"))
             .w_full()
-            .gap(8.0)
+            .gap(theme.sp(Space::S4))
             .justify_between()
             .child(text(label).font(k.ty.mono).color(c.text_muted).truncate())
             .child(
@@ -1074,8 +1077,9 @@ fn tool_view(s: &AppState, theme: &EditorTheme, idx: usize, tool: &ToolEntry) ->
 
 fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
-    let mut heading = row().w_full().gap(6.0).center_y().child(
+    let mut heading = row().w_full().gap(theme.sp(Space::S3)).center_y().child(
         text("Permission needed")
             .font(k.ty.small_medium)
             .color(c.warning.fg),
@@ -1085,8 +1089,8 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
             text(tool_kind_label(kind))
                 .font(k.ty.small)
                 .color(c.text_faint)
-                .px(5.0)
-                .radius(4.0)
+                .px(t.agent.kind_tag_padding_x)
+                .radius(t.agent.kind_tag_radius)
                 .fill(c.layer_02),
         );
     }
@@ -1112,7 +1116,7 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
         );
     }
     if !p.locations.is_empty() {
-        let mut where_ = col().w_full().gap(1.0);
+        let mut where_ = col().w_full().gap(theme.sp(Space::Hair));
         for loc in &p.locations {
             where_ = where_.child(
                 exact_text(theme, &s.agent_display_path(loc), true)
@@ -1146,10 +1150,8 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
                 col()
                     .key(format!("agent-perm-{idx}-raw"))
                     .w_full()
-                    .max_h(220.0)
-                    .padding(8.0)
-                    .radius(6.0)
-                    .fill(c.layer_02)
+                    .max_h(t.agent.raw_max_height)
+                    .surface(&t.agent.raw)
                     .scroll(ScrollSpec {
                         stick_bottom: false,
                     })
@@ -1207,7 +1209,7 @@ pub(crate) fn choice_resolved(kind: acp::PermissionOptionKind) -> &'static str {
 fn permission_choices(theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let mut buttons = row().w_full().gap(6.0).flex_wrap();
+    let mut buttons = row().w_full().gap(theme.sp(Space::S3)).flex_wrap();
     let mut always = false;
     for (i, choice) in p.choices.iter().enumerate() {
         let (label, variant) = choice_label(choice.kind);
@@ -1233,7 +1235,7 @@ fn permission_choices(theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> E
         .filter(|ch| !ch.name.eq_ignore_ascii_case(choice_label(ch.kind).0))
         .map(|ch| format!("“{}”", ch.name))
         .collect();
-    let mut out = col().w_full().gap(3.0).child(buttons);
+    let mut out = col().w_full().gap(theme.t.agent.choices_gap).child(buttons);
     if always {
         out = out.child(
             text("Always allow: the agent may use this tool again without asking you (for how long is up to the agent).")
@@ -1282,6 +1284,7 @@ fn permission_diff(
     diff: &doc_agent::transcript::PermissionDiff,
 ) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let stats = if diff.replaces {
         format!("+{} −{}", diff.stats.added, diff.stats.removed)
@@ -1291,16 +1294,14 @@ fn permission_diff(
     let mut out = col()
         .key(format!("agent-perm-{idx}-diff-{d}"))
         .w_full()
-        .radius(6.0)
-        .fill(theme.sidebar_bg)
-        .border(1.0, c.border_muted)
-        .pb(4.0)
+        .boxed(&t.agent.diff)
+        .pb(t.agent.diff.padding_y)
         .child(
             row()
                 .w_full()
-                .px(8.0)
-                .py(4.0)
-                .gap(6.0)
+                .px(theme.sp(Space::S4))
+                .py(theme.sp(Space::S2))
+                .gap(theme.sp(Space::S3))
                 .center_y()
                 .child(
                     exact_text(theme, &s.agent_display_path(&diff.path), true)
@@ -1334,7 +1335,7 @@ fn permission_diff(
                     text(format!("… {} more rows", rows.items.len() - shown))
                         .font(k.ty.small)
                         .color(c.warning.fg)
-                        .px(8.0),
+                        .px(theme.sp(Space::S4)),
                 );
             }
         }
@@ -1360,7 +1361,7 @@ fn permission_diff(
                 text(what)
                     .font(k.ty.small)
                     .color(c.warning.fg)
-                    .px(8.0)
+                    .px(theme.sp(Space::S4))
                     .key(format!("agent-perm-{idx}-diff-{d}-too-large")),
             );
         }
@@ -1372,13 +1373,14 @@ fn permission_diff(
 /// when the whole change shows on the card; otherwise Review shows all of it.
 fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals::Proposal) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let (what, lines) = proposal_summary(p);
     let mut card = card(theme, &format!("agent-proposal-{}", p.id), theme.accent)
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(theme.sp(Space::S3))
                 .center_y()
                 .child(
                     text("Waiting for you")
@@ -1391,7 +1393,7 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(theme.sp(Space::S3))
                 .center_y()
                 .child(
                     exact_text(
@@ -1417,10 +1419,8 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
     let whole = card_shows_whole(s, p, CARD_DIFF_ROWS);
     let mut diff = col()
         .w_full()
-        .radius(6.0)
-        .fill(theme.sidebar_bg)
-        .border(1.0, c.border_muted)
-        .pb(4.0)
+        .boxed(&t.agent.diff)
+        .pb(t.agent.diff.padding_y)
         .child(proposal_body(
             s,
             theme,
@@ -1436,14 +1436,14 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
             ))
             .font(k.ty.small)
             .color(c.warning.fg)
-            .px(14.0)
-            .py(4.0),
+            .px(theme.sp(Space::S7))
+            .py(theme.sp(Space::S2)),
         );
     }
     card.child(diff).child(
         row()
             .w_full()
-            .gap(6.0)
+            .gap(theme.sp(Space::S3))
             .center_y()
             .child(proposal_buttons(s, theme, p, "agent-proposal", whole))
             .child(
@@ -1471,7 +1471,7 @@ fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
     let changes = s.agent.changes.changes();
-    let mut list = col().w_full().gap(4.0);
+    let mut list = col().w_full().gap(theme.sp(Space::S2));
     for (i, change) in changes.iter().enumerate() {
         let stats = s.change_stats(change);
         let summary = if change.is_new_file() {
@@ -1481,7 +1481,7 @@ fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
         };
         let rel_open = change.rel_path.clone();
         let rel_revert = change.rel_path.clone();
-        let mut actions = row().gap(2.0).center_y();
+        let mut actions = row().gap(theme.sp(Space::S1)).center_y();
         if change.reverted {
             actions = actions.child(text("Reverted").font(k.ty.small).color(c.text_faint));
         } else {
@@ -1524,7 +1524,7 @@ fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
             row()
                 .key(format!("agent-change-{i}"))
                 .w_full()
-                .gap(6.0)
+                .gap(theme.sp(Space::S3))
                 .center_y()
                 .justify_between()
                 .child(
@@ -1549,10 +1549,10 @@ fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
     col()
         .key("agent-changes")
         .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(6.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .px(theme.sp(Space::S6))
+        .py(theme.sp(Space::S4))
+        .gap(theme.sp(Space::S3))
+        .rule(edges::TOP, theme.hairline(), c.border_muted)
         .child(
             row()
                 .w_full()
@@ -1565,7 +1565,7 @@ fn changes_section(s: &AppState, theme: &EditorTheme) -> El {
                 )
                 .child(
                     row()
-                        .gap(2.0)
+                        .gap(theme.sp(Space::S1))
                         .center_y()
                         .child(
                             Button::new("Review all")
@@ -1649,12 +1649,12 @@ fn composer(s: &AppState, theme: &EditorTheme) -> El {
     col()
         .key("agent-composer")
         .w_full()
-        .padding(10.0)
-        .gap(6.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .padding(theme.sp(Space::S5))
+        .gap(theme.sp(Space::S3))
+        .rule(edges::TOP, theme.hairline(), c.border_muted)
         .child(
             row()
-                .gap(4.0)
+                .gap(theme.sp(Space::S2))
                 .center_y()
                 .child(text("Include").font(k.ty.small).color(c.text_faint))
                 .child(chip("Note", s.agent.include_note, "agent-chip-note", |s| {

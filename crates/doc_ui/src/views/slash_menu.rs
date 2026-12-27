@@ -5,6 +5,7 @@ use rune::{El, Tx, col, row, text};
 
 use crate::state::AppState;
 use crate::state::slash::SlashItem;
+use crate::style::Styled;
 use crate::theme::EditorTheme;
 
 const WIDTH: f32 = 280.0;
@@ -30,7 +31,7 @@ pub fn slash_menu_view(
 
     let line_h = 22.0;
     let rows = items.len().max(1).min(9) as f32;
-    let h = rows * ROW_H + 12.0;
+    let h = rows * ROW_H + 2.0 * theme.t.popover.menu.padding_y;
     let (ww, wh) = window_size;
     let x = (tx_ + px).min(ww - WIDTH - 8.0).max(8.0);
     let below = ty + py + line_h;
@@ -45,12 +46,12 @@ pub fn slash_menu_view(
         Some(key) => format!("window-editor-{key}"),
         None => "doc-editor".to_owned(),
     };
-    let mut list = col().gap(0.0).padding(6.0);
+    let mut list = col().padding(theme.t.popover.menu.padding_y);
     if items.is_empty() {
         list = list.child(
             row()
                 .h(ROW_H)
-                .px(8.0)
+                .px(theme.t.popover.menu_row_padding_x)
                 .center_y()
                 .child(text("No matching blocks").font(k.ty.ui).color(c.text_faint)),
         );
@@ -64,10 +65,8 @@ pub fn slash_menu_view(
             None => "slash-menu-main".to_owned(),
         })
         .w(WIDTH)
-        .max_h(9.0 * ROW_H + 12.0)
-        .radius(10.0)
-        .fill(c.surface_raised)
-        .border(1.0, c.border_base)
+        .max_h(9.0 * ROW_H + 2.0 * theme.t.popover.menu.padding_y)
+        .boxed(&theme.t.popover.menu)
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
@@ -94,10 +93,10 @@ fn item_row(
     let mut r = row()
         .key(key)
         .h(ROW_H)
-        .px(8.0)
-        .gap(10.0)
+        .px(theme.t.popover.menu_row_padding_x)
+        .gap(theme.t.popover.menu_row_gap)
         .center_y()
-        .radius(6.0)
+        .radius(theme.t.popover.menu_row_radius)
         .child(text(it.name).font(k.ty.ui).color(c.text_base))
         .child(col().grow(1.0))
         .child(
@@ -119,7 +118,7 @@ fn item_row(
             tx.focus(&editor, false);
         });
     if on {
-        r = r.fill(theme.accent.alpha(0.18));
+        r = r.fill(theme.t.row.selected_fill);
     }
     k.interactive(r)
 }

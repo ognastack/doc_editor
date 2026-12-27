@@ -385,6 +385,14 @@ group! {
         value sheet_width: f32,
         /// Between a form dialog's parts (it has an input).
         value form_gap: f32,
+        /// A dialog with several fields: its width, the gap between its fields, and between a
+        /// field's label and its control.
+        value form_width: f32,
+        value clip_width: f32,
+        value fields_gap: f32,
+        value label_gap: f32,
+        /// A path shown as a field (where a new vault goes).
+        group location: BoxStyle<C>,
         /// The title row: its icon, and the gap after it.
         value icon: f32,
         value header_gap: f32,
@@ -588,6 +596,8 @@ group! {
         value focus_edge_width: f32,
         /// The label plate behind names.
         value label_fade: f32,
+        /// A label away from the focus, at this fraction of its opacity.
+        value dim_label_fade: f32,
         value label_padding_x: f32,
         value label_radius: f32,
     }
@@ -659,6 +669,8 @@ group! {
         group bar: BarTokens<C>,
         /// The smallest the canvas gets.
         value canvas_min_height: f32,
+        /// The footer's room above and below.
+        value footer_padding_y: f32,
     }
 }
 
@@ -703,6 +715,12 @@ group! {
         /// The running dot in the header.
         value status_dot: f32,
         value status_dot_radius: f32,
+        /// Between the dot and the agent's name.
+        value status_gap: f32,
+        /// The rule over the agent's thinking.
+        value thought_rule: f32,
+        /// Between a permission's buttons and the note under them.
+        value choices_gap: f32,
         /// A choice of agent.
         group choice: BoxStyle<C>,
         /// A card in the transcript; its edge is its accent at this opacity.
@@ -756,6 +774,73 @@ group! {
         value title_gap: f32,
         /// A link out of this note.
         group outgoing: BoxStyle<C>,
+    }
+}
+
+plain_group! {
+    /// The review and agent activity windows.
+    pub struct ReviewTokens {
+        /// A notice on a change (not undone, can't be applied, changed since shown); its colours
+        /// come from the state it reports.
+        value notice_padding_x: f32,
+        value notice_padding_y: f32,
+        value notice_gap: f32,
+        value notice_radius: f32,
+        /// An entry in the activity log.
+        value entry_padding_x: f32,
+        value entry_padding_y: f32,
+        value entry_gap: f32,
+        value entry_radius: f32,
+        /// The bar beside the selected change.
+        value selected_marker: f32,
+        /// The room above "all answered".
+        value answered_top: f32,
+        /// How far a refusal's reason is toned down toward muted text.
+        value reason_mix: f32,
+        /// How far added and removed lines' tints are mixed into the sidebar.
+        value diff_tint_mix: f32,
+    }
+}
+
+group! {
+    /// A non-note file shown in place of the editor (a table, a PDF, any file).
+    pub struct FileViewTokens {
+        /// A table's alternate rows.
+        color table_stripe,
+        /// A PDF page: its widest and its corners.
+        value page_max_width: f32,
+        value page_radius: f32,
+        /// The details card for a file with no preview.
+        group details: BoxStyle<C>,
+        value details_width: f32,
+        value details_icon: f32,
+    }
+}
+
+group! {
+    /// The left sidebar: the vault header, the file tree's panel and search results.
+    pub struct SidebarTokens {
+        /// The vault header row.
+        value header_padding_x: f32,
+        value header_padding_top: f32,
+        value header_padding_bottom: f32,
+        value header_gap: f32,
+        /// The vault switcher button (pulled left by its own padding, so its text lines up).
+        group switcher: BoxStyle<C>,
+        value switcher_icon: f32,
+        /// The room around the sidebar's tabs and their content.
+        value inset: f32,
+        value inset_bottom: f32,
+        /// A panel's body (files, search, tags): its room and the gap between its parts.
+        value body_padding: f32,
+        value body_gap: f32,
+        /// Search results: between files, within a file, and one matching line.
+        value result_spacing: f32,
+        value result_gap: f32,
+        value result_title_gap: f32,
+        value result_icon: f32,
+        group hit: BoxStyle<C>,
+        value hit_line_width: f32,
     }
 }
 
@@ -813,6 +898,9 @@ pub struct Tokens<C = crate::Rgba> {
     pub diagram: DiagramTokens<C>,
     pub callout: CalloutTokens<C>,
     pub drawing: DrawingTokens<C>,
+    pub sidebar: SidebarTokens<C>,
+    pub file_view: FileViewTokens<C>,
+    pub review: ReviewTokens,
     pub links: LinkTokens<C>,
     pub welcome: WelcomeTokens<C>,
     pub plugin_ui: PluginUiTokens<C>,
@@ -867,6 +955,9 @@ impl<C: Copy> Tokens<C> {
             diagram: self.diagram.map_colors(f),
             callout: self.callout.map_colors(f),
             drawing: self.drawing.map_colors(f),
+            sidebar: self.sidebar.map_colors(f),
+            file_view: self.file_view.map_colors(f),
+            review: self.review.map_colors(f),
             links: self.links.map_colors(f),
             welcome: self.welcome.map_colors(f),
             agent: self.agent.map_colors(f),

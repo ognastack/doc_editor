@@ -6,16 +6,18 @@ use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::icons;
 use crate::state::AppState;
+use crate::style::Styled;
 use crate::theme::EditorTheme;
 
 pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let new_btn = Button::new("New Vault…")
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Large)
-        .leading(icon(&icons::FOLDER_PLUS, 15.0).color(c.icon_contrast))
+        .leading(icon(&icons::FOLDER_PLUS, t.welcome.action_icon).color(c.icon_contrast))
         .on_press(|s: &mut AppState, tx: &mut Tx| s.execute_command(core_commands::NEW_VAULT, tx))
         .build(k)
         .key("welcome-new-vault");
@@ -23,22 +25,25 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
     let open_btn = Button::new("Open Folder as Vault…")
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Large)
-        .leading(icon(&icons::FOLDER_OPEN, 15.0).color(c.icon_base))
+        .leading(icon(&icons::FOLDER_OPEN, t.welcome.action_icon).color(c.icon_base))
         .on_press(|s: &mut AppState, tx: &mut Tx| s.execute_command(core_commands::OPEN_VAULT, tx))
         .build(k)
         .key("welcome-open-vault");
 
-    let mut actions = col()
-        .w_full()
-        .gap(10.0)
-        .child(row().gap(10.0).center_y().child(new_btn).child(open_btn));
+    let mut actions = col().w_full().gap(t.welcome.actions_gap).child(
+        row()
+            .gap(t.welcome.actions_gap)
+            .center_y()
+            .child(new_btn)
+            .child(open_btn),
+    );
 
     if let Some(demo_dir) = find_demo_vault_dir() {
         let demo_path = demo_dir.clone();
         let demo_btn = Button::new("Open Demo Vault")
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
-            .leading(icon(&icons::FILE_TEXT, 14.0).color(c.icon_muted))
+            .leading(icon(&icons::FILE_TEXT, t.row.icon).color(c.icon_muted))
             .on_press(move |s: &mut AppState| s.open_vault_path(demo_path.clone()))
             .build(k)
             .key("welcome-open-demo");
@@ -47,29 +52,25 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
 
     let mut card = col()
         .key("welcome-card")
-        .w(520.0)
+        .w(t.welcome.width)
         .max_w_full()
-        .padding(32.0)
-        .gap(20.0)
-        .radius(14.0)
-        .fill(c.bg_base)
-        .border(1.0, c.border_muted)
+        .surface(&t.welcome.card)
         .child(
             row()
-                .gap(12.0)
+                .gap(t.welcome.header_gap)
                 .center_y()
                 .child(
                     row()
-                        .size(40.0, 40.0)
-                        .radius(10.0)
+                        .size(t.welcome.logo, t.welcome.logo)
+                        .radius(t.welcome.logo_radius)
                         .center()
-                        .fill(theme.accent.alpha(0.16))
-                        .border(1.0, theme.accent.alpha(0.35))
-                        .child(icon(&icons::FILE_TEXT, 20.0).color(theme.accent)),
+                        .fill(t.welcome.logo_fill)
+                        .border(t.border_width, t.welcome.logo_border)
+                        .child(icon(&icons::FILE_TEXT, t.welcome.logo_icon).color(theme.accent)),
                 )
                 .child(
                     col()
-                        .gap(2.0)
+                        .gap(t.welcome.title_gap)
                         .child(text("Doc Editor").font(k.ty.body_medium).color(c.text_base))
                         .child(
                             text("Plain .md vaults with live native GPU preview powered by Rune")
@@ -82,7 +83,7 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
 
     let recent = &s.recent_vaults;
     if !recent.is_empty() {
-        let mut recent_list = col().w_full().gap(6.0).child(
+        let mut recent_list = col().w_full().gap(t.welcome.recent_gap).child(
             text("Recent Vaults")
                 .font(k.ty.text_xsmall_medium)
                 .color(c.text_muted),
@@ -99,19 +100,14 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
                 row()
                     .key(format!("recent-vault-{idx}"))
                     .w_full()
-                    .px(12.0)
-                    .py(9.0)
-                    .radius(8.0)
-                    .fill(c.layer_01)
-                    .border(1.0, c.border_muted.alpha(0.6))
-                    .gap(10.0)
+                    .surface(&t.welcome.recent_row)
                     .center_y()
-                    .child(icon(&icons::FOLDER_OPEN, 15.0).color(c.icon_muted))
+                    .child(icon(&icons::FOLDER_OPEN, t.welcome.recent_icon).color(c.icon_muted))
                     .child(
                         col()
                             .grow(1.0)
                             .min_w(0.0)
-                            .gap(1.0)
+                            .gap(t.row.line_gap)
                             .child(
                                 text(name)
                                     .font(k.ty.ui_medium)
@@ -132,7 +128,7 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
         .w_full()
         .h_full()
         .center()
-        .padding(24.0)
+        .padding(t.popover.margin_x)
         .fill(theme.preview_bg)
         .child(card)
 }

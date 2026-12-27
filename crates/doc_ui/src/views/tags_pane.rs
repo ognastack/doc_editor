@@ -7,11 +7,13 @@ use crate::icons;
 use crate::state::AppState;
 use crate::state::tags::{TAG_NOTES_SHOWN, TAGS_FILTER_KEY, current_heading, filter_tag_rows};
 use crate::theme::EditorTheme;
+use doc_theme::Space;
 
 /// Every tag in the vault, nested tags under their parents. A click lists a tag's notes under
 /// it; a click on a note opens it.
 pub fn tags_panel(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let filter = TextInput::new(&s.tags_panel.filter)
@@ -23,7 +25,11 @@ pub fn tags_panel(s: &AppState, theme: &EditorTheme) -> El {
         .key(TAGS_FILTER_KEY);
 
     let rows = filter_tag_rows(&s.tags_panel.rows, &s.tags_panel.filter.text);
-    let mut list = col().key("tags-list").w_full().gap(1.0).pb(12.0);
+    let mut list = col()
+        .key("tags-list")
+        .w_full()
+        .gap(t.tree_row.spacing)
+        .pb(t.panel.padding);
     if s.tags_panel.rows.is_empty() {
         list = list.child(
             text("No tags yet. Add #tags to notes, or tags: in their front matter.")
@@ -41,23 +47,23 @@ pub fn tags_panel(s: &AppState, theme: &EditorTheme) -> El {
     for r in rows {
         let open = s.tags_panel.open.contains(&r.tag);
         let tag = r.tag.clone();
-        let indent = 8.0 + 14.0 * r.depth as f32;
+        let indent = t.tree_row.padding_left + t.tree_row.indent * r.depth as f32;
         let tag_row = k.interactive(
             row()
                 .key(format!("tag:{}", r.tag))
                 .w_full()
                 .pl(indent)
-                .pr(8.0)
-                .py(5.0)
-                .gap(6.0)
-                .radius(6.0)
+                .pr(t.tree_row.padding_right)
+                .py(t.tree_row.padding_y)
+                .gap(t.tree_row.gap)
+                .radius(t.tree_row.radius)
                 .center_y()
                 .fill(if open {
-                    theme.accent.alpha(0.12)
+                    t.tree_row.open_fill
                 } else {
-                    c.layer_01.alpha(0.0)
+                    t.tree_row.rest_fill
                 })
-                .child(icon(&icons::HASH, 12.0).color(if open {
+                .child(icon(&icons::HASH, t.tree_row.icon).color(if open {
                     theme.accent
                 } else {
                     c.icon_muted
@@ -94,13 +100,13 @@ pub fn tags_panel(s: &AppState, theme: &EditorTheme) -> El {
                 let mut item = row()
                     .key(format!("tag-note:{i}:{}", r.tag))
                     .w_full()
-                    .pl(indent + 18.0)
-                    .pr(8.0)
-                    .py(4.0)
-                    .gap(6.0)
-                    .radius(6.0)
+                    .pl(indent + t.tree_row.child_indent)
+                    .pr(t.tree_row.padding_right)
+                    .py(t.tree_row.child_padding_y)
+                    .gap(t.tree_row.gap)
+                    .radius(t.tree_row.radius)
                     .center_y()
-                    .child(icon(&icons::FILE_TEXT, 12.0).color(theme.accent))
+                    .child(icon(&icons::FILE_TEXT, t.tree_row.icon).color(theme.accent))
                     .child(
                         text(title)
                             .font(k.ty.text_small)
@@ -118,11 +124,15 @@ pub fn tags_panel(s: &AppState, theme: &EditorTheme) -> El {
             }
             if more > 0 {
                 list = list.child(
-                    row().w_full().pl(indent + 18.0).py(4.0).child(
-                        text(format!("{more} more"))
-                            .font(k.ty.small)
-                            .color(c.text_faint),
-                    ),
+                    row()
+                        .w_full()
+                        .pl(indent + t.tree_row.child_indent)
+                        .py(t.tree_row.child_padding_y)
+                        .child(
+                            text(format!("{more} more"))
+                                .font(k.ty.small)
+                                .color(c.text_faint),
+                        ),
                 );
             }
         }
@@ -134,9 +144,9 @@ pub fn tags_panel(s: &AppState, theme: &EditorTheme) -> El {
         .h_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(8.0)
-        .pb(8.0)
-        .gap(8.0)
+        .px(t.sidebar.body_padding)
+        .pb(t.sidebar.body_padding)
+        .gap(t.sidebar.body_gap)
         .child(filter)
         .child(
             col()
@@ -155,9 +165,10 @@ pub fn tags_panel(s: &AppState, theme: &EditorTheme) -> El {
 /// jumps there.
 pub fn outline_content(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let Some(buf) = s.active_buffer() else {
-        return col().w_full().padding(16.0).child(
+        return col().w_full().padding(theme.t.panel.empty_padding).child(
             text("Open a note to see its outline")
                 .font(k.ty.text_small)
                 .color(c.text_faint),
@@ -167,15 +178,15 @@ pub fn outline_content(s: &AppState, theme: &EditorTheme) -> El {
     let mut content = col()
         .key("outline-list")
         .w_full()
-        .padding(12.0)
-        .gap(1.0)
+        .padding(t.panel.padding)
+        .gap(t.tree_row.spacing)
         .child(
             text(format!("HEADINGS ({})", headings.len()))
                 .font(k.ty.small_medium)
                 .color(c.text_faint),
         );
     if headings.is_empty() {
-        return content.gap(6.0).child(
+        return content.gap(theme.sp(Space::S3)).child(
             text("This note has no headings. Lines starting with # are headings.")
                 .font(k.ty.text_small)
                 .color(c.text_faint)
@@ -195,15 +206,15 @@ pub fn outline_content(s: &AppState, theme: &EditorTheme) -> El {
                 row()
                     .key(format!("outline-item-{i}"))
                     .w_full()
-                    .pl(8.0 + 14.0 * depth)
-                    .pr(8.0)
-                    .py(5.0)
-                    .radius(6.0)
+                    .pl(t.tree_row.padding_left + t.tree_row.indent * depth)
+                    .pr(t.tree_row.padding_right)
+                    .py(t.tree_row.padding_y)
+                    .radius(t.tree_row.radius)
                     .center_y()
                     .fill(if is_here {
-                        theme.accent.alpha(0.18)
+                        t.tree_row.current_fill
                     } else {
-                        c.layer_01.alpha(0.0)
+                        t.tree_row.rest_fill
                     })
                     .child(
                         text(h.title.clone())

@@ -470,6 +470,11 @@ pub fn classic(dark: bool) -> Tokens {
             confirm_width: 400.0,
             sheet_width: 640.0,
             form_gap: 12.0,
+            form_width: 460.0,
+            clip_width: 480.0,
+            fields_gap: 16.0,
+            label_gap: 6.0,
+            location: boxed(p.bg, p.separator, 7.0, 10.0, 7.0, 8.0),
             icon: 16.0,
             header_gap: 8.0,
             title_gap: 2.0,
@@ -623,6 +628,7 @@ pub fn classic(dark: bool) -> Tokens {
             edge_width: 1.0,
             focus_edge_width: 1.6,
             label_fade: 0.85,
+            dim_label_fade: 0.5,
             label_padding_x: 3.0,
             label_radius: 3.0,
         },
@@ -664,6 +670,7 @@ pub fn classic(dark: bool) -> Tokens {
             separator_margin: 6.0,
             bar: bar(0.0, 12.0, 8.0, 4.0, p.sidebar),
             canvas_min_height: 120.0,
+            footer_padding_y: 5.0,
         },
         plugin_ui: PluginUiTokens {
             card: boxed(p.bg, p.separator.alpha(0.75), 9.0, 12.0, 12.0, 8.0),
@@ -702,6 +709,9 @@ pub fn classic(dark: bool) -> Tokens {
             },
             status_dot: 7.0,
             status_dot_radius: radius.sm,
+            status_gap: 7.0,
+            thought_rule: 2.0,
+            choices_gap: 3.0,
             choice: boxed(p.bg, p.separator.alpha(0.6), radius.lg, 10.0, 8.0, 8.0),
             card: boxed(p.bg, accent.alpha(0.6), radius.lg, 10.0, 10.0, 6.0),
             card_border_alpha: 0.6,
@@ -747,6 +757,140 @@ pub fn classic(dark: bool) -> Tokens {
             title_gap: 6.0,
             outgoing: boxed(p.bg, p.separator.alpha(0.5), 7.0, 10.0, 7.0, 8.0),
         },
+        review: ReviewTokens {
+            notice_padding_x: 10.0,
+            notice_padding_y: 7.0,
+            notice_gap: 6.0,
+            notice_radius: radius.sm,
+            entry_padding_x: 6.0,
+            entry_padding_y: 4.0,
+            entry_gap: 2.0,
+            entry_radius: radius.sm,
+            selected_marker: 2.0,
+            answered_top: 60.0,
+            reason_mix: 0.35,
+            diff_tint_mix: 0.35,
+        },
+        file_view: FileViewTokens {
+            table_stripe: p.bg.alpha(0.4),
+            page_max_width: 820.0,
+            page_radius: radius.xs,
+            details: boxed(p.bg, p.separator, radius.xl, 20.0, 20.0, 8.0),
+            details_width: 420.0,
+            details_icon: 28.0,
+        },
+        sidebar: SidebarTokens {
+            header_padding_x: 10.0,
+            header_padding_top: 8.0,
+            header_padding_bottom: 4.0,
+            header_gap: 6.0,
+            switcher: BoxStyle {
+                border_width: 0.0,
+                ..boxed(p.control_track, Rgba::TRANSPARENT, radius.md, 6.0, 4.0, 4.0)
+            },
+            switcher_icon: 12.0,
+            inset: 10.0,
+            inset_bottom: 6.0,
+            body_padding: 8.0,
+            body_gap: 8.0,
+            result_spacing: 10.0,
+            result_gap: 4.0,
+            result_title_gap: 6.0,
+            result_icon: 13.0,
+            hit: BoxStyle {
+                border_width: 0.0,
+                ..boxed(p.bg, Rgba::TRANSPARENT, radius.md, 8.0, 5.0, 8.0)
+            },
+            hit_line_width: 22.0,
+        },
         palette: p,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Density, IconSize, R, Source, Space};
+
+    #[test]
+    fn keeps_todays_app_colours_in_their_written_form() {
+        let dark = classic(true);
+        assert_eq!(dark.surface.editor, Rgba::srgb_u8(0x16, 0x17, 0x1c));
+        assert_eq!(dark.surface.sidebar, Rgba::srgb_u8(0x12, 0x13, 0x17));
+        let light = classic(false);
+        assert_eq!(light.surface.preview, Rgba::srgb_u8(0xff, 0xff, 0xff));
+        assert_eq!(light.surface.statusbar, Rgba::srgb_u8(0xf2, 0xf3, 0xf6));
+        assert!(matches!(dark.accent.base.source, Source::Oklch(_)));
+    }
+
+    #[test]
+    fn accents_are_todays() {
+        assert_eq!(classic(true).accent.base, Rgba::oklch(0.72, 0.16, 282.0));
+        assert_eq!(classic(false).accent.base, Rgba::oklch(0.52, 0.18, 282.0));
+    }
+
+    #[test]
+    fn scales_are_todays() {
+        let t = classic(true);
+        assert_eq!(t.density, Density::Regular);
+        let radii: Vec<f32> = [R::None, R::Xs, R::Sm, R::Md, R::Lg, R::Xl, R::Xxl, R::Full]
+            .into_iter()
+            .map(|r| t.r(r))
+            .collect();
+        assert_eq!(radii, [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 999.0]);
+        assert_eq!(t.sp(Space::Hair), 1.0);
+        assert_eq!(t.sp(Space::S3), 6.0);
+        assert_eq!(t.sp(Space::S40), 80.0);
+        let icons: Vec<f32> = [
+            IconSize::Xs,
+            IconSize::Sm,
+            IconSize::Md,
+            IconSize::Lg,
+            IconSize::Xl,
+        ]
+        .into_iter()
+        .map(|s| t.icon_px(s))
+        .collect();
+        assert_eq!(icons, [11.0, 12.0, 14.0, 16.0, 20.0]);
+    }
+
+    #[test]
+    fn parts_keep_todays_sizes() {
+        let t = classic(true);
+        assert_eq!(
+            (t.row.radius, t.row.padding_x, t.row.padding_y, t.row.gap),
+            (7.0, 10.0, 8.0, 10.0)
+        );
+        assert_eq!(t.row.selected_fill, t.accent.base.alpha(0.18));
+        assert_eq!(
+            (t.chip.padding_x, t.chip.padding_y, t.chip.radius),
+            (6.0, 2.0, 4.0)
+        );
+        assert_eq!(t.dialog.surface.radius, 12.0);
+        assert_eq!(t.dialog.surface.padding_x, 20.0);
+        assert_eq!(t.toolbar.top.height, 42.0);
+        assert_eq!(t.statusbar.bar.height, 26.0);
+        assert_eq!(t.panel.style, PanelStyle::Flat);
+        assert_eq!(t.drawing.page, Rgba::srgb_u8(0xff, 0xff, 0xff));
+    }
+
+    #[test]
+    fn terminal_has_sixteen_colours_per_mode() {
+        let dark = classic(true).terminal;
+        let light = classic(false).terminal;
+        assert_eq!(dark.ansi[1], Rgba::hex(0xf0636a));
+        assert_eq!(light.ansi[1], Rgba::hex(0xc4323c));
+        assert_ne!(dark.ansi, light.ansi);
+    }
+
+    #[test]
+    fn modes_differ_only_in_colour() {
+        let (dark, light) = (classic(true), classic(false));
+        assert!(dark.dark && !light.dark);
+        // Sizes are the same in both modes: map every colour to one value and compare.
+        let flat = |t: &Tokens| t.map_colors(|_| 0u8);
+        let (d, mut l) = (flat(&dark), flat(&light));
+        l.dark = d.dark;
+        assert_eq!(d, l);
     }
 }

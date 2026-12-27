@@ -16,11 +16,13 @@ use rune_kit::{Button, ButtonVariant, ControlSize, SegmentedControl, SplitPane, 
 use crate::plugin_ui;
 use crate::shortcuts::{self, primary};
 use crate::state::AppState;
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use crate::views::file_view::FileViewPlace;
 use crate::views::overlays::push_overlays;
 use crate::views::preview_pane::{PreviewHost, note_preview_view};
 use crate::windows::{MAIN_WINDOW, WindowContent, WindowEntry};
+use doc_theme::Space;
 
 /// Smallest content size of an extra window.
 const MIN_WINDOW_SIZE: (f32, f32) = (320.0, 240.0);
@@ -52,7 +54,8 @@ pub fn window_spec(entry: &WindowEntry, title: &str) -> SharedWindowSpec<AppStat
 
 /// Draws an extra window: its content, plus the app's overlays while it has focus.
 pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let theme = EditorTheme::build(s.theme_mode());
+    let theme = s.theme();
+    let theme: &EditorTheme = &theme;
     let key = cx.window_key().unwrap_or(MAIN_WINDOW).to_owned();
 
     let body = match s.windows.registry.get(&key) {
@@ -273,8 +276,8 @@ fn quick_capture_view(s: &AppState, key: &str, theme: &EditorTheme) -> El {
 
     let mut body = col()
         .w_full()
-        .padding(16.0)
-        .gap(10.0)
+        .padding(theme.sp(Space::S8))
+        .gap(theme.sp(Space::S5))
         .child(
             text(destination)
                 .font(k.ty.small)
@@ -290,7 +293,7 @@ fn quick_capture_view(s: &AppState, key: &str, theme: &EditorTheme) -> El {
             .w_full()
             .center_y()
             .justify_between()
-            .gap(8.0)
+            .gap(theme.sp(Space::S4))
             .child(
                 text(primary!("", "Return", " to capture, Esc to close"))
                     .font(k.ty.small)
@@ -329,7 +332,10 @@ fn plugin_window_view(
 ) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    let mut inner = col().w_full().padding(16.0).gap(12.0);
+    let mut inner = col()
+        .w_full()
+        .padding(theme.sp(Space::S8))
+        .gap(theme.sp(Space::S6));
     inner = match s.kernel.slots.find(plugin_id, slot_id) {
         Some(slot) => match &slot.rendered {
             Some(node) => inner.child(plugin_ui::render_ui_node(
@@ -415,11 +421,15 @@ fn note_window_view(
         .build(k)
         .key(format!("window-to-main-{key}"));
 
-    let mut title = row().items_center().gap(6.0).min_w(0.0).child(
-        text(buf.title.clone())
-            .font(k.ty.body_medium)
-            .color(c.text_base),
-    );
+    let mut title = row()
+        .items_center()
+        .gap(theme.sp(Space::S3))
+        .min_w(0.0)
+        .child(
+            text(buf.title.clone())
+                .font(k.ty.body_medium)
+                .color(c.text_base),
+        );
     if buf.conflict_on_disk {
         title = title.child(
             text("Changed on disk")
@@ -433,9 +443,9 @@ fn note_window_view(
         .key(format!("window-editor-header-{key}"))
         .w_full()
         .items_center()
-        .gap(8.0)
-        .px(12.0)
-        .py(6.0)
+        .gap(theme.sp(Space::S4))
+        .px(theme.sp(Space::S6))
+        .py(theme.sp(Space::S3))
         .fill(theme.chrome_bg)
         .child(title)
         .child(col().grow(1.0))
@@ -447,10 +457,10 @@ fn note_window_view(
             .key(format!("window-format-bar-{key}"))
             .w_full()
             .h(34.0)
-            .px(10.0)
+            .px(theme.sp(Space::S5))
             .center_y()
             .fill(theme.editor_bg)
-            .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+            .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
             .child(crate::views::format_toolbar::format_toolbar(
                 theme,
                 &w.view.edit.text,
@@ -578,8 +588,8 @@ fn probe_view(
         .key("probe-window")
         .w_full()
         .h_full()
-        .padding(24.0)
-        .gap(8.0)
+        .padding(theme.sp(Space::S12))
+        .gap(theme.sp(Space::S4))
         .child(
             text(label.to_owned())
                 .font(k.ty.body_medium)

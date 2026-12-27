@@ -11,8 +11,10 @@ use rune_kit::{
 use crate::icons;
 use crate::shortcuts::primary;
 use crate::state::{AppState, TabViewState};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use doc_kernel::DocumentBuffer;
+use doc_theme::Space;
 
 pub fn editor_pane_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
@@ -363,7 +365,7 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
 
     let find_row = row()
         .w_full()
-        .gap(6.0)
+        .gap(theme.sp(Space::S3))
         .center_y()
         .child(toggle_replace)
         .child(find_input)
@@ -388,11 +390,11 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
     let mut bar = col()
         .key("find-replace-bar")
         .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(6.0)
+        .px(theme.sp(Space::S5))
+        .py(theme.sp(Space::S4))
+        .gap(theme.sp(Space::S3))
         .fill(c.layer_01)
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(find_row);
 
     if s.find.replace_open {
@@ -432,8 +434,8 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
 
         let replace_row = row()
             .w_full()
-            .pl(30.0)
-            .gap(6.0)
+            .pl(theme.t.editor.replace_indent)
+            .gap(theme.sp(Space::S3))
             .center_y()
             .child(replace_input)
             .child(replace_btn)

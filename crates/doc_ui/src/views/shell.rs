@@ -15,6 +15,7 @@ use crate::icons;
 use crate::plugin_ui;
 use crate::shortcuts::{primary, shift_primary};
 use crate::state::{AppState, InspectorTab};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use crate::views::backlinks_pane::backlinks_view;
 use crate::views::editor_pane::editor_pane_view;
@@ -22,11 +23,13 @@ use crate::views::overlays::push_overlays;
 use crate::views::preview_pane::preview_pane_view;
 use crate::views::sidebar::sidebar_view;
 use crate::views::welcome::welcome_view;
+use doc_theme::Space;
 
 use crate::windows::MAIN_WINDOW;
 
 pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let theme = EditorTheme::build(s.theme_mode());
+    let theme = s.theme();
+    let theme: &EditorTheme = &theme;
     let mut layer = Vec::new();
 
     if !s.has_vault() {
@@ -81,6 +84,7 @@ fn top_bar_view(
     layer: &mut Vec<El>,
 ) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let toggle_sidebar = IconButton::new(&icons::SIDEBAR_LEFT)
@@ -250,12 +254,12 @@ fn top_bar_view(
     row()
         .key("top-bar")
         .w_full()
-        .h(42.0)
-        .px(10.0)
-        .gap(8.0)
+        .h(t.toolbar.top.height)
+        .px(t.toolbar.top.padding_x)
+        .gap(t.toolbar.top.gap)
         .center_y()
         .fill(theme.chrome_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         // Keep clear of the macOS window buttons drawn over this bar (0 in full screen and on
         // other platforms, where nothing is drawn there).
         .child(
@@ -277,7 +281,7 @@ fn top_bar_view(
         .child(view_switch)
         .child(
             row()
-                .gap(2.0)
+                .gap(t.toolbar.item_gap)
                 .center_y()
                 .child(quick_btn)
                 .child(cmd_btn)
@@ -364,6 +368,7 @@ fn workspace_body_view(
 
 fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     // A vault file that isn't a note shows in place of the editor (and its toolbar).
@@ -423,19 +428,19 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
         let trust_banner = row()
             .key("vault-trust-banner")
             .w_full()
-            .px(14.0)
-            .py(7.0)
-            .gap(10.0)
+            .px(t.banner.padding_x)
+            .py(t.banner.slim_padding_y)
+            .gap(t.banner.gap)
             .center_y()
             .justify_between()
             .fill(c.warning.bg)
-            .border_sides([0.0, 0.0, 1.0, 0.0], c.warning.border)
+            .rule(edges::BOTTOM, theme.hairline(), c.warning.border)
             .child(
                 row()
-                    .gap(8.0)
+                    .gap(t.banner.icon_gap)
                     .center_y()
                     .shrink()
-                    .child(icon(&icons::PLUG, 14.0).color(c.warning.icon))
+                    .child(icon(&icons::PLUG, t.banner.icon).color(c.warning.icon))
                     .child(
                         text(format!(
                             "Restricted Mode: {pending_trust_count} vault plugin(s) awaiting trust approval."
@@ -447,7 +452,7 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
             )
             .child(
                 row()
-                    .gap(6.0)
+                    .gap(t.banner.actions_gap)
                     .center_y()
                     .child(
                         Button::new("Review")
@@ -485,6 +490,7 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
 
 fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let breadcrumb = match s.active_buffer() {
@@ -492,7 +498,11 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
         None => "No note selected".to_string(),
     };
 
-    let mut right_tools = row().gap(4.0).center_y().shrink().min_w(0.0);
+    let mut right_tools = row()
+        .gap(t.toolbar.tools_gap)
+        .center_y()
+        .shrink()
+        .min_w(0.0);
     let edit = s
         .active_buffer()
         .and_then(|b| s.tab_views.get(&b.id))
@@ -508,7 +518,13 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
                 "main",
                 "doc-editor",
             ))
-            .child(col().w(1.0).h(16.0).mx(4.0).fill(c.border_muted))
+            .child(
+                col()
+                    .w(t.toolbar.separator_width)
+                    .h(t.toolbar.separator_height)
+                    .mx(t.toolbar.separator_margin)
+                    .fill(t.toolbar.separator),
+            )
             .child(
                 IconButton::new(&icons::SEARCH)
                     .variant(if s.find.open {
@@ -530,19 +546,19 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
     row()
         .key("note-toolbar")
         .w_full()
-        .h(34.0)
-        .px(14.0)
+        .h(t.toolbar.header.height)
+        .px(t.toolbar.header.padding_x)
         .center_y()
         .justify_between()
-        .gap(10.0)
+        .gap(t.toolbar.header.gap)
         .fill(theme.editor_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(
             row()
-                .gap(6.0)
+                .gap(t.toolbar.header_icon_gap)
                 .center_y()
                 .shrink()
-                .child(icon(&icons::FILE_TEXT, 13.0).color(c.icon_faint))
+                .child(icon(&icons::FILE_TEXT, t.toolbar.header_icon).color(c.icon_faint))
                 .child(
                     text(breadcrumb)
                         .font(k.ty.small_medium)
@@ -561,6 +577,7 @@ fn agent_changes_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
         return None;
     }
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let totals = s.change_totals();
     // Files still to review; once all were reviewed, the files left listed.
@@ -574,12 +591,10 @@ fn agent_changes_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
         k.interactive(
             row()
                 .key("status-agent-changes")
-                .px(6.0)
-                .py(2.0)
-                .radius(4.0)
-                .gap(5.0)
+                .chip(&t.statusbar.chip)
+                .gap(t.statusbar.chip.gap)
                 .center_y()
-                .child(icon(&icons::SPARKLE, 11.0).color(theme.accent))
+                .child(icon(&icons::SPARKLE, t.statusbar.chip.icon).color(theme.accent))
                 .child(text(label).font(k.ty.small_medium).color(c.text_muted))
                 .child(
                     text(format!("+{} −{}", totals.added, totals.removed))
@@ -600,17 +615,16 @@ fn proposals_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
         return None;
     }
     let k = &theme.kit;
+    let t = &theme.t;
     Some(
         k.interactive(
             row()
                 .key("status-agent-waiting")
-                .px(6.0)
-                .py(2.0)
-                .radius(4.0)
-                .gap(5.0)
+                .chip(&t.statusbar.chip)
+                .gap(t.statusbar.chip.gap)
                 .center_y()
-                .fill(theme.accent.alpha(0.14))
-                .child(icon(&icons::SPARKLE, 11.0).color(theme.accent))
+                .fill(t.statusbar.agent_fill)
+                .child(icon(&icons::SPARKLE, t.statusbar.chip.icon).color(theme.accent))
                 .child(
                     text(crate::state::proposals::waiting_label(n))
                         .font(k.ty.small_medium)
@@ -629,6 +643,7 @@ fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
         return None;
     }
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let access = s.api_access();
     let mut label = crate::state::agent_access::access_status_label(access);
@@ -653,12 +668,10 @@ fn agent_access_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
         k.interactive(
             row()
                 .key("status-agent-access")
-                .px(6.0)
-                .py(2.0)
-                .radius(4.0)
-                .gap(5.0)
+                .chip(&t.statusbar.chip)
+                .gap(t.statusbar.chip.gap)
                 .center_y()
-                .child(icon(&icons::SHIELD, 11.0).color(icon_color))
+                .child(icon(&icons::SHIELD, t.statusbar.chip.icon).color(icon_color))
                 .child(text(label).font(k.ty.small).color(c.text_muted))
                 .help("Access: what agents can do in this vault")
                 .on_press(|s: &mut AppState| s.open_agent_settings()),
@@ -674,14 +687,13 @@ fn agent_refusals_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
         return None;
     }
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     Some(
         k.interactive(
             row()
                 .key("status-agent-refusals")
-                .px(6.0)
-                .py(2.0)
-                .radius(4.0)
+                .chip(&t.statusbar.chip)
                 .fill(c.danger.bg)
                 .child(
                     text(format!(
@@ -702,6 +714,7 @@ fn agent_refusals_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
 
 fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let (sync_label, sync_color, cursor_label, counts_label, backlinks_count) =
@@ -738,12 +751,10 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
     let backlinks_pill = k.interactive(
         row()
             .key("status-backlinks-btn")
-            .px(6.0)
-            .py(2.0)
-            .radius(4.0)
-            .gap(4.0)
+            .chip(&t.statusbar.chip)
+            .gap(theme.sp(Space::S2))
             .center_y()
-            .child(icon(&icons::LINK, 11.0).color(theme.accent))
+            .child(icon(&icons::LINK, t.statusbar.chip.icon).color(theme.accent))
             .child(
                 text(format!("{backlinks_count} backlinks"))
                     .font(k.ty.small)
@@ -755,14 +766,19 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
     );
 
     let mut left_group = row()
-        .gap(10.0)
+        .gap(t.statusbar.group_gap)
         .center_y()
         .shrink()
         .child(
             row()
-                .gap(5.0)
+                .gap(t.statusbar.chip.gap)
                 .center_y()
-                .child(rune::el().size(6.0, 6.0).radius(3.0).fill(sync_color))
+                .child(
+                    rune::el()
+                        .size(t.statusbar.dot, t.statusbar.dot)
+                        .radius(t.statusbar.dot / 2.0)
+                        .fill(sync_color),
+                )
                 .child(text(sync_label).font(k.ty.small_medium).color(c.text_muted)),
         )
         .child(
@@ -815,18 +831,18 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
         return row()
             .key("status-bar")
             .w_full()
-            .h(26.0)
-            .px(12.0)
+            .h(t.statusbar.bar.height)
+            .px(t.statusbar.bar.padding_x)
             .center_y()
             .justify_between()
-            .gap(12.0)
+            .gap(t.statusbar.bar.gap)
             .fill(theme.status_bg)
-            .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+            .rule(edges::TOP, theme.hairline(), c.border_muted)
             .child(left_group)
             .child(text(about).font(k.ty.small).color(c.text_faint));
     }
 
-    let mut right_group = row().gap(10.0).center_y();
+    let mut right_group = row().gap(t.statusbar.group_gap).center_y();
     for slot in s.kernel.slots.by_location(SlotLocation::StatusBarRight) {
         if let Some(node) = &slot.rendered {
             right_group = right_group.child(plugin_ui::render_ui_node(
@@ -846,13 +862,13 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
     row()
         .key("status-bar")
         .w_full()
-        .h(26.0)
-        .px(12.0)
+        .h(t.statusbar.bar.height)
+        .px(t.statusbar.bar.padding_x)
         .center_y()
         .justify_between()
-        .gap(12.0)
+        .gap(t.statusbar.bar.gap)
         .fill(theme.status_bg)
-        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .rule(edges::TOP, theme.hairline(), c.border_muted)
         .child(left_group)
         .child(right_group)
 }

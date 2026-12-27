@@ -10,7 +10,9 @@ use rune_kit::{ControlSize, IconButton, IconButtonVariant};
 use crate::icons;
 use crate::state::AppState;
 use crate::state::drawing::{PadCanvas, PadTool, page_fit};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
+use doc_theme::{R, Space};
 
 /// Key of window `key`'s canvas.
 pub fn drawing_canvas_key(key: &str) -> String {
@@ -24,6 +26,7 @@ pub fn drawing_control_key(key: &str, control: &str) -> String {
 
 pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let Some(pad) = s.windows.drawing_pads.get(key) else {
         return col()
@@ -42,7 +45,7 @@ pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorT
             .w_full()
             .h_full()
             .center()
-            .gap(6.0)
+            .gap(theme.sp(Space::S3))
             .fill(theme.editor_bg)
             .child(text(err.clone()).font(k.ty.body).color(c.danger.fg).wrap())
             .child(
@@ -55,12 +58,12 @@ pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorT
     let mut bar = row()
         .key(format!("drawing-toolbar-{key}"))
         .w_full()
-        .px(12.0)
-        .py(8.0)
-        .gap(4.0)
+        .px(t.drawing.bar.padding_x)
+        .py(t.drawing.bar.padding_y)
+        .gap(t.drawing.bar.gap)
         .items_center()
-        .fill(theme.sidebar_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted);
+        .fill(t.drawing.bar.fill)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted);
 
     // Tools.
     let tools: [(PadTool, &'static rune::Icon, &str, &str); 6] = [
@@ -117,20 +120,24 @@ pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorT
         let wkey = key.to_owned();
         let on = pad.color == *hex && pad.tool != PadTool::Eraser;
         let swatch = row()
-            .w(18.0)
-            .h(18.0)
-            .radius(999.0)
+            .w(t.drawing.swatch)
+            .h(t.drawing.swatch)
+            .radius(t.radius.full)
             .fill(hex_color(hex))
             .border(
-                if on { 2.0 } else { 1.0 },
+                if on {
+                    t.drawing.swatch_chosen_border
+                } else {
+                    t.drawing.swatch_border
+                },
                 if on { c.text_base } else { c.border_muted },
             );
         let cell = row()
             .key(drawing_control_key(key, &format!("color-{i}")))
-            .w(26.0)
-            .h(26.0)
+            .w(t.drawing.cell)
+            .h(t.drawing.cell)
             .center()
-            .radius(6.0)
+            .radius(t.drawing.tool_radius)
             .label(format!("{name}{}", if on { " (chosen)" } else { "" }))
             .child(swatch);
         bar = bar.child(k.interactive(
@@ -144,18 +151,18 @@ pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorT
         let wkey = key.to_owned();
         let on = (pad.width - width).abs() < 0.01;
         let sample = row()
-            .w(16.0)
-            .h((width / 2.0 + 1.0).min(7.0))
-            .radius(4.0)
+            .w(t.drawing.sample_length)
+            .h((width / 2.0 + 1.0).min(t.drawing.sample_max))
+            .radius(t.drawing.sample_radius)
             .fill(if on { c.text_base } else { c.text_muted });
         let cell = row()
             .key(drawing_control_key(key, &format!("width-{i}")))
-            .w(28.0)
-            .h(26.0)
+            .w(t.drawing.width_cell)
+            .h(t.drawing.cell)
             .center()
-            .radius(6.0)
+            .radius(t.drawing.tool_radius)
             .fill(if on {
-                c.text_base.alpha(0.12)
+                t.drawing.tool_on
             } else {
                 Color::TRANSPARENT
             })
@@ -232,19 +239,23 @@ pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorT
     // The canvas.
     let live = pad.canvas.clone();
     let size_cell = pad.canvas_size.clone();
-    let desk = theme.editor_bg;
-    let edge = c.border_muted;
+    let look = PageLook {
+        desk: theme.editor_bg,
+        edge: c.border_muted,
+        page: theme.t.drawing.page,
+        fill_alpha: theme.t.drawing.fill_alpha,
+    };
     let wkey = key.to_owned();
     let canvas = col()
         .key(drawing_canvas_key(key))
         .w_full()
         .grow(1.0)
-        .min_h(120.0)
-        .clip_rounded(0.0)
+        .min_h(t.drawing.canvas_min_height)
+        .clip_rounded(theme.radius(R::None))
         .label(format!("Drawing canvas for {}", file.display()))
         .shape_with_live(&pad.rev, move |size, _scale, shape| {
             size_cell.set(size);
-            paint(shape, size, &live.borrow(), desk, edge)
+            paint(shape, size, &live.borrow(), look)
         })
         .on_drag(move |s: &mut AppState, d: &mut rune::Drag, _tx: &mut Tx| {
             let (at, size) = ([d.x, d.y], [d.w, d.h]);
@@ -257,10 +268,10 @@ pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorT
 
     let footer = row()
         .w_full()
-        .px(12.0)
-        .py(5.0)
+        .px(theme.sp(Space::S6))
+        .py(theme.t.drawing.footer_padding_y)
         .fill(theme.sidebar_bg)
-        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .rule(edges::TOP, theme.hairline(), c.border_muted)
         .child(
             text(format!("{} · saved after every stroke", file.display()))
                 .font(k.ty.text_small)
@@ -279,29 +290,43 @@ pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorT
 }
 
 fn separator(theme: &EditorTheme) -> El {
-    row().w(1.0).h(18.0).mx(6.0).fill(theme.kit.c.border_muted)
+    row()
+        .w(theme.t.border_width)
+        .h(theme.t.drawing.separator_height)
+        .mx(theme.t.drawing.separator_margin)
+        .fill(theme.t.toolbar.separator)
 }
 
 /// A `#rrggbb` colour (black when it isn't one).
 pub fn hex_color(hex: &str) -> Color {
     let [r, g, b] = parse_hex(hex).unwrap_or([0x1f, 0x23, 0x28]);
-    Color::srgb_u8(r, g, b)
+    Color::srgb_u8(r, g, b) // style-ok: a colour the user picked for their drawing
+}
+
+/// The colours a drawing is shown with: the desk around the page, the page's edge, the page,
+/// and how strongly filled shapes are tinted.
+#[derive(Clone, Copy)]
+struct PageLook {
+    desk: Color,
+    edge: Color,
+    page: Color,
+    fill_alpha: f32,
 }
 
 /// The desk, the page and its shapes, the stroke being drawn on top.
-fn paint(mut shape: Shape, size: [f32; 2], canvas: &PadCanvas, desk: Color, edge: Color) -> Shape {
+fn paint(mut shape: Shape, size: [f32; 2], canvas: &PadCanvas, look: PageLook) -> Shape {
     let d = &canvas.drawing;
     let (scale, origin) = page_fit(size, (d.width, d.height));
     let at = |p: [f32; 2]| [origin[0] + p[0] * scale, origin[1] + p[1] * scale];
-    shape = shape.rect([0.0, 0.0, size[0], size[1]], desk);
+    shape = shape.rect([0.0, 0.0, size[0], size[1]], look.desk);
     let page = [origin[0], origin[1], d.width * scale, d.height * scale];
     shape = shape.rect(
         [page[0] - 1.0, page[1] - 1.0, page[2] + 2.0, page[3] + 2.0],
-        edge,
+        look.edge,
     );
-    shape = shape.rect(page, Color::srgb_u8(0xff, 0xff, 0xff));
+    shape = shape.rect(page, look.page);
     for item in d.items.iter().chain(canvas.current.iter()) {
-        shape = paint_item(shape, item, &at, scale);
+        shape = paint_item(shape, item, &at, scale, look.fill_alpha);
     }
     shape
 }
@@ -311,6 +336,7 @@ fn paint_item(
     item: &Item,
     at: &impl Fn([f32; 2]) -> [f32; 2],
     scale: f32,
+    fill_alpha: f32,
 ) -> Shape {
     let color = hex_color(&item.color);
     let width = (item.width * scale).max(0.75);
@@ -350,7 +376,7 @@ fn paint_item(
                 .line_to(at([x0, y1]))
                 .close();
             if item.fill {
-                shape = shape.fill_path(&path, color.alpha(0.25));
+                shape = shape.fill_path(&path, color.alpha(fill_alpha));
             }
             shape = shape.stroke_path(&path, width, LineCap::Round, color);
         }
@@ -367,7 +393,7 @@ fn paint_item(
                 .collect();
             let path = rune::Path::new().polygon(pts);
             if item.fill {
-                shape = shape.fill_path(&path, color.alpha(0.25));
+                shape = shape.fill_path(&path, color.alpha(fill_alpha));
             }
             shape = shape.stroke_path(&path, width, LineCap::Round, color);
         }

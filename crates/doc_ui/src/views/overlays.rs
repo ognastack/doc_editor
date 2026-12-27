@@ -7,8 +7,10 @@ use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 
 use crate::icons;
 use crate::state::{AppState, NewItemKind, PaletteMode, VaultChange};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use crate::views::welcome::vault_display_path;
+use doc_theme::{IconSize, Space};
 
 /// Most rows a palette list shows.
 const PALETTE_ROWS: usize = 18;
@@ -55,6 +57,7 @@ pub(crate) fn backdrop_padding(window_h: f32) -> f32 {
 
 fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_h: f32) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     // Room above the palette: generous in the main window, little in a small extra one.
     let palette_top = (window_h * 0.12).clamp(8.0, 76.0);
@@ -85,7 +88,10 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         .build(k)
         .key("palette-input");
 
-    let mut items_col = col().w_full().gap(2.0).padding(6.0);
+    let mut items_col = col()
+        .w_full()
+        .gap(t.row.spacing)
+        .padding(t.popover.list_padding);
 
     match mode {
         PaletteMode::QuickSwitcher => {
@@ -103,23 +109,16 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                     row()
                         .key(format!("qs-item-{idx}"))
                         .w_full()
-                        .px(10.0)
-                        .py(8.0)
-                        .radius(7.0)
-                        .fill(if selected {
-                            theme.accent.alpha(0.18)
-                        } else {
-                            rune::Color::TRANSPARENT
-                        })
+                        .list_row(t, selected)
                         .justify_between()
                         .center_y()
-                        .gap(10.0)
+                        .gap(t.row.gap)
                         .child(
                             row()
-                                .gap(8.0)
+                                .gap(t.row.inner_gap)
                                 .center_y()
                                 .shrink()
-                                .child(icon(&icons::FILE_TEXT, 14.0).color(if selected {
+                                .child(icon(&icons::FILE_TEXT, t.row.icon).color(if selected {
                                     theme.accent
                                 } else {
                                     c.icon_muted
@@ -153,17 +152,10 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                     row()
                         .key("qs-create-new")
                         .w_full()
-                        .px(10.0)
-                        .py(8.0)
-                        .radius(7.0)
-                        .fill(if selected {
-                            theme.accent.alpha(0.18)
-                        } else {
-                            rune::Color::TRANSPARENT
-                        })
-                        .gap(8.0)
+                        .list_row(t, selected)
+                        .gap(t.row.inner_gap)
                         .center_y()
-                        .child(icon(&icons::FILE_PLUS, 14.0).color(theme.accent))
+                        .child(icon(&icons::FILE_PLUS, t.row.icon).color(theme.accent))
                         .child(
                             text(format!("Create note \"{query_trim}.md\""))
                                 .font(k.ty.ui_medium)
@@ -188,31 +180,22 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 let mut r = row()
                     .key(format!("cmd-item-{idx}"))
                     .w_full()
-                    .px(10.0)
-                    .py(8.0)
-                    .radius(7.0)
-                    .fill(if selected {
-                        theme.accent.alpha(0.18)
-                    } else {
-                        rune::Color::TRANSPARENT
-                    })
+                    .list_row(t, selected)
                     .justify_between()
                     .center_y()
-                    .gap(10.0)
+                    .gap(t.row.gap)
                     .child(
                         row()
-                            .gap(8.0)
+                            .gap(t.row.inner_gap)
                             .center_y()
                             .shrink()
                             .child(
                                 row()
-                                    .px(6.0)
-                                    .py(2.0)
-                                    .radius(4.0)
+                                    .chip(&t.chip)
                                     .fill(if is_plugin {
-                                        theme.accent.alpha(0.18)
+                                        t.chip.accent_fill
                                     } else {
-                                        c.layer_02
+                                        t.chip.fill
                                     })
                                     .child(text(cmd.category.clone()).font(k.ty.small).color(
                                         if is_plugin {
@@ -233,11 +216,9 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 if !cmd.shortcut.is_empty() {
                     r = r.child(
                         row()
-                            .px(6.0)
-                            .py(2.0)
-                            .radius(4.0)
-                            .fill(c.layer_02)
-                            .border(1.0, c.border_muted)
+                            .chip(&t.chip)
+                            .fill(t.chip.fill)
+                            .border(t.chip.border_width, t.chip.border)
                             .child(
                                 text(cmd.shortcut.clone())
                                     .font(k.ty.small)
@@ -273,17 +254,10 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 let mut r = row()
                     .key(format!("vs-item-{idx}"))
                     .w_full()
-                    .px(10.0)
-                    .py(8.0)
-                    .radius(7.0)
-                    .fill(if selected {
-                        theme.accent.alpha(0.18)
-                    } else {
-                        rune::Color::TRANSPARENT
-                    })
+                    .list_row(t, selected)
                     .center_y()
-                    .gap(10.0)
-                    .child(icon(&icons::FOLDER_OPEN, 14.0).color(if selected {
+                    .gap(t.row.gap)
+                    .child(icon(&icons::FOLDER_OPEN, t.row.icon).color(if selected {
                         theme.accent
                     } else {
                         c.icon_muted
@@ -292,7 +266,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                         col()
                             .grow(1.0)
                             .min_w(0.0)
-                            .gap(1.0)
+                            .gap(t.row.line_gap)
                             .child(
                                 text(name)
                                     .font(k.ty.ui_medium)
@@ -309,10 +283,8 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 if is_open {
                     r = r.child(
                         row()
-                            .px(6.0)
-                            .py(2.0)
-                            .radius(4.0)
-                            .fill(c.layer_02)
+                            .chip(&t.chip)
+                            .fill(t.chip.fill)
                             .child(text("Open").font(k.ty.small).color(c.text_muted)),
                     );
                 }
@@ -328,17 +300,10 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 row()
                     .key("vs-new-vault")
                     .w_full()
-                    .px(10.0)
-                    .py(8.0)
-                    .radius(7.0)
-                    .fill(if selected {
-                        theme.accent.alpha(0.18)
-                    } else {
-                        rune::Color::TRANSPARENT
-                    })
-                    .gap(10.0)
+                    .list_row(t, selected)
+                    .gap(t.row.gap)
                     .center_y()
-                    .child(icon(&icons::FOLDER_PLUS, 14.0).color(theme.accent))
+                    .child(icon(&icons::FOLDER_PLUS, t.row.icon).color(theme.accent))
                     .child(
                         text("New vault…")
                             .font(k.ty.ui_medium)
@@ -358,17 +323,10 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                 row()
                     .key("vs-open-folder")
                     .w_full()
-                    .px(10.0)
-                    .py(8.0)
-                    .radius(7.0)
-                    .fill(if selected {
-                        theme.accent.alpha(0.18)
-                    } else {
-                        rune::Color::TRANSPARENT
-                    })
-                    .gap(10.0)
+                    .list_row(t, selected)
+                    .gap(t.row.gap)
                     .center_y()
-                    .child(icon(&icons::FOLDER_OPEN, 14.0).color(theme.accent))
+                    .child(icon(&icons::FOLDER_OPEN, t.row.icon).color(theme.accent))
                     .child(
                         text("Open folder as vault…")
                             .font(k.ty.ui_medium)
@@ -387,17 +345,17 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
     let modal_card = k.elevate(
         col()
             .key("palette-card")
-            .w(560.0)
+            .w(t.popover.palette_width)
             .max_w_full()
             .max_h(fit_height(440.0, window_h, 48.0, 120.0))
-            .radius(12.0)
-            .fill(c.surface_raised)
-            .border(1.0, c.border_base)
+            .radius(t.popover.palette.radius)
+            .fill(t.popover.palette.fill)
+            .border(t.popover.palette.border_width, t.popover.palette.border)
             .child(
                 col()
                     .w_full()
-                    .padding(10.0)
-                    .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+                    .padding(t.popover.palette.padding_x)
+                    .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
                     .child(input),
             )
             .child(
@@ -422,7 +380,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         .h_full()
         .items_center()
         .pt(palette_top)
-        .px(24.0)
+        .px(t.popover.margin_x)
         .fill(c.scrim)
         .modal_trap()
         .on_press(|s: &mut AppState| s.close_palette())
@@ -444,31 +402,22 @@ fn template_picker_row_count(s: &AppState) -> usize {
 
 fn template_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
-    let row_fill = |selected: bool| {
-        if selected {
-            theme.accent.alpha(0.18)
-        } else {
-            rune::Color::TRANSPARENT
-        }
-    };
     if show_example_templates_row(s) {
         let folder = s.kernel.config.notes.templates_folder.display().to_string();
         let r = row()
             .key("tp-examples")
             .w_full()
-            .px(10.0)
-            .py(8.0)
-            .radius(7.0)
-            .fill(row_fill(s.palette.selected == 0))
+            .list_row(t, s.palette.selected == 0)
             .center_y()
-            .gap(10.0)
-            .child(icon(&icons::PLUS, 14.0).color(theme.accent))
+            .gap(t.row.gap)
+            .child(icon(&icons::PLUS, t.row.icon).color(theme.accent))
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
-                    .gap(1.0)
+                    .gap(t.row.line_gap)
                     .child(
                         text("Add example templates")
                             .font(k.ty.ui_medium)
@@ -490,7 +439,7 @@ fn template_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) ->
     let templates = s.template_picker_items();
     if templates.is_empty() {
         return items_col.child(
-            row().px(10.0).py(8.0).child(
+            row().px(t.row.padding_x).py(t.row.padding_y).child(
                 text("No template matches")
                     .font(k.ty.small)
                     .color(c.text_faint),
@@ -508,20 +457,17 @@ fn template_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) ->
         let r = row()
             .key(format!("tp-item-{idx}"))
             .w_full()
-            .px(10.0)
-            .py(8.0)
-            .radius(7.0)
-            .fill(row_fill(selected))
+            .list_row(t, selected)
             .justify_between()
             .center_y()
-            .gap(10.0)
+            .gap(t.row.gap)
             .child(
                 row()
-                    .gap(8.0)
+                    .gap(t.row.inner_gap)
                     .center_y()
                     .shrink()
                     .min_w(0.0)
-                    .child(icon(&icons::FILE_TEXT, 14.0).color(if selected {
+                    .child(icon(&icons::FILE_TEXT, t.row.icon).color(if selected {
                         theme.accent
                     } else {
                         c.icon_muted
@@ -548,6 +494,7 @@ fn template_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) ->
 /// "Cite Source…" rows: each source's title, with its site and clipped date.
 fn source_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let sources = s.source_picker_items();
     if sources.is_empty() {
@@ -558,8 +505,8 @@ fn source_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> E
         };
         return items_col.child(
             row()
-                .px(10.0)
-                .py(8.0)
+                .px(t.row.padding_x)
+                .py(t.row.padding_y)
                 .child(text(hint).font(k.ty.small).color(c.text_faint)),
         );
     }
@@ -578,17 +525,10 @@ fn source_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> E
         let r = row()
             .key(format!("src-item-{idx}"))
             .w_full()
-            .px(10.0)
-            .py(8.0)
-            .radius(7.0)
-            .fill(if selected {
-                theme.accent.alpha(0.18)
-            } else {
-                rune::Color::TRANSPARENT
-            })
+            .list_row(t, selected)
             .center_y()
-            .gap(10.0)
-            .child(icon(&icons::FILE_TEXT, 14.0).color(if selected {
+            .gap(t.row.gap)
+            .child(icon(&icons::FILE_TEXT, t.row.icon).color(if selected {
                 theme.accent
             } else {
                 c.icon_muted
@@ -597,7 +537,7 @@ fn source_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> E
                 col()
                     .grow(1.0)
                     .min_w(0.0)
-                    .gap(1.0)
+                    .gap(t.row.line_gap)
                     .child(
                         text(source.title.clone())
                             .font(k.ty.ui_medium)
@@ -736,6 +676,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
 
 fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let Some(prompt) = &s.tree.new_item else {
         return col();
@@ -782,16 +723,13 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
 
     let mut card = col()
         .key("new-item-card")
-        .w(420.0)
+        .w(t.dialog.width)
         .max_w_full()
-        .padding(20.0)
-        .gap(12.0)
-        .radius(12.0)
-        .fill(c.surface_raised)
-        .border(1.0, c.border_base)
+        .surface(&t.dialog.surface)
+        .gap(t.dialog.form_gap)
         .child(
             col()
-                .gap(2.0)
+                .gap(t.dialog.title_gap)
                 .child(text(title).font(k.ty.body_medium).color(c.text_base))
                 .child(text(subtitle).font(k.ty.small).color(c.text_muted)),
         )
@@ -806,7 +744,7 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
             row()
                 .w_full()
                 .justify_end()
-                .gap(8.0)
+                .gap(t.dialog.actions_gap)
                 .child(
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
@@ -842,6 +780,7 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
 
 fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let Some(target) = &s.dialogs.delete else {
         return col();
@@ -851,18 +790,14 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
     let card = k.elevate(
         col()
             .key("delete-confirm-card")
-            .w(400.0)
+            .w(t.dialog.confirm_width)
             .max_w_full()
-            .padding(20.0)
-            .gap(14.0)
-            .radius(12.0)
-            .fill(c.surface_raised)
-            .border(1.0, c.border_base)
+            .surface(&t.dialog.surface)
             .child(
                 row()
-                    .gap(8.0)
+                    .gap(t.dialog.header_gap)
                     .center_y()
-                    .child(icon(&icons::TRASH, 16.0).color(c.danger.icon))
+                    .child(icon(&icons::TRASH, t.dialog.icon).color(c.danger.icon))
                     .child(
                         text("Move to Trash?")
                             .font(k.ty.body_medium)
@@ -881,7 +816,7 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
                 row()
                     .w_full()
                     .justify_end()
-                    .gap(8.0)
+                    .gap(t.dialog.actions_gap)
                     .child(
                         Button::new("Cancel")
                             .variant(ButtonVariant::Ghost)
@@ -918,6 +853,7 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
 /// "Stop the agent?" prompt shown before a vault switch or close while an agent is running.
 fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let Some(change) = &s.dialogs.vault_change else {
         return col();
@@ -956,18 +892,14 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
     let card = k.elevate(
         col()
             .key("vault-change-card")
-            .w(420.0)
+            .w(t.dialog.width)
             .max_w_full()
-            .padding(20.0)
-            .gap(14.0)
-            .radius(12.0)
-            .fill(c.surface_raised)
-            .border(1.0, c.border_base)
+            .surface(&t.dialog.surface)
             .child(
                 row()
-                    .gap(8.0)
+                    .gap(t.dialog.header_gap)
                     .center_y()
-                    .child(icon(&icons::SPARKLE, 16.0).color(theme.accent))
+                    .child(icon(&icons::SPARKLE, t.dialog.icon).color(theme.accent))
                     .child(text(title).font(k.ty.body_medium).color(c.text_base)),
             )
             .child(text(body).font(k.ty.text_small).color(c.text_muted).wrap())
@@ -975,7 +907,7 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
                 row()
                     .w_full()
                     .justify_end()
-                    .gap(8.0)
+                    .gap(t.dialog.actions_gap)
                     .child(
                         Button::new("Cancel")
                             .variant(ButtonVariant::Ghost)
@@ -1011,6 +943,7 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
 
 fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window_h: f32) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let pad = backdrop_padding(window_h);
     let plugins = s.plugins.list_plugins();
@@ -1026,7 +959,7 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
     let has_vault_plugins = plugins.iter().any(|p| p.source_label == "Vault");
     let vault_trusted = s.is_current_vault_trusted();
 
-    let mut header_actions = row().gap(6.0).center_y();
+    let mut header_actions = row().gap(t.sp(Space::S3)).center_y();
     if pending_trust > 0 {
         header_actions = header_actions.child(
             Button::new("Trust Vault")
@@ -1055,7 +988,7 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
             Button::new("Reload")
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
-                .leading(icon(&icons::REFRESH, 12.0).color(c.icon_base))
+                .leading(icon(&icons::REFRESH, theme.icon(IconSize::Sm)).color(c.icon_base))
                 .on_press(|s: &mut AppState, tx: &mut Tx| {
                     s.execute_command(core_commands::RELOAD_PLUGINS, tx)
                 })
@@ -1080,20 +1013,20 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
     };
     let header = header
         .w_full()
-        .px(18.0)
-        .py(14.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
-        .gap(10.0)
+        .px(t.dialog.sheet_header_padding_x)
+        .py(t.dialog.sheet_header_padding_y)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
+        .gap(t.dialog.sheet_header_gap)
         .child(
             row()
-                .gap(8.0)
+                .gap(t.dialog.header_gap)
                 .center_y()
                 .shrink()
                 .min_w(0.0)
-                .child(icon(&icons::PLUG, 16.0).color(theme.accent))
+                .child(icon(&icons::PLUG, t.dialog.icon).color(theme.accent))
                 .child(
                     col()
-                        .gap(1.0)
+                        .gap(t.row.line_gap)
                         .shrink()
                         .min_w(0.0)
                         .child(
@@ -1116,17 +1049,16 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
         )
         .child(header_actions);
 
-    let mut list = col().w_full().padding(14.0).gap(10.0);
+    let mut list = col()
+        .w_full()
+        .padding(t.dialog.sheet_list_padding)
+        .gap(t.dialog.sheet_list_gap);
 
     if plugins.is_empty() {
         list = list.child(
             col()
                 .w_full()
-                .padding(20.0)
-                .gap(6.0)
-                .radius(10.0)
-                .fill(c.layer_01)
-                .border(1.0, c.border_muted.alpha(0.6))
+                .surface(&t.card.empty)
                 .child(
                     text("No plugins installed yet")
                         .font(k.ty.ui_medium)
@@ -1151,15 +1083,13 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
                 PluginStatus::Faulted(_) => ("Faulted", c.danger.bg, c.danger.fg),
             };
 
-            let mut caps_row = row().w_full().gap(5.0).flex_wrap();
+            let mut caps_row = row().w_full().gap(t.chip.spacing).flex_wrap();
             for cap in &info.manifest.capabilities {
                 caps_row = caps_row.child(
                     row()
-                        .px(6.0)
-                        .py(2.0)
-                        .radius(4.0)
-                        .fill(c.layer_02)
-                        .border(1.0, c.border_muted.alpha(0.6))
+                        .chip(&t.chip)
+                        .fill(t.chip.fill)
+                        .border(t.chip.border_width, t.chip.soft_border)
                         .child(text(cap.as_str()).font(k.ty.mono).color(c.text_muted)),
                 );
             }
@@ -1192,20 +1122,16 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
             let mut card = col()
                 .key(format!("pm-card-{idx}"))
                 .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .radius(10.0)
-                .fill(c.layer_01)
-                .border(1.0, c.border_muted.alpha(0.75))
+                .surface(&t.card.strong)
                 .child(
                     row()
                         .w_full()
                         .justify_between()
                         .center_y()
-                        .gap(10.0)
+                        .gap(t.card.header_gap)
                         .child(
                             row()
-                                .gap(8.0)
+                                .gap(t.card.title_gap)
                                 .center_y()
                                 .shrink()
                                 .child(
@@ -1220,18 +1146,13 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
                                         .color(c.text_faint),
                                 )
                                 .child(
-                                    row()
-                                        .px(6.0)
-                                        .py(2.0)
-                                        .radius(999.0)
-                                        .fill(theme.accent.alpha(0.14))
-                                        .child(
-                                            text(info.source_label.clone())
-                                                .font(k.ty.small_medium)
-                                                .color(theme.accent),
-                                        ),
+                                    row().pill_box(&t.pill).fill(t.pill.accent_fill).child(
+                                        text(info.source_label.clone())
+                                            .font(k.ty.small_medium)
+                                            .color(theme.accent),
+                                    ),
                                 )
-                                .child(row().px(6.0).py(2.0).radius(999.0).fill(status_bg).child(
+                                .child(row().pill_box(&t.pill).fill(status_bg).child(
                                     text(status_label).font(k.ty.small_medium).color(status_fg),
                                 )),
                         )
@@ -1267,12 +1188,10 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
     let modal_card = k.elevate(
         col()
             .key("plugin-manager-card")
-            .w(640.0)
+            .w(t.dialog.sheet_width)
             .max_w_full()
             .max_h(fit_height(520.0, window_h, 48.0, 120.0))
-            .radius(12.0)
-            .fill(c.surface_raised)
-            .border(1.0, c.border_base)
+            .boxed(&t.dialog.surface)
             .child(header)
             .child(
                 col()
