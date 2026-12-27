@@ -219,7 +219,7 @@ fn top_bar_view(
     .control_size(ControlSize::Regular)
     .label("Appearance Mode")
     .help(shift_primary!(
-        "Next appearance mode: system, light, dark (",
+        "Switch appearance mode: system, light, dark (",
         "T",
         ")"
     ))

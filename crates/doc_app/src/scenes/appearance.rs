@@ -63,12 +63,6 @@ pub fn scene_user_theme(s: &mut AppState) {
     s.status_message = None;
 }
 
-/// The light mode of [`scene_user_theme`].
-pub fn scene_user_theme_light(s: &mut AppState) {
-    scene_user_theme(s);
-    s.kernel.config.appearance.mode = ThemeMode::Light.into();
-}
-
 /// A vault with its own theme: the banner asks before using it.
 pub fn scene_vault_theme_banner(s: &mut AppState) {
     themed_base(s, "good", ThemeMode::Dark);
@@ -83,6 +77,5 @@ pub(super) const SCENES: &[Scene] = &[
     ("appearance-diagnostics", scene_appearance_diagnostics),
     ("palette-themes", scene_palette_themes),
     ("user-theme", scene_user_theme),
-    ("user-theme-light", scene_user_theme_light),
     ("vault-theme-banner", scene_vault_theme_banner),
 ];

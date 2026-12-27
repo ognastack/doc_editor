@@ -401,7 +401,7 @@ impl CommandRegistry {
             ),
             (
                 core_commands::TOGGLE_THEME,
-                "Appearance: Next Mode (System, Light, Dark)",
+                "Appearance: Switch Mode (System, Light, Dark)",
                 "Appearance",
                 shift_primary!("T"),
             ),
