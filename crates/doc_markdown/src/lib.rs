@@ -4,6 +4,7 @@ pub mod callout;
 pub mod chart;
 pub mod clip;
 pub mod diagram;
+pub mod diff;
 pub mod drawing;
 pub mod editor_ops;
 pub mod fence;
