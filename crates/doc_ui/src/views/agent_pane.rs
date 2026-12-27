@@ -1236,7 +1236,7 @@ fn permission_choices(theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> E
     let mut out = col().w_full().gap(3.0).child(buttons);
     if always {
         out = out.child(
-            text("Always allow: the agent uses this tool again without asking, for the rest of its session.")
+            text("Always allow: the agent may use this tool again without asking you (for how long is up to the agent).")
                 .font(k.ty.small)
                 .color(c.warning.fg)
                 .wrap(),

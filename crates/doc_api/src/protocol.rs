@@ -32,12 +32,18 @@ pub mod codes {
     /// The editor didn't answer in time, or is closing.
     pub const UNAVAILABLE: i64 = -32014;
     /// The user's settings for this vault don't let agents do this (access is off, read only,
-    /// or writes are limited to some folders). Only the user can change it, in the editor; a
-    /// caller shouldn't retry. `doc` exits with code 4.
+    /// or writes are limited to some folders), or the user rejected this change when asked
+    /// (the error's data says `"refusal": "rejected"`). Only the user can change it; a caller
+    /// shouldn't retry. `doc` exits with code 4.
     pub const FORBIDDEN: i64 = -32015;
-    /// The vault asks the user before each change, and the user didn't answer this one in
-    /// time: nothing was changed. A caller may try again later. `doc` exits with code 4.
+    /// The vault asks the user before each change, and this one wasn't approved — not
+    /// rejected either: the user didn't answer in time, the vault closed or the editor quit
+    /// first, too many changes were waiting already, or it was too large to show. Nothing was
+    /// changed. A caller should ask the user before trying again. `doc` exits with code 4.
     pub const NOT_APPROVED: i64 = -32016;
+    /// The caller itself gave up on the call before the editor answered (an MCP client's
+    /// `notifications/cancelled`). Never sent by the editor.
+    pub const CANCELLED: i64 = -32017;
 }
 
 /// An error answer.

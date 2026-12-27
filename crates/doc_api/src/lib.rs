@@ -191,6 +191,38 @@ mod tests {
         assert!(woken.load(Ordering::SeqCst) > wakes);
     }
 
+    /// A client that sends its next request and then hangs up while its call is held is
+    /// still seen to be gone (what it sent doesn't keep the call alive).
+    #[cfg(unix)]
+    #[test]
+    fn a_held_call_is_cancelled_when_its_client_hangs_up_after_sending_more() {
+        use std::io::Write;
+        let (server, _) = running_server();
+        let mut stream = said_hello(&server);
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "note.append", "params": {}});
+        stream
+            .get_mut()
+            .write_all(format!("{call}\n").as_bytes())
+            .unwrap();
+        let call = next_call(&server);
+        call.hold();
+        // Give the connection time to look (and read ahead) before the next line.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let next = json!({"jsonrpc": "2.0", "id": 2, "method": "m2"});
+        stream
+            .get_mut()
+            .write_all(format!("{next}\n").as_bytes())
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!call.is_cancelled());
+        drop(stream);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !call.is_cancelled() {
+            assert!(std::time::Instant::now() < deadline, "never cancelled");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// While a call is held, the connection keeps what its client sends next, in order.
     #[test]
     fn a_held_call_keeps_the_next_request_waiting_in_order() {

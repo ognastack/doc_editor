@@ -200,10 +200,28 @@ impl Drop for Slot {
 struct ConnReader<'a> {
     conn: &'a Stream,
     deadline: Option<Instant>,
+    /// Bytes read ahead while checking the client is still there (see
+    /// [`client_connected`]), served before anything new.
+    ahead: std::collections::VecDeque<u8>,
+    /// The client hung up after sending `ahead`.
+    ended: bool,
 }
+
+/// Most bytes read ahead of the request being answered (its client's next requests).
+const MAX_READ_AHEAD: usize = 64 * 1024;
 
 impl Read for ConnReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if !self.ahead.is_empty() {
+            let n = buf.len().min(self.ahead.len());
+            for (slot, b) in buf.iter_mut().zip(self.ahead.drain(..n)) {
+                *slot = b;
+            }
+            return Ok(n);
+        }
+        if self.ended {
+            return Ok(0);
+        }
         if let Some(deadline) = self.deadline {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -222,6 +240,8 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
     let mut reader = BufReader::new(ConnReader {
         conn: &conn,
         deadline: Some(Instant::now() + HELLO_TIMEOUT),
+        ahead: Default::default(),
+        ended: false,
     });
     let mut send = &conn;
     let mut authorized = false;
@@ -304,30 +324,43 @@ pub fn client_name(hello_params: &Value) -> Option<String> {
 }
 
 /// Whether the client of a connection waiting for an answer is still there: it hasn't hung
-/// up. Anything it sent meanwhile (its next request) stays buffered for the next read. Only
-/// Unix sockets can be checked without blocking; elsewhere it is taken to be there.
+/// up, even after sending more (its next request). What it sent meanwhile is read ahead (up
+/// to [`MAX_READ_AHEAD`]) and kept for the next read. Only Unix sockets can be checked
+/// without blocking; elsewhere it is taken to be there.
 fn client_connected(reader: &mut BufReader<ConnReader<'_>>) -> bool {
-    use std::io::BufRead;
-    if !reader.buffer().is_empty() {
-        return true;
-    }
     if !cfg!(unix) {
         return true;
     }
-    let conn = reader.get_ref().conn;
-    if conn.set_nonblocking(true).is_err() {
+    let r = reader.get_mut();
+    if r.ended {
+        return false;
+    }
+    if r.conn.set_nonblocking(true).is_err() {
         return true;
     }
-    let peeked = reader.fill_buf().map(|b| b.len());
+    let mut conn = r.conn;
+    let mut chunk = [0u8; 4096];
+    let connected = loop {
+        if r.ahead.len() >= MAX_READ_AHEAD {
+            break true;
+        }
+        match conn.read(&mut chunk) {
+            Ok(0) => {
+                r.ended = true;
+                break false;
+            }
+            Ok(n) => r.ahead.extend(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                break matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                );
+            }
+        }
+    };
     let _ = conn.set_nonblocking(false);
-    match peeked {
-        Ok(0) => false,
-        Ok(_) => true,
-        Err(e) => matches!(
-            e.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted | io::ErrorKind::TimedOut
-        ),
-    }
+    connected
 }
 
 /// Hand a request to the app and wait for its answer: up to [`ANSWER_TIMEOUT`], or

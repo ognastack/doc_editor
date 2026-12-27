@@ -27,10 +27,13 @@ Give - for a text argument to read it from standard input.
 --json prints the editor's whole answer as JSON.
 
 Exit codes: 0 done, 1 the editor refused or failed the request, 2 wrong arguments,
-3 the editor isn't reachable, 4 the user's settings don't allow it (don't retry; tell the
-user, who can change it in the Agent panel's Access settings).";
+3 the editor isn't reachable, 4 the user didn't allow it: their settings refuse it or they
+rejected the change (don't retry; tell the user), or, when the vault asks before each
+change, it wasn't approved (not answered in time, or too many waiting; nothing changed: ask
+the user before trying again).";
 
-/// The exit code for a request the user's access settings refuse.
+/// The exit code for a request the user didn't allow: refused by their access settings,
+/// rejected, or not approved.
 const EXIT_FORBIDDEN: u8 = 4;
 
 fn main() -> ExitCode {
@@ -279,6 +282,14 @@ pub fn guide(for_mcp: bool) -> String {
     } else {
         "A refused command exits with code 4"
     };
+    let unanswered = if for_mcp {
+        "a rejected one says \"Rejected by the user (don't retry)\", and one not approved in \
+         time says \"Not approved in time (nothing changed)\": ask the user before trying again"
+    } else {
+        "a rejected change, or one not approved in time, exits with code 4 and changes \
+         nothing: don't retry a rejected one, and ask the user before trying one not approved \
+         again"
+    };
     format!(
         "\
 This folder is a Doc Editor vault: Markdown notes linked with [[wikilinks]]. The editor is open
@@ -308,7 +319,7 @@ empty list: nowhere). When access is off, every request is refused, that one inc
 {refused} and says why: tell the user instead of working around it (only they can change it,
 in the Agent panel's Access settings). Reading isn't limited by folders. When
 ask_before_changes is true, each change waits until the user applies or rejects it (a few
-minutes at most): a rejected change, or one not answered in time, changes nothing.
+minutes at most); {unanswered}.
 
 Commands:
 {}",
