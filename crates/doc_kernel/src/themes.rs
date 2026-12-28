@@ -95,6 +95,17 @@ impl PluginLook {
     }
 }
 
+/// Where a theme's values are set ([`ThemeRegistry::provenance`]).
+#[derive(Debug, Clone, Default)]
+pub struct ThemeProvenance {
+    /// By key: the file that sets the value it ends up with, and how it sets it.
+    pub values: HashMap<String, doc_theme::Provenance>,
+    /// The themes [`doc_theme::Origin::Theme`] counts, Classic first: id and name.
+    pub chain: Vec<(String, String)>,
+    /// The snippets [`doc_theme::Origin::Snippet`] counts: id and name.
+    pub snippets: Vec<(String, String)>,
+}
+
 /// Whether the Customize editor can change a theme, and if not, why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Editable {
@@ -113,7 +124,7 @@ pub enum Editable {
 /// A theme the registry knows.
 #[derive(Debug, Clone)]
 pub struct ThemeEntry {
-    /// `builtin:classic`, `user:<file name>`, `vault`, or `plugin:<plugin>:<name>`.
+    /// `builtin:classic`, `user:<file name>`, `vault`, or `plugin:<plugin>/<theme>`.
     pub id: String,
     pub source: ThemeSource,
     pub doc: ThemeDoc,
@@ -395,50 +406,37 @@ impl ThemeRegistry {
         }
     }
 
-    /// The chain theme `id` builds on, the first one first and `id` last, with each one's id
-    /// and name: what the Customize editor says a value comes from.
-    pub fn chain_of(&self, id: &str) -> Vec<(String, String)> {
-        let Some(leaf) = self.get(id) else {
-            return Vec::new();
-        };
-        let mut out = vec![(leaf.id.clone(), leaf.name())];
-        let mut cur = leaf;
-        while out.len() <= doc_theme::MAX_DEPTH && cur.id != CLASSIC_ID {
-            let parent = cur.doc.extends.clone().unwrap_or_else(|| CLASSIC_ID.into());
-            match self.parent(&parent).ok().and_then(|_| self.get(&parent)) {
-                Some(p) if !out.iter().any(|(i, _)| *i == p.id) => {
-                    out.push((p.id.clone(), p.name()));
-                    cur = p;
-                }
-                _ => {
-                    out.push((CLASSIC_ID.into(), "Classic".into()));
-                    break;
-                }
-            }
-        }
-        out.reverse();
-        out
-    }
-
     /// Where each value of theme `id` (with the snippets `styles` and `prefs`) is set, as
-    /// [`doc_theme::provenance`] says, with the same chain [`Self::resolve`] uses.
+    /// [`doc_theme::provenance`] says, with the same files [`Self::resolve`] uses, and those
+    /// files' ids and names (what the Customize editor says a value comes from).
     pub fn provenance(
         &self,
         id: &str,
         styles: &[String],
         dark: bool,
         prefs: &Prefs,
-    ) -> HashMap<String, doc_theme::Provenance> {
+    ) -> ThemeProvenance {
         let leaf = self.get(id).unwrap_or(&self.themes[0]);
         let (docs, _) = chain(&leaf.doc, &leaf.id, classic_doc(), CLASSIC_ID, |p| {
             self.parent(p)
         });
-        let snippets: Vec<&ThemeDoc> = styles
+        let snippets: Vec<_> = styles
             .iter()
             .filter_map(|s| self.styles.iter().find(|e| &e.id == s))
-            .map(|e| &e.doc)
             .collect();
-        doc_theme::provenance(&docs, &snippets, dark, prefs)
+        let snippet_docs: Vec<&ThemeDoc> = snippets.iter().map(|e| &e.doc).collect();
+        let named = |doc: &ThemeDoc| {
+            self.themes
+                .iter()
+                .find(|e| std::ptr::eq(&e.doc, doc))
+                .map(|e| (e.id.clone(), e.name()))
+                .unwrap_or_else(|| (CLASSIC_ID.to_owned(), "Classic".to_owned()))
+        };
+        ThemeProvenance {
+            values: doc_theme::provenance(&docs, &snippet_docs, dark, prefs),
+            chain: docs.iter().map(|d| named(d)).collect(),
+            snippets: snippets.iter().map(|e| (e.id.clone(), e.name())).collect(),
+        }
     }
 
     /// Every theme, built-in ones first.
@@ -1112,13 +1110,28 @@ mod tests {
             Editable::File(_)
         ));
         assert_eq!(reg.editability("user:none", true), Editable::Missing);
-        assert_eq!(
-            reg.chain_of("user:mine"),
-            [
-                (CLASSIC_ID.to_owned(), "Classic".to_owned()),
-                ("user:mine".to_owned(), "Mine".to_owned())
-            ]
+    }
+
+    #[test]
+    fn provenance_names_the_files_values_come_from() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("themes/mine.toml"),
+            "name = \"Mine\"\nextends = \"builtin:modern\"\n[row]\nradius = 3\n",
         );
+        write(dir.path().join("styles/flat.toml"), "[chip]\nradius = 0\n");
+        let mut reg = ThemeRegistry::new();
+        reg.load(&sources(dir.path()));
+        let p = reg.provenance("user:mine", &["flat".into()], true, &Prefs::default());
+        let ids: Vec<&str> = p.chain.iter().map(|(i, _)| i.as_str()).collect();
+        assert_eq!(ids, [CLASSIC_ID, MODERN_ID, "user:mine"]);
+        assert_eq!(p.snippets, [("flat".to_owned(), "flat".to_owned())]);
+        assert_eq!(p.values["row.radius"].origin, doc_theme::Origin::Theme(2));
+        assert_eq!(
+            p.values["chip.radius"].origin,
+            doc_theme::Origin::Snippet(0)
+        );
+        assert_eq!(p.values["text.base"].origin, doc_theme::Origin::Theme(0));
     }
 
     #[test]
