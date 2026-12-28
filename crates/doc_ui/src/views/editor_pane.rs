@@ -232,7 +232,7 @@ pub(crate) fn with_full_gutter(theme: &EditorTheme, viewport: El, width: Option<
                 .pin(Some(0.0), Some(0.0), None, Some(0.0))
                 .w(width)
                 .fill(c.layer_01)
-                .border_sides([0.0, 1.0, 0.0, 0.0], c.border_muted),
+                .border_sides([0.0, 1.0, 0.0, 0.0], c.border_muted), // style-ok: the kit gutter's edge
         )
         .child(viewport)
 }
