@@ -31,6 +31,10 @@ chmod 755 "$TAR_STAGE/doc"
 cp "$ROOT_DIR/packaging/linux/doc-editor.desktop" "$TAR_STAGE/"
 cp "$ROOT_DIR/packaging/assets/icon.svg" "$TAR_STAGE/doc-editor.svg"
 cp "$ROOT_DIR/README.md" "$ROOT_DIR/LICENSE" "$TAR_STAGE/"
+# The fonts built into the app are under the SIL Open Font License, which travels with them.
+mkdir -p "$TAR_STAGE/fonts"
+cp "$ROOT_DIR/crates/doc_ui/assets/fonts/inter/OFL.txt" "$TAR_STAGE/fonts/Inter-OFL.txt"
+cp "$ROOT_DIR/crates/doc_ui/assets/fonts/jetbrains-mono/OFL.txt" "$TAR_STAGE/fonts/JetBrainsMono-OFL.txt"
 
 TAR_PATH="$OUT_DIR/${STAGE_NAME}.tar.gz"
 tar -czf "$TAR_PATH" -C "$WORK_DIR" "$STAGE_NAME"
@@ -53,6 +57,8 @@ chmod 755 "$DEB_ROOT/usr/lib/doc-editor/doc"
 cp "$ROOT_DIR/packaging/linux/doc-editor.desktop" "$DEB_ROOT/usr/share/applications/doc-editor.desktop"
 cp "$ROOT_DIR/packaging/assets/icon.svg" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/doc-editor.svg"
 cp "$ROOT_DIR/LICENSE" "$DEB_ROOT/usr/share/doc/doc-editor/copyright"
+cp "$ROOT_DIR/crates/doc_ui/assets/fonts/inter/OFL.txt" "$DEB_ROOT/usr/share/doc/doc-editor/Inter-OFL.txt"
+cp "$ROOT_DIR/crates/doc_ui/assets/fonts/jetbrains-mono/OFL.txt" "$DEB_ROOT/usr/share/doc/doc-editor/JetBrainsMono-OFL.txt"
 
 INSTALLED_KB="$(du -sk "$DEB_ROOT/usr" | cut -f1)"
 cat > "$DEB_ROOT/DEBIAN/control" <<EOF

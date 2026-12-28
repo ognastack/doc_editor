@@ -53,6 +53,8 @@ fn init() -> AppState {
 }
 
 fn setup(s: &mut AppState, wake: Waker) {
+    // The app's own fonts, before anything is drawn in them.
+    doc_ui::fonts::register_bundled();
     s.attach_waker(wake);
     menus::sync(s);
     menus::sync_color_scheme(s);

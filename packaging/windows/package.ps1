@@ -23,6 +23,10 @@ try {
     Copy-Item -LiteralPath $DocPath -Destination (Join-Path $StageDir "doc.exe")
     Copy-Item -LiteralPath (Join-Path $RootDir "README.md") -Destination $StageDir
     Copy-Item -LiteralPath (Join-Path $RootDir "LICENSE") -Destination $StageDir
+    # The fonts built into the app are under the SIL Open Font License, which travels with them.
+    $Fonts = Join-Path $RootDir "crates/doc_ui/assets/fonts"
+    Copy-Item -LiteralPath (Join-Path $Fonts "inter/OFL.txt") -Destination (Join-Path $StageDir "Inter-OFL.txt")
+    Copy-Item -LiteralPath (Join-Path $Fonts "jetbrains-mono/OFL.txt") -Destination (Join-Path $StageDir "JetBrainsMono-OFL.txt")
 
     $ZipPath = Join-Path $OutDir "$StageName.zip"
     if (Test-Path $ZipPath) {

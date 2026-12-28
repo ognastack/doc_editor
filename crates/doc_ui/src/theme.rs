@@ -183,6 +183,10 @@ pub fn font_family(name: Option<&str>) -> Option<rune::Family> {
 
 /// Whether a font family called `name` is installed (case doesn't matter).
 pub fn font_exists(name: &str) -> bool {
+    if crate::fonts::is_bundled(name) {
+        crate::fonts::register_bundled();
+        return true;
+    }
     rune::text::installed_families()
         .iter()
         .any(|f| f.name().eq_ignore_ascii_case(name))
