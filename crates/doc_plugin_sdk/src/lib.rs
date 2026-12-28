@@ -85,6 +85,21 @@ pub fn call_host(request: &HostRequest) -> HostResponse {
     }
 }
 
+/// The design values of the theme the app draws ([`ThemeTokens`], schema
+/// [`THEME_TOKENS_SCHEMA`]): colours as hex, radii, spacing, fonts and text sizes, for drawing
+/// SVG blocks and panels that match the app. Needs no capability, and may be called while
+/// rendering. `None` outside the app, or before it has drawn. Subscribe to the
+/// `theme_changed` event (or compare [`ThemeTokens::revision`]) to know when to draw again;
+/// the app draws a plugin's slots again on its own when the theme changes.
+pub fn theme_tokens() -> Option<ThemeTokens> {
+    match call_host(&HostRequest::GetThemeTokens {
+        schema: Some(THEME_TOKENS_SCHEMA),
+    }) {
+        HostResponse::ThemeTokens { tokens } => Some(tokens),
+        _ => None,
+    }
+}
+
 /// Internal runtime entrypoint helper invoked by [`export_plugin!`].
 ///
 /// # Safety

@@ -59,6 +59,8 @@ pub enum PluginEventKind {
     NoteSaved,
     NoteDeleted,
     ActiveNoteChanged,
+    /// The theme the app draws changed (another theme, the mode, a choice, an edited file).
+    ThemeChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +94,9 @@ pub struct PluginContributions {
     pub ui_slots: Vec<PluginSlotContribution>,
     #[serde(default)]
     pub events: Vec<PluginEventKind>,
+    /// Theme files the plugin ships.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<crate::PluginThemeContribution>,
 }
 
 /// Metadata manifest (`plugin.json`) shipped alongside a plugin's `.wasm` binary.
@@ -182,5 +187,20 @@ mod tests {
             manifest.contributes.ui_slots[0].location,
             SlotLocation::InspectorTab
         );
+        assert!(manifest.contributes.themes.is_empty());
+    }
+
+    #[test]
+    fn a_manifest_lists_its_themes_and_the_theme_event() {
+        let raw = r#"{
+            "id": "dusk", "name": "Dusk Themes", "version": "1.0.0",
+            "contributes": {
+                "events": ["theme_changed"],
+                "themes": [{ "id": "dusk", "path": "themes/dusk.toml" }]
+            }
+        }"#;
+        let manifest: PluginManifest = serde_json::from_str(raw).unwrap();
+        assert_eq!(manifest.contributes.events, [PluginEventKind::ThemeChanged]);
+        assert_eq!(manifest.contributes.themes[0].path, "themes/dusk.toml");
     }
 }

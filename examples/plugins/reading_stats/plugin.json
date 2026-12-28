@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "api_version": 1,
   "entry": "plugin.wasm",
-  "description": "Adds live reading-time metrics in the inspector, status bar & its own window, an Insert Summary command, and custom ```callout, ```doc-stats, and ```sparkline SVG preview blocks.",
+  "description": "Adds live reading-time metrics in the inspector, status bar & its own window, an Insert Summary command, and custom ```callout, ```doc-stats, and ```sparkline SVG preview blocks drawn in the app's theme colours.",
   "capabilities": [
     "editor:read",
     "editor:write",
@@ -44,6 +44,6 @@
         "title": "Reading Stats"
       }
     ],
-    "events": ["note_opened", "note_changed", "note_saved"]
+    "events": ["note_opened", "note_changed", "note_saved", "theme_changed"]
   }
 }

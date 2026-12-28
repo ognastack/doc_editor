@@ -253,7 +253,11 @@ fn theme_card(
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(text(choice.source).font(k.ty.small).color(c.text_faint));
+        .child(
+            text(choice.source.as_str())
+                .font(k.ty.small)
+                .color(c.text_faint),
+        );
     let id = choice.id.clone();
     let card = col()
         .key(format!("theme-card-{idx}"))

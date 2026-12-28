@@ -108,8 +108,8 @@ pub struct LookState {
 pub struct ThemeChoice {
     pub id: String,
     pub name: String,
-    /// "Built in", "Yours", "This vault", "Plugin".
-    pub source: &'static str,
+    /// "Built in", "Yours", "This vault", or the name of the plugin it comes from.
+    pub source: String,
 }
 
 /// The title bars' scheme for `mode`.

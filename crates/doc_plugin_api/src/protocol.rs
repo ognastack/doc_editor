@@ -82,6 +82,11 @@ pub enum PluginEvent {
     ActiveNoteChanged {
         rel_path: Option<String>,
     },
+    /// The theme the app draws changed: [`crate::ThemeTokens`] has a new `revision`.
+    ThemeChanged {
+        revision: u64,
+        dark: bool,
+    },
 }
 
 /// Host -> Guest RPC envelope passed into Wasm `doc_handle(ptr, len)`.
@@ -179,6 +184,12 @@ pub enum HostRequest {
         key: String,
         value: serde_json::Value,
     },
+    /// The design values of the theme the app draws ([`crate::ThemeTokens`]). `schema` asks
+    /// for a schema (by default, the host's own); read-only, and allowed while rendering.
+    GetThemeTokens {
+        #[serde(default)]
+        schema: Option<u32>,
+    },
 }
 
 /// Host -> Guest response for `doc_host::host_call`.
@@ -190,5 +201,6 @@ pub enum HostResponse {
     NoteContent { rel_path: String, content: String },
     ActiveNote { note: Option<NoteSnapshot> },
     KvValue { value: Option<serde_json::Value> },
+    ThemeTokens { tokens: crate::ThemeTokens },
     Error { message: String },
 }

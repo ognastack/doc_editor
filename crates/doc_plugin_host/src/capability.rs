@@ -110,6 +110,8 @@ pub struct HostCallBridge {
     pub host_calls: u32,
     /// Side-effect policy for the current request.
     pub scope: CallScope,
+    /// The drawn theme's values, for `get_theme_tokens` (none before the app first draws).
+    pub theme_tokens: Option<Arc<doc_plugin_api::ThemeTokens>>,
 }
 
 impl HostCallBridge {
@@ -166,6 +168,7 @@ impl HostCallBridge {
             },
             host_calls: 0,
             scope: CallScope::Interactive,
+            theme_tokens: None,
         }
     }
 
@@ -339,6 +342,27 @@ impl HostCallBridge {
                     .or_else(|| self.kv_snapshot.get(&key))
                     .cloned();
                 HostResponse::KvValue { value }
+            }
+            HostRequest::GetThemeTokens { schema } => {
+                let have = doc_plugin_api::THEME_TOKENS_SCHEMA;
+                if let Some(want) = schema
+                    && want != have
+                {
+                    return HostResponse::Error {
+                        message: format!(
+                            "theme tokens schema {want} isn't available; this app gives schema \
+                             {have}"
+                        ),
+                    };
+                }
+                match &self.theme_tokens {
+                    Some(t) => HostResponse::ThemeTokens {
+                        tokens: (**t).clone(),
+                    },
+                    None => HostResponse::Error {
+                        message: "the app hasn't drawn a theme yet".into(),
+                    },
+                }
             }
             HostRequest::KvSet { key, value } => {
                 if let Err(msg) = self.guard.require(Capability::StorageKv) {

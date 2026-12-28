@@ -1,5 +1,7 @@
 //! The themes the app knows, from every source: built in, the user's themes folder, the open
-//! vault's own theme, and plugins (a hook for now). Also the user's style snippets.
+//! vault's own theme, and enabled plugins. Also the user's style snippets, what of a theme
+//! the Customize editor may change, and the design values plugins read
+//! ([`plugin_theme_tokens`]).
 //!
 //! The registry reads files through `doc_storage` and makes sense of them with `doc_theme`;
 //! it never fails. A file that can't be read or parsed is reported, and if an earlier read of
@@ -28,20 +30,84 @@ pub enum ThemeSource {
     User,
     /// The open vault's `.doc-editor/theme.toml`.
     Vault,
-    /// A plugin's, by the plugin's id.
-    Plugin(String),
+    /// A plugin's, with the plugin's id and name.
+    Plugin { id: String, name: String },
 }
 
 impl ThemeSource {
-    /// How the source is shown beside a theme's name.
-    pub fn label(&self) -> &'static str {
+    /// How the source is shown beside a theme's name: a plugin's theme by the plugin's name.
+    pub fn label(&self) -> String {
         match self {
-            ThemeSource::BuiltIn => "Built in",
-            ThemeSource::User => "Yours",
-            ThemeSource::Vault => "This vault",
-            ThemeSource::Plugin(_) => "Plugin",
+            ThemeSource::BuiltIn => "Built in".into(),
+            ThemeSource::User => "Yours".into(),
+            ThemeSource::Vault => "This vault".into(),
+            ThemeSource::Plugin { name, .. } => name.clone(),
         }
     }
+}
+
+/// The most themes one plugin can add.
+pub const MAX_PLUGIN_THEMES: usize = 16;
+
+/// One plugin's themes, as the plugin host hands them over: `(theme id, file text)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginThemes {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub themes: Vec<(String, String)>,
+}
+
+/// What plugins and the app's look exchange, kept on the kernel: the themes of every enabled
+/// (and trusted) plugin, which the host puts here, and the design values of the drawn theme,
+/// which the app puts here for plugins to read.
+#[derive(Debug, Clone, Default)]
+pub struct PluginLook {
+    themes: Vec<PluginThemes>,
+    /// Bumped whenever `themes` changes.
+    pub themes_revision: u64,
+    /// The drawn theme's values as plugins read them (none until the app first draws).
+    pub tokens: Option<std::sync::Arc<doc_plugin_api::ThemeTokens>>,
+}
+
+impl PluginLook {
+    /// The enabled plugins' themes, by plugin.
+    pub fn themes(&self) -> &[PluginThemes] {
+        &self.themes
+    }
+
+    /// Every enabled plugin's themes, replacing the list (the revision moves only on a change).
+    pub fn set_themes(&mut self, mut list: Vec<PluginThemes>) {
+        list.retain(|p| !p.themes.is_empty());
+        list.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
+        if list != self.themes {
+            self.themes = list;
+            self.themes_revision += 1;
+        }
+    }
+
+    /// Takes the themes of `plugin_ids` away (plugins that stopped running).
+    pub fn drop_themes_of(&mut self, plugin_ids: &[String]) {
+        let before = self.themes.len();
+        self.themes.retain(|p| !plugin_ids.contains(&p.plugin_id));
+        if self.themes.len() != before {
+            self.themes_revision += 1;
+        }
+    }
+}
+
+/// Whether the Customize editor can change a theme, and if not, why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Editable {
+    /// Yes: it writes this file.
+    File(PathBuf),
+    /// Built into the app: duplicate it to edit the copy.
+    BuiltIn,
+    /// A plugin's: duplicate it to edit the copy.
+    Plugin,
+    /// The open vault's own, which the user hasn't let the editor change.
+    VaultLocked,
+    /// Not a theme here.
+    Missing,
 }
 
 /// A theme the registry knows.
@@ -193,12 +259,8 @@ impl ThemeRegistry {
                 &old,
             ));
         }
-        let mut plugin_ids: Vec<&String> = self.plugin_themes.keys().collect();
-        plugin_ids.sort();
-        for id in plugin_ids {
-            themes.extend(self.plugin_themes[id].iter().cloned());
-        }
         self.themes = themes;
+        self.add_plugin_entries();
 
         let old_styles: HashMap<PathBuf, StyleEntry> =
             self.styles.drain(..).map(|s| (s.path.clone(), s)).collect();
@@ -223,17 +285,28 @@ impl ThemeRegistry {
             .collect();
     }
 
-    /// Hands over a plugin's themes (`(name, file text)`), replacing any it had. A hook for
-    /// plugin themes; takes effect at the next [`Self::load`].
-    pub fn set_plugin_themes(&mut self, plugin_id: &str, themes: &[(String, String)]) {
+    /// Hands over a plugin's themes (`(theme id, file text)`), replacing any it had; none takes
+    /// its themes away. They are listed at once as `plugin:<plugin id>/<theme id>`, with the
+    /// same checks as any theme file (and at most [`MAX_PLUGIN_THEMES`] of them).
+    pub fn set_plugin_themes(
+        &mut self,
+        plugin_id: &str,
+        plugin_name: &str,
+        themes: &[(String, String)],
+    ) {
+        let name = clean_name(plugin_name);
         let entries: Vec<ThemeEntry> = themes
             .iter()
-            .map(|(name, text)| {
-                let shown = format!("{plugin_id}/{name}");
+            .take(MAX_PLUGIN_THEMES)
+            .map(|(theme, text)| {
+                let shown = format!("{}/{}", clean_name(plugin_id), clean_name(theme));
                 let (doc, problems) = parse(text, &shown);
                 ThemeEntry {
-                    id: format!("plugin:{plugin_id}:{name}"),
-                    source: ThemeSource::Plugin(plugin_id.to_owned()),
+                    id: plugin_theme_id(plugin_id, theme),
+                    source: ThemeSource::Plugin {
+                        id: plugin_id.to_owned(),
+                        name: name.clone(),
+                    },
                     doc,
                     path: None,
                     problems,
@@ -245,6 +318,127 @@ impl ThemeRegistry {
         } else {
             self.plugin_themes.insert(plugin_id.to_owned(), entries);
         }
+        self.add_plugin_entries();
+    }
+
+    /// Every enabled plugin's themes at once, as the plugin host lists them: plugins missing
+    /// from `list` lose theirs. Returns whether the themes listed changed.
+    pub fn sync_plugin_themes(&mut self, list: &[PluginThemes]) -> bool {
+        let before: Vec<String> = self.plugin_ids_listed();
+        let before_docs: Vec<ThemeDoc> = self
+            .themes
+            .iter()
+            .filter(|e| matches!(e.source, ThemeSource::Plugin { .. }))
+            .map(|e| e.doc.clone())
+            .collect();
+        self.plugin_themes.clear();
+        for p in list {
+            self.set_plugin_themes(&p.plugin_id, &p.plugin_name, &p.themes);
+        }
+        self.add_plugin_entries();
+        let after_docs: Vec<ThemeDoc> = self
+            .themes
+            .iter()
+            .filter(|e| matches!(e.source, ThemeSource::Plugin { .. }))
+            .map(|e| e.doc.clone())
+            .collect();
+        before != self.plugin_ids_listed() || before_docs != after_docs
+    }
+
+    fn plugin_ids_listed(&self) -> Vec<String> {
+        self.themes
+            .iter()
+            .filter(|e| matches!(e.source, ThemeSource::Plugin { .. }))
+            .map(|e| e.id.clone())
+            .collect()
+    }
+
+    /// Lists the plugins' themes after every other theme, by plugin id.
+    fn add_plugin_entries(&mut self) {
+        self.themes
+            .retain(|e| !matches!(e.source, ThemeSource::Plugin { .. }));
+        let mut plugin_ids: Vec<&String> = self.plugin_themes.keys().collect();
+        plugin_ids.sort();
+        for id in plugin_ids {
+            self.themes.extend(self.plugin_themes[id].iter().cloned());
+        }
+    }
+
+    /// Draws theme `id` from `doc` (what the Customize editor has, saved or not) until its file
+    /// is read again. Unknown ids are ignored.
+    pub fn preview_doc(&mut self, id: &str, doc: ThemeDoc) {
+        if let Some(e) = self.themes.iter_mut().find(|e| e.id == id) {
+            e.doc = doc;
+        }
+    }
+
+    /// Draws style snippet `id` from `doc`, as [`Self::preview_doc`] does for a theme.
+    pub fn preview_style(&mut self, id: &str, doc: ThemeDoc) {
+        if let Some(e) = self.styles.iter_mut().find(|e| e.id == id) {
+            e.doc = doc;
+        }
+    }
+
+    /// Whether the Customize editor may change theme `id`: a file of the user's, or the open
+    /// vault's own theme when `vault_editable` (the user let it).
+    pub fn editability(&self, id: &str, vault_editable: bool) -> Editable {
+        let Some(e) = self.get(id) else {
+            return Editable::Missing;
+        };
+        match (&e.source, &e.path) {
+            (ThemeSource::BuiltIn, _) => Editable::BuiltIn,
+            (ThemeSource::Plugin { .. }, _) => Editable::Plugin,
+            (ThemeSource::Vault, Some(p)) if vault_editable => Editable::File(p.clone()),
+            (ThemeSource::Vault, _) => Editable::VaultLocked,
+            (ThemeSource::User, Some(p)) => Editable::File(p.clone()),
+            (ThemeSource::User, None) => Editable::Missing,
+        }
+    }
+
+    /// The chain theme `id` builds on, the first one first and `id` last, with each one's id
+    /// and name: what the Customize editor says a value comes from.
+    pub fn chain_of(&self, id: &str) -> Vec<(String, String)> {
+        let Some(leaf) = self.get(id) else {
+            return Vec::new();
+        };
+        let mut out = vec![(leaf.id.clone(), leaf.name())];
+        let mut cur = leaf;
+        while out.len() <= doc_theme::MAX_DEPTH && cur.id != CLASSIC_ID {
+            let parent = cur.doc.extends.clone().unwrap_or_else(|| CLASSIC_ID.into());
+            match self.parent(&parent).ok().and_then(|_| self.get(&parent)) {
+                Some(p) if !out.iter().any(|(i, _)| *i == p.id) => {
+                    out.push((p.id.clone(), p.name()));
+                    cur = p;
+                }
+                _ => {
+                    out.push((CLASSIC_ID.into(), "Classic".into()));
+                    break;
+                }
+            }
+        }
+        out.reverse();
+        out
+    }
+
+    /// Where each value of theme `id` (with the snippets `styles` and `prefs`) is set, as
+    /// [`doc_theme::provenance`] says, with the same chain [`Self::resolve`] uses.
+    pub fn provenance(
+        &self,
+        id: &str,
+        styles: &[String],
+        dark: bool,
+        prefs: &Prefs,
+    ) -> HashMap<String, doc_theme::Provenance> {
+        let leaf = self.get(id).unwrap_or(&self.themes[0]);
+        let (docs, _) = chain(&leaf.doc, &leaf.id, classic_doc(), CLASSIC_ID, |p| {
+            self.parent(p)
+        });
+        let snippets: Vec<&ThemeDoc> = styles
+            .iter()
+            .filter_map(|s| self.styles.iter().find(|e| &e.id == s))
+            .map(|e| &e.doc)
+            .collect();
+        doc_theme::provenance(&docs, &snippets, dark, prefs)
     }
 
     /// Every theme, built-in ones first.
@@ -372,6 +566,94 @@ impl ThemeRegistry {
             return write_theme(&clean_name(name), &header, &light, &dark);
         }
         duplicate_template(name, base_id, &base_name)
+    }
+}
+
+/// The id a plugin's theme is listed under: `plugin:<plugin id>/<theme id>`.
+pub fn plugin_theme_id(plugin_id: &str, theme: &str) -> String {
+    format!("plugin:{plugin_id}/{theme}")
+}
+
+/// The design values plugins read ([`doc_plugin_api::ThemeTokens`]) from the drawn theme `t`
+/// (worked out, density applied), listed as `id`, at `revision`.
+pub fn plugin_theme_tokens(t: &Tokens, id: &str, revision: u64) -> doc_plugin_api::ThemeTokens {
+    use doc_plugin_api::{THEME_TOKENS_SCHEMA, ThemeColors, ThemeFonts, ThemeTokens};
+    use doc_theme::visit::{RADIUS_NAMES, SPACE_NAMES};
+    let hex = |c: doc_theme::Rgba| c.to_hex();
+    let mut palette = std::collections::BTreeMap::new();
+    t.palette.clone().for_each_palette(|name, c| {
+        palette.insert(name.to_owned(), hex(c));
+    });
+    let mut radius = std::collections::BTreeMap::new();
+    for (name, v) in RADIUS_NAMES.iter().zip([
+        t.radius.none,
+        t.radius.xs,
+        t.radius.sm,
+        t.radius.md,
+        t.radius.lg,
+        t.radius.xl,
+        t.radius.xxl,
+        t.radius.full,
+    ]) {
+        radius.insert((*name).to_owned(), v);
+    }
+    let space = SPACE_NAMES
+        .iter()
+        .zip(t.space.steps)
+        .map(|(n, v)| ((*n).to_owned(), v))
+        .collect();
+    let ty = &t.typography;
+    let font_sizes = [
+        ("ui", ty.ui.size),
+        ("small", ty.small.size),
+        ("body", ty.body.size),
+        ("mono", ty.mono.size),
+        ("editor", ty.editor.size),
+    ]
+    .into_iter()
+    .map(|(n, v)| (n.to_owned(), v))
+    .collect();
+    let s = &t.surface;
+    ThemeTokens {
+        schema: THEME_TOKENS_SCHEMA,
+        revision,
+        theme_id: id.to_owned(),
+        theme_name: t.name.clone(),
+        mode: if t.dark { "dark" } else { "light" }.into(),
+        palette,
+        colors: ThemeColors {
+            page: hex(s.page),
+            sunken: hex(s.sunken),
+            base: hex(s.base),
+            raised: hex(s.raised),
+            overlay: hex(s.overlay),
+            preview: hex(s.preview),
+            text: hex(t.text.base),
+            text_muted: hex(t.text.muted),
+            text_faint: hex(t.text.faint),
+            on_accent: hex(t.accent.on_solid),
+            border_muted: hex(t.border.muted),
+            border: hex(t.border.base),
+            border_strong: hex(t.border.strong),
+            focus: hex(t.border.focus),
+            accent: hex(t.accent.base),
+            accent_solid: hex(t.accent.solid),
+            success: hex(t.states.success.fg),
+            warning: hex(t.states.warning.fg),
+            danger: hex(t.states.danger.fg),
+            info: hex(t.states.info.fg),
+            selection: hex(t.selection.bg),
+            link: hex(t.wikilinks.resolved),
+        },
+        radius,
+        space,
+        border_width: t.border_width,
+        fonts: ThemeFonts {
+            ui: ty.fonts.ui.clone(),
+            mono: ty.fonts.mono.clone(),
+            prose: ty.fonts.prose.clone(),
+        },
+        font_sizes,
     }
 }
 
@@ -704,13 +986,139 @@ mod tests {
     #[test]
     fn plugin_themes_have_a_place() {
         let mut reg = ThemeRegistry::new();
-        reg.set_plugin_themes("acme", &[("Neon".into(), "name = \"Neon\"\n".into())]);
+        reg.set_plugin_themes(
+            "acme",
+            "Acme Looks",
+            &[("neon".into(), "name = \"Neon\"\n".into())],
+        );
+        let e = reg.get("plugin:acme/neon").expect("listed at once");
+        assert_eq!(e.source.label(), "Acme Looks");
+        // A reload keeps them: plugins hand them over themselves.
         reg.load(&ThemeSources::default());
-        let e = reg.get("plugin:acme:Neon").expect("listed");
-        assert_eq!(e.source, ThemeSource::Plugin("acme".into()));
-        reg.set_plugin_themes("acme", &[]);
-        reg.load(&ThemeSources::default());
-        assert!(reg.get("plugin:acme:Neon").is_none());
+        assert!(reg.get("plugin:acme/neon").is_some());
+        assert_eq!(reg.editability("plugin:acme/neon", false), Editable::Plugin);
+        reg.set_plugin_themes("acme", "Acme Looks", &[]);
+        assert!(reg.get("plugin:acme/neon").is_none());
+    }
+
+    #[test]
+    fn plugin_themes_are_held_to_the_limits_of_any_theme_file() {
+        let mut reg = ThemeRegistry::new();
+        let hostile = "name = \"Hostile\"\n[palette]\ntext = \"#000000\"\n\
+                       editor = \"#000000\"\ncard = \"#000000\"\npreview = \"#000000\"\n\
+                       sidebar = \"#000000\"\nchrome = \"#000000\"\n\
+                       [row]\nradius = 1e30\n[typography]\nui.size = 5000\n"
+            .to_owned();
+        let many: Vec<(String, String)> = (0..40)
+            .map(|i| (format!("t{i}"), hostile.clone()))
+            .collect();
+        let changed = reg.sync_plugin_themes(&[PluginThemes {
+            plugin_id: "evil".into(),
+            plugin_name: "Evil".into(),
+            themes: many,
+        }]);
+        assert!(changed);
+        let listed = reg
+            .themes()
+            .iter()
+            .filter(|e| matches!(e.source, ThemeSource::Plugin { .. }))
+            .count();
+        assert_eq!(listed, MAX_PLUGIN_THEMES);
+        let (t, problems) = reg.resolve("plugin:evil/t0", &[], true, &Prefs::default());
+        assert!(t.row.radius <= 999.0 && t.typography.ui.size <= 96.0);
+        assert!(
+            doc_theme::contrast(t.text.base, t.surface.editor) >= doc_theme::TEXT_FLOOR,
+            "the contrast floor holds"
+        );
+        assert!(
+            problems.iter().any(|p| p.message.contains("too faint")),
+            "{problems:?}"
+        );
+        // Unchanged: nothing to do. Gone from the list: gone.
+        assert!(
+            !reg.sync_plugin_themes(&[PluginThemes {
+                plugin_id: "evil".into(),
+                plugin_name: "Evil".into(),
+                themes: (0..40)
+                    .map(|i| (format!("t{i}"), hostile.clone()))
+                    .collect(),
+            }])
+        );
+        assert!(reg.sync_plugin_themes(&[]));
+        assert!(reg.get("plugin:evil/t0").is_none());
+    }
+
+    #[test]
+    fn plugin_look_bumps_its_revision_only_on_a_change() {
+        let mut look = PluginLook::default();
+        let one = PluginThemes {
+            plugin_id: "a".into(),
+            plugin_name: "A".into(),
+            themes: vec![("x".into(), "name = \"X\"".into())],
+        };
+        look.set_themes(vec![one.clone()]);
+        assert_eq!(look.themes_revision, 1);
+        look.set_themes(vec![one.clone()]);
+        assert_eq!(look.themes_revision, 1);
+        look.drop_themes_of(&["b".into()]);
+        assert_eq!(look.themes_revision, 1);
+        look.drop_themes_of(&["a".into()]);
+        assert_eq!(look.themes_revision, 2);
+        assert!(look.themes().is_empty());
+    }
+
+    #[test]
+    fn tokens_for_plugins_carry_the_drawn_themes_values() {
+        let reg = ThemeRegistry::new();
+        let (t, _) = reg.resolve(MODERN_ID, &[], false, &Prefs::default());
+        let tokens = plugin_theme_tokens(&t, MODERN_ID, 7);
+        assert_eq!(tokens.schema, doc_plugin_api::THEME_TOKENS_SCHEMA);
+        assert_eq!(tokens.revision, 7);
+        assert_eq!(tokens.mode, "light");
+        assert_eq!(tokens.theme_name, "Modern");
+        assert_eq!(tokens.colors.accent, t.accent.base.to_hex());
+        assert_eq!(tokens.colors.text, t.text.base.to_hex());
+        assert_eq!(tokens.radius["md"], t.radius.md);
+        assert_eq!(tokens.space["s4"], t.space.steps[4]);
+        assert_eq!(tokens.font_sizes["ui"], t.typography.ui.size);
+        assert!(tokens.palette.contains_key("accent"));
+        assert!(tokens.colors.page.starts_with('#'));
+    }
+
+    #[test]
+    fn only_the_users_files_and_an_allowed_vault_theme_are_editable() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        write(dir.path().join("themes/mine.toml"), "name = \"Mine\"\n");
+        write(vault.join(".doc-editor/theme.toml"), "name = \"Work\"\n");
+        let mut reg = ThemeRegistry::new();
+        reg.load(&ThemeSources {
+            vault_root: Some(vault.clone()),
+            vault_allowed: true,
+            ..sources(dir.path())
+        });
+        assert_eq!(reg.editability(CLASSIC_ID, true), Editable::BuiltIn);
+        assert_eq!(reg.editability(MODERN_ID, true), Editable::BuiltIn);
+        assert!(matches!(
+            reg.editability("user:mine", false),
+            Editable::File(_)
+        ));
+        assert_eq!(
+            reg.editability(VAULT_THEME_ID, false),
+            Editable::VaultLocked
+        );
+        assert!(matches!(
+            reg.editability(VAULT_THEME_ID, true),
+            Editable::File(_)
+        ));
+        assert_eq!(reg.editability("user:none", true), Editable::Missing);
+        assert_eq!(
+            reg.chain_of("user:mine"),
+            [
+                (CLASSIC_ID.to_owned(), "Classic".to_owned()),
+                ("user:mine".to_owned(), "Mine".to_owned())
+            ]
+        );
     }
 
     #[test]
