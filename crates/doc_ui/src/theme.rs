@@ -184,7 +184,10 @@ pub fn font_family(name: Option<&str>) -> Option<rune::Family> {
 /// Whether a font family called `name` is installed (case doesn't matter).
 pub fn font_exists(name: &str) -> bool {
     if crate::fonts::is_bundled(name) {
-        crate::fonts::register_bundled();
+        // Registered when first named (the toolkit's Inter needs nothing).
+        if crate::fonts::is_registered_here(name) {
+            crate::fonts::register_bundled();
+        }
         return true;
     }
     rune::text::installed_families()
@@ -221,7 +224,8 @@ fn kit_from(t: &AppTokens) -> Kit {
     c.layer_03 = f.muted;
     c.layer_04 = f.strong;
     c.bg_inverse = s.inverse;
-    c.bg_contrast = s.inverse;
+    // A view's main button: the inverse colour in Classic, the accent in Modern.
+    c.bg_contrast = t.accent.primary;
     c.bg_button_neutral = s.base;
     c.bg_icon_button_contrast = s.inverse;
     c.bg_accent = t.accent.solid;
@@ -232,7 +236,7 @@ fn kit_from(t: &AppTokens) -> Kit {
     c.text_muted = tx.muted;
     c.text_faint = tx.faint;
     c.text_inverse = tx.inverse;
-    c.text_contrast = tx.inverse;
+    c.text_contrast = t.accent.on_primary;
     c.text_accent = tx.accent;
 
     c.icon_base = ic.base;

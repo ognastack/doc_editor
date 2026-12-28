@@ -4,10 +4,13 @@
 //! - **Inter** 4.1, the UI's sans: its Regular, Medium and SemiBold come with the UI toolkit
 //!   (byte for byte the files of the Inter 4.1 release), so none is added here. A Bold isn't
 //!   added either: bold text would change in every theme, Classic included.
-//! - **JetBrains Mono** 2.304, Regular and Bold: the Modern theme's code and terminal face.
+//! - **JetBrains Mono** 2.304, Regular and Bold, as WOFF2 (which the toolkit decodes): the
+//!   Modern theme's code and terminal face.
 //!
-//! They are registered with the toolkit once, at start-up, so a theme (or the user) can name
-//! them whether or not the system has them installed.
+//! They are registered with the toolkit the first time a theme (or the user) names their
+//! family, whether or not the system has it installed, and not before: a registered face joins
+//! the toolkit's fallback for every glyph, so Classic, which names none, keeps the fallback it
+//! always had.
 
 use std::sync::OnceLock;
 
@@ -15,11 +18,11 @@ use std::sync::OnceLock;
 const FACES: &[(&str, &[u8])] = &[
     (
         "JetBrains Mono",
-        include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
+        include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.woff2"),
     ),
     (
         "JetBrains Mono",
-        include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf"),
+        include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Bold.woff2"),
     ),
 ];
 
@@ -50,7 +53,17 @@ pub fn register_bundled() -> &'static [String] {
 /// Whether `name` is one of the app's own families, bundled here or by the toolkit (Inter),
 /// case aside.
 pub fn is_bundled(name: &str) -> bool {
-    name.eq_ignore_ascii_case("Inter") || FACES.iter().any(|(f, _)| f.eq_ignore_ascii_case(name))
+    name.eq_ignore_ascii_case("Inter") || is_registered_here(name)
+}
+
+/// Whether `name` is a family of the faces registered here (not the toolkit's Inter).
+pub fn is_registered_here(name: &str) -> bool {
+    FACES.iter().any(|(f, _)| f.eq_ignore_ascii_case(name))
+}
+
+/// Whether the bundled faces have been registered yet.
+pub fn registered() -> bool {
+    REGISTERED.get().is_some()
 }
 
 #[cfg(test)]
@@ -60,9 +73,9 @@ mod tests {
     #[test]
     fn the_bundled_faces_are_fonts_of_their_family() {
         for (family, bytes) in FACES {
-            // TrueType outlines.
-            assert_eq!(&bytes[..4], &[0, 1, 0, 0], "{family}");
-            assert!(bytes.len() > 100_000, "{family}");
+            // WOFF2, compressed to about a third of the TrueType files.
+            assert_eq!(&bytes[..4], b"wOF2", "{family}");
+            assert!((50_000..150_000).contains(&bytes.len()), "{family}");
         }
         assert!(is_bundled("jetbrains mono"));
         assert!(is_bundled("Inter"));
