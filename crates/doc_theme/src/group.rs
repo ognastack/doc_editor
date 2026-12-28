@@ -48,17 +48,17 @@ macro_rules! group {
     // Each field adds its declaration (with a concrete type) and how it maps.
     (@munch $meta:tt $name:ident [$($fields:tt)*] [$($maps:tt)*]
         $(#[$fm:meta])* color $f:ident $(, $($rest:tt)*)?) => {
-        $crate::group!(@munch $meta $name [$($fields)* $(#[$fm])* pub $f: C,] [$($maps)* (color $f)] $($($rest)*)?);
+        $crate::group!(@munch $meta $name [$($fields)* $(#[$fm])* pub $f: C,] [$($maps)* (color $f [$($fm),*])] $($($rest)*)?);
     };
     (@munch $meta:tt $name:ident [$($fields:tt)*] [$($maps:tt)*]
         $(#[$fm:meta])* opt_color $f:ident $(, $($rest:tt)*)?) => {
-        $crate::group!(@munch $meta $name [$($fields)* $(#[$fm])* pub $f: Option<C>,] [$($maps)* (opt_color $f)] $($($rest)*)?);
+        $crate::group!(@munch $meta $name [$($fields)* $(#[$fm])* pub $f: Option<C>,] [$($maps)* (opt_color $f [$($fm),*])] $($($rest)*)?);
     };
     (@munch $meta:tt $name:ident [$($fields:tt)*] [$($maps:tt)*]
         $(#[$fm:meta])* $kind:ident $f:ident : $ty:ty $(, $($rest:tt)*)?) => {
-        $crate::group!(@munch $meta $name [$($fields)* $(#[$fm])* pub $f: $ty,] [$($maps)* ($kind $f)] $($($rest)*)?);
+        $crate::group!(@munch $meta $name [$($fields)* $(#[$fm])* pub $f: $ty,] [$($maps)* ($kind $f [$($fm),*])] $($($rest)*)?);
     };
-    (@munch [$($meta:tt)*] $name:ident [$($fields:tt)*] [$(($kind:ident $f:ident))*]) => {
+    (@munch [$($meta:tt)*] $name:ident [$($fields:tt)*] [$(($kind:ident $f:ident [$($fdoc:tt)*]))*]) => {
         $($meta)*
         #[derive(Clone, Debug, PartialEq, Default)]
         pub struct $name<C = $crate::Rgba> {
@@ -90,6 +90,13 @@ macro_rules! group {
             fn visit(&mut self, path: &mut String, f: &mut dyn FnMut(&str, $crate::Slot<'_>)) {
                 $(
                     $crate::visit::field(path, stringify!($f), &mut self.$f, f);
+                )*
+            }
+
+            fn describe(&self, path: &mut String, f: &mut dyn FnMut(&str, &str)) {
+                $crate::visit::describe_here(path, stringify!($($meta)*), f);
+                $(
+                    $crate::visit::describe_field(path, stringify!($f), stringify!($($fdoc)*), &self.$f, f);
                 )*
             }
         }
@@ -150,6 +157,19 @@ macro_rules! plain_group {
             fn visit(&mut self, path: &mut String, f: &mut dyn FnMut(&str, $crate::Slot<'_>)) {
                 $(
                     $crate::visit::field(path, stringify!($field), &mut self.$field, f);
+                )*
+            }
+
+            fn describe(&self, path: &mut String, f: &mut dyn FnMut(&str, &str)) {
+                $crate::visit::describe_here(path, stringify!($(#[$meta])*), f);
+                $(
+                    $crate::visit::describe_field(
+                        path,
+                        stringify!($field),
+                        stringify!($(#[$fmeta])*),
+                        &self.$field,
+                        f,
+                    );
                 )*
             }
         }
