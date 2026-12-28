@@ -237,10 +237,16 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     .on_background_menu(|s: &mut AppState, point, _| {
         s.tree.menu = None;
         s.tree.background_menu = Some(point);
-    })
-    .build(s, k)
-    .grow(1.0)
-    .min_h(0.0);
+    });
+    // The dashboard has no note open: the file last opened isn't shown as the current one.
+    let tree = if crate::views::shell::dashboard_shown(s, theme) {
+        let mut style = rune_kit::TreeStyle::from_kit(k);
+        style.selected = rune::Color::TRANSPARENT;
+        tree.style(style)
+    } else {
+        tree
+    };
+    let tree = tree.build(s, k).grow(1.0).min_h(0.0);
 
     let panel = col()
         .key("files-panel")

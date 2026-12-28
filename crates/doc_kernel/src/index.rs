@@ -1019,7 +1019,11 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(titles(&index, 10), ["b", "a", "c", "d"]);
-        assert_eq!(titles(&index, 2), ["b", "a"], "the first two of the same order");
+        assert_eq!(
+            titles(&index, 2),
+            ["b", "a"],
+            "the first two of the same order"
+        );
         assert_eq!(titles(&index, 0), Vec::<String>::new());
         assert_eq!(index.modified_times().count(), 3);
         // The same time again changes nothing.

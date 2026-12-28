@@ -150,8 +150,15 @@ fn top_bar_view(
             lone: true,
             ..TearOutSpec::default()
         }))
-        .on_tear_out(|s: &mut AppState, t: TabTearOut, _| s.tear_out_tab(&t.id))
-        .build_layered(k, layer);
+        .on_tear_out(|s: &mut AppState, t: TabTearOut, _| s.tear_out_tab(&t.id));
+    // The strip paints its open tab in the kit's pressed colour: a theme can give it its own.
+    let strip = if theme.t.toolbar.tab_active == k.c.pressed {
+        strip.build_layered(k, layer)
+    } else {
+        let mut tab_kit = k.clone();
+        tab_kit.c.pressed = theme.t.toolbar.tab_active;
+        strip.build_layered(&tab_kit, layer)
+    };
 
     let mode_idx = match s.view_mode() {
         ViewMode::Editor => 0,
@@ -286,7 +293,8 @@ fn top_bar_view(
                 .center_y()
                 .child(strip),
         )
-        .child(view_switch)
+        // The dashboard has no note to show in another mode.
+        .children((!dashboard_shown(s, theme)).then_some(view_switch))
         .child(
             row()
                 .gap(t.toolbar.item_gap)
@@ -401,8 +409,7 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
 
     // A theme with a dashboard shows it while no note is open: as cards on the page itself
     // under card panes.
-    let dashboard =
-        theme.t.welcome.dashboard && shown_file.is_none() && s.active_buffer().is_none();
+    let dashboard = dashboard_shown(s, theme);
 
     let panes = if dashboard {
         crate::views::dashboard::dashboard_view(s, theme)
@@ -417,22 +424,23 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
         match s.view_mode() {
             ViewMode::Editor => editor_pane_view(s, theme),
             ViewMode::Preview => preview_pane_view(s, cx, theme),
-            ViewMode::Split => SplitPane::horizontal(
-                s.layout.split_ratio,
-                editor_pane_view(s, theme),
-                preview_pane_view(s, cx, theme),
-            )
-            .key("editor-preview-split")
-            .min_sizes(240.0, 240.0)
-            .label("Resize editor and preview")
-            .on_change(|s: &mut AppState, r| {
-                s.layout.split_ratio = r;
-            })
-            .on_double_press(|s: &mut AppState| {
-                s.layout.split_ratio = 0.50;
-                s.save_current_session();
-            })
-            .build(k),
+            ViewMode::Split => theme
+                .inner_split(SplitPane::horizontal(
+                    s.layout.split_ratio,
+                    editor_pane_view(s, theme),
+                    preview_pane_view(s, cx, theme),
+                ))
+                .key("editor-preview-split")
+                .min_sizes(240.0, 240.0)
+                .label("Resize editor and preview")
+                .on_change(|s: &mut AppState, r| {
+                    s.layout.split_ratio = r;
+                })
+                .on_double_press(|s: &mut AppState| {
+                    s.layout.split_ratio = 0.50;
+                    s.save_current_session();
+                })
+                .build(k),
         }
     };
 
@@ -450,6 +458,7 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
         area = area.child(note_toolbar_view(s, theme));
     }
 
+    let mut banners: Vec<El> = Vec::new();
     let pending_trust_count = s
         .plugins
         .list_plugins()
@@ -507,11 +516,25 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
                             .key("trust-banner-approve"),
                     ),
             );
-        area = area.child(trust_banner);
+        banners.push(trust_banner);
     }
 
     if s.vault_theme_offered() {
-        area = area.child(crate::views::appearance::vault_theme_banner(theme));
+        banners.push(crate::views::appearance::vault_theme_banner(theme));
+    }
+
+    // Over the dashboard's cards, the banners are cards of their own on the page.
+    if dashboard && theme.cards() && !banners.is_empty() {
+        area = area.child(
+            col()
+                .key("dashboard-banners")
+                .w_full()
+                .gap(theme.gutter())
+                .pb(theme.gutter())
+                .children(banners.into_iter().map(|b| theme.pane(b))),
+        );
+    } else {
+        area = area.children(banners);
     }
 
     let area = area.child(
@@ -523,6 +546,15 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
             .child(panes),
     );
     if dashboard { area } else { theme.pane(area) }
+}
+
+/// Whether the main area shows the dashboard: the theme has one, a vault is open, and neither a
+/// note nor another vault file is open in it (nor on its way, as a file still loading).
+pub(crate) fn dashboard_shown(s: &AppState, theme: &EditorTheme) -> bool {
+    theme.t.welcome.dashboard
+        && s.has_vault()
+        && s.files.main.is_none()
+        && s.active_buffer().is_none()
 }
 
 fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
@@ -877,6 +909,22 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
             .rule(edges::TOP, theme.chrome_rule(), c.border_muted)
             .child(left_group)
             .child(text(about).font(k.ty.small).color(c.text_faint));
+    }
+
+    // The dashboard has no note: its counts, cursor, backlinks and plugins' note figures
+    // would describe nothing on screen.
+    if dashboard_shown(s, theme) {
+        return row()
+            .key("status-bar")
+            .w_full()
+            .h(t.statusbar.bar.height)
+            .px(t.statusbar.bar.padding_x)
+            .center_y()
+            .justify_between()
+            .gap(t.statusbar.bar.gap)
+            .fill(theme.backdrop(theme.status_bg))
+            .rule(edges::TOP, theme.chrome_rule(), c.border_muted)
+            .child(left_group);
     }
 
     let mut right_group = row().gap(t.statusbar.group_gap).center_y();
