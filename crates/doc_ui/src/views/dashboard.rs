@@ -60,9 +60,9 @@ pub fn dashboard_view(s: &AppState, theme: &EditorTheme) -> El {
 fn figure_style(theme: &EditorTheme) -> TextStyle {
     let w = &theme.t.welcome;
     TextStyle {
-        size: w.stat_size,
+        size: w.stat_font_size,
         weight: w.stat_weight,
-        line_height: (w.stat_size * 1.25).round(),
+        line_height: (w.stat_font_size * 1.25).round(),
         ..theme.kit.ty.body_medium
     }
 }

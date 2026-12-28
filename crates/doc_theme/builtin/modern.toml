@@ -14,6 +14,9 @@ statusbar = "statusbar"
 
 [accent]
 solid = "accent"
+# Main buttons (New Vault, Allow once) in the accent.
+primary = "accent.solid"
+on_primary = "accent.on_solid"
 
 [selection]
 bg = "alpha(accent, 0.24)"
@@ -181,7 +184,7 @@ action.gap = "s5"
 tile_icon = 16
 stat_icon_box.fill = "alpha(accent, 0.12)"
 stat_icon_box.radius = "lg"
-stat_size = 26
+stat_font_size = 26
 stat_weight = 600
 note_row.radius = "md"
 

@@ -49,6 +49,8 @@ focus = "accent"
 base = "accent"
 solid = "blue"
 on_solid = "card"
+primary = "surface.inverse"
+on_primary = "text.inverse"
 
 [interaction]
 hover = "hover"
@@ -770,7 +772,7 @@ stat_icon_box.radius = "lg"
 stat_icon_box.padding_x = "s4"
 stat_icon_box.padding_y = "s4"
 stat_icon_box.gap = 0
-stat_size = 24
+stat_font_size = 24
 stat_weight = 600
 note_row.fill = "alpha(bg, 0)"
 note_row.border = "alpha(bg, 0)"
@@ -779,6 +781,12 @@ note_row.radius = "md"
 note_row.padding_x = "s4"
 note_row.padding_y = "s3"
 note_row.gap = "s5"
+chart_height = 72
+chart_bar_radius = "xs"
+chart_gap = "s3"
+chart_bar = "alpha(accent, 0.45)"
+chart_bar_today = "accent"
+chart_track = "control_track"
 
 [plugin_ui]
 card.fill = "bg"

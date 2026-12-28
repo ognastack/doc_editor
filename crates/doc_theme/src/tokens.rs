@@ -134,6 +134,10 @@ group! {
         color solid,
         /// Text and icons on `solid`.
         color on_solid,
+        /// A view's main button (New Vault, Allow once): Classic's in the inverse colour,
+        /// Modern's in the accent; and its text.
+        color primary,
+        color on_primary,
     }
 }
 
@@ -939,9 +943,17 @@ group! {
         group action: BoxStyle<C>,
         value tile_icon: f32,
         group stat_icon_box: BoxStyle<C>,
-        value stat_size: f32,
+        value stat_font_size: f32,
         value stat_weight: f32,
         group note_row: BoxStyle<C>,
+        /// The activity chart: how tall its bars may get, their corners and the gap between
+        /// them, a day's bar, today's, and the track an empty day shows.
+        dim chart_height: f32,
+        value chart_bar_radius: f32,
+        dim chart_gap: f32,
+        color chart_bar,
+        color chart_bar_today,
+        color chart_track,
     }
 }
 

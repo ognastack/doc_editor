@@ -69,6 +69,34 @@ mod tests {
         }
     }
 
+    /// Modern written out reads back exactly too, and its card gutter and dashboard gaps are
+    /// written as spacing steps, so a density chosen on the written file still scales them.
+    #[test]
+    fn modern_round_trips_with_its_spacing_as_steps() {
+        let text = write_theme("Modern", "", &modern(false), &modern(true));
+        let (doc, diags) = parse(&text, "modern.toml");
+        assert!(diags.is_empty(), "{diags:?}");
+        for dark in [false, true] {
+            let (t, diags) = resolve(&[&doc], &[], dark, &Prefs::default());
+            assert!(diags.is_empty(), "{diags:?}");
+            assert_eq!(t, modern(dark), "dark {dark}");
+        }
+        let line = |key: &str| {
+            text.lines()
+                .find(|l| l.trim_start().starts_with(&format!("{key} =")))
+                .unwrap_or_else(|| panic!("{key} in the file"))
+                .to_owned()
+        };
+        assert!(line("gutter").contains("\"s"), "{}", line("gutter"));
+        assert!(line("dashboard_gap").contains("\"s"), "{}", line("dashboard_gap"));
+        let compact = Prefs {
+            density: Some(Density::Compact),
+            ..Prefs::default()
+        };
+        let (t, _) = resolve(&[&doc], &[], true, &compact);
+        assert!(t.panel.gutter < modern(true).panel.gutter, "scaled by density");
+    }
+
     /// The built-in file is read without a problem and sets every key in both modes, so no
     /// value of Classic is a default by accident.
     #[test]
