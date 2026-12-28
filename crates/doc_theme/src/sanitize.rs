@@ -14,13 +14,16 @@ pub fn number_range(key: &str) -> (f32, f32) {
     let typography = key.starts_with("typography.");
     if key == "typography.ui_scale" {
         (0.5, 3.0)
-    } else if (typography && last == "size") || last == "font_size" {
+    } else if (typography && last == "size") || last.ends_with("font_size") {
         (6.0, 96.0)
     } else if typography && last == "line_height" {
         (6.0, 200.0)
-    } else if last == "weight" {
+    } else if last.ends_with("weight") {
         (100.0, 1000.0)
-    } else if ["alpha", "fade", "mix"].iter().any(|w| last.contains(w)) || last == "bounce" {
+    } else if ["alpha", "fade", "mix"].iter().any(|w| last.contains(w))
+        || last == "bounce"
+        || last == "label_room"
+    {
         (0.0, 1.0)
     } else if last == "duration" {
         (0.0, 10.0)
@@ -30,10 +33,15 @@ pub fn number_range(key: &str) -> (f32, f32) {
         (-100.0, 100.0)
     } else if last.contains("border_width") || key == "border_width" {
         (0.0, 32.0)
+    } else if last == "icon" || last.ends_with("_icon") {
+        // An icon's size.
+        (0.0, 256.0)
     } else if key.starts_with("space.")
-        || ["padding", "gap", "margin", "spacing", "indent", "inset"]
-            .iter()
-            .any(|w| last.contains(w))
+        || [
+            "padding", "gap", "margin", "spacing", "indent", "inset", "gutter",
+        ]
+        .iter()
+        .any(|w| last.contains(w))
     {
         (0.0, 256.0)
     } else {
@@ -219,5 +227,35 @@ mod tests {
         assert_eq!(number_range("space.s4"), (0.0, 256.0));
         assert_eq!(number_range("field.focus_offset"), (-100.0, 100.0));
         assert_eq!(number_range("preview.prose_width"), (0.0, 4000.0));
+        // The card panes' and the dashboard's own keys.
+        assert_eq!(number_range("panel.gutter"), (0.0, 256.0));
+        assert_eq!(number_range("panel.card_border_width"), (0.0, 32.0));
+        assert_eq!(number_range("panel.card_radius"), (0.0, 999.0));
+        assert_eq!(number_range("welcome.dashboard_gap"), (0.0, 256.0));
+        assert_eq!(number_range("welcome.stat_font_size"), (6.0, 96.0));
+        assert_eq!(number_range("welcome.stat_weight"), (100.0, 1000.0));
+        assert_eq!(number_range("welcome.tile_icon"), (0.0, 256.0));
+        assert_eq!(number_range("welcome.dashboard_width"), (0.0, 4000.0));
+        assert_eq!(number_range("graph.label_room"), (0.0, 1.0));
+    }
+
+    /// A theme can't set the new keys out of range either: each is pulled back in.
+    #[test]
+    fn the_card_and_dashboard_keys_are_kept_in_range() {
+        let mut t = crate::modern(true);
+        t.panel.gutter = 3000.0;
+        t.welcome.stat_font_size = 2.0;
+        t.welcome.stat_weight = 5.0;
+        t.welcome.tile_icon = 900.0;
+        t.welcome.dashboard_gap = -4.0;
+        let changed = t.sanitize();
+        assert_eq!(t.panel.gutter, 256.0);
+        assert_eq!(t.welcome.stat_font_size, 6.0);
+        assert_eq!(t.welcome.stat_weight, 100.0);
+        assert_eq!(t.welcome.tile_icon, 256.0);
+        assert_eq!(t.welcome.dashboard_gap, 0.0);
+        assert_eq!(changed.len(), 5, "{changed:?}");
+        let mut m = crate::modern(false);
+        assert!(m.sanitize().is_empty(), "Modern is in range");
     }
 }

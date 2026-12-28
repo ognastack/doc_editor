@@ -1,3 +1,4 @@
+pub mod fonts;
 pub mod graph_layout;
 pub mod icons;
 pub mod insert_tools;

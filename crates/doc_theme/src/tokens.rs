@@ -134,6 +134,10 @@ group! {
         color solid,
         /// Text and icons on `solid`.
         color on_solid,
+        /// A view's main button (New Vault, Allow once): Classic's in the inverse colour,
+        /// Modern's in the accent; and its text.
+        color primary,
+        color on_primary,
     }
 }
 
@@ -415,10 +419,18 @@ pub enum PanelStyle {
     Card,
 }
 
-plain_group! {
+group! {
     /// Side panes (backlinks, tags, agent, graph).
     pub struct PanelTokens {
+        /// Flat panes, or rounded cards on the page with gutters between them.
         value style: PanelStyle,
+        /// A card pane's corners (a radius step, so the Corners choice applies), its edge, and
+        /// the gutter between card panes and around them.
+        value card_radius: f32,
+        value card_border_width: f32,
+        dim gutter: f32,
+        /// The page card panes sit on.
+        color page,
         /// A pane's header row.
         dim header_height: f32,
         dim header_padding_x: f32,
@@ -556,6 +568,9 @@ group! {
         group table: BarTokens<C>,
         /// A note window's header (its height follows its content).
         group window_header: BarTokens<C>,
+        /// The top bar's open tab: its pill's corners and fill.
+        value tab_radius: f32,
+        color tab_active,
         /// A thin rule between groups of tools.
         value separator_width: f32,
         dim separator_height: f32,
@@ -629,6 +644,9 @@ group! {
         dim find_count_width: f32,
         dim find_input_width: f32,
         dim replace_indent: f32,
+        /// Whether the line numbers' strip runs the editor's full height, not just to its last
+        /// line.
+        value gutter_full_height: bool,
     }
 }
 
@@ -731,6 +749,9 @@ group! {
         value dim_label_fade: f32,
         dim label_padding_x: f32,
         value label_radius: f32,
+        /// The share of the canvas's width (at most 120 points) a fitted graph keeps free right
+        /// of its dots, for their labels.
+        value label_room: f32,
         /// The pane graph's toolbar, and the vault graph's (sharing the gap).
         dim toolbar_padding_x: f32,
         dim toolbar_padding_y: f32,
@@ -750,6 +771,12 @@ group! {
         /// A diagram window's template bar and its item bar.
         group template_bar: BarTokens<C>,
         group item_bar: BarTokens<C>,
+        /// Between the bars' buttons; whether their labels ("Add", "Start from") are in the
+        /// buttons' own small medium type, not the body's small; and whether the items are plain
+        /// buttons like the templates, not outlined ones.
+        dim chip_gap: f32,
+        value labels_medium: bool,
+        value plain_items: bool,
         /// Room around a drawing in its pane, and beyond that what the pane keeps free on
         /// each side (its split handle); a drawing fits the rest.
         dim padding: f32,
@@ -792,8 +819,13 @@ group! {
 group! {
     /// The drawing window.
     pub struct DrawingTokens {
-        /// The page drawings are made on.
+        /// The page drawings are made on, its corners, and its edge.
         color page,
+        value page_radius: f32,
+        color page_edge,
+        /// Whether the chosen tool sits on a plate of `tool_on`, like the chosen line width,
+        /// rather than being drawn as a pressed button.
+        value tool_plate: bool,
         /// How much of a stroke's colour fills a closed shape.
         value fill_alpha: f32,
         /// A pressed tool's fill.
@@ -920,8 +952,33 @@ group! {
         /// The buttons: between them, and their icons.
         dim actions_gap: f32,
         value action_icon: f32,
+        /// Whether Open Demo Vault sits in the row of the other buttons, at their size, not on a
+        /// line of its own.
+        value actions_in_row: bool,
         /// Room around the card.
         dim padding: f32,
+        /// Whether an open vault with no note open shows a dashboard of cards (recent notes,
+        /// quick actions, the vault's numbers and tags) in place of an empty editor.
+        value dashboard: bool,
+        /// The dashboard: its widest, the gaps between its cards, a card, a quick action's
+        /// tile, a number's size, and a recent note's row.
+        dim dashboard_width: f32,
+        dim dashboard_gap: f32,
+        group tile: BoxStyle<C>,
+        group action: BoxStyle<C>,
+        value tile_icon: f32,
+        group stat_icon_box: BoxStyle<C>,
+        value stat_font_size: f32,
+        value stat_weight: f32,
+        group note_row: BoxStyle<C>,
+        /// The activity chart: how tall its bars may get, their corners and the gap between
+        /// them, a day's bar, today's, and the track an empty day shows.
+        dim chart_height: f32,
+        value chart_bar_radius: f32,
+        dim chart_gap: f32,
+        color chart_bar,
+        color chart_bar_today,
+        color chart_track,
     }
 }
 
@@ -939,7 +996,7 @@ group! {
     }
 }
 
-plain_group! {
+group! {
     /// The Appearance window.
     pub struct AppearanceTokens {
         /// The settings column's widest.
@@ -956,6 +1013,13 @@ plain_group! {
         /// A setting's label column, and a text field's width.
         dim label_width: f32,
         dim field_width: f32,
+        /// Every segmented control's width (0: each as wide as its own labels need).
+        value segment_width: f32,
+        /// The chosen segment's fill in the dark mode.
+        color segment_indicator,
+        /// Whether every control, the accent swatches and the snippets' switches too, starts
+        /// in the column right of the labels.
+        value controls_aligned: bool,
     }
 }
 
@@ -1082,7 +1146,7 @@ pub struct Tokens<C = crate::Rgba> {
     pub tree_row: TreeRowTokens<C>,
     pub chip: ChipTokens<C>,
     pub pill: PillTokens<C>,
-    pub panel: PanelTokens,
+    pub panel: PanelTokens<C>,
     pub popover: PopoverTokens<C>,
     pub dialog: DialogTokens<C>,
     pub toolbar: ToolbarTokens<C>,
@@ -1099,7 +1163,7 @@ pub struct Tokens<C = crate::Rgba> {
     pub sidebar: SidebarTokens<C>,
     pub file_view: FileViewTokens<C>,
     pub review: ReviewTokens,
-    pub appearance: AppearanceTokens,
+    pub appearance: AppearanceTokens<C>,
     pub links: LinkTokens<C>,
     pub welcome: WelcomeTokens<C>,
     pub plugin_ui: PluginUiTokens<C>,

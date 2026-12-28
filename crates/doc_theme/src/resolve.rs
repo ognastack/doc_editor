@@ -51,6 +51,8 @@ pub struct Prefs {
     pub editor_font_size: Option<f32>,
     /// The rendered note's column width, in points.
     pub prose_width: Option<f32>,
+    /// Flat panes or card panes over the theme's own choice (`panel.style`).
+    pub panel_style: Option<PanelStyle>,
 }
 
 /// The file name preference problems are reported under.
@@ -395,6 +397,9 @@ fn apply_prefs(ctx: &mut Ctx, prefs: &Prefs) {
     if let Some(font) = &prefs.mono_font {
         set(ctx, "typography.fonts.mono", Expr::Font(Some(font.clone())));
     }
+    if let Some(style) = prefs.panel_style {
+        set(ctx, "panel.style", Expr::PanelStyle(style));
+    }
     if let Some(w) = prefs.prose_width.filter(|w| *w > 0.0) {
         set(ctx, "preview.prose_width", Expr::Number(w));
     }
@@ -622,6 +627,7 @@ selected_fill = "mix(#000000, #ffffff, 0.5)"
             mono_font: Some("JetBrains Mono".into()),
             editor_font_size: Some(16.0),
             prose_width: Some(900.0),
+            panel_style: Some(PanelStyle::Card),
         };
         let (t, diags) = on_classic("[row]\nradius = \"md\"\n", true, &prefs);
         assert!(diags.is_empty(), "{diags:?}");
@@ -640,6 +646,7 @@ selected_fill = "mix(#000000, #ffffff, 0.5)"
         assert_eq!(t.typography.editor.line_height, 24.0);
         assert_eq!(t.typography.mono, base.typography.mono);
         assert_eq!(t.preview.prose_width, 900.0);
+        assert_eq!(t.panel.style, PanelStyle::Card);
 
         let (t, diags) = on_classic(
             "",

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use rune::{El, ScrollPos, ScrollSpec, Tx, col, row, text};
 use rune_kit::CodeEditor;
-use rune_kit::{Button, ButtonVariant, ControlSize, ScrollBar, SplitPane};
+use rune_kit::{Button, ButtonVariant, ControlSize, SplitPane};
 
 use doc_markdown::diagram::{DIAGRAM_TEMPLATES, diagram_items, diagram_kind};
 
@@ -88,7 +88,7 @@ pub fn diagram_window_view(
         .gap(theme.sp(Space::S4))
         .px(theme.sp(Space::S6))
         .py(theme.sp(Space::S3))
-        .fill(theme.chrome_bg)
+        .fill(theme.t.toolbar.window_header.fill)
         .child(title)
         .child(col().grow(1.0))
         .child(save);
@@ -96,16 +96,11 @@ pub fn diagram_window_view(
     let mut templates = row()
         .key(format!("diagram-templates-{key}"))
         .items_center()
-        .gap(theme.sp(Space::S1))
+        .gap(theme.t.diagram.chip_gap)
         .min_w(0.0)
         .shrink()
         .clip_fade_x_edges(0.0, 12.0)
-        .child(
-            text("Start from")
-                .font(k.ty.text_small)
-                .color(c.text_muted)
-                .px(theme.sp(Space::S2)),
-        );
+        .child(bar_label("Start from", theme));
     for (i, t) in DIAGRAM_TEMPLATES.iter().enumerate() {
         let tkey = key.to_owned();
         let editor = diagram_editor_key(key);
@@ -147,26 +142,41 @@ pub fn diagram_window_view(
 
     let ratio_key = key.to_owned();
     let reset_key = key.to_owned();
-    let body = SplitPane::horizontal(
-        draft.split_ratio,
-        source_editor(key, draft, theme),
-        // The drawing fits its pane: its share of the window, less its padding and the room
-        // the pane keeps on each side.
-        drawing(
-            &draft.edit.text,
-            (window_width * (1.0 - draft.split_ratio)
-                - 2.0 * (theme.t.diagram.padding + theme.t.diagram.fit_margin))
-                .max(200.0),
-            theme,
-        ),
-    )
-    .key(format!("diagram-split-{key}"))
-    .min_sizes(220.0, 220.0)
-    .label("Resize source and diagram")
-    .on_change(move |s: &mut AppState, r| s.set_diagram_split(&ratio_key, r))
-    .on_double_press(move |s: &mut AppState| s.set_diagram_split(&reset_key, 0.4))
-    .build(k);
+    let body = theme
+        .inner_split(SplitPane::horizontal(
+            draft.split_ratio,
+            source_editor(key, draft, theme),
+            // The drawing fits its pane: its share of the window, less its padding and the room
+            // the pane keeps on each side.
+            drawing(
+                &draft.edit.text,
+                (window_width * (1.0 - draft.split_ratio)
+                    - 2.0 * (theme.t.diagram.padding + theme.t.diagram.fit_margin))
+                    .max(200.0),
+                theme,
+            ),
+        ))
+        .key(format!("diagram-split-{key}"))
+        .min_sizes(220.0, 220.0)
+        .label("Resize source and diagram")
+        .on_change(move |s: &mut AppState, r| s.set_diagram_split(&ratio_key, r))
+        .on_double_press(move |s: &mut AppState| s.set_diagram_split(&reset_key, 0.4))
+        .build(k);
     root.child(col().w_full().grow(1.0).min_h(0.0).child(body))
+}
+
+/// A bar's name ("Add", "Start from") before its buttons.
+fn bar_label(name: &'static str, theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let font = if theme.t.diagram.labels_medium {
+        k.ty.small_medium
+    } else {
+        k.ty.text_small
+    };
+    text(name)
+        .font(font)
+        .color(k.c.text_muted)
+        .px(theme.sp(Space::S2))
 }
 
 /// The items this kind of diagram can add at the cursor, one click each.
@@ -177,22 +187,21 @@ fn item_bar(key: &str, source: &str, theme: &EditorTheme) -> Option<El> {
     let mut items = row()
         .key(format!("diagram-items-{key}"))
         .items_center()
-        .gap(theme.sp(Space::S1))
+        .gap(theme.t.diagram.chip_gap)
         .min_w(0.0)
         .shrink()
         .clip_fade_x_edges(0.0, 12.0)
-        .child(
-            text("Add")
-                .font(k.ty.text_small)
-                .color(c.text_muted)
-                .px(theme.sp(Space::S2)),
-        );
+        .child(bar_label("Add", theme));
     for (i, item) in diagram_items(kind).iter().enumerate() {
         let ikey = key.to_owned();
         let editor = diagram_editor_key(key);
         items = items.child(
             Button::new(item.name)
-                .variant(ButtonVariant::Neutral)
+                .variant(if theme.t.diagram.plain_items {
+                    ButtonVariant::Ghost
+                } else {
+                    ButtonVariant::Neutral
+                })
                 .control_size(ControlSize::Small)
                 .help(format!("{} — added below the cursor's line", item.help))
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -287,30 +296,39 @@ fn source_editor(key: &str, draft: &DiagramDraft, theme: &EditorTheme) -> El {
         .placeholder("Write Mermaid here, or start from a template above.")
         .layout_handle(&draft.layout_handle)
         .on_edit_opt(move |s: &mut AppState| s.diagram_edit_mut(&k1))
-        .on_change(move |s: &mut AppState, _tx: &mut Tx| s.on_diagram_typed(&k2))
-        .build(k);
-    let viewport = col()
-        .key(format!("diagram-editor-scroll-{key}"))
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .on_scroll_offset_state(move |s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-            tx.live_only();
-            if let Some(d) = s.windows.diagram_drafts.get_mut(&k3) {
-                d.layout_handle.set_scroll_offset(pos.offset);
-            }
-        })
-        .child(editor)
-        .scroll_bar(k);
+        .on_change(move |s: &mut AppState, _tx: &mut Tx| s.on_diagram_typed(&k2));
+    // As in a note's editor: the line numbers' strip can run the pane's full height.
+    let gutter = crate::views::editor_pane::full_gutter_width(theme, &draft.edit.text, k.ty.mono);
+    let editor = match gutter {
+        Some(w) => editor.gutter_width(w),
+        None => editor,
+    }
+    .build(k);
+    let viewport = theme.scroll_bar(
+        col()
+            .key(format!("diagram-editor-scroll-{key}"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .on_scroll_offset_state(move |s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                tx.live_only();
+                if let Some(d) = s.windows.diagram_drafts.get_mut(&k3) {
+                    d.layout_handle.set_scroll_offset(pos.offset);
+                }
+            })
+            .child(editor),
+    );
     col()
         .w_full()
         .h_full()
         .min_h(0.0)
         .fill(theme.editor_bg)
-        .child(viewport)
+        .child(crate::views::editor_pane::with_full_gutter(
+            theme, viewport, gutter,
+        ))
 }
 
 /// The source drawn, or why it can't be.
@@ -347,16 +365,17 @@ fn drawing(source: &str, max_width: f32, theme: &EditorTheme) -> El {
                 )
         }
     };
-    col()
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .fill(theme.preview_bg)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(content)
-        .scroll_bar(k)
+    theme.scroll_bar(
+        col()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .fill(theme.preview_bg)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(content),
+    )
 }
 
 fn capitalize(s: &str) -> String {

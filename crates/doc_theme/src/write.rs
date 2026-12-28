@@ -120,7 +120,7 @@ fn quoted(s: &str) -> String {
 fn is_spacing(key: &str) -> bool {
     let last = key.rsplit('.').next().unwrap_or(key);
     !key.starts_with("space.")
-        && ["padding", "gap", "margin", "spacing", "indent"]
+        && ["padding", "gap", "margin", "spacing", "indent", "gutter"]
             .iter()
             .any(|w| last.contains(w))
 }

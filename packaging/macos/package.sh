@@ -14,6 +14,9 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 APP_DIR="$WORK_DIR/Doc Editor.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$OUT_DIR"
+# The fonts built into the app are under the SIL Open Font License, which travels with them.
+cp "$ROOT_DIR/crates/doc_ui/assets/fonts/inter/OFL.txt" "$APP_DIR/Contents/Resources/Inter-OFL.txt"
+cp "$ROOT_DIR/crates/doc_ui/assets/fonts/jetbrains-mono/OFL.txt" "$APP_DIR/Contents/Resources/JetBrainsMono-OFL.txt"
 
 cp "$BINARY_PATH" "$APP_DIR/Contents/MacOS/doc-editor"
 chmod 755 "$APP_DIR/Contents/MacOS/doc-editor"

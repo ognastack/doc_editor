@@ -35,7 +35,10 @@ fn digests_path() -> PathBuf {
 
 fn init() -> AppState {
     let runtime = ThreadedPluginRuntime::new(PluginManager::new());
-    AppState::with_config(AppConfig::default(), Box::new(runtime))
+    let mut config = AppConfig::default();
+    // Scenes are drawn in Classic unless they pick another theme.
+    config.appearance.theme = super::CLASSIC.to_owned();
+    AppState::with_config(config, Box::new(runtime))
 }
 
 fn headless(scene: fn(&mut AppState), mode: ThemeMode) -> Runtime<AppState> {
@@ -315,6 +318,7 @@ fn scene_parity() {
             }
         }
         std::fs::write(&path, format(&got)).unwrap();
+        flat_panes_leave_classic_windows_as_they_are();
         return;
     }
     let want = std::fs::read_to_string(&path).unwrap_or_default();
@@ -356,4 +360,70 @@ fn scene_parity() {
         diffs.len(),
         diffs.join("\n")
     );
+    flat_panes_leave_classic_windows_as_they_are();
+}
+
+#[cfg(target_os = "linux")]
+/// A window of `scene`'s, with Panes set to Flat: Classic's own look, so it draws as the scene
+/// does with the Panes choice left to the theme.
+fn flat(s: &mut AppState, scene: fn(&mut AppState)) {
+    scene(s);
+    s.set_panes(doc_storage::config::PaneChoice::Flat);
+}
+
+#[cfg(target_os = "linux")]
+fn file_window(s: &mut AppState) {
+    super::load_demo_vault(s);
+    s.windows.registry = doc_ui::windows::WindowRegistry::default();
+    s.open_note(Path::new("Welcome.md"), None);
+    s.open_file_window(Path::new("Research/editors.csv"));
+}
+
+#[cfg(target_os = "linux")]
+fn flat_file_window(s: &mut AppState) {
+    flat(s, file_window);
+}
+
+#[cfg(target_os = "linux")]
+fn flat_vault_graph(s: &mut AppState) {
+    flat(s, super::graph::scene_graph_vault);
+}
+
+#[cfg(target_os = "linux")]
+fn flat_agent_activity(s: &mut AppState) {
+    flat(s, super::agent::scene_agent_activity);
+}
+
+#[cfg(target_os = "linux")]
+/// The window kinds drawn as cards under card panes draw, under Classic with Panes set to
+/// Flat, exactly as Classic draws them: the file viewer, the vault graph and agent activity.
+/// Run by [`scene_parity`], after the scenes: the two share the scenes' folder.
+fn flat_panes_leave_classic_windows_as_they_are() {
+    let cases: [(&str, fn(&mut AppState), fn(&mut AppState)); 3] = [
+        ("file window", file_window, flat_file_window),
+        (
+            "vault graph",
+            super::graph::scene_graph_vault,
+            flat_vault_graph,
+        ),
+        (
+            "agent activity",
+            super::agent::scene_agent_activity,
+            flat_agent_activity,
+        ),
+    ];
+    for (name, classic, flat) in cases {
+        for mode in MODES {
+            let want: Vec<String> = render_one(name, classic, mode, None)
+                .into_iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect();
+            let got: Vec<String> = render_one(name, flat, mode, None)
+                .into_iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect();
+            assert!(want.len() >= 2, "{name} opens its window: {want:?}");
+            assert_eq!(got, want, "{name}");
+        }
+    }
 }

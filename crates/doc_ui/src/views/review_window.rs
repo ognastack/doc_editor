@@ -210,26 +210,7 @@ fn file_list(s: &AppState, theme: &EditorTheme, showing_proposal: bool) -> El {
             format!("+{added} −{removed}")
         };
         let rel = change.rel_path.clone();
-        let item = col()
-            .key(format!("review-file-{i}"))
-            .w_full()
-            .px(theme.sp(Space::S6))
-            .py(theme.sp(Space::S3))
-            .gap(theme.sp(Space::S1))
-            .fill(if selected {
-                c.layer_02
-            } else {
-                theme.sidebar_bg
-            })
-            .rule(
-                edges::LEFT,
-                if selected {
-                    theme.t.review.selected_marker
-                } else {
-                    0.0
-                },
-                theme.accent,
-            )
+        let item = list_row(theme, col().key(format!("review-file-{i}")), selected)
             .child(
                 exact_text(theme, &change.rel_path.to_string_lossy(), true)
                     .font(k.ty.text_small_medium)
@@ -257,31 +238,54 @@ fn file_list(s: &AppState, theme: &EditorTheme, showing_proposal: bool) -> El {
     list
 }
 
+/// A row of the list, `selected` or not. Under card panes a rounded row inset from the card's
+/// edges, the selected one tinted; under flat panes a full-width row with the accent's bar at
+/// the left of the selected one.
+fn list_row(theme: &EditorTheme, item: El, selected: bool) -> El {
+    let c = &theme.kit.c;
+    let item = item
+        .w_full()
+        .px(theme.sp(Space::S6))
+        .py(theme.sp(Space::S3))
+        .gap(theme.sp(Space::S1));
+    if theme.cards() {
+        let row = &theme.t.row;
+        return rune::col()
+            .w_full()
+            .px(theme.sp(Space::S3))
+            .py(theme.sp(Space::S1) / 2.0)
+            .child(
+                item.px(theme.sp(Space::S4))
+                    .radius(row.radius)
+                    .fill(if selected {
+                        row.selected_fill
+                    } else {
+                        rune::Color::TRANSPARENT
+                    }),
+            );
+    }
+    item.fill(if selected {
+        c.layer_02
+    } else {
+        theme.sidebar_bg
+    })
+    .rule(
+        edges::LEFT,
+        if selected {
+            theme.t.review.selected_marker
+        } else {
+            0.0
+        },
+        theme.accent,
+    )
+}
+
 fn proposal_list_item(theme: &EditorTheme, p: &Proposal, selected: bool) -> El {
     let k = &theme.kit;
     let c = &k.c;
     let id = p.id;
     let (what, lines) = proposal_summary(p);
-    let item = col()
-        .key(format!("review-proposal-{id}"))
-        .w_full()
-        .px(theme.sp(Space::S6))
-        .py(theme.sp(Space::S3))
-        .gap(theme.sp(Space::S1))
-        .fill(if selected {
-            c.layer_02
-        } else {
-            theme.sidebar_bg
-        })
-        .rule(
-            edges::LEFT,
-            if selected {
-                theme.t.review.selected_marker
-            } else {
-                0.0
-            },
-            theme.accent,
-        )
+    let item = list_row(theme, col().key(format!("review-proposal-{id}")), selected)
         .child(
             exact_text(theme, &what, true)
                 .font(k.ty.text_small_medium)
@@ -352,16 +356,22 @@ fn list_footer(s: &AppState, theme: &EditorTheme) -> El {
         .py(theme.sp(Space::S4))
         .gap(theme.sp(Space::S2))
         .rule(edges::TOP, theme.hairline(), c.border_muted)
-        .child(
-            Button::new("Keep all")
+        .child({
+            let keep = Button::new("Keep all")
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(s.agent.changes.is_empty())
                 .help("Clear the list, keeping every change as it is now")
                 .on_press(|s: &mut AppState| s.agent_keep_changes())
                 .build(k)
-                .key("review-keep-all"),
-        )
+                .key("review-keep-all");
+            // A button of its own width in a card, not a bar across it.
+            if theme.cards() {
+                keep.self_start()
+            } else {
+                keep
+            }
+        })
         .child(
             text(if any {
                 "j / k: next and previous part"

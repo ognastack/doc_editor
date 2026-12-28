@@ -59,17 +59,27 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     theme.apply_to_window(cx);
     let key = cx.window_key().unwrap_or(MAIN_WINDOW).to_owned();
 
-    let body = match s.windows.registry.get(&key) {
-        Some(entry) => content_view(s, cx, &key, &entry.content.clone(), &theme),
+    let (body, card) = match s.windows.registry.get(&key) {
+        Some(entry) => (
+            content_view(s, cx, &key, &entry.content.clone(), &theme),
+            is_card_window(&entry.content),
+        ),
         // Closing: the registry forgot the window before Rune dropped it.
-        None => col(),
+        None => (col(), false),
+    };
+    // A window of panes (a note, a diagram, a drawing, a review…) is one card on the page
+    // under card panes.
+    let (body, fill) = if card {
+        (theme.card_window(body), theme.backdrop(theme.chrome_bg))
+    } else {
+        (body, theme.chrome_bg)
     };
 
     let mut root = col()
         .key(format!("window-root-{key}"))
         .w_full()
         .h_full()
-        .fill(theme.chrome_bg)
+        .fill(fill)
         .child(body);
     if let Some(menu) =
         crate::views::slash_menu::slash_menu_view(s, &theme, Some(&key), cx.window_size())
@@ -85,6 +95,22 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         }
     }
     root
+}
+
+/// Whether a window's content is panes, drawn as a card under card panes (settings and small
+/// tool windows stay as they are).
+fn is_card_window(content: &WindowContent) -> bool {
+    matches!(
+        content,
+        WindowContent::NoteViewer { .. }
+            | WindowContent::Diagram { .. }
+            | WindowContent::Drawing { .. }
+            | WindowContent::AgentReview
+            | WindowContent::AgentActivity
+            | WindowContent::FileViewer { .. }
+            | WindowContent::VaultGraph
+            | WindowContent::Appearance
+    )
 }
 
 fn content_view(
@@ -512,17 +538,18 @@ fn note_window_view(
         ViewMode::Split => {
             let ratio_key = key.to_owned();
             let reset_key = key.to_owned();
-            SplitPane::horizontal(
-                w.split_ratio,
-                editor(),
-                note_viewer_view(s, cx, key, note, theme),
-            )
-            .key(format!("window-split-{key}"))
-            .min_sizes(200.0, 200.0)
-            .label("Resize editor and preview")
-            .on_change(move |s: &mut AppState, r| s.set_window_split(&ratio_key, r))
-            .on_double_press(move |s: &mut AppState| s.set_window_split(&reset_key, 0.5))
-            .build(k)
+            theme
+                .inner_split(SplitPane::horizontal(
+                    w.split_ratio,
+                    editor(),
+                    note_viewer_view(s, cx, key, note, theme),
+                ))
+                .key(format!("window-split-{key}"))
+                .min_sizes(200.0, 200.0)
+                .label("Resize editor and preview")
+                .on_change(move |s: &mut AppState, r| s.set_window_split(&ratio_key, r))
+                .on_double_press(move |s: &mut AppState| s.set_window_split(&reset_key, 0.5))
+                .build(k)
         }
     };
     let mut root = col()

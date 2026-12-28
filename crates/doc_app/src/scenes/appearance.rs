@@ -11,7 +11,7 @@ fn fixtures(name: &str) -> PathBuf {
 }
 
 /// The demo vault in `mode`, with the themes from fixture folder `dir`.
-fn themed_base(s: &mut AppState, dir: &str, mode: ThemeMode) {
+pub(super) fn themed_base(s: &mut AppState, dir: &str, mode: ThemeMode) {
     vault_scene_base(s);
     s.kernel.config.appearance.mode = mode.into();
     s.use_theme_dir(Some(&fixtures(dir)));

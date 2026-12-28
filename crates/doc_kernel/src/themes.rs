@@ -8,11 +8,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use doc_storage::config::{AppearancePreferences, CornerChoice, DensityChoice};
+use doc_storage::config::{AppearancePreferences, CornerChoice, DensityChoice, PaneChoice};
 use doc_storage::themes::{ThemeFile, list_theme_files, read_vault_theme, vault_has_theme};
 use doc_theme::{
-    CLASSIC_ID, Corners, Density, Diagnostic, Prefs, ThemeDoc, Tokens, chain, classic_doc,
-    clean_name, keep_text_readable, parse, resolve, sort_problems, toml_string, write_theme,
+    CLASSIC_ID, Corners, Density, Diagnostic, MODERN_ID, PanelStyle, Prefs, ThemeDoc, Tokens,
+    chain, classic_doc, clean_name, keep_text_readable, modern_doc, parse, resolve, sort_problems,
+    toml_string, write_theme,
 };
 
 /// The id of the open vault's own theme.
@@ -374,14 +375,18 @@ impl ThemeRegistry {
     }
 }
 
+/// The built-in themes: Classic first (what everything builds on), then Modern.
 fn builtins() -> Vec<ThemeEntry> {
-    vec![ThemeEntry {
-        id: CLASSIC_ID.to_owned(),
-        source: ThemeSource::BuiltIn,
-        doc: classic_doc().clone(),
-        path: None,
-        problems: Vec::new(),
-    }]
+    [(CLASSIC_ID, classic_doc()), (MODERN_ID, modern_doc())]
+        .into_iter()
+        .map(|(id, doc)| ThemeEntry {
+            id: id.to_owned(),
+            source: ThemeSource::BuiltIn,
+            doc: doc.clone(),
+            path: None,
+            problems: Vec::new(),
+        })
+        .collect()
 }
 
 /// A file's theme: what it says, or (when it can't be read) nothing, with why.
@@ -471,6 +476,11 @@ pub fn prefs_from(a: &AppearancePreferences) -> Prefs {
         mono_font: a.mono_font.clone().filter(|s| !s.trim().is_empty()),
         editor_font_size: a.editor_font_size,
         prose_width: a.prose_width,
+        panel_style: match a.panes {
+            PaneChoice::ThemeDefault => None,
+            PaneChoice::Flat => Some(PanelStyle::Flat),
+            PaneChoice::Cards => Some(PanelStyle::Card),
+        },
     }
 }
 
@@ -583,7 +593,13 @@ mod tests {
         let ids: Vec<&str> = reg.themes().iter().map(|e| e.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["builtin:classic", "user:dusk", "user:harbour", "vault"]
+            [
+                "builtin:classic",
+                "builtin:modern",
+                "user:dusk",
+                "user:harbour",
+                "vault"
+            ]
         );
         assert_eq!(reg.get("harbour").map(|e| e.name()), Some("Harbour".into()));
         assert_eq!(reg.vault_theme().map(|e| e.name()), Some("Work".into()));
@@ -673,7 +689,10 @@ mod tests {
             vault_allowed: true,
             ..ThemeSources::default()
         });
-        let mut a = AppearancePreferences::default();
+        let mut a = AppearancePreferences {
+            theme: CLASSIC_ID.into(),
+            ..AppearancePreferences::default()
+        };
         assert_eq!(active_theme_id(&reg, &a, Some(&vault)), CLASSIC_ID);
         a.set_vault_theme_choice(&vault, true);
         assert_eq!(active_theme_id(&reg, &a, Some(&vault)), VAULT_THEME_ID);
@@ -692,6 +711,34 @@ mod tests {
         reg.set_plugin_themes("acme", &[]);
         reg.load(&ThemeSources::default());
         assert!(reg.get("plugin:acme:Neon").is_none());
+    }
+
+    #[test]
+    fn modern_is_built_in_and_the_pane_choice_overrides_its_cards() {
+        let reg = ThemeRegistry::new();
+        let e = reg.get(MODERN_ID).expect("built in");
+        assert_eq!(e.source, ThemeSource::BuiltIn);
+        assert_eq!(e.name(), "Modern");
+        assert!(reg.problems().is_empty(), "{:?}", reg.problems());
+        let mut a = AppearancePreferences::default();
+        assert_eq!(a.theme, MODERN_ID, "new installs start in Modern");
+        for dark in [false, true] {
+            let (t, problems) = reg.resolve(MODERN_ID, &[], dark, &prefs_from(&a));
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(t.panel.style, PanelStyle::Card);
+            assert_eq!(t, doc_theme::modern(dark));
+        }
+        a.panes = PaneChoice::Flat;
+        let (t, _) = reg.resolve(MODERN_ID, &[], true, &prefs_from(&a));
+        assert_eq!(t.panel.style, PanelStyle::Flat);
+        a.panes = PaneChoice::Cards;
+        let (t, _) = reg.resolve(CLASSIC_ID, &[], true, &prefs_from(&a));
+        assert_eq!(t.panel.style, PanelStyle::Card);
+        let mut want = doc_theme::classic(true);
+        want.panel.style = PanelStyle::Card;
+        assert_eq!(t, want, "only the pane style changes");
+        a.panes = PaneChoice::ThemeDefault;
+        assert_eq!(prefs_from(&a).panel_style, None);
     }
 
     #[test]

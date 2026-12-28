@@ -4,8 +4,8 @@ use rune::{
     text,
 };
 use rune_kit::{
-    Button, ButtonVariant, CodeEditor, ControlSize, IconButton, IconButtonVariant, ScrollBar,
-    TextInput, glyphs,
+    Button, ButtonVariant, CodeEditor, ControlSize, IconButton, IconButtonVariant, TextInput,
+    glyphs,
 };
 
 use crate::icons;
@@ -168,6 +168,11 @@ pub fn note_code_editor(
                 )
         }
     };
+    let gutter = full_gutter_width(theme, &view.edit.text, theme.editor_style);
+    let editor = match gutter {
+        Some(w) => editor.gutter_width(w),
+        None => editor,
+    };
     let editor = editor.build(k);
 
     // Fills the pane and scrolls the editor inside it. Its offset feeds the editor's layout
@@ -195,7 +200,41 @@ pub fn note_code_editor(
                 })
         }
     };
-    viewport.child(editor).scroll_bar(k)
+    with_full_gutter(theme, theme.scroll_bar(viewport.child(editor)), gutter)
+}
+
+/// The width of an editor's line numbers when the theme runs their strip the pane's full
+/// height ([`with_full_gutter`] draws it), for the editor to be given so the two line up.
+pub(crate) fn full_gutter_width(
+    theme: &EditorTheme,
+    text: &str,
+    style: rune::TextStyle,
+) -> Option<f32> {
+    theme.t.editor.gutter_full_height.then(|| {
+        let lines = text.split('\n').count();
+        rune_kit::code_editor::gutter_width_for_lines(lines, style)
+    })
+}
+
+/// An editor's scrolling `viewport` over the line numbers' strip, `width` wide, running the
+/// pane's full height under the editor's own (which stops at the last line).
+pub(crate) fn with_full_gutter(theme: &EditorTheme, viewport: El, width: Option<f32>) -> El {
+    let Some(width) = width else {
+        return viewport;
+    };
+    let c = &theme.kit.c;
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(
+            rune::el()
+                .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                .w(width)
+                .fill(c.layer_01)
+                .border_sides([0.0, 1.0, 0.0, 0.0], c.border_muted), // style-ok: the kit gutter's edge
+        )
+        .child(viewport)
 }
 
 fn handle_editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {

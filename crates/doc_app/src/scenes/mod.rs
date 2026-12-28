@@ -22,6 +22,7 @@ mod drawing;
 mod editor;
 mod files;
 mod graph;
+mod modern;
 mod navigation;
 mod plugins;
 mod research;
@@ -35,6 +36,11 @@ mod windows;
 // Linux only: see `parity::scene_parity`.
 #[cfg(all(test, target_os = "linux"))]
 mod parity;
+
+/// Classic's id: the theme every scene is drawn in unless it says otherwise.
+pub(crate) const CLASSIC: &str = "builtin:classic";
+/// Modern's id.
+pub(crate) const MODERN: &str = "builtin:modern";
 
 /// A scene: its `--scene` name, and what sets it up.
 pub type Scene = (&'static str, fn(&mut AppState));
@@ -57,6 +63,7 @@ const GROUPS: &[&[Scene]] = &[
     terminal::SCENES,
     states::SCENES,
     appearance::SCENES,
+    modern::SCENES,
 ];
 
 /// Every scene, for the app's `--scene`.
@@ -124,7 +131,10 @@ fn load_demo_vault(s: &mut AppState) {
 fn load_demo_vault_with_trust(s: &mut AppState, trust_plugins: bool) {
     s.persist_enabled = false;
     // Scenes draw the built-in themes with the default choices, whatever the user picked.
+    // Classic, as every scene but the Modern ones was recorded in (new installs start in
+    // Modern).
     s.kernel.config.appearance = doc_storage::config::AppearancePreferences {
+        theme: CLASSIC.to_owned(),
         mode: doc_storage::config::AppearanceMode::Dark,
         ..Default::default()
     };

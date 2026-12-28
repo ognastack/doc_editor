@@ -44,6 +44,8 @@ struct NoteEntry {
     /// When the note last changed: its file time when the index was built, then the time of
     /// the last upsert that changed its text.
     modified: Option<SystemTime>,
+    /// How many words the note has.
+    words: usize,
     /// Hash of the indexed text: tells a real change from a re-read, and recognises the
     /// note under a new name.
     content_hash: [u8; 32],
@@ -110,6 +112,18 @@ pub struct VaultIndex {
     modified_generation: u64,
     /// Goes up when what notes connect to changes; see [`VaultIndex::links_generation`].
     links_generation: u64,
+    /// Goes up on any change to the notes at all; see [`VaultIndex::generation`].
+    generation: u64,
+}
+
+/// A note as a list of recent notes shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentNote {
+    pub rel_path: PathBuf,
+    /// File stem.
+    pub title: String,
+    pub modified: Option<SystemTime>,
+    pub words: usize,
 }
 
 /// What a property table can see of one indexed note.
@@ -140,6 +154,7 @@ impl VaultIndex {
         index.rebuild_lookup_maps();
         index.rebuild_all_backlinks();
         index.properties_generation = next_generation();
+        index.generation = next_generation();
         index.links_generation = next_generation();
         Ok(index)
     }
@@ -176,6 +191,7 @@ impl VaultIndex {
         let after = self.notes.get(&rel_path).map(|n| (&n.tags, &n.frontmatter));
         if before.as_ref().map(|(t, f)| (t, f)) != after {
             self.properties_generation = next_generation();
+            self.generation = next_generation();
             self.links_generation = next_generation();
         }
         if links_before != self.notes.get(&rel_path).map(connection_signature) {
@@ -186,6 +202,7 @@ impl VaultIndex {
                 // Read again unchanged (opening a note, a self-write): the time stays.
                 Some((hash, time)) if hash == entry.content_hash => entry.modified = time,
                 _ => {
+                    self.generation = next_generation();
                     let now = SystemTime::now();
                     let minute = |t: Option<SystemTime>| {
                         t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
@@ -207,6 +224,7 @@ impl VaultIndex {
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
             self.properties_generation = next_generation();
+            self.generation = next_generation();
             self.links_generation = next_generation();
         }
     }
@@ -223,6 +241,7 @@ impl VaultIndex {
             self.rebuild_lookup_maps();
             self.rebuild_all_backlinks();
             self.properties_generation = next_generation();
+            self.generation = next_generation();
             self.links_generation = next_generation();
         }
     }
@@ -260,6 +279,7 @@ impl VaultIndex {
         self.rebuild_lookup_maps();
         self.rebuild_all_backlinks();
         self.properties_generation = next_generation();
+        self.generation = next_generation();
         self.links_generation = next_generation();
         moved
     }
@@ -282,6 +302,7 @@ impl VaultIndex {
         self.rebuild_lookup_maps();
         self.rebuild_all_backlinks();
         self.properties_generation = next_generation();
+        self.generation = next_generation();
         self.links_generation = next_generation();
         removed
     }
@@ -305,6 +326,31 @@ impl VaultIndex {
             frontmatter: &n.frontmatter,
             modified: n.modified,
         })
+    }
+
+    /// A counter that changes on any change to the notes: one added, removed or renamed, its
+    /// text edited, or its time set. What sums up the whole vault (a dashboard's numbers) is
+    /// worked out again only when it moves.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Sets when the note at `rel_path` last changed, as a file's time read again from disk
+    /// would (and as scenes pin it, so what they draw doesn't depend on when the vault was
+    /// copied). Does nothing for a note that isn't indexed.
+    pub fn set_note_modified(&mut self, rel_path: &Path, modified: Option<SystemTime>) {
+        if let Some(entry) = self.notes.get_mut(rel_path)
+            && entry.modified != modified
+        {
+            entry.modified = modified;
+            self.modified_generation = next_generation();
+            self.generation = next_generation();
+        }
+    }
+
+    /// When each note last changed, for those whose time is known, in no particular order.
+    pub fn modified_times(&self) -> impl Iterator<Item = SystemTime> + '_ {
+        self.notes.values().filter_map(|n| n.modified)
     }
 
     /// A counter that changes when a note's `modified` time moves to a new minute (the
@@ -380,6 +426,46 @@ impl VaultIndex {
 
     pub fn note_count(&self) -> usize {
         self.notes.len()
+    }
+
+    /// How many links between notes resolve: every backlink, counted once.
+    pub fn link_count(&self) -> usize {
+        self.backlinks.values().map(Vec::len).sum()
+    }
+
+    /// How many words the vault's notes have in all.
+    pub fn total_words(&self) -> usize {
+        self.notes.values().map(|n| n.words).sum()
+    }
+
+    /// The `limit` notes changed last, newest first. Notes with the same time (or none) are in
+    /// path order, so a list taken twice reads the same. Picks the `limit` first without
+    /// sorting the whole vault.
+    pub fn recent_notes(&self, limit: usize) -> Vec<RecentNote> {
+        let order = |a: &&NoteEntry, b: &&NoteEntry| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| a.slash_lower.cmp(&b.slash_lower))
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        };
+        let mut notes: Vec<&NoteEntry> = self.notes.values().collect();
+        if limit == 0 {
+            return Vec::new();
+        }
+        if notes.len() > limit {
+            notes.select_nth_unstable_by(limit - 1, order);
+            notes.truncate(limit);
+        }
+        notes.sort_by(order);
+        notes
+            .into_iter()
+            .map(|n| RecentNote {
+                rel_path: n.rel_path.clone(),
+                title: n.title.clone(),
+                modified: n.modified,
+                words: n.words,
+            })
+            .collect()
     }
 
     pub fn notes_with_tag(&self, tag: &str) -> Vec<PathBuf> {
@@ -686,6 +772,7 @@ impl VaultIndex {
             tags,
             frontmatter: metadata.frontmatter,
             modified: None,
+            words: doc_storage::word_and_char_count(content).0,
             content_hash: doc_storage::content_hash(content),
         };
         self.notes.insert(rel_path, entry);
@@ -872,6 +959,82 @@ mod tests {
     use super::*;
     use doc_storage::MemoryStore;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn counts_words_and_lists_the_notes_changed_last() {
+        let store = MemoryStore::with_notes(
+            "Test",
+            [
+                ("b.md", "one two three"),
+                ("a.md", "four five"),
+                ("Dir/c.md", "six"),
+            ],
+        )
+        .unwrap();
+        let mut index = VaultIndex::build_from_store(&store).unwrap();
+        assert_eq!(index.total_words(), 6);
+        // Unchanged since they were read: in path order.
+        let titles = |i: &VaultIndex| {
+            i.recent_notes(10)
+                .into_iter()
+                .map(|n| n.title)
+                .collect::<Vec<_>>()
+        };
+        let first = titles(&index);
+        assert_eq!(first.len(), 3);
+        assert_eq!(titles(&index), first, "the same every time");
+        index.upsert_note("a.md".into(), "four five and more words");
+        assert_eq!(index.total_words(), 9);
+        let recent = index.recent_notes(2);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].title, "a", "edited last, first");
+        assert_eq!(recent[0].words, 5);
+        assert!(recent[0].modified.is_some());
+        index.remove_note(Path::new("b.md"));
+        assert_eq!(index.total_words(), 6);
+    }
+
+    /// Notes are ordered by their whole time, not the minute: one changed seconds after
+    /// another comes first, whatever their paths.
+    #[test]
+    fn recent_notes_order_by_the_second_and_then_by_path() {
+        let store = MemoryStore::with_notes(
+            "Test",
+            [("a.md", "a"), ("b.md", "b"), ("c.md", "c"), ("d.md", "d")],
+        )
+        .unwrap();
+        let mut index = VaultIndex::build_from_store(&store).unwrap();
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let generation = index.generation();
+        index.set_note_modified(Path::new("a.md"), Some(base));
+        index.set_note_modified(Path::new("b.md"), Some(base + Duration::from_secs(5)));
+        index.set_note_modified(Path::new("c.md"), Some(base));
+        index.set_note_modified(Path::new("d.md"), None);
+        assert_ne!(index.generation(), generation, "setting a time is a change");
+        let titles = |index: &VaultIndex, limit| {
+            index
+                .recent_notes(limit)
+                .into_iter()
+                .map(|n| n.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&index, 10), ["b", "a", "c", "d"]);
+        assert_eq!(
+            titles(&index, 2),
+            ["b", "a"],
+            "the first two of the same order"
+        );
+        assert_eq!(titles(&index, 0), Vec::<String>::new());
+        assert_eq!(index.modified_times().count(), 3);
+        // The same time again changes nothing.
+        let generation = index.generation();
+        index.set_note_modified(Path::new("a.md"), Some(base));
+        assert_eq!(index.generation(), generation);
+        // An edit moves the generation and puts the note first.
+        index.upsert_note("c.md".into(), "c changed");
+        assert_ne!(index.generation(), generation);
+        assert_eq!(titles(&index, 1), ["c"]);
+    }
 
     #[test]
     fn markdown_extension_notes_resolve_by_path_and_get_short_links() {

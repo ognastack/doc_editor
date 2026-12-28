@@ -92,6 +92,9 @@ pub struct GraphPanel {
     skip_step: bool,
     /// The canvas's size as last drawn, for gestures that don't report it (pinch).
     pub canvas_size: Rc<Cell<[f32; 2]>>,
+    /// The share of the canvas's width fitting keeps free right of the dots for their labels
+    /// (`graph.label_room`), as the theme last drawn has it.
+    pub label_room: Rc<Cell<f32>>,
     /// What the drawing reads when it is redrawn without the view being rebuilt: node
     /// places and the view's pan and zoom, copied on every [`Self::redraw`].
     pub live: Rc<std::cell::RefCell<LiveView>>,
@@ -129,10 +132,14 @@ impl Default for GraphPanel {
             max_fit_zoom: 1.0,
             skip_step: false,
             canvas_size: Rc::new(Cell::new([0.0; 2])),
+            label_room: Rc::new(Cell::new(DEFAULT_LABEL_ROOM)),
             live: Rc::default(),
         }
     }
 }
+
+/// [`GraphPanel::label_room`] before a theme sets it: Classic's.
+const DEFAULT_LABEL_ROOM: f32 = 0.3;
 
 impl GraphPanel {
     /// The vault window's panel: it has room to zoom small vaults in further.
@@ -258,7 +265,7 @@ impl GraphPanel {
         let margin_right = if self.crowded() {
             margin_left
         } else {
-            (w * 0.3).clamp(24.0, 120.0)
+            (w * self.label_room.get()).clamp(24.0, 120.0)
         };
         let margin_y = (h * 0.06).clamp(10.0, 28.0);
         let fit_w = (w - margin_left - margin_right).max(20.0) / (x1 - x0).max(1.0);
@@ -376,6 +383,7 @@ impl GraphPanel {
             rev: self.rev.clone(),
             pointer: self.pointer,
             canvas_size: self.canvas_size.clone(),
+            label_room: self.label_room.clone(),
             live: self.live.clone(),
             ..Self::default()
         };
@@ -1032,6 +1040,30 @@ mod tests {
             })
             .count();
         assert_eq!(labels, 6);
+    }
+
+    /// A theme's label room is kept free right of the dots when the graph is fitted.
+    #[test]
+    fn fitting_keeps_the_themes_room_for_labels() {
+        let (_dir, mut rt) = app();
+        run(&mut rt);
+        let room_right = |rt: &mut Runtime<AppState>, room: f32| {
+            let panel = &mut rt.state.graph_panel;
+            panel.label_room.set(room);
+            assert!(panel.fit());
+            let [w, h] = panel.canvas_size.get();
+            let right = (0..panel.layout.len())
+                .map(|i| panel.to_screen(panel.layout.position(i), [w, h])[0])
+                .fold(f32::MIN, f32::max);
+            (w - right, w)
+        };
+        let (narrow, w) = room_right(&mut rt, 0.3);
+        let (wide, _) = room_right(&mut rt, 0.42);
+        assert!(wide > narrow + 1.0, "{wide} vs {narrow}");
+        assert!(
+            wide + 0.5 >= (w * 0.42).clamp(24.0, 120.0) - 13.0,
+            "{wide} of {w}"
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod callouts;
 mod capture;
 pub mod clip;
 mod commands;
+pub mod dashboard;
 pub mod diagrams;
 pub mod dialogs;
 pub mod drawing;
@@ -272,6 +273,8 @@ pub struct AppState {
     pub unsaved_access_roots: Vec<PathBuf>,
     /// The theme, built once per mode and theme change (`AppState::theme`).
     pub look: look::LookState,
+    /// The dashboard's figures, kept until the index changes (`AppState::dashboard_data`).
+    pub dashboard_cache: dashboard::DashboardCache,
 }
 
 impl AppState {
@@ -342,6 +345,7 @@ impl AppState {
             config_path: AppConfig::default_config_path(),
             unsaved_access_roots: Vec::new(),
             look: Default::default(),
+            dashboard_cache: Default::default(),
         };
         {
             let prefs = &state.kernel.config.agent;
@@ -902,4 +906,13 @@ mod timer_tests {
         drop(tx);
         timer.join().unwrap();
     }
+}
+
+/// A config as a fresh install's, but in Classic: what tests that measure Classic's layout or
+/// switch between themes start from.
+#[cfg(test)]
+pub(crate) fn classic_config() -> AppConfig {
+    let mut config = AppConfig::default();
+    config.appearance.theme = doc_theme::CLASSIC_ID.to_owned();
+    config
 }

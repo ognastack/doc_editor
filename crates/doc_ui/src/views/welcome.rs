@@ -30,25 +30,48 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
         .build(k)
         .key("welcome-open-vault");
 
-    let mut actions = col().w_full().gap(t.welcome.actions_gap).child(
-        row()
-            .gap(t.welcome.actions_gap)
-            .center_y()
-            .child(new_btn)
-            .child(open_btn),
-    );
-
+    let mut buttons = row()
+        .gap(t.welcome.actions_gap)
+        .center_y()
+        .child(new_btn)
+        .child(open_btn);
+    let mut demo_line = None;
     if let Some(demo_dir) = find_demo_vault_dir() {
         let demo_path = demo_dir.clone();
+        // In the row of the others, it is as large as they are.
+        let in_row = t.welcome.actions_in_row;
         let demo_btn = Button::new("Open Demo Vault")
             .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Regular)
-            .leading(icon(&icons::FILE_TEXT, t.row.icon).color(c.icon_muted))
+            .control_size(if in_row {
+                ControlSize::Large
+            } else {
+                ControlSize::Regular
+            })
+            .leading(
+                icon(
+                    &icons::FILE_TEXT,
+                    if in_row {
+                        t.welcome.action_icon
+                    } else {
+                        t.row.icon
+                    },
+                )
+                .color(c.icon_muted),
+            )
             .on_press(move |s: &mut AppState| s.open_vault_path(demo_path.clone()))
             .build(k)
             .key("welcome-open-demo");
-        actions = actions.child(row().child(demo_btn));
+        if in_row {
+            buttons = buttons.child(demo_btn);
+        } else {
+            demo_line = Some(row().child(demo_btn));
+        }
     }
+    let actions = col()
+        .w_full()
+        .gap(t.welcome.actions_gap)
+        .child(buttons)
+        .children(demo_line);
 
     let mut card = col()
         .key("welcome-card")
@@ -129,7 +152,7 @@ pub fn welcome_view(s: &AppState, theme: &EditorTheme) -> El {
         .h_full()
         .center()
         .padding(t.welcome.padding)
-        .fill(theme.preview_bg)
+        .fill(theme.backdrop(theme.preview_bg))
         .child(card)
 }
 

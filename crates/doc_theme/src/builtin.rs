@@ -12,6 +12,28 @@ pub const CLASSIC_ID: &str = "builtin:classic";
 /// Classic, the app's original look, as a theme file. Every other theme builds on it.
 pub const CLASSIC_TOML: &str = include_str!("../builtin/classic.toml");
 
+/// Modern's id.
+pub const MODERN_ID: &str = "builtin:modern";
+
+/// Modern: rounded card panes on a tinted page, soft shadows, roomier spacing, Inter and
+/// JetBrains Mono, and a dashboard when no note is open. Builds on Classic.
+pub const MODERN_TOML: &str = include_str!("../builtin/modern.toml");
+
+/// Modern's theme file, read.
+pub fn modern_doc() -> &'static ThemeDoc {
+    static DOC: OnceLock<ThemeDoc> = OnceLock::new();
+    DOC.get_or_init(|| parse(MODERN_TOML, "builtin/modern.toml").0)
+}
+
+/// Modern in the dark (`true`) or the light mode.
+pub fn modern(dark: bool) -> Tokens {
+    static BUILT: OnceLock<[Tokens; 2]> = OnceLock::new();
+    let [light, dark_t] = BUILT.get_or_init(|| {
+        [false, true].map(|d| resolve(&[classic_doc(), modern_doc()], &[], d, &Prefs::default()).0)
+    });
+    if dark { dark_t.clone() } else { light.clone() }
+}
+
 /// Classic's theme file, read.
 pub fn classic_doc() -> &'static ThemeDoc {
     static DOC: OnceLock<ThemeDoc> = OnceLock::new();
@@ -45,6 +67,41 @@ mod tests {
             assert!(diags.is_empty(), "{diags:?}");
             assert_eq!(t, classic(dark), "dark {dark}");
         }
+    }
+
+    /// Modern written out reads back exactly too, and its card gutter and dashboard gaps are
+    /// written as spacing steps, so a density chosen on the written file still scales them.
+    #[test]
+    fn modern_round_trips_with_its_spacing_as_steps() {
+        let text = write_theme("Modern", "", &modern(false), &modern(true));
+        let (doc, diags) = parse(&text, "modern.toml");
+        assert!(diags.is_empty(), "{diags:?}");
+        for dark in [false, true] {
+            let (t, diags) = resolve(&[&doc], &[], dark, &Prefs::default());
+            assert!(diags.is_empty(), "{diags:?}");
+            assert_eq!(t, modern(dark), "dark {dark}");
+        }
+        let line = |key: &str| {
+            text.lines()
+                .find(|l| l.trim_start().starts_with(&format!("{key} =")))
+                .unwrap_or_else(|| panic!("{key} in the file"))
+                .to_owned()
+        };
+        assert!(line("gutter").contains("\"s"), "{}", line("gutter"));
+        assert!(
+            line("dashboard_gap").contains("\"s"),
+            "{}",
+            line("dashboard_gap")
+        );
+        let compact = Prefs {
+            density: Some(Density::Compact),
+            ..Prefs::default()
+        };
+        let (t, _) = resolve(&[&doc], &[], true, &compact);
+        assert!(
+            t.panel.gutter < modern(true).panel.gutter,
+            "scaled by density"
+        );
     }
 
     /// The built-in file is read without a problem and sets every key in both modes, so no
@@ -207,5 +264,77 @@ mod tests {
         let roomy = t.densified();
         assert!(roomy.row.padding_x > t.row.padding_x);
         assert!(roomy.sp(Space::S8) > classic(true).sp(Space::S8));
+    }
+
+    /// Modern is read and worked out without a problem in both modes.
+    #[test]
+    fn modern_reads_cleanly() {
+        let (doc, diags) = parse(MODERN_TOML, "modern.toml");
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(doc.extends.as_deref(), Some(CLASSIC_ID));
+        for dark in [false, true] {
+            let (t, diags) = resolve(&[classic_doc(), &doc], &[], dark, &Prefs::default());
+            assert!(diags.is_empty(), "{diags:?}");
+            assert_eq!(t, modern(dark));
+            assert_eq!(t.name, "Modern");
+        }
+    }
+
+    /// Modern is its own look: card panes on a tinted page, larger corners, its own fonts and
+    /// a dashboard; Classic keeps flat panes and no dashboard.
+    #[test]
+    fn modern_has_cards_rounder_corners_and_a_dashboard() {
+        for dark in [false, true] {
+            let (m, c) = (modern(dark), classic(dark));
+            assert_eq!(m.panel.style, PanelStyle::Card);
+            assert_eq!(c.panel.style, PanelStyle::Flat);
+            assert!(m.welcome.dashboard && !c.welcome.dashboard);
+            assert!(m.r(R::Xl) > c.r(R::Xl));
+            assert_eq!(
+                m.panel.card_radius,
+                m.r(R::Xl),
+                "a step, so Corners applies"
+            );
+            assert!(m.panel.gutter > 0.0);
+            assert_ne!(m.surface.page, m.surface.editor, "cards stand off the page");
+            assert_eq!(m.typography.fonts.ui.as_deref(), Some("Inter"));
+            assert_eq!(m.typography.fonts.mono.as_deref(), Some("JetBrains Mono"));
+            assert_eq!(c.typography.fonts.mono, None);
+            assert_ne!(m.accent.base, c.accent.base);
+        }
+    }
+
+    /// WCAG AA in both modes: body text 4.5:1 on every surface, and secondary text 4.5:1 too
+    /// on the surfaces text sits on (cards, the page, menus); the focus ring 3:1.
+    #[test]
+    fn modern_meets_wcag_aa_in_both_modes() {
+        for dark in [false, true] {
+            let t = modern(dark);
+            for check in crate::check_contrast(&t) {
+                assert!(check.passes(), "dark {dark}: {check:?}");
+                if check.fg == "text.muted" {
+                    assert!(check.ratio >= 4.5, "dark {dark}: {check:?}");
+                }
+            }
+            // Text on the accent's filled controls.
+            let on = crate::contrast(t.accent.on_solid, t.accent.solid);
+            assert!(on >= 4.5, "dark {dark}: on the accent {on}");
+            // The accent as text (links) on the cards.
+            let link = crate::contrast(t.text.accent, t.surface.preview);
+            assert!(link >= 4.5, "dark {dark}: links {link}");
+        }
+    }
+
+    /// A switch that is off shows its track in the light mode: it stands off the card it is on.
+    #[test]
+    fn modern_switches_show_when_off() {
+        let t = modern(false);
+        let track = t.fill.strong;
+        assert!(track.alpha >= 0.15, "{track:?}");
+        assert_eq!(
+            classic(false).fill.strong,
+            classic(false).palette.card,
+            "Classic as it was"
+        );
     }
 }

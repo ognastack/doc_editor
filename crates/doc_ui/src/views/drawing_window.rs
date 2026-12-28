@@ -97,21 +97,31 @@ pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorT
     for (tool, glyph, help, name) in tools {
         let wkey = key.to_owned();
         let on = pad.tool == tool;
-        bar = bar.child(
-            IconButton::new(glyph)
-                .variant(if on {
-                    IconButtonVariant::Neutral
-                } else {
-                    IconButtonVariant::GhostMuted
-                })
-                .control_size(ControlSize::Regular)
-                .pressed(on)
-                .label(help.split(':').next().unwrap_or(help))
-                .help(help)
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_drawing_tool(&wkey, tool))
-                .build(k)
-                .key(drawing_control_key(key, &format!("tool-{name}"))),
-        );
+        let plate = on && t.drawing.tool_plate;
+        let button = IconButton::new(glyph)
+            .variant(if plate {
+                IconButtonVariant::Ghost
+            } else if on {
+                IconButtonVariant::Neutral
+            } else {
+                IconButtonVariant::GhostMuted
+            })
+            .control_size(ControlSize::Regular)
+            .pressed(on)
+            .label(help.split(':').next().unwrap_or(help))
+            .help(help)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_drawing_tool(&wkey, tool))
+            .build(k)
+            .key(drawing_control_key(key, &format!("tool-{name}")));
+        bar = bar.child(if plate {
+            // The same plate as the chosen line width's: plain to see on a dark bar.
+            row()
+                .radius(t.drawing.tool_radius)
+                .fill(t.drawing.tool_on)
+                .child(button)
+        } else {
+            button
+        });
     }
     bar = bar.child(separator(theme));
 
@@ -241,8 +251,9 @@ pub fn drawing_window_view(s: &AppState, key: &str, file: &Path, theme: &EditorT
     let size_cell = pad.canvas_size.clone();
     let look = PageLook {
         desk: theme.editor_bg,
-        edge: c.border_muted,
+        edge: theme.t.drawing.page_edge,
         page: theme.t.drawing.page,
+        page_radius: theme.t.drawing.page_radius,
         fill_alpha: theme.t.drawing.fill_alpha,
     };
     let wkey = key.to_owned();
@@ -310,6 +321,7 @@ struct PageLook {
     desk: Color,
     edge: Color,
     page: Color,
+    page_radius: f32,
     fill_alpha: f32,
 }
 
@@ -320,11 +332,14 @@ fn paint(mut shape: Shape, size: [f32; 2], canvas: &PadCanvas, look: PageLook) -
     let at = |p: [f32; 2]| [origin[0] + p[0] * scale, origin[1] + p[1] * scale];
     shape = shape.rect([0.0, 0.0, size[0], size[1]], look.desk);
     let page = [origin[0], origin[1], d.width * scale, d.height * scale];
-    shape = shape.rect(
-        [page[0] - 1.0, page[1] - 1.0, page[2] + 2.0, page[3] + 2.0],
-        look.edge,
-    );
-    shape = shape.rect(page, look.page);
+    let edge = [page[0] - 1.0, page[1] - 1.0, page[2] + 2.0, page[3] + 2.0];
+    if look.page_radius > 0.0 {
+        shape = shape.rounded_rect(edge, look.page_radius + 1.0, look.edge);
+        shape = shape.rounded_rect(page, look.page_radius, look.page);
+    } else {
+        shape = shape.rect(edge, look.edge);
+        shape = shape.rect(page, look.page);
+    }
     for item in d.items.iter().chain(canvas.current.iter()) {
         shape = paint_item(shape, item, &at, scale, look.fill_alpha);
     }

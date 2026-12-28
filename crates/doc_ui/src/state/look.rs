@@ -15,7 +15,7 @@ use std::sync::Arc;
 use doc_kernel::themes::{
     ThemeRegistry, ThemeSources, VAULT_THEME_ID, active_theme_id, prefs_from, snippet_template,
 };
-use doc_storage::config::{AppearanceMode, CornerChoice, DensityChoice, ThemeMode};
+use doc_storage::config::{AppearanceMode, CornerChoice, DensityChoice, PaneChoice, ThemeMode};
 use doc_storage::themes::{
     ThemeWatcher, create_theme_file, ensure_theme_dirs, new_theme_path, styles_dir, themes_dir,
 };
@@ -223,6 +223,16 @@ impl AppState {
             let mut prefs = prefs_from(a);
             if !accent {
                 prefs.accent = None;
+            }
+            // A font chosen once and since uninstalled gives way to the theme's own (Modern's
+            // JetBrains Mono, say), not to the toolkit's.
+            for font in [&mut prefs.ui_font, &mut prefs.mono_font] {
+                if font
+                    .as_deref()
+                    .is_some_and(|f| !crate::theme::font_exists(f))
+                {
+                    *font = None;
+                }
             }
             (a.styles.clone(), prefs)
         };
@@ -539,6 +549,11 @@ impl AppState {
 
     pub fn set_corners(&mut self, corners: CornerChoice) {
         self.change_appearance(|a| a.corners = corners);
+    }
+
+    /// Flat or card panes over the theme's own (`ThemeDefault`).
+    pub fn set_panes(&mut self, panes: PaneChoice) {
+        self.change_appearance(|a| a.panes = panes);
     }
 
     /// Use `accent` over the theme's: a colour (hex or `oklch(…)`), or the palette name of one
@@ -932,7 +947,7 @@ mod tests {
 
     fn state() -> AppState {
         let mut s = AppState::with_config(
-            AppConfig::default(),
+            crate::state::classic_config(),
             Box::new(doc_kernel::NoopPluginRuntime),
         );
         s.persist_enabled = false;
@@ -1092,6 +1107,12 @@ mod tests {
         open_picker(&mut s);
         assert_eq!(s.theme_key(), before, "opening changes nothing");
         down(&mut s);
+        assert_eq!(
+            s.active_theme_id(),
+            doc_theme::MODERN_ID,
+            "the built-ins come first"
+        );
+        down(&mut s);
         assert_eq!(s.active_theme_id(), "user:big");
         assert_eq!(s.theme().t.row.radius, 20.0, "previewed live");
         // Anything kept with the key (a preview's memo, the terminal's rows) is drawn again.
@@ -1154,7 +1175,7 @@ mod tests {
     fn escape_leaves_the_config_file_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        AppConfig::default().save_to(&path).unwrap();
+        crate::state::classic_config().save_to(&path).unwrap();
         let bytes = fs::read(&path).unwrap();
         let mut s = state();
         s.use_theme_dir(Some(dir.path()));
@@ -1225,6 +1246,56 @@ mod tests {
         assert_eq!(s.theme().t.preview.prose_width, 900.0);
     }
 
+    /// A saved font that is no longer installed falls back to the theme's own font, not the
+    /// toolkit's; an installed (or bundled) one is used.
+    #[test]
+    fn an_uninstalled_saved_font_gives_way_to_the_themes() {
+        let mut s = state();
+        s.kernel.config.appearance.theme = doc_theme::MODERN_ID.to_owned();
+        s.kernel.config.appearance.mono_font = Some("No Such Mono 9000".to_owned());
+        s.kernel.config.appearance.ui_font = Some("No Such Sans 9000".to_owned());
+        s.theme_changed();
+        let fonts = s.theme().t.typography.fonts.clone();
+        assert_eq!(fonts.mono.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(fonts.ui.as_deref(), Some("Inter"));
+        s.kernel.config.appearance.theme = CLASSIC_ID.to_owned();
+        s.kernel.config.appearance.mono_font = Some("JetBrains Mono".to_owned());
+        s.theme_changed();
+        let fonts = s.theme().t.typography.fonts.clone();
+        assert_eq!(
+            fonts.mono.as_deref(),
+            Some("JetBrains Mono"),
+            "bundled, so used"
+        );
+        assert_eq!(fonts.ui, None, "Classic's own");
+    }
+
+    #[test]
+    fn the_pane_choice_overrides_the_themes_and_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state();
+        s.config_path = Some(dir.path().join("config.json"));
+        s.persist_enabled = true;
+        s.kernel.config.appearance.mode = AppearanceMode::Dark;
+        s.select_theme(doc_theme::MODERN_ID);
+        assert!(s.theme().cards(), "Modern has card panes");
+        s.set_panes(PaneChoice::Flat);
+        assert!(!s.theme().cards());
+        let saved = doc_storage::config::AppConfig::load_from(&dir.path().join("config.json"))
+            .unwrap()
+            .appearance;
+        assert_eq!(saved.panes, PaneChoice::Flat);
+        assert_eq!(saved.theme, doc_theme::MODERN_ID);
+        s.select_theme(CLASSIC_ID);
+        assert!(!s.theme().cards(), "Classic, flat as chosen");
+        s.set_panes(PaneChoice::Cards);
+        assert!(s.theme().cards(), "Classic in cards");
+        s.set_panes(PaneChoice::ThemeDefault);
+        assert!(!s.theme().cards(), "Classic's own: flat");
+        s.reset_appearance();
+        assert_eq!(s.kernel.config.appearance.panes, PaneChoice::ThemeDefault);
+    }
+
     #[test]
     fn duplicating_makes_a_theme_that_builds_on_the_current_one() {
         let (mut s, dir) = with_theme_dir();
@@ -1260,7 +1331,7 @@ mod tests {
     fn appearance_saves_only_appearance() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        let mut on_disk = AppConfig::default();
+        let mut on_disk = crate::state::classic_config();
         on_disk.view_mode = doc_storage::config::ViewMode::Editor;
         on_disk.save_to(&path).unwrap();
         let mut s = state();

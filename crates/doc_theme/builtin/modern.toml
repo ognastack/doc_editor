@@ -1,0 +1,309 @@
+# Modern: a calm, contemporary look. Panes float as rounded cards with gutters between them
+# on a softly tinted page, under soft shadows, with roomier spacing, larger corners, Inter and
+# JetBrains Mono, and a dashboard when a vault is open with no note in it.
+#
+# Built on Classic: only what differs is here. Every key Classic has can be set the same way.
+name = "Modern"
+extends = "builtin:classic"
+
+[surface]
+page = "bg"
+sunken = "bg"
+chrome = "chrome"
+statusbar = "statusbar"
+
+[accent]
+solid = "accent"
+# Main buttons (New Vault, Allow once) in the accent.
+primary = "accent.solid"
+on_primary = "accent.on_solid"
+
+[selection]
+bg = "alpha(accent, 0.24)"
+
+[wikilinks]
+# A soft tint that keeps clear of the words beside it.
+resolved_bg = "alpha(accent, 0.08)"
+resolved_hover_bg = "alpha(accent, 0.16)"
+missing_bg = "alpha(accent, 0.04)"
+pad = 1
+
+# Larger, softer corners. Card panes and cards use the upper steps, so the Corners choice
+# (sharp, round) changes them too.
+[radius]
+xs = 4
+sm = 6
+md = 8
+lg = 10
+xl = 14
+xxl = 18
+
+[elevation]
+raised = ["0 1 2 0 shadow_soft", "0 6 18 -6 shadow"]
+floating = ["0 10 28 -8 shadow", "0 2 6 0 shadow_soft", "0 0 0 0.5 card_border"]
+overlay = ["0 18 44 -10 shadow", "0 4 12 0 shadow_soft", "0 0 0 0.5 card_border"]
+button = ["0 1 2 0 shadow_soft", "0 0 0 0.5 card_border"]
+button_contrast = ["0 1 2 0 shadow"]
+md = ["0 8 20 -6 shadow"]
+
+[typography]
+fonts.ui = "Inter"
+fonts.mono = "JetBrains Mono"
+body.line_height = 22
+body_medium.line_height = 22
+mono.size = 12
+mono.line_height = 18
+editor.size = 13
+editor.line_height = 21
+
+[editor]
+gutter_full_height = true
+
+[button]
+sizes.regular.radius = "md"
+sizes.large.radius = "lg"
+sizes.xl.radius = "xl"
+icon_sizes.regular.radius = "md"
+icon_sizes.large.radius = "md"
+
+[field]
+height = 30
+radius = "md"
+
+[card]
+strong.fill = "card"
+strong.radius = "xl"
+empty.radius = "xl"
+selected_fill = "alpha(accent, 0.08)"
+
+[row]
+radius = "md"
+padding_y = 7
+selected_fill = "alpha(accent, 0.13)"
+
+[tree_row]
+radius = "md"
+open_fill = "alpha(accent, 0.09)"
+current_fill = "alpha(accent, 0.13)"
+
+[chip]
+radius = "sm"
+
+[panel]
+style = "card"
+card_radius = "xl"
+card_border_width = 1
+gutter = "s6"
+page = "surface.page"
+header_height = 40
+header_padding_x = "s6"
+padding = "s7"
+gap = "s6"
+
+[popover]
+palette.radius = "xxl"
+menu.radius = "xl"
+menu_row_radius = "md"
+tip.radius = "lg"
+
+[dialog]
+surface.radius = "xxl"
+location.radius = "md"
+
+[toolbar]
+# The open tab is a white chip on the page, like the cards under it.
+tab_radius = "lg"
+tab_active = "card"
+top.height = 48
+top.padding_x = "s6"
+top.fill = "chrome"
+header.height = 40
+header.padding_x = "s8"
+header.fill = "editor"
+format.fill = "editor"
+table.fill = "editor"
+window_header.fill = "editor"
+
+[statusbar]
+bar.height = 28
+bar.padding_x = "s8"
+bar.fill = "statusbar"
+chip.radius = "full"
+chip.padding_x = "s4"
+
+[preview]
+padding_x = "s20"
+padding_y = "s16"
+h2_rule = "alpha(card_border, 0)"
+properties.fill = "alpha(bg, 0.6)"
+properties.radius = "xl"
+property.radius = "sm"
+
+[terminal]
+font_size = 13
+line_height = 18
+padding = "s6"
+header.height = 36
+header.padding_x = "s5"
+header.fill = "editor"
+
+[graph]
+label_radius = 4
+# Card panes are narrower: leave the labels more of the width.
+label_room = 0.42
+
+[diagram]
+chip_gap = "s3"
+labels_medium = true
+plain_items = true
+
+[callout]
+radius = "xl"
+
+[appearance]
+segment_width = 500
+controls_aligned = true
+
+[drawing]
+bar.fill = "sidebar"
+page_radius = "lg"
+page_edge = "card_border"
+tool_plate = true
+
+[sidebar]
+header_padding_x = "s6"
+inset = "s6"
+inset_bottom = "s5"
+body_padding = "s6"
+header_padding_top = "s6"
+hit.radius = "md"
+
+[file_view]
+details.radius = "xxl"
+
+[links]
+backlink.radius = "xl"
+outgoing.radius = "lg"
+
+[welcome]
+card.border = "card_border"
+card.radius = "xxl"
+width = 600
+actions_in_row = true
+recent_row.border = "card_border"
+recent_row.radius = "xl"
+logo_radius = "lg"
+dashboard = true
+dashboard_width = 1000
+dashboard_gap = "s6"
+tile.fill = "card"
+tile.border = "card_border"
+tile.radius = "xl"
+tile.padding_x = "s10"
+tile.padding_y = "s10"
+tile.gap = "s6"
+action.fill = "control_track"
+action.border = "alpha(card_border, 0)"
+action.border_width = 0
+action.radius = "lg"
+action.padding_x = "s6"
+action.padding_y = "s6"
+action.gap = "s5"
+tile_icon = 16
+stat_icon_box.fill = "alpha(accent, 0.12)"
+stat_icon_box.radius = "lg"
+stat_font_size = 26
+stat_weight = 600
+note_row.radius = "md"
+
+[plugin_ui]
+card.radius = "xl"
+list_item.radius = "md"
+
+[agent]
+choice.radius = "xl"
+# Tool calls, plans and permission asks: a soft fill and a faint edge in their colour.
+card.fill = "control_track"
+card.radius = "lg"
+card_border_alpha = 0.28
+bubble.radius = "xxl"
+
+[controls]
+segmented_radius = "md"
+popup_row_radius = "md"
+dialog_radius = "lg"
+keybind_radius = "sm"
+
+# The light mode: a cool, barely tinted page under white cards.
+
+[light.palette]
+bg = "oklch(0.962 0.006 264)"
+card = "oklch(1 0 0)"
+card_border = "oklch(0.25 0.03 264 / 0.09)"
+text = "oklch(0.22 0.018 264)"
+text_secondary = "oklch(0.47 0.018 264)"
+separator = "oklch(0.25 0.03 264 / 0.09)"
+control_track = "oklch(0.25 0.03 264 / 0.055)"
+control_off = "oklch(0.25 0.03 264 / 0.2)"
+indicator = "oklch(1 0 0)"
+knob = "oklch(1 0 0)"
+hover = "oklch(0.25 0.03 264 / 0.05)"
+press = "oklch(0.25 0.03 264 / 0.09)"
+shadow = "oklch(0.3 0.05 264 / 0.12)"
+shadow_soft = "oklch(0.3 0.05 264 / 0.06)"
+edge = "oklch(0.25 0.04 264 / 0.16)"
+knob_shadow = "oklch(0.25 0.04 264 / 0.28)"
+accent = "oklch(0.52 0.2 270)"
+editor = "oklch(1 0 0)"
+preview = "oklch(1 0 0)"
+sidebar = "oklch(1 0 0)"
+chrome = "oklch(0.962 0.006 264)"
+statusbar = "oklch(0.962 0.006 264)"
+
+# A switch that is off reads as a grey track, not white on white.
+[light.fill]
+strong = "control_off"
+
+# The dark mode: deep blue-grey cards on a darker page.
+
+[dark.palette]
+bg = "oklch(0.158 0.008 264)"
+card = "oklch(0.225 0.012 264)"
+card_border = "oklch(1 0 0 / 0.09)"
+text = "oklch(0.95 0.004 264)"
+text_secondary = "oklch(0.74 0.014 264)"
+separator = "oklch(1 0 0 / 0.1)"
+control_track = "oklch(1 0 0 / 0.06)"
+control_off = "oklch(1 0 0 / 0.12)"
+indicator = "oklch(0.5 0.014 264)"
+knob = "oklch(0.985 0 0)"
+hover = "oklch(1 0 0 / 0.035)"
+press = "oklch(1 0 0 / 0.065)"
+shadow = "oklch(0 0 0 / 0.5)"
+shadow_soft = "oklch(0 0 0 / 0.3)"
+edge = "oklch(0 0 0 / 0.35)"
+knob_shadow = "oklch(0 0 0 / 0.35)"
+accent = "oklch(0.74 0.14 270)"
+editor = "oklch(0.225 0.012 264)"
+preview = "oklch(0.225 0.012 264)"
+sidebar = "oklch(0.225 0.012 264)"
+chrome = "oklch(0.158 0.008 264)"
+statusbar = "oklch(0.158 0.008 264)"
+
+[dark.appearance]
+segment_indicator = "oklch(0.34 0.014 264)"
+
+[dark.surface]
+overlay = "oklch(0.255 0.013 264)"
+
+[dark.popover]
+palette.fill = "oklch(0.255 0.013 264)"
+menu.fill = "oklch(0.255 0.013 264)"
+tip.fill = "oklch(0.255 0.013 264)"
+
+[dark.dialog]
+surface.fill = "oklch(0.255 0.013 264)"
+
+# Fields and neutral buttons keep a visible edge on the dark cards.
+[dark.elevation]
+button = ["0 1 2 0 shadow_soft", "0 0 0 1 card_border"]
