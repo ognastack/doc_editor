@@ -1,9 +1,9 @@
 //! The Appearance window: the themes as cards (each a small mock-up drawn in that theme), the
-//! mode, density and corners, the accent, fonts and sizes, style snippets, and what is wrong
+//! mode, density, corners and panes, the accent, fonts and sizes, style snippets, and what is wrong
 //! with the theme files. Every change shows at once in every window.
 
 use doc_kernel::core_commands;
-use doc_storage::config::{AppearanceMode, CornerChoice, DensityChoice};
+use doc_storage::config::{AppearanceMode, CornerChoice, DensityChoice, PaneChoice};
 use doc_theme::{IconSize, R, Severity, Space};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, icon, row, text};
 use rune_kit::{
@@ -304,23 +304,36 @@ fn mock_up(own: &EditorTheme, w: f32, h: f32) -> El {
             .radius(own.radius(R::Full))
             .fill(fill)
     };
+    // A theme with card panes shows them as small cards on its page.
+    let cards = own.cards();
+    let gap = if cards { own.sp(Space::S2) } else { 0.0 };
+    let card = |e: El| {
+        if cards {
+            e.radius(own.radius(R::Md))
+                .clip_rounded(own.radius(R::Md))
+                .border(own.hairline(), c.border_muted)
+        } else {
+            e
+        }
+    };
     let bar = row()
         .w_full()
         .h(own.sp(Space::S6))
         .px(own.sp(Space::S3))
         .gap(own.sp(Space::S1))
         .center_y()
-        .fill(own.chrome_bg)
-        .rule(edges::BOTTOM, own.hairline(), c.border_muted)
+        .fill(own.backdrop(own.chrome_bg))
+        .rule(edges::BOTTOM, own.chrome_rule(), c.border_muted)
         .child(line(w * 0.18, c.text_faint));
+    let sidebar_w = w * 0.3 - gap * 1.5;
     let mut sidebar = col()
-        .w(w * 0.3)
+        .w(sidebar_w)
         .h_full()
         .gap(own.sp(Space::S2))
         .px(own.sp(Space::S2))
         .py(own.sp(Space::S3))
         .fill(own.sidebar_bg)
-        .rule(edges::RIGHT, own.hairline(), c.border_muted);
+        .rule(edges::RIGHT, own.chrome_rule(), c.border_muted);
     for (i, frac) in [0.7, 0.5, 0.6].into_iter().enumerate() {
         let r = row()
             .w_full()
@@ -328,7 +341,7 @@ fn mock_up(own: &EditorTheme, w: f32, h: f32) -> El {
             .py(own.sp(Space::Hair))
             .radius(own.t.row.radius)
             .child(line(
-                w * 0.3 * frac,
+                sidebar_w * frac,
                 if i == 0 { own.accent } else { c.text_faint },
             ));
         sidebar = sidebar.child(if i == 0 {
@@ -366,15 +379,18 @@ fn mock_up(own: &EditorTheme, w: f32, h: f32) -> El {
         .radius(own.radius(R::Lg))
         .clip_rounded(own.radius(R::Lg))
         .border(own.hairline(), c.border_muted)
-        .fill(own.chrome_bg)
+        .fill(own.backdrop(own.chrome_bg))
         .child(bar)
         .child(
             row()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .child(sidebar)
-                .child(note),
+                .gap(gap)
+                .px(gap)
+                .pb(gap)
+                .child(card(sidebar))
+                .child(card(note)),
         )
 }
 
@@ -474,6 +490,25 @@ fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
         })
     })
     .build(k);
+    let panes = SegmentedControl::new(
+        &["Theme default", "Flat", "Cards"],
+        Some(match ap.panes {
+            PaneChoice::ThemeDefault => 0,
+            PaneChoice::Flat => 1,
+            PaneChoice::Cards => 2,
+        }),
+    )
+    .key("appearance-panes")
+    .label("Panes")
+    .fit()
+    .on_pick(|s: &mut AppState, idx, _| {
+        s.set_panes(match idx {
+            1 => PaneChoice::Flat,
+            2 => PaneChoice::Cards,
+            _ => PaneChoice::ThemeDefault,
+        })
+    })
+    .build(k);
     section(
         theme,
         "appearance-choices",
@@ -484,7 +519,8 @@ fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
             .gap(theme.sp(Space::S4))
             .child(setting(theme, "Mode", mode))
             .child(setting(theme, "Density", density))
-            .child(setting(theme, "Corners", corners)),
+            .child(setting(theme, "Corners", corners))
+            .child(setting(theme, "Panes", panes)),
     )
 }
 
@@ -823,7 +859,7 @@ mod tests {
     /// A state reading themes from `dir` and saving its config there.
     fn state(dir: &tempfile::TempDir) -> AppState {
         let path = dir.path().join("config.json");
-        let mut config = AppConfig::default();
+        let mut config = crate::state::classic_config();
         config.appearance.mode = AppearanceMode::Dark;
         config.save_to(&path).unwrap();
         let mut s = AppState::with_config(config, Box::new(doc_kernel::NoopPluginRuntime));
@@ -855,6 +891,8 @@ mod tests {
             Some(doc_theme::CLASSIC_ID)
         );
         press(&mut rt, Key::Down);
+        assert_eq!(rt.state.active_theme_id(), doc_theme::MODERN_ID);
+        press(&mut rt, Key::Down);
         assert_eq!(rt.state.active_theme_id(), "user:big");
         assert_eq!(rt.state.theme().t.row.radius, 20.0);
         assert_ne!(
@@ -871,6 +909,7 @@ mod tests {
         // Enter keeps the highlighted theme.
         rt.update(|s, tx| s.execute_command(core_commands::SELECT_THEME, tx));
         frames(&mut rt);
+        press(&mut rt, Key::Down);
         press(&mut rt, Key::Down);
         press(&mut rt, Key::Enter);
         assert_eq!(rt.state.kernel.config.appearance.theme, "user:big");

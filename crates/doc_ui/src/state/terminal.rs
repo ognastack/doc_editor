@@ -544,12 +544,11 @@ pub fn on_ime(s: &mut AppState, ime: &rune::Ime, _tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use doc_storage::config::AppConfig;
     use rune::{Env, Runtime, el};
 
     fn new_state() -> AppState {
         let mut s = AppState::with_config(
-            AppConfig::default(),
+            crate::state::classic_config(),
             Box::new(doc_kernel::NoopPluginRuntime),
         );
         s.persist_enabled = false;

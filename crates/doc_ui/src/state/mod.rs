@@ -903,3 +903,12 @@ mod timer_tests {
         timer.join().unwrap();
     }
 }
+
+/// A config as a fresh install's, but in Classic: what tests that measure Classic's layout or
+/// switch between themes start from.
+#[cfg(test)]
+pub(crate) fn classic_config() -> AppConfig {
+    let mut config = AppConfig::default();
+    config.appearance.theme = doc_theme::CLASSIC_ID.to_owned();
+    config
+}

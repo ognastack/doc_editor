@@ -287,7 +287,16 @@ pub fn terminal_panel_view(s: &AppState, theme: &EditorTheme) -> El {
         .w_full()
         .bar(&theme.t.terminal.header)
         .center_y()
-        .rule(edges::TOP_BOTTOM, theme.hairline(), c.border_muted)
+        // A card's own border is its top edge.
+        .rule(
+            if theme.cards() {
+                edges::BOTTOM
+            } else {
+                edges::TOP_BOTTOM
+            },
+            theme.hairline(),
+            c.border_muted,
+        )
         .child(row().grow(1.0).min_w(0.0).h_full().center_y().child(strip))
         .child(hide_btn);
 

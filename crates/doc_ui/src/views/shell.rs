@@ -70,7 +70,7 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .key("app-root")
         .w_full()
         .h_full()
-        .fill(theme.chrome_bg)
+        .fill(theme.backdrop(theme.chrome_bg))
         .child(top)
         .child(body)
         .child(status);
@@ -266,8 +266,8 @@ fn top_bar_view(
         .px(t.toolbar.top.padding_x)
         .gap(t.toolbar.top.gap)
         .center_y()
-        .fill(theme.chrome_bg)
-        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
+        .fill(theme.backdrop(theme.chrome_bg))
+        .rule(edges::BOTTOM, theme.chrome_rule(), c.border_muted)
         // Keep clear of the macOS window buttons drawn over this bar (0 in full screen and on
         // other platforms, where nothing is drawn there).
         .child(
@@ -311,28 +311,34 @@ fn workspace_body_view(
     let center = center_document_area(s, cx, theme);
     // The terminal panel sits under the editor; the sidebars keep the full height.
     let center = if s.terminal.open {
-        SplitPane::vertical(
-            s.terminal.ratio,
-            center,
-            crate::views::terminal_pane::terminal_panel_view(s, theme),
-        )
-        .key("terminal-split")
-        .min_sizes(160.0, 96.0)
-        .label("Resize terminal")
-        .on_change(|s: &mut AppState, r| {
-            s.terminal.ratio = r;
-        })
-        .on_double_press(|s: &mut AppState| {
-            s.terminal.ratio = crate::state::terminal::DEFAULT_TERMINAL_RATIO;
-            s.save_current_session();
-        })
-        .build(k)
+        theme
+            .split(SplitPane::vertical(
+                s.terminal.ratio,
+                center,
+                theme.pane(crate::views::terminal_pane::terminal_panel_view(s, theme)),
+            ))
+            .key("terminal-split")
+            .min_sizes(160.0, 96.0)
+            .label("Resize terminal")
+            .on_change(|s: &mut AppState, r| {
+                s.terminal.ratio = r;
+            })
+            .on_double_press(|s: &mut AppState| {
+                s.terminal.ratio = crate::state::terminal::DEFAULT_TERMINAL_RATIO;
+                s.save_current_session();
+            })
+            .build(k)
     } else {
         center
     };
 
     let center_with_backlinks = if s.layout.backlinks_open {
-        SplitPane::horizontal(s.layout.backlinks_ratio, center, backlinks_view(s, theme))
+        theme
+            .split(SplitPane::horizontal(
+                s.layout.backlinks_ratio,
+                center,
+                theme.pane(backlinks_view(s, theme)),
+            ))
             .key("backlinks-split")
             .min_sizes(360.0, 220.0)
             .label("Resize inspector")
@@ -348,9 +354,14 @@ fn workspace_body_view(
         center
     };
 
-    let body = if s.layout.sidebar_open {
-        let sidebar = sidebar_view(s, theme, layer);
-        SplitPane::horizontal(s.layout.sidebar_ratio, sidebar, center_with_backlinks)
+    let body_panes = if s.layout.sidebar_open {
+        let sidebar = theme.pane(sidebar_view(s, theme, layer));
+        theme
+            .split(SplitPane::horizontal(
+                s.layout.sidebar_ratio,
+                sidebar,
+                center_with_backlinks,
+            ))
             .key("sidebar-split")
             .min_sizes(180.0, 420.0)
             .label("Resize vault sidebar")
@@ -366,12 +377,14 @@ fn workspace_body_view(
         center_with_backlinks
     };
 
-    col()
-        .key("workspace-body")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(body)
+    let body = col().key("workspace-body").w_full().grow(1.0).min_h(0.0);
+    // Card panes keep a gutter from the window's sides; flat ones run edge to edge.
+    let body = if theme.cards() {
+        body.px(theme.gutter()).pb(theme.gutter())
+    } else {
+        body
+    };
+    body.child(body_panes)
 }
 
 fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme) -> El {
@@ -386,7 +399,14 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
         .as_ref()
         .filter(|p| s.files.views.contains_key(*p));
 
-    let panes = if let Some(path) = shown_file {
+    // A theme with a dashboard shows it while no note is open: as cards on the page itself
+    // under card panes.
+    let dashboard =
+        theme.t.welcome.dashboard && shown_file.is_none() && s.active_buffer().is_none();
+
+    let panes = if dashboard {
+        crate::views::dashboard::dashboard_view(s, theme)
+    } else if let Some(path) = shown_file {
         crate::views::file_view::file_view(
             s,
             path,
@@ -421,8 +441,12 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(c.bg_base);
-    if shown_file.is_none() {
+        .fill(if dashboard && theme.cards() {
+            rune::Color::TRANSPARENT
+        } else {
+            c.bg_base
+        });
+    if shown_file.is_none() && !dashboard {
         area = area.child(note_toolbar_view(s, theme));
     }
 
@@ -490,14 +514,15 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
         area = area.child(crate::views::appearance::vault_theme_banner(theme));
     }
 
-    area.child(
+    let area = area.child(
         col()
             .key("center-panes-host")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .child(panes),
-    )
+    );
+    if dashboard { area } else { theme.pane(area) }
 }
 
 fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
@@ -848,8 +873,8 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
             .center_y()
             .justify_between()
             .gap(t.statusbar.bar.gap)
-            .fill(theme.status_bg)
-            .rule(edges::TOP, theme.hairline(), c.border_muted)
+            .fill(theme.backdrop(theme.status_bg))
+            .rule(edges::TOP, theme.chrome_rule(), c.border_muted)
             .child(left_group)
             .child(text(about).font(k.ty.small).color(c.text_faint));
     }
@@ -879,8 +904,8 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
         .center_y()
         .justify_between()
         .gap(t.statusbar.bar.gap)
-        .fill(theme.status_bg)
-        .rule(edges::TOP, theme.hairline(), c.border_muted)
+        .fill(theme.backdrop(theme.status_bg))
+        .rule(edges::TOP, theme.chrome_rule(), c.border_muted)
         .child(left_group)
         .child(right_group)
 }

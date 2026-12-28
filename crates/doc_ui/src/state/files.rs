@@ -661,7 +661,7 @@ mod tests {
         write("talk.mp4", b"\0\0\0 ftypisom");
         write("notes.unknown", b"plain words after all");
         let mut s = AppState::with_config(
-            doc_storage::config::AppConfig::default(),
+            crate::state::classic_config(),
             Box::new(doc_kernel::NoopPluginRuntime),
         );
         s.persist_enabled = false;

@@ -3,6 +3,7 @@ pub mod agent_pane;
 pub mod appearance;
 pub mod backlinks_pane;
 pub mod clip;
+pub mod dashboard;
 pub mod diagram_window;
 pub mod drawing_window;
 pub mod editor_pane;

@@ -2,8 +2,9 @@
 //! radius, colour or spacing of their own: `.surface(&t.dialog.surface)`,
 //! `.list_row(t, selected)`, `.chip(&t.chip)`, `theme.sp(Space::S4)`.
 
-use doc_theme::{BarTokens, BoxStyle, ChipTokens, IconSize, PillTokens, R, Space};
+use doc_theme::{BarTokens, BoxStyle, ChipTokens, IconSize, PanelStyle, PillTokens, R, Space};
 use rune::{Color, El};
+use rune_kit::SplitPane;
 
 use crate::theme::{AppTokens, EditorTheme};
 
@@ -101,6 +102,79 @@ impl EditorTheme {
     /// Hairline border width.
     pub fn hairline(&self) -> f32 {
         self.t.border_width
+    }
+
+    /// Whether panes are rounded cards on the page (`panel.style = "card"`), not flat.
+    pub fn cards(&self) -> bool {
+        self.t.panel.style == PanelStyle::Card
+    }
+
+    /// The gutter between card panes and around them; none under flat panes.
+    pub fn gutter(&self) -> f32 {
+        if self.cards() {
+            self.t.panel.gutter
+        } else {
+            0.0
+        }
+    }
+
+    /// `pane` as a card: the theme's card corners (its content clipped to them), a hairline
+    /// edge and the raised shadow. Under flat panes, `pane` exactly as it is.
+    pub fn pane(&self, pane: El) -> El {
+        if !self.cards() {
+            return pane;
+        }
+        let p = &self.t.panel;
+        let pane = pane.radius(p.card_radius).clip_rounded(p.card_radius);
+        let pane = if p.card_border_width > 0.0 {
+            pane.border(p.card_border_width, self.kit.c.border_muted)
+        } else {
+            pane
+        };
+        self.kit.elevate(pane, &self.kit.elevation.raised)
+    }
+
+    /// A split between two panes: under card panes its divider is the gutter between them,
+    /// drawn in nothing but a faint hover. Under flat panes, `split` as it is.
+    pub fn split(&self, split: SplitPane) -> SplitPane {
+        if !self.cards() {
+            return split;
+        }
+        split
+            .divider_width(self.t.panel.gutter)
+            .divider_color(Color::TRANSPARENT)
+            .hover_color(self.kit.c.hover)
+            .active_color(self.kit.c.hover)
+    }
+
+    /// The width of a rule between a window's chrome (its top bar, status bar) and its panes:
+    /// a hairline under flat panes, none between cards, whose own edges part them.
+    pub fn chrome_rule(&self) -> f32 {
+        if self.cards() { 0.0 } else { self.hairline() }
+    }
+
+    /// What a window is filled with behind its panes: the page under card panes, `flat`
+    /// otherwise.
+    pub fn backdrop(&self, flat: Color) -> Color {
+        if self.cards() {
+            self.t.surface.page
+        } else {
+            flat
+        }
+    }
+
+    /// `content` set in the window as one card with a gutter around it; under flat panes,
+    /// `content` as it is.
+    pub fn card_window(&self, content: El) -> El {
+        if !self.cards() {
+            return content;
+        }
+        rune::col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(self.gutter())
+            .child(self.pane(content))
     }
 }
 
