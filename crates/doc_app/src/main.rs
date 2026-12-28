@@ -28,6 +28,10 @@ const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 14.0);
 fn init() -> AppState {
     let runtime = ThreadedPluginRuntime::new(PluginManager::new());
     let mut s = AppState::with_plugin_runtime(Box::new(runtime));
+    if scenes::requested() {
+        // Scenes are drawn in Classic unless they pick another theme.
+        s.kernel.config.appearance.theme = scenes::CLASSIC.to_owned();
+    }
     // A scene (or any headless run) never writes the user's agent activity log.
     if !scenes::requested() {
         s.use_activity_data_dir();

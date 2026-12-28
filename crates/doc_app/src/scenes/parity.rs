@@ -35,7 +35,10 @@ fn digests_path() -> PathBuf {
 
 fn init() -> AppState {
     let runtime = ThreadedPluginRuntime::new(PluginManager::new());
-    AppState::with_config(AppConfig::default(), Box::new(runtime))
+    let mut config = AppConfig::default();
+    // Scenes are drawn in Classic unless they pick another theme.
+    config.appearance.theme = super::CLASSIC.to_owned();
+    AppState::with_config(config, Box::new(runtime))
 }
 
 fn headless(scene: fn(&mut AppState), mode: ThemeMode) -> Runtime<AppState> {

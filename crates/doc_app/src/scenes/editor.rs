@@ -8,6 +8,7 @@ pub fn scene_welcome(s: &mut AppState) {
     s.kernel.store = None;
     s.kernel.buffers.clear();
     s.tab_views.clear();
+    s.kernel.config.appearance.theme = CLASSIC.to_owned();
     s.kernel.config.appearance.mode = ThemeMode::Dark.into();
 }
 
