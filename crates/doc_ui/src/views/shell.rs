@@ -1,6 +1,6 @@
 use doc_kernel::core_commands;
 use doc_plugin_api::{PluginStatus, SlotLocation};
-use doc_storage::config::{ApiAccess, ViewMode};
+use doc_storage::config::{ApiAccess, AppearanceMode, ViewMode};
 use doc_storage::normalize_slash_path;
 use rune::{Cx, El, Tx, col, icon, row, text};
 use rune_kit::shell::{
@@ -28,6 +28,9 @@ use doc_theme::Space;
 use crate::windows::MAIN_WINDOW;
 
 pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    // Under "follow the system", the mode is the system's: the main window reads it for every
+    // window (a change redraws them all from `poll`).
+    s.see_system_dark(cx.system_dark());
     let theme = s.theme();
     let theme: &EditorTheme = &theme;
     theme.apply_to_window(cx);
@@ -208,15 +211,19 @@ fn top_bar_view(
         .build(k)
         .key("top-plugins");
 
-    let theme_btn = IconButton::new(if s.theme_mode().is_dark() {
-        &icons::SUN
-    } else {
-        &icons::MOON
+    let theme_btn = IconButton::new(match s.kernel.config.appearance.mode {
+        AppearanceMode::System => &icons::SYSTEM_MODE,
+        _ if s.theme_mode().is_dark() => &icons::SUN,
+        _ => &icons::MOON,
     })
     .variant(IconButtonVariant::GhostMuted)
     .control_size(ControlSize::Regular)
-    .label("Toggle Theme")
-    .help(shift_primary!("Toggle Dark / Light Theme (", "T", ")"))
+    .label("Appearance Mode")
+    .help(shift_primary!(
+        "Switch appearance mode: system, light, dark (",
+        "T",
+        ")"
+    ))
     .on_press(|s: &mut AppState, tx: &mut Tx| s.execute_command(core_commands::TOGGLE_THEME, tx))
     .build(k)
     .key("top-theme-toggle");
@@ -477,6 +484,10 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
                     ),
             );
         area = area.child(trust_banner);
+    }
+
+    if s.vault_theme_offered() {
+        area = area.child(crate::views::appearance::vault_theme_banner(theme));
     }
 
     area.child(

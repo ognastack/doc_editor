@@ -25,6 +25,241 @@ impl ThemeMode {
     }
 }
 
+/// Which mode the app is in: following the system's light or dark setting, or always one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AppearanceMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl AppearanceMode {
+    /// System, then Light, then Dark, then System again.
+    pub fn cycle(self) -> Self {
+        match self {
+            AppearanceMode::System => AppearanceMode::Light,
+            AppearanceMode::Light => AppearanceMode::Dark,
+            AppearanceMode::Dark => AppearanceMode::System,
+        }
+    }
+
+    /// The mode to draw in, when the system is in dark mode or not.
+    pub fn resolve(self, system_dark: bool) -> ThemeMode {
+        match self {
+            AppearanceMode::Light => ThemeMode::Light,
+            AppearanceMode::Dark => ThemeMode::Dark,
+            AppearanceMode::System if system_dark => ThemeMode::Dark,
+            AppearanceMode::System => ThemeMode::Light,
+        }
+    }
+}
+
+impl From<ThemeMode> for AppearanceMode {
+    fn from(m: ThemeMode) -> Self {
+        match m {
+            ThemeMode::Dark => AppearanceMode::Dark,
+            ThemeMode::Light => AppearanceMode::Light,
+        }
+    }
+}
+
+/// How tightly the UI is packed, over the theme's own choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DensityChoice {
+    Compact,
+    Regular,
+    Comfortable,
+}
+
+/// How round corners are, over the theme's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CornerChoice {
+    Sharp,
+    #[default]
+    Default,
+    Round,
+}
+
+/// The theme a new install starts in.
+pub const FRESH_INSTALL_THEME: &str = "builtin:classic";
+
+/// The theme a config from before themes keeps: the look it always had. Separate from
+/// [`FRESH_INSTALL_THEME`], so changing what new installs get never moves anyone's app.
+pub const LEGACY_THEME: &str = "builtin:classic";
+
+fn fresh_install_theme_id() -> String {
+    FRESH_INSTALL_THEME.to_owned()
+}
+
+/// Reads a value leniently: one that isn't what this version understands (a choice it
+/// doesn't know, a number written as text, `null`) is the default instead of an error, so a
+/// config from a newer version, or edited by hand, still loads.
+fn lenient<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(raw).unwrap_or_default())
+}
+
+/// [`lenient`] for the theme id, whose default is the fresh-install theme.
+fn lenient_theme<'de, D>(d: D) -> std::result::Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(match raw {
+        serde_json::Value::String(s) if !s.trim().is_empty() => s,
+        _ => fresh_install_theme_id(),
+    })
+}
+
+/// [`AppearancePreferences::styles`], keeping only the names that are text.
+fn lenient_names<'de, D>(d: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(match raw {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// [`AppearancePreferences::vault_themes`], dropping entries that aren't `true` or `false`
+/// (the vault is asked again).
+fn lenient_choices<'de, D>(d: D) -> std::result::Result<HashMap<String, bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(match raw {
+        serde_json::Value::Object(map) => map
+            .into_iter()
+            .filter_map(|(k, v)| v.as_bool().map(|b| (k, b)))
+            .collect(),
+        _ => HashMap::new(),
+    })
+}
+
+/// [`AppConfig::appearance`]: a block that isn't an object at all is the default as a whole
+/// (and [`AppConfig::from_json`] then treats the config as one from before appearance
+/// settings); one with a field that can't be read loses only that field.
+fn lenient_appearance<'de, D>(d: D) -> std::result::Result<AppearancePreferences, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    lenient(d)
+}
+
+/// The app's look: the theme, the mode, and the choices that apply over any theme. Every
+/// field has a default, and every field is read leniently (a value this version doesn't
+/// understand is the default), so a config from before (or after) any of them still reads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppearancePreferences {
+    /// The chosen theme's id: `builtin:classic`, `user:<file name>`, `vault`, …
+    #[serde(default = "fresh_install_theme_id", deserialize_with = "lenient_theme")]
+    pub theme: String,
+    #[serde(default, deserialize_with = "lenient")]
+    pub mode: AppearanceMode,
+    /// The accent over the theme's: a colour (`#rrggbb`, `oklch(…)`) or the name of one of the
+    /// palette's accent colours (`red`), which has a value for each mode.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub accent: Option<String>,
+    /// Unset, the theme's own.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub density: Option<DensityChoice>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub corners: CornerChoice,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub ui_font: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub mono_font: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub editor_font_size: Option<f32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub prose_width: Option<f32>,
+    /// The style snippets switched on (their file names, without `.toml`), applied in order.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_names"
+    )]
+    pub styles: Vec<String>,
+    /// Per canonical vault root: whether the vault's own theme is used (`true`) or the user
+    /// said no to it (`false`). A vault with no entry hasn't been asked about.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "lenient_choices"
+    )]
+    pub vault_themes: HashMap<String, bool>,
+}
+
+impl Default for AppearancePreferences {
+    fn default() -> Self {
+        Self {
+            theme: fresh_install_theme_id(),
+            mode: AppearanceMode::System,
+            accent: None,
+            density: None,
+            corners: CornerChoice::Default,
+            ui_font: None,
+            mono_font: None,
+            editor_font_size: None,
+            prose_width: None,
+            styles: Vec::new(),
+            vault_themes: HashMap::new(),
+        }
+    }
+}
+
+impl AppearancePreferences {
+    /// Whether the vault at `vault_root` may use its own theme: `Some(true)` allowed,
+    /// `Some(false)` declined, `None` not asked yet.
+    pub fn vault_theme_choice(&self, vault_root: &Path) -> Option<bool> {
+        self.vault_themes
+            .get(&vault_root.to_string_lossy().to_string())
+            .copied()
+    }
+
+    pub fn set_vault_theme_choice(&mut self, vault_root: &Path, use_it: bool) {
+        self.vault_themes
+            .insert(vault_root.to_string_lossy().to_string(), use_it);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ViewMode {
     Editor,
@@ -373,8 +608,18 @@ where
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
-    #[serde(default)]
-    pub theme: ThemeMode,
+    /// The look: theme, mode and the choices over it.
+    #[serde(default, deserialize_with = "lenient_appearance")]
+    pub appearance: AppearancePreferences,
+    /// The light or dark mode of configs from before [`Self::appearance`]: read into it once,
+    /// and never written. A value that isn't Light or Dark reads as none.
+    #[serde(
+        default,
+        rename = "theme",
+        skip_serializing,
+        deserialize_with = "lenient"
+    )]
+    legacy_theme: Option<ThemeMode>,
     #[serde(default)]
     pub view_mode: ViewMode,
     #[serde(default)]
@@ -401,7 +646,8 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::Dark,
+            appearance: AppearancePreferences::default(),
+            legacy_theme: None,
             view_mode: ViewMode::Split,
             last_vault: None,
             recent_vaults: Vec::new(),
@@ -521,8 +767,45 @@ impl AppConfig {
             return Ok(Self::default());
         }
         let raw = fs::read_to_string(path)?;
-        let cfg = serde_json::from_str(&raw)?;
+        Self::from_json(&raw)
+    }
+
+    /// Reads a config file's text. A config from before appearance settings (or whose
+    /// appearance block isn't one at all) keeps its light or dark mode (Dark, the old default,
+    /// if it had none) and the theme it had, Classic ([`LEGACY_THEME`]), written out
+    /// explicitly from then on.
+    pub fn from_json(raw: &str) -> Result<Self> {
+        let value: serde_json::Value = serde_json::from_str(raw)?;
+        let has_appearance = value.get("appearance").is_some_and(|a| a.is_object());
+        let mut cfg: AppConfig = serde_json::from_value(value)?;
+        if !has_appearance {
+            cfg.appearance = AppearancePreferences {
+                theme: LEGACY_THEME.to_owned(),
+                mode: cfg.legacy_theme.unwrap_or(ThemeMode::Dark).into(),
+                ..AppearancePreferences::default()
+            };
+        }
+        cfg.legacy_theme = None;
         Ok(cfg)
+    }
+
+    /// Write only the appearance settings into the config file at `path`, keeping everything
+    /// else as the file has it (another window or process may have changed it). With no file
+    /// yet, the whole config is written.
+    pub fn save_appearance_to(&self, path: &Path) -> Result<()> {
+        if self.save_blocked {
+            return Err(crate::StorageError::PermissionDenied(
+                "the config file could not be read at startup; not overwriting it".into(),
+            ));
+        }
+        match Self::load_from(path) {
+            Ok(mut on_disk) if path.exists() => {
+                on_disk.appearance = self.appearance.clone();
+                on_disk.save_to(path)
+            }
+            Ok(_) => self.save_to(path),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
@@ -811,6 +1094,10 @@ impl AppConfig {
         };
         self.copy_agent_access_for(vault_root, &mut on_disk);
         let mut merged = self.clone();
+        // Appearance is saved on its own (`save_appearance_to`); the file's is the latest.
+        if path.exists() {
+            merged.appearance = on_disk.appearance;
+        }
         merged.agent.api_access = on_disk.agent.api_access;
         merged.agent.write_folders = on_disk.agent.write_folders;
         merged.agent.write_scope = on_disk.agent.write_scope;
@@ -826,9 +1113,10 @@ impl AppConfig {
         }
     }
 
-    /// Save everything but the agent access settings, which are taken from the file as it is
-    /// (they are saved on their own, when they change, by [`Self::save_agent_access_to`]), so
-    /// an ordinary save never undoes another process's access change.
+    /// Save everything but the agent access settings and the appearance, which are taken from
+    /// the file as it is (they are saved on their own, when they change, by
+    /// [`Self::save_agent_access_to`] and [`Self::save_appearance_to`]), so an ordinary save
+    /// never undoes another process's access or theme change.
     pub fn save_keeping_agent_access_to(&self, path: &Path) -> Result<()> {
         if self.save_blocked {
             return Err(crate::StorageError::PermissionDenied(
@@ -838,6 +1126,9 @@ impl AppConfig {
         match Self::load_from(path) {
             Ok(on_disk) if path.exists() => {
                 let mut merged = self.clone();
+                // Appearance is saved on its own (`save_appearance_to`), so another window's
+                // or process's theme choice in the file is kept.
+                merged.appearance = on_disk.appearance;
                 merged.agent.api_access = on_disk.agent.api_access;
                 merged.agent.write_folders = on_disk.agent.write_folders;
                 merged.agent.write_scope = on_disk.agent.write_scope;
@@ -1030,11 +1321,11 @@ mod tests {
 
         // A level from a newer version is off, the rest of the config still loads, and
         // saving keeps the level as it was.
-        let newer: AppConfig = serde_json::from_str(
+        let newer = AppConfig::from_json(
             r#"{"theme":"Light","agent":{"api_access":{"/vaults/Work":"ask_first"}}}"#,
         )
         .unwrap();
-        assert_eq!(newer.theme, ThemeMode::Light);
+        assert_eq!(newer.appearance.mode, AppearanceMode::Light);
         assert_eq!(newer.api_access_for(root), ApiAccess::Off);
         let saved = serde_json::to_value(&newer).unwrap();
         assert_eq!(saved["agent"]["api_access"]["/vaults/Work"], "ask_first");
@@ -1083,12 +1374,12 @@ mod tests {
     #[test]
     fn damaged_folder_lists_load_and_still_limit_writes() {
         let root = Path::new("/vaults/Work");
-        let cfg: AppConfig = serde_json::from_str(
+        let cfg = AppConfig::from_json(
             r#"{"theme":"Light","agent":{"write_folders":{
                 "/vaults/Work":"Drafts","/vaults/A":[1,"Notes"],"/vaults/B":{"x":1}}}}"#,
         )
         .unwrap();
-        assert_eq!(cfg.theme, ThemeMode::Light);
+        assert_eq!(cfg.appearance.mode, AppearanceMode::Light);
         assert_eq!(cfg.agent_write_folders_for(root), ["Drafts".to_owned()]);
         assert_eq!(
             cfg.agent_write_folders_for(Path::new("/vaults/A")),
@@ -1114,12 +1405,16 @@ mod tests {
         b.set_api_access_for(home, ApiAccess::Off);
         b.set_agent_write_folders_for(home, vec!["Drafts".into()]);
         b.save_agent_access_to(&path, home).unwrap();
-        // An ordinary save from `a` (a session, the theme) keeps what's in the file.
-        a.theme = ThemeMode::Light;
+        // An ordinary save from `a` (a session) keeps what's in the file: the access settings
+        // and the appearance, which `b` saved on its own.
+        b.appearance.theme = "user:harbour".into();
+        b.save_appearance_to(&path).unwrap();
+        a.view_mode = ViewMode::Editor;
         a.save_keeping_agent_access_to(&path).unwrap();
 
         let disk = AppConfig::load_from(&path).unwrap();
-        assert_eq!(disk.theme, ThemeMode::Light);
+        assert_eq!(disk.view_mode, ViewMode::Editor);
+        assert_eq!(disk.appearance.theme, "user:harbour", "b's theme stays");
         assert_eq!(disk.api_access_for(work), ApiAccess::ReadWrite);
         assert_eq!(disk.api_access_for(home), ApiAccess::Off);
         assert_eq!(disk.agent_write_folders_for(home), ["Drafts".to_owned()]);
@@ -1286,15 +1581,181 @@ mod tests {
     }
 
     #[test]
+    fn old_configs_keep_their_mode_and_classic() {
+        let light = AppConfig::from_json(r#"{"theme":"Light"}"#).unwrap();
+        assert_eq!(light.appearance.mode, AppearanceMode::Light);
+        assert_eq!(light.appearance.theme, LEGACY_THEME);
+        let dark = AppConfig::from_json(r#"{"theme":"Dark","view_mode":"Editor"}"#).unwrap();
+        assert_eq!(dark.appearance.mode, AppearanceMode::Dark);
+        // A config from before themes with no mode written had the old default, Dark.
+        let none = AppConfig::from_json(r#"{"view_mode":"Editor"}"#).unwrap();
+        assert_eq!(none.appearance.mode, AppearanceMode::Dark);
+        // New installs (no file) follow the system.
+        assert_eq!(AppConfig::default().appearance.mode, AppearanceMode::System);
+        let dir = TempDir::new().unwrap();
+        let missing = AppConfig::load_from(&dir.path().join("config.json")).unwrap();
+        assert_eq!(missing.appearance.mode, AppearanceMode::System);
+        // Once written, the appearance is read as it is and the old field is gone.
+        let text = serde_json::to_string(&light).unwrap();
+        assert!(!text.contains("\"theme\":\"Light\""), "{text}");
+        let mut sys = light.clone();
+        sys.appearance.mode = AppearanceMode::System;
+        let again = AppConfig::from_json(&serde_json::to_string(&sys).unwrap()).unwrap();
+        assert_eq!(again.appearance.mode, AppearanceMode::System);
+        // Every appearance field has a default.
+        let partial = AppConfig::from_json(r##"{"appearance":{"accent":"#123456"}}"##).unwrap();
+        assert_eq!(partial.appearance.mode, AppearanceMode::System);
+        assert_eq!(partial.appearance.theme, FRESH_INSTALL_THEME);
+        assert_eq!(partial.appearance.accent.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn appearance_reads_leniently() {
+        // Choices this version doesn't know, numbers as text and nulls fall back one by one,
+        // and the rest of the config (and the rest of the block) is kept.
+        let cfg = AppConfig::from_json(
+            r##"{"view_mode":"Editor","appearance":{"theme":"user:ink","mode":"HighContrast",
+                "density":"spacious","corners":"pill","editor_font_size":"16",
+                "prose_width":null,"accent":7,"styles":["a",3,"b"],
+                "vault_themes":{"/v/a":true,"/v/b":"yes"}}}"##,
+        )
+        .unwrap();
+        assert_eq!(cfg.view_mode, ViewMode::Editor);
+        let a = &cfg.appearance;
+        assert_eq!(a.theme, "user:ink");
+        assert_eq!(a.mode, AppearanceMode::System);
+        assert_eq!(a.density, None);
+        assert_eq!(a.corners, CornerChoice::Default);
+        assert_eq!(a.editor_font_size, None);
+        assert_eq!(a.accent, None);
+        assert_eq!(a.styles, ["a", "b"]);
+        assert_eq!(a.vault_theme_choice(Path::new("/v/a")), Some(true));
+        assert_eq!(a.vault_theme_choice(Path::new("/v/b")), None);
+
+        // A block that isn't one at all reads as a config from before appearance settings:
+        // the old mode (or Dark) and Classic.
+        for broken in [
+            r#"{"appearance":null,"theme":"Light"}"#,
+            r#"{"appearance":"dark"}"#,
+            r#"{"appearance":[1,2]}"#,
+        ] {
+            let cfg = AppConfig::from_json(broken).unwrap();
+            assert_eq!(cfg.appearance.theme, LEGACY_THEME, "{broken}");
+            assert_ne!(cfg.appearance.mode, AppearanceMode::System, "{broken}");
+        }
+        // A legacy mode this version doesn't know is none: the old default.
+        let cfg = AppConfig::from_json(r#"{"theme":"Blue"}"#).unwrap();
+        assert_eq!(cfg.appearance.mode, AppearanceMode::Dark);
+        assert_eq!(cfg.appearance.theme, LEGACY_THEME);
+        let cfg = AppConfig::from_json(r#"{"appearance":{"theme":42}}"#).unwrap();
+        assert_eq!(cfg.appearance.theme, FRESH_INSTALL_THEME);
+    }
+
+    #[test]
+    fn a_broken_appearance_never_moves_the_config_aside() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{"view_mode":"Editor","appearance":{"mode":"Neon","density":"16"}}"#,
+        )
+        .unwrap();
+        let cfg = AppConfig::load_or_recover(&path);
+        assert_eq!(cfg.view_mode, ViewMode::Editor);
+        assert!(path.exists(), "not moved aside");
+        let siblings = fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(siblings, 1, "no backup made");
+    }
+
+    #[test]
+    fn existing_configs_write_classic_out_explicitly() {
+        let cfg = AppConfig::from_json(r#"{"theme":"Light"}"#).unwrap();
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert!(
+            text.contains(&format!("\"theme\":\"{LEGACY_THEME}\"")),
+            "{text}"
+        );
+        let again = AppConfig::from_json(&text).unwrap();
+        assert_eq!(again.appearance.theme, LEGACY_THEME);
+        assert_eq!(again.appearance.mode, AppearanceMode::Light);
+    }
+
+    #[test]
+    fn agent_access_saves_keep_the_files_appearance() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let work = Path::new("/vaults/Work");
+        AppConfig::default().save_to(&path).unwrap();
+        let mut a = AppConfig::load_from(&path).unwrap();
+        let mut b = AppConfig::load_from(&path).unwrap();
+        b.appearance.theme = "user:ink".into();
+        b.appearance.set_vault_theme_choice(work, true);
+        b.save_appearance_to(&path).unwrap();
+        a.set_api_access_for(work, ApiAccess::ReadWrite);
+        a.save_agent_access_to(&path, work).unwrap();
+        let disk = AppConfig::load_from(&path).unwrap();
+        assert_eq!(disk.api_access_for(work), ApiAccess::ReadWrite);
+        assert_eq!(disk.appearance.theme, "user:ink");
+        assert_eq!(disk.appearance.vault_theme_choice(work), Some(true));
+    }
+
+    #[test]
+    fn the_mode_cycles_and_resolves() {
+        use AppearanceMode::*;
+        assert_eq!(System.cycle(), Light);
+        assert_eq!(Light.cycle(), Dark);
+        assert_eq!(Dark.cycle(), System);
+        assert_eq!(System.resolve(true), ThemeMode::Dark);
+        assert_eq!(System.resolve(false), ThemeMode::Light);
+        assert_eq!(Light.resolve(true), ThemeMode::Light);
+        assert_eq!(Dark.resolve(false), ThemeMode::Dark);
+    }
+
+    #[test]
+    fn appearance_saves_only_write_appearance() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let mut other = AppConfig::default();
+        other.view_mode = ViewMode::Editor;
+        other.record_recent_vault(PathBuf::from("/v/a"));
+        other.save_to(&path).unwrap();
+
+        let mut mine = AppConfig::default();
+        mine.appearance.theme = "user:harbour".into();
+        mine.appearance.mode = AppearanceMode::Dark;
+        mine.appearance
+            .set_vault_theme_choice(Path::new("/v/a"), true);
+        mine.save_appearance_to(&path).unwrap();
+
+        let disk = AppConfig::load_from(&path).unwrap();
+        assert_eq!(disk.view_mode, ViewMode::Editor, "the rest is the file's");
+        assert_eq!(disk.recent_vaults, [PathBuf::from("/v/a")]);
+        assert_eq!(disk.appearance, mine.appearance);
+        assert_eq!(
+            disk.appearance.vault_theme_choice(Path::new("/v/a")),
+            Some(true)
+        );
+        assert_eq!(disk.appearance.vault_theme_choice(Path::new("/v/b")), None);
+
+        // With no file yet, everything is written.
+        let fresh = dir.path().join("new/config.json");
+        mine.save_appearance_to(&fresh).unwrap();
+        assert_eq!(
+            AppConfig::load_from(&fresh).unwrap().appearance,
+            mine.appearance
+        );
+    }
+
+    #[test]
     fn round_trip_config_and_recent_vaults() {
         let dir = TempDir::new().unwrap();
         let cfg_path = dir.path().join("nested/config.json");
 
         let mut cfg = AppConfig::default();
-        assert_eq!(cfg.theme, ThemeMode::Dark);
+        assert_eq!(cfg.appearance.mode, AppearanceMode::System);
         assert_eq!(cfg.view_mode, ViewMode::Split);
 
-        cfg.theme = cfg.theme.toggle();
+        cfg.appearance.mode = cfg.appearance.mode.cycle();
         cfg.view_mode = cfg.view_mode.cycle();
         cfg.record_recent_vault(PathBuf::from("/tmp/vault_a"));
         cfg.record_recent_vault(PathBuf::from("/tmp/vault_b"));

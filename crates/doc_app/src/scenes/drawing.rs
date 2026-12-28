@@ -7,7 +7,7 @@ use super::*;
 pub fn scene_drawing_window(s: &mut AppState) {
     use doc_ui::state::drawing::{Drawing, Item, PALETTE, PadTool, Tool};
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.open_note(Path::new("Welcome.md"), None);
     s.windows.registry = WindowRegistry::default();
     let shape = |tool: Tool, pts: &[[f32; 2]], color: usize, width: f32, fill: bool| {
@@ -131,7 +131,7 @@ pub fn scene_drawing_in_note(s: &mut AppState) {
         s.kernel.config.set_vault_trusted(&canonical, true);
     }
     s.open_vault_path(copy);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = false;
     s.open_note(Path::new("Welcome.md"), None);

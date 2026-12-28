@@ -1,0 +1,211 @@
+//! The themes that come with the app, as theme files built into it.
+
+use std::sync::OnceLock;
+
+use crate::file::{ThemeDoc, parse};
+use crate::resolve::{Prefs, resolve};
+use crate::tokens::Tokens;
+
+/// Classic's id, as `extends` names it.
+pub const CLASSIC_ID: &str = "builtin:classic";
+
+/// Classic, the app's original look, as a theme file. Every other theme builds on it.
+pub const CLASSIC_TOML: &str = include_str!("../builtin/classic.toml");
+
+/// Classic's theme file, read.
+pub fn classic_doc() -> &'static ThemeDoc {
+    static DOC: OnceLock<ThemeDoc> = OnceLock::new();
+    DOC.get_or_init(|| parse(CLASSIC_TOML, "builtin/classic.toml").0)
+}
+
+/// Classic in the dark (`true`) or the light mode.
+pub fn classic(dark: bool) -> Tokens {
+    static BUILT: OnceLock<[Tokens; 2]> = OnceLock::new();
+    let [light, dark_t] = BUILT.get_or_init(|| {
+        let doc = classic_doc();
+        [false, true].map(|d| resolve(&[doc], &[], d, &Prefs::default()).0)
+    });
+    if dark { dark_t.clone() } else { light.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tokens::PanelStyle;
+    use crate::{Density, IconSize, R, Rgba, Source, Space, keys, write_theme};
+
+    /// Classic written out as a theme file reads back exactly: every value, in both modes.
+    #[test]
+    fn classic_round_trips_through_a_theme_file() {
+        let text = write_theme("Classic", "", &classic(false), &classic(true));
+        let (doc, diags) = parse(&text, "classic.toml");
+        assert!(diags.is_empty(), "{diags:?}");
+        for dark in [false, true] {
+            let (t, diags) = resolve(&[&doc], &[], dark, &Prefs::default());
+            assert!(diags.is_empty(), "{diags:?}");
+            assert_eq!(t, classic(dark), "dark {dark}");
+        }
+    }
+
+    /// The built-in file is read without a problem and sets every key in both modes, so no
+    /// value of Classic is a default by accident.
+    #[test]
+    fn classic_toml_sets_every_key() {
+        let (doc, diags) = parse(CLASSIC_TOML, "classic.toml");
+        assert!(diags.is_empty(), "{diags:?}");
+        for dark in [false, true] {
+            let set: std::collections::HashSet<&str> =
+                doc.entries(dark).map(|e| e.key.as_str()).collect();
+            for (key, _) in keys() {
+                assert!(set.contains(key.as_str()), "{key} (dark {dark})");
+            }
+        }
+    }
+
+    /// Accent-coloured values are written as the accent, so a theme that changes it changes
+    /// them all.
+    #[test]
+    fn classic_names_its_palette() {
+        let (doc, _) = parse(CLASSIC_TOML, "classic.toml");
+        let row = doc
+            .shared
+            .iter()
+            .find(|e| e.key == "row.selected_fill")
+            .expect("shared");
+        assert_eq!(
+            row.expr,
+            crate::Expr::Color(crate::ColorExpr::Alpha(
+                Box::new(crate::ColorExpr::Name("accent".into())),
+                0.18
+            ))
+        );
+    }
+
+    #[test]
+    fn keeps_todays_app_colours_in_their_written_form() {
+        let dark = classic(true);
+        assert_eq!(dark.surface.editor, Rgba::srgb_u8(0x16, 0x17, 0x1c));
+        assert_eq!(dark.surface.sidebar, Rgba::srgb_u8(0x12, 0x13, 0x17));
+        let light = classic(false);
+        assert_eq!(light.surface.preview, Rgba::srgb_u8(0xff, 0xff, 0xff));
+        assert_eq!(light.surface.statusbar, Rgba::srgb_u8(0xf2, 0xf3, 0xf6));
+        assert!(matches!(dark.accent.base.source, Source::Oklch(_)));
+    }
+
+    #[test]
+    fn accents_are_todays() {
+        assert_eq!(classic(true).accent.base, Rgba::oklch(0.72, 0.16, 282.0));
+        assert_eq!(classic(false).accent.base, Rgba::oklch(0.52, 0.18, 282.0));
+    }
+
+    #[test]
+    fn scales_are_todays() {
+        let t = classic(true);
+        assert_eq!(t.density, Density::Regular);
+        let radii: Vec<f32> = [R::None, R::Xs, R::Sm, R::Md, R::Lg, R::Xl, R::Xxl, R::Full]
+            .into_iter()
+            .map(|r| t.r(r))
+            .collect();
+        assert_eq!(radii, [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 999.0]);
+        assert_eq!(t.sp(Space::Hair), 1.0);
+        assert_eq!(t.sp(Space::S3), 6.0);
+        assert_eq!(t.sp(Space::S40), 80.0);
+        let icons: Vec<f32> = [
+            IconSize::Xs,
+            IconSize::Sm,
+            IconSize::Md,
+            IconSize::Lg,
+            IconSize::Xl,
+        ]
+        .into_iter()
+        .map(|s| t.icon_px(s))
+        .collect();
+        assert_eq!(icons, [11.0, 12.0, 14.0, 16.0, 20.0]);
+    }
+
+    #[test]
+    fn parts_keep_todays_sizes() {
+        let t = classic(true);
+        assert_eq!(
+            (t.row.radius, t.row.padding_x, t.row.padding_y, t.row.gap),
+            (7.0, 10.0, 8.0, 10.0)
+        );
+        assert_eq!(t.row.selected_fill, t.accent.base.alpha(0.18));
+        assert_eq!(
+            (t.chip.padding_x, t.chip.padding_y, t.chip.radius),
+            (6.0, 2.0, 4.0)
+        );
+        assert_eq!(t.dialog.surface.radius, 12.0);
+        assert_eq!(t.dialog.surface.padding_x, 20.0);
+        assert_eq!(t.toolbar.top.height, 42.0);
+        assert_eq!(t.statusbar.bar.height, 26.0);
+        assert_eq!(t.panel.style, PanelStyle::Flat);
+        assert_eq!(t.drawing.page, Rgba::srgb_u8(0xff, 0xff, 0xff));
+    }
+
+    #[test]
+    fn terminal_has_sixteen_colours_per_mode() {
+        let dark = classic(true).terminal;
+        let light = classic(false).terminal;
+        assert_eq!(dark.ansi[1], Rgba::hex(0xf0636a));
+        assert_eq!(light.ansi[1], Rgba::hex(0xc4323c));
+        assert_ne!(dark.ansi, light.ansi);
+    }
+
+    #[test]
+    fn modes_differ_only_in_colour() {
+        let (dark, light) = (classic(true), classic(false));
+        assert!(dark.dark && !light.dark);
+        // Sizes are the same in both modes: map every colour to one value and compare.
+        let flat = |t: &Tokens| t.map_colors(|_| 0u8);
+        let (d, mut l) = (flat(&dark), flat(&light));
+        l.dark = d.dark;
+        assert_eq!(d, l);
+    }
+
+    #[test]
+    fn regular_density_changes_nothing() {
+        let t = classic(true);
+        assert_eq!(t.densified(), t);
+    }
+
+    #[test]
+    fn density_scales_spacing_and_sizes_once() {
+        let mut t = classic(true);
+        t.density = Density::Compact;
+        let c = t.densified();
+        assert_eq!(
+            c.density,
+            Density::Regular,
+            "applied, so it doesn't apply twice"
+        );
+        assert_eq!(c.densified(), c);
+        // Spacing and sizes shrink, to whole points; a hairline stays one.
+        assert_eq!(c.sp(Space::S5), 8.0);
+        assert_eq!(c.sp(Space::Hair), 1.0);
+        assert_eq!(c.row.padding_x, (t.row.padding_x * 0.8).round());
+        assert_eq!(c.panel.header_height, (t.panel.header_height * 0.8).round());
+        assert_eq!(
+            c.dialog.surface.padding_x,
+            (t.dialog.surface.padding_x * 0.8).round()
+        );
+        assert_eq!(
+            c.button.sizes[2].height,
+            (t.button.sizes[2].height * 0.8).round()
+        );
+        // Strokes, corners, icons, type and amounts don't.
+        assert_eq!(c.border_width, t.border_width);
+        assert_eq!(c.row.radius, t.row.radius);
+        assert_eq!(c.row.icon, t.row.icon);
+        assert_eq!(c.button.sizes[2].radius, t.button.sizes[2].radius);
+        assert_eq!(c.callout.fill_alpha, t.callout.fill_alpha);
+        assert_eq!(c.typography, t.typography);
+        assert_eq!(c.r(R::Md), t.r(R::Md));
+        assert_eq!(c.icon_px(IconSize::Md), t.icon_px(IconSize::Md));
+
+        t.density = Density::Comfortable;
+        let roomy = t.densified();
+        assert!(roomy.row.padding_x > t.row.padding_x);
+        assert!(roomy.sp(Space::S8) > classic(true).sp(Space::S8));
+    }
+}

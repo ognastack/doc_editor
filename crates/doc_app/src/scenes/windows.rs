@@ -49,7 +49,7 @@ pub fn scene_note_viewer(s: &mut AppState) {
 /// A viewer window on the note open in the active tab, in the light theme.
 pub fn scene_note_viewer_light(s: &mut AppState) {
     vault_scene_base(s);
-    s.kernel.config.theme = ThemeMode::Light;
+    s.kernel.config.appearance.mode = ThemeMode::Light.into();
     s.windows.registry = WindowRegistry::default();
     s.open_note_window(Path::new("Welcome.md"));
 }
@@ -58,7 +58,7 @@ pub fn scene_note_viewer_light(s: &mut AppState) {
 /// heading, so H1 shows as on. Capture with `--window win-1`.
 pub fn scene_note_window_toolbar(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.open_note(Path::new("Welcome.md"), None);
     s.windows.registry = WindowRegistry::default();
     if let Some(key) = s.open_note_window(Path::new("Welcome.md")) {

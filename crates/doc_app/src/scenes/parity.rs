@@ -46,7 +46,7 @@ fn headless(scene: fn(&mut AppState), mode: ThemeMode) -> Runtime<AppState> {
     };
     let mut rt = App::new(spec).headless_runtime(SIZE, Env::new(true, 1.0));
     scene(&mut rt.state);
-    rt.state.kernel.config.theme = mode;
+    rt.state.kernel.config.appearance.mode = mode.into();
     // A diagram window writes its draft into the note 350 ms after the last edit, so whether
     // a scene settles before or after that write would depend on the machine's speed. Make
     // every pending write due now, so it lands on the first frame on every machine.

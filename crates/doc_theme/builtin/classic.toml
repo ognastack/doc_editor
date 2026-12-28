@@ -1,0 +1,1151 @@
+# Classic: the app's original look. Every theme builds on it.
+#
+# Written from the design values; any theme can name these keys.
+name = "Classic"
+density = "regular"
+border_width = 1
+
+[palette]
+purple = "#a78bfa"
+white = "linear(1 1 1)"
+black = "linear(0 0 0)"
+
+[surface]
+page = "bg"
+sunken = "bg"
+base = "card"
+raised = "card"
+overlay = "card"
+inverse = "text"
+chrome = "chrome"
+sidebar = "sidebar"
+editor = "editor"
+preview = "preview"
+
+[fill]
+muted = "control_off"
+
+[text]
+base = "text"
+muted = "text_secondary"
+faint = "alpha(text_secondary, 0.8)"
+inverse = "card"
+accent = "accent"
+
+[icon]
+base = "text"
+muted = "text_secondary"
+faint = "alpha(text_secondary, 0.7)"
+inverse = "card"
+accent = "accent"
+
+[border]
+muted = "separator"
+base = "card_border"
+strong = "separator"
+focus = "accent"
+
+[accent]
+base = "accent"
+solid = "blue"
+on_solid = "card"
+
+[interaction]
+hover = "hover"
+pressed = "press"
+scrim = "alpha(black, 0.3)"
+
+[selection]
+bg = "alpha(accent, 0.3)"
+caret = "none"
+
+[wikilinks]
+resolved = "accent"
+resolved_bg = "alpha(accent, 0.11)"
+resolved_hover_bg = "alpha(accent, 0.2)"
+missing_bg = "alpha(accent, 0.05)"
+missing_hover_bg = "alpha(accent, 0.14)"
+pad = 3
+
+[radius]
+none = 0
+xs = 2
+sm = 4
+md = 6
+lg = 8
+xl = 10
+xxl = 12
+full = 999
+
+[space]
+hair = 1
+s1 = 2
+s2 = 4
+s3 = 6
+s4 = 8
+s5 = 10
+s6 = 12
+s7 = 14
+s8 = 16
+s10 = 20
+s12 = 24
+s14 = 28
+s16 = 32
+s20 = 40
+s40 = 80
+
+[icon_size]
+xs = 11
+sm = 12
+md = 14
+lg = 16
+xl = 20
+
+[elevation]
+raised = ["0 1 2 0 shadow", "0 0 0 0.5 card_border"]
+floating = ["0 4 8 0 shadow", "0 0 0 0.5 card_border"]
+overlay = ["0 8 16 0 shadow", "0 0 0 0.5 card_border"]
+button = ["0 1 1.5 0 shadow", "0 0 0 0.5 card_border"]
+button_contrast = ["0 1 1.5 0 shadow"]
+elements = ["0 0.5 0.5 0 edge"]
+md = ["0 4 8 0 shadow_soft"]
+
+[typography]
+fonts.ui = "default"
+fonts.mono = "default"
+fonts.prose = "default"
+ui.size = 13
+ui.weight = 400
+ui.line_height = 20
+ui.mono = false
+ui_medium.size = 13
+ui_medium.weight = 500
+ui_medium.line_height = 20
+ui_medium.mono = false
+ui_compact.size = 13
+ui_compact.weight = 400
+ui_compact.line_height = 16
+ui_compact.mono = false
+small.size = 11
+small.weight = 400
+small.line_height = 12
+small.mono = false
+small_medium.size = 11
+small_medium.weight = 500
+small_medium.line_height = 12
+small_medium.mono = false
+body.size = 14
+body.weight = 400
+body.line_height = 21
+body.mono = false
+body_medium.size = 14
+body_medium.weight = 500
+body_medium.line_height = 21
+body_medium.mono = false
+text_small.size = 13
+text_small.weight = 400
+text_small.line_height = 19.5
+text_small.mono = false
+text_small_medium.size = 13
+text_small_medium.weight = 500
+text_small_medium.line_height = 19.5
+text_small_medium.mono = false
+text_xsmall.size = 12
+text_xsmall.weight = 400
+text_xsmall.line_height = 18
+text_xsmall.mono = false
+text_xsmall_medium.size = 12
+text_xsmall_medium.weight = 500
+text_xsmall_medium.line_height = 18
+text_xsmall_medium.mono = false
+mono.size = 12
+mono.weight = 400
+mono.line_height = 18
+mono.mono = true
+editor.size = 12
+editor.weight = 400
+editor.line_height = 18
+editor.mono = true
+ui_scale = 1
+
+[motion]
+control.duration = 0.25
+control.bounce = 0
+overlay.duration = 0.25
+overlay.bounce = 0
+disclosure.duration = 0.3
+disclosure.bounce = 0
+reduced = false
+
+[button]
+sizes.mini.height = 16
+sizes.mini.padding_x = "s4"
+sizes.mini.radius = "sm"
+sizes.mini.icon = 12
+sizes.small.height = 20
+sizes.small.padding_x = "s5"
+sizes.small.radius = "sm"
+sizes.small.icon = 14
+sizes.regular.height = 24
+sizes.regular.padding_x = "s6"
+sizes.regular.radius = "md"
+sizes.regular.icon = 16
+sizes.large.height = 28
+sizes.large.padding_x = "s7"
+sizes.large.radius = "lg"
+sizes.large.icon = 16
+sizes.xl.height = 36
+sizes.xl.padding_x = 18
+sizes.xl.radius = "xl"
+sizes.xl.icon = 16
+icon_sizes.mini.height = 16
+icon_sizes.mini.padding_x = 0
+icon_sizes.mini.radius = "sm"
+icon_sizes.mini.icon = 12
+icon_sizes.small.height = 20
+icon_sizes.small.padding_x = 0
+icon_sizes.small.radius = "sm"
+icon_sizes.small.icon = 16
+icon_sizes.regular.height = 24
+icon_sizes.regular.padding_x = 0
+icon_sizes.regular.radius = "md"
+icon_sizes.regular.icon = 16
+icon_sizes.large.height = 28
+icon_sizes.large.padding_x = 0
+icon_sizes.large.radius = "md"
+icon_sizes.large.icon = 16
+icon_sizes.xl.height = 36
+icon_sizes.xl.padding_x = 0
+icon_sizes.xl.radius = "lg"
+icon_sizes.xl.icon = 18
+
+[field]
+height = 28
+large_height = 32
+padding_x = "s4"
+radius = "md"
+focus_width = 1
+focus_offset = -1
+
+[card]
+strong.fill = "bg"
+strong.border = "alpha(card_border, 0.75)"
+strong.border_width = 1
+strong.radius = "xl"
+strong.padding_x = "s6"
+strong.padding_y = "s6"
+strong.gap = "s4"
+empty.fill = "bg"
+empty.border = "alpha(card_border, 0.6)"
+empty.border_width = 1
+empty.radius = "xl"
+empty.padding_x = "s10"
+empty.padding_y = "s10"
+empty.gap = "s3"
+accent_border = "alpha(accent, 0.6)"
+selected_fill = "alpha(accent, 0.1)"
+selected_border = "alpha(accent, 0.7)"
+header_gap = "s5"
+title_gap = "s4"
+
+[row]
+radius = 7
+padding_x = "s5"
+padding_y = "s4"
+gap = "s5"
+inner_gap = "s4"
+spacing = "s1"
+line_gap = "hair"
+selected_fill = "alpha(accent, 0.18)"
+icon = 14
+
+[tree_row]
+radius = "md"
+padding_left = "s4"
+padding_right = "s4"
+padding_y = 5
+child_padding_y = "s2"
+gap = "s3"
+indent = "s7"
+child_indent = 18
+spacing = "hair"
+open_fill = "alpha(accent, 0.12)"
+current_fill = "alpha(accent, 0.18)"
+rest_fill = "alpha(bg, 0)"
+icon = 12
+
+[chip]
+radius = "sm"
+padding_x = "s3"
+padding_y = "s1"
+gap = 5
+icon = 11
+accent_fill = "alpha(accent, 0.18)"
+border = "separator"
+soft_border = "alpha(card_border, 0.6)"
+border_width = 1
+spacing = 5
+
+[pill]
+radius = "full"
+padding_x = "s3"
+padding_y = "s1"
+gap = "s2"
+accent_fill = "alpha(accent, 0.14)"
+accent_border = "alpha(accent, 0.32)"
+border_width = 1
+
+[panel]
+style = "flat"
+header_height = 36
+header_padding_x = "s4"
+header_gap = "s2"
+padding = "s6"
+gap = "s6"
+section_gap = "s8"
+empty_padding = "s8"
+toolbar_padding_x = "s7"
+toolbar_padding_y = "s4"
+toolbar_gap = "s4"
+window_padding = "s8"
+window_gap = "s6"
+capture_gap = "s5"
+
+[popover]
+min_width = 200
+max_width = 320
+border_width = 1
+palette.fill = "card"
+palette.border = "card_border"
+palette.border_width = 1
+palette.radius = "xxl"
+palette.padding_x = "s5"
+palette.padding_y = "s5"
+palette.gap = 0
+palette_width = 560
+list_padding = "s3"
+margin_x = "s12"
+menu.fill = "card"
+menu.border = "card_border"
+menu.border_width = 1
+menu.radius = "xl"
+menu.padding_x = "s3"
+menu.padding_y = "s3"
+menu.gap = 0
+menu_row_radius = "md"
+menu_row_padding_x = "s4"
+menu_row_gap = "s5"
+tip.fill = "card"
+tip.border = "card_border"
+tip.border_width = 1
+tip.radius = "md"
+tip.padding_x = "s5"
+tip.padding_y = "s3"
+tip.gap = 0
+palette_max_height = 440
+palette_list_max_height = 340
+palette_list_room = 80
+slash_width = 280
+menu_row_height = 30
+slash_line = 22
+slash_margin = "s4"
+slash_gap = "s2"
+
+[dialog]
+surface.fill = "card"
+surface.border = "card_border"
+surface.border_width = 1
+surface.radius = "xxl"
+surface.padding_x = "s10"
+surface.padding_y = "s10"
+surface.gap = "s7"
+width = 420
+confirm_width = 400
+sheet_width = 640
+form_gap = "s6"
+form_width = 460
+clip_width = 480
+fields_gap = "s8"
+label_gap = "s3"
+location.fill = "bg"
+location.border = "separator"
+location.border_width = 1
+location.radius = 7
+location.padding_x = "s5"
+location.padding_y = 7
+location.gap = "s4"
+icon = 16
+header_gap = "s4"
+title_gap = "s1"
+sheet_header_padding_x = 18
+sheet_header_padding_y = "s7"
+sheet_header_gap = "s5"
+sheet_list_padding = "s7"
+sheet_list_gap = "s5"
+actions_gap = "s4"
+margin = "s12"
+short_margin = "s4"
+short_window = 420
+fit_margin = 48
+min_height = 120
+list_min_height = 48
+body_padding = "s10"
+sheet_max_height = 520
+sheet_list_max_height = 420
+sheet_header_room = 100
+sheet_header_room_narrow = 140
+narrow_window = 480
+
+[toolbar]
+top.height = 42
+top.padding_x = "s5"
+top.padding_y = 0
+top.gap = "s4"
+top.fill = "chrome"
+header.height = 34
+header.padding_x = "s7"
+header.padding_y = 0
+header.gap = "s5"
+header.fill = "editor"
+format.height = 34
+format.padding_x = "s5"
+format.padding_y = 0
+format.gap = 0
+format.fill = "editor"
+table.height = 32
+table.padding_x = "s5"
+table.padding_y = 0
+table.gap = "s1"
+table.fill = "chrome"
+window_header.height = 0
+window_header.padding_x = "s6"
+window_header.padding_y = "s3"
+window_header.gap = "s4"
+window_header.fill = "chrome"
+separator_width = 1
+separator_height = 16
+separator_margin = "s2"
+separator = "separator"
+item_gap = "s1"
+tools_gap = "s2"
+header_icon = 13
+header_icon_gap = "s3"
+
+[statusbar]
+bar.height = 26
+bar.padding_x = "s6"
+bar.padding_y = 0
+bar.gap = "s6"
+group_gap = "s5"
+chip.radius = "sm"
+chip.padding_x = "s3"
+chip.padding_y = "s1"
+chip.gap = 5
+chip.icon = 11
+chip.accent_fill = "alpha(accent, 0.14)"
+chip.border = "separator"
+chip.soft_border = "separator"
+chip.border_width = 0
+chip.spacing = "s5"
+dot = 6
+agent_fill = "alpha(accent, 0.14)"
+
+[banner]
+padding_x = "s7"
+padding_y = "s4"
+gap = "s5"
+icon_gap = "s4"
+icon = 14
+slim_padding_y = 7
+actions_gap = "s3"
+
+[editor]
+bg = "editor"
+find_padding_x = "s5"
+find_padding_y = "s4"
+find_gap = "s3"
+find_count_width = 58
+find_input_width = 220
+replace_indent = 30
+
+[preview]
+bg = "preview"
+padding_x = "s16"
+padding_y = "s14"
+gap = "s6"
+prose_width = 740
+h1_rule = "separator"
+h1_rule_width = 8
+h2_rule = "alpha(card_border, 0.55)"
+h2_rule_width = 5
+diagram_min_scale = 0.42
+properties.fill = "alpha(bg, 0.75)"
+properties.border = "alpha(card_border, 0.65)"
+properties.border_width = 1
+properties.radius = "lg"
+properties.padding_x = "s6"
+properties.padding_y = 9
+properties.gap = 7
+property.border = "alpha(black, 0)"
+property.border_width = 0
+property.radius = 5
+property.padding_x = 7
+property.padding_y = "s1"
+property.gap = "s2"
+tag.fill = "alpha(accent, 0.14)"
+tag.border = "alpha(accent, 0.32)"
+tag.border_width = 1
+tag.radius = "full"
+tag.padding_x = 7
+tag.padding_y = "s1"
+tag.gap = 0
+chip_spacing = "s3"
+plugin_block.fill = "bg"
+plugin_block.border = "alpha(accent, 0.35)"
+plugin_block.border_width = 1
+plugin_block.radius = "xl"
+plugin_block.padding_x = "s7"
+plugin_block.padding_y = "s7"
+plugin_block.gap = "s3"
+footnote_gap = "s3"
+footnote_number_width = 24
+footnote_padding_top = "s7"
+footnote_spacing = "s1"
+footnote_number_padding_top = "s1"
+min_text_width = 160
+
+[syntax]
+keyword = "none"
+string = "none"
+number = "none"
+comment = "none"
+type_name = "none"
+function = "none"
+property = "none"
+punctuation = "none"
+heading = "none"
+link = "none"
+
+[terminal]
+fg = "text"
+bg = "editor"
+caret = "alpha(accent, 0.75)"
+dim_mix = 0.4
+font_size = 13
+line_height = 17
+padding = "s4"
+header.height = 32
+header.padding_x = "s3"
+header.padding_y = 0
+header.gap = "s2"
+header.fill = "chrome"
+
+[graph]
+note = "accent"
+tag = "text_secondary"
+edge = "card_border"
+bg = "sidebar"
+tag_edge_fade = 0.55
+focus_edge_fade = 0.8
+dim_edge_fade = 0.3
+dim_node_fade = 0.25
+center_ring_fade = 0.35
+missing_fade = 0.8
+edge_width = 1
+focus_edge_width = 1.6
+label_fade = 0.85
+dim_label_fade = 0.5
+label_padding_x = 3
+label_radius = 3
+toolbar_padding_x = "s4"
+toolbar_padding_y = "s3"
+toolbar_gap = "s2"
+vault_toolbar_padding_x = "s5"
+vault_toolbar_padding_y = "s4"
+footer_height = 58
+
+[diagram]
+hover = "accent"
+template_bar.height = 34
+template_bar.padding_x = "s5"
+template_bar.padding_y = 0
+template_bar.gap = 0
+template_bar.fill = "editor"
+item_bar.height = 36
+item_bar.padding_x = "s5"
+item_bar.padding_y = 0
+item_bar.gap = 0
+item_bar.fill = "editor"
+padding = "s10"
+fit_margin = "s2"
+message_padding = "s12"
+
+[callout]
+colors.note = "accent"
+colors.important = "purple"
+colors.quote = "text_secondary"
+radius = "lg"
+padding_x = "s7"
+padding_y = "s5"
+gap = "s3"
+header_gap = "s4"
+icon = 15
+chevron = 14
+fill_alpha = 0.09
+border_alpha = 0.32
+chevron_alpha = 0.8
+
+[drawing]
+fill_alpha = 0.25
+tool_on = "alpha(text, 0.12)"
+tool_radius = "md"
+swatch = 18
+swatch_border = 1
+swatch_chosen_border = 2
+cell = 26
+width_cell = 28
+sample_length = 16
+sample_max = 7
+sample_radius = "sm"
+separator_height = 18
+separator_margin = "s3"
+bar.height = 0
+bar.padding_x = "s6"
+bar.padding_y = "s4"
+bar.gap = "s2"
+bar.fill = "sidebar"
+canvas_min_height = 120
+footer_padding_y = 5
+
+[sidebar]
+header_padding_x = "s5"
+header_padding_top = "s4"
+header_padding_bottom = "s2"
+header_gap = "s3"
+switcher.border = "alpha(black, 0)"
+switcher.border_width = 0
+switcher.radius = "md"
+switcher.padding_x = "s3"
+switcher.padding_y = "s2"
+switcher.gap = "s2"
+switcher_icon = 12
+inset = 10
+inset_bottom = 6
+body_padding = "s4"
+body_gap = "s4"
+result_spacing = "s5"
+result_gap = "s2"
+result_title_gap = "s3"
+result_icon = 13
+hit.fill = "bg"
+hit.border = "alpha(black, 0)"
+hit.border_width = 0
+hit.radius = "md"
+hit.padding_x = "s4"
+hit.padding_y = 5
+hit.gap = "s4"
+hit_line_width = 22
+plugin_padding = "s5"
+plugin_gap = "s5"
+
+[file_view]
+table_stripe = "alpha(bg, 0.4)"
+page_max_width = 820
+page_radius = "xs"
+details.fill = "bg"
+details.border = "separator"
+details.border_width = 1
+details.radius = "xl"
+details.padding_x = "s10"
+details.padding_y = "s10"
+details.gap = "s4"
+details_width = 420
+details_icon = 28
+
+[appearance]
+content_width = 760
+section_gap = 26
+heading_gap = "s5"
+card_width = 172
+mock_height = 104
+card_gap = 14
+swatch = 22
+label_width = 132
+field_width = 220
+
+[review]
+notice_padding_x = "s5"
+notice_padding_y = 7
+notice_gap = "s3"
+notice_radius = "sm"
+entry_padding_x = "s3"
+entry_padding_y = "s2"
+entry_gap = "s1"
+entry_radius = "sm"
+selected_marker = 2
+answered_top = 60
+reason_mix = 0.35
+diff_tint_mix = 0.35
+list_width = 250
+line_number_width = 34
+narrow_width = 700
+narrow_list_height = 150
+activity_time_width = 42
+activity_source_width = 172
+activity_row_gap = "s4"
+hunk_first_top = 8
+hunk_top = 12
+
+[links]
+list_gap = "s3"
+backlink.fill = "bg"
+backlink.border = "alpha(card_border, 0.6)"
+backlink.border_width = 1
+backlink.radius = "lg"
+backlink.padding_x = "s5"
+backlink.padding_y = "s4"
+backlink.gap = "s2"
+title_gap = "s3"
+outgoing.fill = "bg"
+outgoing.border = "alpha(card_border, 0.5)"
+outgoing.border_width = 1
+outgoing.radius = 7
+outgoing.padding_x = "s5"
+outgoing.padding_y = 7
+outgoing.gap = "s4"
+
+[welcome]
+card.fill = "card"
+card.border = "separator"
+card.border_width = 1
+card.radius = 14
+card.padding_x = "s16"
+card.padding_y = "s16"
+card.gap = "s10"
+width = 520
+header_gap = "s6"
+logo = 40
+logo_radius = "xl"
+logo_fill = "alpha(accent, 0.16)"
+logo_border = "alpha(accent, 0.35)"
+logo_icon = 20
+title_gap = "s1"
+recent_gap = "s3"
+recent_row.fill = "bg"
+recent_row.border = "alpha(card_border, 0.6)"
+recent_row.border_width = 1
+recent_row.radius = "lg"
+recent_row.padding_x = "s6"
+recent_row.padding_y = 9
+recent_row.gap = "s5"
+recent_icon = 15
+actions_gap = "s5"
+action_icon = 15
+padding = "s12"
+
+[plugin_ui]
+card.fill = "bg"
+card.border = "alpha(card_border, 0.75)"
+card.border_width = 1
+card.radius = 9
+card.padding_x = "s6"
+card.padding_y = "s6"
+card.gap = "s4"
+card_accent_fill = "alpha(accent, 0.1)"
+card_accent_border = "alpha(accent, 0.42)"
+badge_padding_x = 7
+badge_padding_y = "s1"
+badge_radius = "full"
+badge_accent_fill = "alpha(accent, 0.16)"
+badge_accent_border = "alpha(accent, 0.38)"
+row_gap = "s4"
+progress_gap = "s2"
+progress_height = 6
+progress_radius = 3
+divider = "alpha(card_border, 0.65)"
+list_item.fill = "bg"
+list_item.border = "alpha(card_border, 0.55)"
+list_item.border_width = 1
+list_item.radius = 7
+list_item.padding_x = "s5"
+list_item.padding_y = 7
+list_item.gap = "s1"
+image_radius = "md"
+gap = "s4"
+
+[agent]
+note.fill = "bg"
+note.border = "alpha(black, 0)"
+note.border_width = 0
+note.radius = "md"
+note.padding_x = "s5"
+note.padding_y = 7
+note.gap = 0
+folder_row.fill = "bg"
+folder_row.border = "alpha(card_border, 0.6)"
+folder_row.border_width = 1
+folder_row.radius = "md"
+folder_row.padding_x = "s5"
+folder_row.padding_y = 3
+folder_row.gap = "s4"
+folder_row_padding_right = "s2"
+suggestion.border = "alpha(black, 0)"
+suggestion.border_width = 0
+suggestion.radius = "full"
+suggestion.padding_x = "s4"
+suggestion.padding_y = 3
+suggestion.gap = "s2"
+status_dot = 7
+status_dot_radius = "sm"
+status_gap = 7
+thought_rule = 2
+choices_gap = 3
+choice.fill = "bg"
+choice.border = "alpha(card_border, 0.6)"
+choice.border_width = 1
+choice.radius = "lg"
+choice.padding_x = "s5"
+choice.padding_y = "s4"
+choice.gap = "s4"
+card.fill = "bg"
+card.border = "alpha(accent, 0.6)"
+card.border_width = 1
+card.radius = "lg"
+card.padding_x = "s5"
+card.padding_y = "s5"
+card.gap = "s3"
+card_border_alpha = 0.6
+bubble.border = "alpha(black, 0)"
+bubble.border_width = 0
+bubble.radius = "xl"
+bubble.padding_x = "s5"
+bubble.padding_y = "s5"
+bubble.gap = "s2"
+kind_tag_padding_x = 5
+kind_tag_radius = "sm"
+raw.border = "alpha(black, 0)"
+raw.border_width = 0
+raw.radius = "md"
+raw.padding_x = "s4"
+raw.padding_y = "s4"
+raw.gap = 0
+raw_max_height = 220
+diff.fill = "sidebar"
+diff.border = "separator"
+diff.border_width = 1
+diff.radius = "md"
+diff.padding_x = 0
+diff.padding_y = "s2"
+diff.gap = 0
+body_padding = "s7"
+body_gap = "s6"
+transcript_padding = "s6"
+transcript_gap = "s5"
+composer_padding = "s5"
+changes_max_height = 170
+
+[controls]
+focus_ring = "none"
+switches.mini.track_width = 36
+switches.mini.track_height = 16
+switches.mini.knob_width = 21
+switches.mini.knob_height = 14
+switches.mini.inset = 1
+switches.small.track_width = 44
+switches.small.track_height = 20
+switches.small.knob_width = 26
+switches.small.knob_height = 16
+switches.small.inset = 2
+switches.regular.track_width = 54
+switches.regular.track_height = 24
+switches.regular.knob_width = 32
+switches.regular.knob_height = 20
+switches.regular.inset = 2
+switches.large.track_width = 64
+switches.large.track_height = 28
+switches.large.knob_width = 38
+switches.large.knob_height = 24
+switches.large.inset = 2
+switches.xl.track_width = 80
+switches.xl.track_height = 36
+switches.xl.knob_width = 48
+switches.xl.knob_height = 30
+switches.xl.inset = 3
+checkbox_gap = "s6"
+checkbox_text_gap = 0
+checkbox_label_line = 24
+checkbox_description_line = 15.6
+segmented_height = 28
+segmented_padding_x = "s6"
+segmented_radius = "md"
+segmented_inset = 0
+segmented_gap = 0
+menu_padding = "s1"
+menu_standard_padding = "s2"
+menu_separator = 2
+menu_standard_separator = 4
+menu_border_width = 0
+menu_standard_border_width = 1
+popup_row_height = 28
+popup_row_radius = "sm"
+dialog_radius = "md"
+dialog_padding = "s8"
+keybind_height = 14
+keybind_padding_x = "s2"
+keybind_radius = "xs"
+keybind_border_width = 0
+keybind_line = 11
+text_area_padding = "s4"
+text_area_line = 17.5
+text_area_min_height = 80
+progress_height = 8
+progress_border_width = 1
+progress_track_radius = "full"
+progress_fill_radius = "full"
+divider = 1
+
+# The light mode.
+
+[light.palette]
+bg = "oklch(0.958 0.004 265)"
+card = "oklch(1 0 0)"
+card_border = "oklch(0 0 0 / 0.1)"
+text = "oklch(0.225 0.006 265)"
+text_secondary = "oklch(0.5 0.01 265)"
+separator = "oklch(0 0 0 / 0.13)"
+control_track = "oklch(0.2 0.01 265 / 0.13)"
+control_off = "oklch(0.2 0.01 265 / 0.24)"
+indicator = "oklch(1 0 0)"
+knob = "oklch(1 0 0)"
+hover = "oklch(0.2 0.01 265 / 0.07)"
+press = "oklch(0.2 0.01 265 / 0.12)"
+shadow = "oklch(0.2 0.02 265 / 0.16)"
+shadow_soft = "oklch(0.2 0.02 265 / 0.07)"
+edge = "oklch(0.2 0.02 265 / 0.2)"
+knob_shadow = "oklch(0.2 0.02 265 / 0.3)"
+accent = "oklch(0.52 0.18 282)"
+blue = "oklch(0.6 0.17 256)"
+editor = "#fcfcfd"
+preview = "#ffffff"
+sidebar = "#f4f5f7"
+chrome = "#eef0f4"
+statusbar = "#f2f3f6"
+red = "#c4323c"
+yellow = "#946c00"
+green = "#1f8a4c"
+cyan = "#0d7f94"
+azure = "#2559c4"
+violet = "#7c3aed"
+magenta = "#8f3fb5"
+
+[light.surface]
+statusbar = "statusbar"
+
+[light.fill]
+subtle = "control_track"
+strong = "card"
+
+[light.states]
+success.bg = "oklch(0.95 0.04 150)"
+success.fg = "oklch(0.5 0.15 150)"
+success.border = "oklch(0.85 0.08 150)"
+success.icon = "oklch(0.5 0.15 150)"
+warning.bg = "oklch(0.95 0.04 80)"
+warning.fg = "oklch(0.5 0.15 80)"
+warning.border = "oklch(0.85 0.08 80)"
+warning.icon = "oklch(0.5 0.15 80)"
+danger.bg = "oklch(0.95 0.04 25)"
+danger.fg = "oklch(0.5 0.15 25)"
+danger.border = "oklch(0.85 0.08 25)"
+danger.icon = "oklch(0.5 0.15 25)"
+info.bg = "oklch(0.95 0.04 256)"
+info.fg = "oklch(0.5 0.15 256)"
+info.border = "oklch(0.85 0.08 256)"
+info.icon = "oklch(0.5 0.15 256)"
+
+[light.find]
+match_bg = "#ffd84d77"
+current_bg = "#f59e0baa"
+current_ring = "#d97706"
+
+[light.wikilinks]
+missing = "#6d4ac799"
+
+[light.elevation]
+knob = ["0 1 3 0 knob_shadow"]
+
+[light.chip]
+fill = "control_track"
+
+[light.pill]
+fill = "control_track"
+
+[light.statusbar]
+bar.fill = "statusbar"
+chip.fill = "control_track"
+
+[light.preview]
+property.fill = "control_track"
+
+[light.terminal]
+ansi.black = "#24262c"
+ansi.red = "#c4323c"
+ansi.green = "#1f8a4c"
+ansi.yellow = "#946c00"
+ansi.blue = "#2559c4"
+ansi.magenta = "#8f3fb5"
+ansi.cyan = "#0d7f94"
+ansi.white = "#8a8f99"
+ansi.bright_black = "#5c606b"
+ansi.bright_red = "#db3d47"
+ansi.bright_green = "#24a05a"
+ansi.bright_yellow = "#b08300"
+ansi.bright_blue = "#3a6fe0"
+ansi.bright_magenta = "#a851cf"
+ansi.bright_cyan = "#1593ab"
+ansi.bright_white = "#b4b8c0"
+selection = "alpha(accent, 0.24)"
+
+[light.graph]
+source = "oklch(0.5 0.15 150)"
+missing = "#6d4ac799"
+site = "oklch(0.5 0.15 80)"
+
+[light.callout]
+colors.tip = "oklch(0.5 0.15 150)"
+colors.warning = "oklch(0.5 0.15 80)"
+colors.danger = "oklch(0.5 0.15 25)"
+
+[light.drawing]
+page = "preview"
+
+[light.sidebar]
+switcher.fill = "control_track"
+
+[light.agent]
+suggestion.fill = "control_track"
+bubble.fill = "control_track"
+raw.fill = "control_track"
+
+# The dark mode.
+
+[dark.palette]
+bg = "oklch(0.185 0.004 265)"
+card = "oklch(0.232 0.005 265)"
+card_border = "oklch(1 0 0 / 0.05)"
+text = "oklch(0.955 0.003 265)"
+text_secondary = "oklch(0.72 0.008 265)"
+separator = "oklch(1 0 0 / 0.055)"
+control_track = "oklch(1 0 0 / 0.05)"
+control_off = "oklch(1 0 0 / 0.085)"
+indicator = "oklch(0.43 0.006 265)"
+knob = "oklch(0.985 0 0)"
+hover = "oklch(1 0 0 / 0.016)"
+press = "oklch(1 0 0 / 0.03)"
+shadow = "oklch(0 0 0 / 0.42)"
+shadow_soft = "oklch(0 0 0 / 0.28)"
+edge = "oklch(0 0 0 / 0.3)"
+knob_shadow = "oklch(0 0 0 / 0.3)"
+accent = "oklch(0.72 0.16 282)"
+blue = "oklch(0.66 0.17 256)"
+editor = "#16171c"
+preview = "#18191f"
+sidebar = "#121317"
+chrome = "#101115"
+statusbar = "#101115"
+red = "#f0636a"
+yellow = "#e8c46a"
+green = "#5fcb8a"
+cyan = "#4fc4d6"
+azure = "#6ea8ff"
+violet = "#a78bfa"
+magenta = "#c792ea"
+
+[dark.surface]
+statusbar = "chrome"
+
+[dark.fill]
+subtle = "card_border"
+strong = "indicator"
+
+[dark.states]
+success.bg = "oklch(0.3 0.04 150)"
+success.fg = "oklch(0.75 0.15 150)"
+success.border = "oklch(0.4 0.08 150)"
+success.icon = "oklch(0.75 0.15 150)"
+warning.bg = "oklch(0.3 0.04 80)"
+warning.fg = "oklch(0.75 0.15 80)"
+warning.border = "oklch(0.4 0.08 80)"
+warning.icon = "oklch(0.75 0.15 80)"
+danger.bg = "oklch(0.3 0.04 25)"
+danger.fg = "oklch(0.75 0.15 25)"
+danger.border = "oklch(0.4 0.08 25)"
+danger.icon = "oklch(0.75 0.15 25)"
+info.bg = "oklch(0.3 0.04 256)"
+info.fg = "oklch(0.75 0.15 256)"
+info.border = "oklch(0.4 0.08 256)"
+info.icon = "oklch(0.75 0.15 256)"
+
+[dark.find]
+match_bg = "#f5b82e45"
+current_bg = "#f59e0b88"
+current_ring = "#fbbf24"
+
+[dark.wikilinks]
+missing = "#b49bff99"
+
+[dark.elevation]
+knob = ["0 1 3 0 edge"]
+
+[dark.chip]
+fill = "card_border"
+
+[dark.pill]
+fill = "card_border"
+
+[dark.statusbar]
+bar.fill = "chrome"
+chip.fill = "card_border"
+
+[dark.preview]
+property.fill = "card_border"
+
+[dark.terminal]
+ansi.black = "#2a2c33"
+ansi.red = "#f0636a"
+ansi.green = "#5fcb8a"
+ansi.yellow = "#e8c46a"
+ansi.blue = "#6ea8ff"
+ansi.magenta = "#c792ea"
+ansi.cyan = "#4fc4d6"
+ansi.white = "#c9ccd4"
+ansi.bright_black = "#6b6f7a"
+ansi.bright_red = "#ff7b82"
+ansi.bright_green = "#7ee0a4"
+ansi.bright_yellow = "#f5d68a"
+ansi.bright_blue = "#8cbcff"
+ansi.bright_magenta = "#d9a8f5"
+ansi.bright_cyan = "#72d8e8"
+ansi.bright_white = "#f2f3f5"
+selection = "alpha(accent, 0.38)"
+
+[dark.graph]
+source = "oklch(0.75 0.15 150)"
+missing = "#b49bff99"
+site = "oklch(0.75 0.15 80)"
+
+[dark.callout]
+colors.tip = "oklch(0.75 0.15 150)"
+colors.warning = "oklch(0.75 0.15 80)"
+colors.danger = "oklch(0.75 0.15 25)"
+
+[dark.drawing]
+page = "#ffffff"
+
+[dark.sidebar]
+switcher.fill = "card_border"
+
+[dark.agent]
+suggestion.fill = "card_border"
+bubble.fill = "card_border"
+raw.fill = "card_border"

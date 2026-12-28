@@ -12,20 +12,41 @@
 //!
 //! plus shape ([`RadiusScale`], [`SpaceScale`], [`Density`], [`Elevation`]), [`Typography`]
 //! and [`Motion`]. [`classic`] is the app's original look.
+//!
+//! Themes are TOML files ([`parse`]) that build on one another and on Classic, worked out by
+//! [`resolve`] with the user's [`Prefs`] on top. Every value has a key ([`keys`]) taken from
+//! the token structs themselves.
 
-mod classic;
+mod builtin;
 mod color;
 mod contrast;
+mod expr;
+mod file;
 mod group;
 pub use group::Dense;
+mod resolve;
+mod sanitize;
 mod scale;
 mod tokens;
+pub mod visit;
+mod write;
 
-pub use classic::classic;
+pub use builtin::{CLASSIC_ID, CLASSIC_TOML, classic, classic_doc};
 pub use color::{Rgba, Source, contrast, luminance, srgb_decode, srgb_encode};
-pub use contrast::{ContrastCheck, Shortfall, check_contrast};
+pub use contrast::{ContrastCheck, Shortfall, TEXT_FLOOR, check_contrast, keep_text_readable};
+pub use expr::{ColorExpr, Expr, MAX_EXPR_DEPTH, parse_color, shown};
+pub use file::{
+    Diagnostic, Entry, MAX_DIAGNOSTICS, MAX_ENTRIES, MAX_PALETTE, Severity, ThemeDoc, clean_name,
+    parse, suggest,
+};
+pub use resolve::{
+    Corners, MAX_DEPTH, MAX_REF_DEPTH, PREFS_FILE, Prefs, chain, resolve, sort_problems,
+};
+pub use sanitize::number_range;
 pub use scale::{
     Density, Elevation, Fonts, IconScale, IconSize, Motion, R, RadiusScale, Shadow, Space,
     SpaceScale, Spring, TextStyle, Typography,
 };
 pub use tokens::*;
+pub use visit::{Kind, Slot, Visit, keys, kind_of};
+pub use write::{color_literal, toml_string, write_theme};

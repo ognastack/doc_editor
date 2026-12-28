@@ -28,7 +28,7 @@ pub fn scene_agent_thought(s: &mut AppState) {
 /// A terminal whose program printed a line and exited with code 2.
 pub fn scene_terminal_exited(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.open_note(Path::new("Welcome.md"), None);
     let spawned = doc_terminal::TerminalSession::spawn(doc_terminal::SpawnSpec {
@@ -58,7 +58,7 @@ pub fn scene_terminal_exited(s: &mut AppState) {
 /// and dim text, the 256-colour cube and grey ramp, a colour given as RGB, and a selection.
 fn terminal_colours(s: &mut AppState, theme: ThemeMode) {
     load_demo_vault(s);
-    s.kernel.config.theme = theme;
+    s.kernel.config.appearance.mode = theme.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.open_note(Path::new("Welcome.md"), None);
     let mut out = String::new();
@@ -100,7 +100,7 @@ pub fn scene_terminal_colours_light(s: &mut AppState) {
 /// tone, text tones, a progress bar, dividers, rows and list items.
 pub fn scene_plugin_ui_tones(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.backlinks_open = true;
     s.layout.backlinks_ratio = 0.6;
@@ -185,7 +185,7 @@ pub fn scene_plugin_ui_tones(s: &mut AppState) {
 pub fn scene_drawing_tools_on(s: &mut AppState) {
     use doc_ui::state::drawing::{Drawing, PALETTE, PadTool, Tool, WIDTHS};
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.open_note(Path::new("Welcome.md"), None);
     s.windows.registry = WindowRegistry::default();
     let key = s.show_drawing_unsaved(Path::new("Drawings/Tools.svg"), Drawing::default());

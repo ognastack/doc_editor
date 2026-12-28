@@ -396,6 +396,7 @@ mod tests {
     const DARK: ThemeKey = ThemeKey {
         mode: ThemeMode::Dark,
         generation: 0,
+        drawn: 0,
     };
 
     fn rows_of(output: &[u8]) -> (Rc<Screen>, Vec<Rc<GridRow>>) {
@@ -455,6 +456,22 @@ mod tests {
         assert!(Rc::ptr_eq(&first[0], &second[0]));
         assert!(Rc::ptr_eq(&first[1], &second[1]));
         assert!(!Rc::ptr_eq(&first[2], &second[2]));
+    }
+
+    /// The theme picker previewing another theme changes the key (not the generation): the
+    /// rows are drawn again, and again when Escape goes back.
+    #[test]
+    fn rows_are_drawn_again_for_a_preview_and_after_it() {
+        let session = TerminalSession::replay(b"one\r\ntwo", 20, 3, None);
+        let theme = EditorTheme::build(ThemeMode::Dark);
+        let pal = Palette::new(&theme);
+        let mut drawn = DrawnRows::default();
+        let first = screen_rows(&session.snapshot(), &mut drawn, &pal, DARK);
+        let preview = ThemeKey { drawn: 1, ..DARK };
+        let previewed = screen_rows(&session.snapshot(), &mut drawn, &pal, preview);
+        assert!(!Rc::ptr_eq(&first[0], &previewed[0]));
+        let back = screen_rows(&session.snapshot(), &mut drawn, &pal, DARK);
+        assert!(!Rc::ptr_eq(&previewed[0], &back[0]));
     }
 
     fn rect(rt: &rune::Runtime<AppState>, key: &str) -> [f32; 4] {

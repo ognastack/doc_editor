@@ -169,7 +169,33 @@ fn menu_items(inputs: &MenuInputs) -> Vec<MenuItem<AppState>> {
         terminal = terminal.key_equivalent(shortcut);
     }
 
+    // The app menu on macOS (beside Settings, where it is looked for); View elsewhere.
+    let mut appearance = MenuItem::new("Appearance…", |s: &mut AppState, tx| {
+        s.execute_command(core_commands::OPEN_APPEARANCE, tx)
+    })
+    .id("appearance-open")
+    // The window's own shortcut handling runs Cmd/Ctrl+,; the menu only shows it.
+    .keys_first();
+    if let Ok(shortcut) = "mod+,".parse::<Shortcut>() {
+        appearance = appearance.key_equivalent(shortcut);
+    }
+    let mut reset = MenuItem::new("Reset Appearance to Classic", |s: &mut AppState, tx| {
+        s.execute_command(core_commands::RESET_APPEARANCE, tx)
+    })
+    .id("appearance-reset")
+    .keys_first();
+    if let Ok(shortcut) = "mod+alt+0".parse::<Shortcut>() {
+        reset = reset.key_equivalent(shortcut);
+    }
+    let (appearance, reset) = if cfg!(target_os = "macos") {
+        (appearance, reset)
+    } else {
+        (appearance.menu("View"), reset.menu("View"))
+    };
+
     let mut items = vec![
+        appearance,
+        reset,
         terminal.menu("View"),
         MenuItem::new("New Terminal", |s: &mut AppState, tx| {
             tx.focus_window(MAIN_WINDOW);
@@ -277,5 +303,15 @@ mod tests {
             recent_titles(&roots),
             vec!["notes — work", "notes — home", "journal"]
         );
+    }
+}
+
+/// Ask the system to draw every window's title bar in the app's mode (or the system's, when
+/// the app follows it). Cheap when nothing changed.
+pub fn sync_color_scheme(s: &mut AppState) {
+    if let Some(handle) = HANDLE.get()
+        && let Some(scheme) = s.color_scheme_change()
+    {
+        handle.set_color_scheme(scheme);
     }
 }

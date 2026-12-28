@@ -1,0 +1,6 @@
+# A vault's own theme, for the vault-theme banner scene.
+name = "Work"
+extends = "builtin:classic"
+
+[dark.palette]
+accent = "#f472b6"

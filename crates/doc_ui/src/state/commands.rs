@@ -1,6 +1,6 @@
 use doc_kernel::{QuickSwitchItem, core_commands};
 use doc_markdown::editor_ops::Selection;
-use doc_storage::config::{ApiAccess, ViewMode};
+use doc_storage::config::{ApiAccess, AppearanceMode, ViewMode};
 use rune::{TextEdit, Tx};
 
 use super::windows::{CommandTarget, PendingMain, command_target, tx_window};
@@ -18,6 +18,7 @@ impl AppState {
 
     pub fn close_palette(&mut self) {
         self.palette.mode = None;
+        self.look.picker_highlight = None;
         self.dialogs.sources.replace(None);
         self.palette.selected = 0;
     }
@@ -122,6 +123,19 @@ impl AppState {
             core_commands::NEW_NOTE_FROM_TEMPLATE => self.open_template_picker(None, tx),
             core_commands::OPEN_DAILY_NOTE => self.open_daily_note(),
             core_commands::QUICK_CAPTURE => self.open_quick_capture(),
+            core_commands::OPEN_APPEARANCE => self.open_appearance(),
+            core_commands::SELECT_THEME => self.open_theme_picker(tx),
+            core_commands::RESET_APPEARANCE => self.reset_appearance(),
+            core_commands::MODE_LIGHT => self.set_appearance_mode(AppearanceMode::Light),
+            core_commands::MODE_DARK => self.set_appearance_mode(AppearanceMode::Dark),
+            core_commands::MODE_SYSTEM => self.set_appearance_mode(AppearanceMode::System),
+            core_commands::RELOAD_THEMES => self.reload_themes(),
+            core_commands::OPEN_THEMES_FOLDER => self.open_theme_folder(false, tx),
+            core_commands::DUPLICATE_THEME => {
+                if let Err(e) = self.duplicate_current_theme() {
+                    self.set_status(e);
+                }
+            }
             core_commands::OPEN_VAULT_GRAPH => self.open_vault_graph(),
             core_commands::CLIP_WEB_PAGE => self.open_clip_dialog(tx),
             core_commands::PASTE_AS_CLIPPING => self.paste_as_clipping(tx),
@@ -242,8 +256,7 @@ impl AppState {
                 tx.focus("find-query-input", false);
             }
             core_commands::TOGGLE_THEME => {
-                self.kernel.config.theme = self.kernel.config.theme.toggle();
-                self.persist_config();
+                self.cycle_appearance_mode();
             }
             id if super::formatting::is_format_command(id) => {
                 self.run_format_command(id);

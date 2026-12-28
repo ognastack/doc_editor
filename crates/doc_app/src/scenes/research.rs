@@ -39,7 +39,7 @@ fn index_demo_sources(s: &mut AppState) {
 /// "Clip Web Page…" while the page downloads.
 pub fn scene_clip_web_page(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.open_note(Path::new("Welcome.md"), None);
     let url = "https://technews.example/2026/acme-prices";
     let mut dialog = ClipDialog::new(ClipMode::Page, url);
@@ -50,7 +50,7 @@ pub fn scene_clip_web_page(s: &mut AppState) {
 /// "Clip Web Page…" explaining why a page couldn't be clipped.
 pub fn scene_clip_error(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Light;
+    s.kernel.config.appearance.mode = ThemeMode::Light.into();
     s.open_note(Path::new("Welcome.md"), None);
     let mut dialog = ClipDialog::new(ClipMode::Page, "https://intranet.example/report.pdf");
     dialog.error = Some("Not clipped: that address is not a web page (application/pdf)".into());
@@ -60,7 +60,7 @@ pub fn scene_clip_error(s: &mut AppState) {
 /// "Paste as Clipping" asking where the copied text came from.
 pub fn scene_paste_clipping(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.open_note(Path::new("Welcome.md"), None);
     s.open_selection_clip(
         "<p>Copied text</p>".into(),
@@ -72,7 +72,7 @@ pub fn scene_paste_clipping(s: &mut AppState) {
 pub fn scene_cite_source(s: &mut AppState) {
     load_demo_vault(s);
     index_demo_sources(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.open_note(Path::new("Welcome.md"), None);
     s.palette.mode = Some(PaletteMode::SourcePicker);
     s.palette.query = TextEdit::new("");
@@ -83,7 +83,7 @@ pub fn scene_cite_source(s: &mut AppState) {
 pub fn scene_sources_table(s: &mut AppState) {
     load_demo_vault(s);
     index_demo_sources(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Preview;
     s.layout.sidebar_open = true;
     s.layout.backlinks_open = false;

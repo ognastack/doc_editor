@@ -4,7 +4,7 @@ use super::*;
 
 pub fn scene_quick_switcher(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.open_note(Path::new("Welcome.md"), None);
     s.palette.mode = Some(PaletteMode::QuickSwitcher);
@@ -14,7 +14,7 @@ pub fn scene_quick_switcher(s: &mut AppState) {
 
 pub fn scene_command_palette(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.open_note(Path::new("Welcome.md"), None);
     s.palette.mode = Some(PaletteMode::CommandPalette);
@@ -24,7 +24,7 @@ pub fn scene_command_palette(s: &mut AppState) {
 
 pub fn scene_vault_search(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.layout.sidebar_mode = SidebarMode::Search;
@@ -34,7 +34,7 @@ pub fn scene_vault_search(s: &mut AppState) {
 
 pub fn scene_backlinks(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = true;
     s.layout.backlinks_open = true;

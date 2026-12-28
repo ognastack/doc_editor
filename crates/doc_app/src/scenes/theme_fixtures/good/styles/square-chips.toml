@@ -1,0 +1,5 @@
+# Square chips.
+name = "Square chips"
+
+[chip]
+radius = 0

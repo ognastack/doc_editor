@@ -268,6 +268,23 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.execute_command(core_commands::TOGGLE_THEME, tx);
             true
         }
+        Key::Command(',') if !ev.mods.shift && !ev.mods.alt => {
+            s.execute_command(core_commands::OPEN_APPEARANCE, tx);
+            true
+        }
+        // ⌥⌘0 / Ctrl+Alt+0: back to Classic, the way out of a theme that is hard to read. By
+        // where the key sits: with Option held, the character typed depends on the layout.
+        Key::Command(ch)
+            if ev.mods.alt
+                && !ev.mods.shift
+                && match tx.physical_key() {
+                    Some(code) => code == rune::PhysicalKeyCode::Digit0,
+                    None => *ch == '0',
+                } =>
+        {
+            s.execute_command(core_commands::RESET_APPEARANCE, tx);
+            true
+        }
         _ => false,
     }
 }

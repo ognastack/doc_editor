@@ -1,0 +1,10 @@
+# A theme with mistakes, for the diagnostics scene.
+name = "Typos"
+extends = "builtin:classic"
+
+[row]
+radus = 9
+selected_fill = "#12"
+
+[palette]
+accent = "mix(blue, nowhere, 0.5)"

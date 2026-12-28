@@ -187,6 +187,16 @@ pub(crate) fn capture_content(
     quick_capture_view(s, key, theme)
 }
 
+pub(crate) fn appearance_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    _key: &str,
+    _content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    crate::views::appearance::appearance_view(s, theme)
+}
+
 pub(crate) fn graph_content(
     s: &AppState,
     _cx: &mut Cx<AppState>,

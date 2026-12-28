@@ -30,6 +30,15 @@ pub mod core_commands {
     pub const SHOW_OUTLINE: &str = "core.view.outline";
     pub const SHOW_TAGS: &str = "core.view.tags";
     pub const TOGGLE_THEME: &str = "core.appearance.toggle_theme";
+    pub const OPEN_APPEARANCE: &str = "appearance.open";
+    pub const SELECT_THEME: &str = "appearance.select_theme";
+    pub const MODE_LIGHT: &str = "appearance.mode.light";
+    pub const MODE_DARK: &str = "appearance.mode.dark";
+    pub const MODE_SYSTEM: &str = "appearance.mode.system";
+    pub const RELOAD_THEMES: &str = "appearance.reload_themes";
+    pub const OPEN_THEMES_FOLDER: &str = "appearance.open_themes_folder";
+    pub const DUPLICATE_THEME: &str = "appearance.duplicate_theme";
+    pub const RESET_APPEARANCE: &str = "appearance.reset";
     pub const FOCUS_VAULT_SEARCH: &str = "core.search.vault";
     pub const OPEN_QUICK_SWITCHER: &str = "core.nav.quick_switcher";
     pub const OPEN_COMMAND_PALETTE: &str = "core.nav.command_palette";
@@ -393,9 +402,63 @@ impl CommandRegistry {
             ),
             (
                 core_commands::TOGGLE_THEME,
-                "Toggle Dark / Light Theme",
+                "Appearance: Switch Mode (System, Light, Dark)",
                 "Appearance",
                 shift_primary!("T"),
+            ),
+            (
+                core_commands::OPEN_APPEARANCE,
+                "Appearance: Settings…",
+                "Appearance",
+                primary!(","),
+            ),
+            (
+                core_commands::RESET_APPEARANCE,
+                "Appearance: Reset to Classic",
+                "Appearance",
+                alt_primary!("0"),
+            ),
+            (
+                core_commands::SELECT_THEME,
+                "Appearance: Choose Theme…",
+                "Appearance",
+                "",
+            ),
+            (
+                core_commands::MODE_LIGHT,
+                "Appearance: Light",
+                "Appearance",
+                "",
+            ),
+            (
+                core_commands::MODE_DARK,
+                "Appearance: Dark",
+                "Appearance",
+                "",
+            ),
+            (
+                core_commands::MODE_SYSTEM,
+                "Appearance: Follow the System",
+                "Appearance",
+                "",
+            ),
+            (
+                core_commands::RELOAD_THEMES,
+                "Appearance: Reload Themes",
+                "Appearance",
+                "",
+            ),
+            (
+                core_commands::OPEN_THEMES_FOLDER,
+                "Appearance: Open Themes Folder",
+                "Appearance",
+                "",
+            ),
+            (
+                core_commands::DUPLICATE_THEME,
+                "Appearance: Duplicate Current Theme",
+                "Appearance",
+                "",
             ),
             (
                 core_commands::FORMAT_BOLD,

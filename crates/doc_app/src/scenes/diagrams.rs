@@ -5,7 +5,7 @@ use super::*;
 /// The diagram window on the demo vault's architecture diagram, beside its live drawing.
 pub fn scene_diagram_window(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.open_note(Path::new("Architecture.md"), None);
     s.windows.registry = WindowRegistry::default();
     s.open_diagram_window(Path::new("Architecture.md"), 0);
@@ -14,7 +14,7 @@ pub fn scene_diagram_window(s: &mut AppState) {
 /// The diagram window after adding a decision and a step from the Add row.
 pub fn scene_diagram_window_items(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.open_note(Path::new("Architecture.md"), None);
     s.windows.registry = WindowRegistry::default();
     if let Some(key) = s.open_diagram_window(Path::new("Architecture.md"), 0) {
@@ -44,7 +44,7 @@ pub fn scene_diagram_window_chart(s: &mut AppState) {
 /// The diagram window with the Quadrant template, in light.
 pub fn scene_diagram_window_quadrant(s: &mut AppState) {
     scene_diagram_window(s);
-    s.kernel.config.theme = ThemeMode::Light;
+    s.kernel.config.appearance.mode = ThemeMode::Light.into();
     let key = s.windows.registry.entries()[0].key.clone();
     let quadrant = AppState::diagram_template_named("Quadrant").unwrap_or(0);
     s.apply_diagram_template(&key, quadrant);
@@ -62,7 +62,7 @@ pub fn scene_diagram_window_error(s: &mut AppState) {
 /// The diagram window after a template was picked (a sequence diagram), in light.
 pub fn scene_diagram_window_light(s: &mut AppState) {
     scene_diagram_window(s);
-    s.kernel.config.theme = ThemeMode::Light;
+    s.kernel.config.appearance.mode = ThemeMode::Light.into();
     let key = s.windows.registry.entries()[0].key.clone();
     s.apply_diagram_template(&key, 1);
 }

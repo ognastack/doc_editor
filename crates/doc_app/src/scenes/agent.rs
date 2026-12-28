@@ -5,7 +5,7 @@ use doc_storage::config::{ApiAccess, WriteScope};
 
 pub(super) fn agent_scene_base(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Split;
     s.layout.sidebar_open = false;
     s.layout.backlinks_open = true;
@@ -229,7 +229,7 @@ pub fn scene_agent_refused_write(s: &mut AppState) {
 fn activity_scene_base(s: &mut AppState) {
     use doc_kernel::{ActivityAction as A, ActivityEntry as E, ActivitySource, RefusalReason};
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.windows.registry = WindowRegistry::default();
     s.set_fixed_clock(2026, 12, 26, 16, 40);
     let at = |days: i64, h: u32, m: u32| s.activity_time(days, h, m);
@@ -364,7 +364,7 @@ pub fn scene_agent_activity_clear(s: &mut AppState) {
 /// The window for a vault where no agent did anything yet.
 pub fn scene_agent_activity_empty(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.windows.registry = WindowRegistry::default();
     s.open_note(Path::new("Welcome.md"), None);
     s.open_agent_activity();

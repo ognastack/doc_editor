@@ -134,6 +134,7 @@ impl AppState {
             }
         }
         self.reset_vault_ui();
+        self.theme_vault_changed();
         // Drop the closed vault's local plugins; global ones stay.
         self.plugins.reload_plugins(&mut self.kernel);
         self.rebuild_file_tree();
@@ -307,6 +308,7 @@ impl AppState {
         };
 
         self.reset_vault_ui();
+        self.theme_vault_changed();
         // Opened callouts were another vault's notes.
         self.preview.callout_folds.clear();
 

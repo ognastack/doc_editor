@@ -23,6 +23,13 @@ pub struct Rgba {
     pub alpha: f32,
 }
 
+impl Default for Rgba {
+    /// Fully transparent.
+    fn default() -> Self {
+        Rgba::TRANSPARENT
+    }
+}
+
 impl Rgba {
     /// Fully transparent.
     pub const TRANSPARENT: Rgba = Rgba::linear(0.0, 0.0, 0.0, 0.0);
@@ -114,6 +121,37 @@ impl Rgba {
         luminance([r, g, b])
     }
 
+    /// The colour in OKLab (lightness, a, b), from its clamped linear-light channels.
+    pub fn to_oklab(self) -> [f32; 3] {
+        match self.source {
+            Source::Oklch([l, c, h]) => {
+                let (s, co) = h.to_radians().sin_cos();
+                [l, c * co, c * s]
+            }
+            _ => {
+                let [r, g, b, _] = self.to_linear();
+                linear_to_oklab([r, g, b])
+            }
+        }
+    }
+
+    /// `self` moved `t` of the way (0–1) towards `other`, in OKLab (perceptually even),
+    /// opacity too. The result is written as OKLCH.
+    pub fn mix(self, other: Rgba, t: f32) -> Rgba {
+        let t = t.clamp(0.0, 1.0);
+        let [l1, a1, b1] = self.to_oklab();
+        let [l2, a2, b2] = other.to_oklab();
+        let lerp = |x: f32, y: f32| x + (y - x) * t;
+        let (l, a, b) = (lerp(l1, l2), lerp(a1, a2), lerp(b1, b2));
+        let c = (a * a + b * b).sqrt();
+        let h = if c < 1e-6 {
+            0.0
+        } else {
+            b.atan2(a).to_degrees().rem_euclid(360.0)
+        };
+        Rgba::oklcha(l, c, h, lerp(self.alpha, other.alpha))
+    }
+
     /// The colour as `#rrggbb` (or `#rrggbbaa` when translucent), for messages.
     pub fn to_hex(self) -> String {
         let [r, g, b, a] = self.to_linear();
@@ -161,6 +199,19 @@ pub fn srgb_encode(c: f32) -> f32 {
     }
 }
 
+/// Linear sRGB to OKLab (Björn Ottosson's matrices).
+fn linear_to_oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
+    let l = 0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b;
+    let m = 0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b;
+    let s = 0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b;
+    let (l_, m_, s_) = (l.cbrt(), m.cbrt(), s.cbrt());
+    [
+        0.210_454_26 * l_ + 0.793_617_8 * m_ - 0.004_072_047 * s_,
+        1.977_998_5 * l_ - 2.428_592_2 * m_ + 0.450_593_7 * s_,
+        0.025_904_037 * l_ + 0.782_771_77 * m_ - 0.808_675_77 * s_,
+    ]
+}
+
 /// OKLab to linear sRGB (Björn Ottosson's matrices).
 fn oklab_to_linear([l, a, b]: [f32; 3]) -> [f32; 3] {
     let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
@@ -204,6 +255,26 @@ mod tests {
         let [r, g, b, _] = Rgba::oklch(1.0, 0.0, 0.0).to_linear();
         assert!((r - 1.0).abs() < 1e-4 && (g - 1.0).abs() < 1e-4 && (b - 1.0).abs() < 1e-4);
         assert_eq!(Rgba::hex(0x336699).to_hex(), "#336699");
+    }
+
+    #[test]
+    fn mixes_in_oklab() {
+        let white = Rgba::hex(0xffffff);
+        let black = Rgba::hex(0x000000);
+        let [l, a, b] = white.to_oklab();
+        assert!((l - 1.0).abs() < 1e-3 && a.abs() < 1e-3 && b.abs() < 1e-3);
+        let grey = black.mix(white, 0.5);
+        let Source::Oklch([l, c, _]) = grey.source else {
+            panic!("written as OKLCH")
+        };
+        assert!((l - 0.5).abs() < 1e-3 && c < 1e-3, "{l} {c}");
+        assert_eq!(black.mix(white, 0.0).to_hex(), "#000000");
+        assert_eq!(black.mix(white, 1.0).to_hex(), "#ffffff");
+        let half_clear = white.mix(white.alpha(0.0), 0.5);
+        assert!((half_clear.alpha - 0.5).abs() < 1e-6);
+        // A colour written as OKLCH mixes from its own channels.
+        let accent = Rgba::oklch(0.72, 0.16, 282.0);
+        assert_eq!(accent.to_oklab()[0], 0.72);
     }
 
     #[test]

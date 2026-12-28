@@ -4,7 +4,7 @@ use super::*;
 
 pub fn scene_graph_local(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.kernel.config.view_mode = ViewMode::Editor;
     s.layout.sidebar_open = false;
     s.open_note(Path::new("Welcome.md"), None);
@@ -16,7 +16,7 @@ pub fn scene_graph_local(s: &mut AppState) {
 /// The whole demo vault's graph in its window (capture it with `--window win-1`).
 pub fn scene_graph_vault(s: &mut AppState) {
     load_demo_vault(s);
-    s.kernel.config.theme = ThemeMode::Dark;
+    s.kernel.config.appearance.mode = ThemeMode::Dark.into();
     s.windows.registry = WindowRegistry::default();
     s.open_note(Path::new("Welcome.md"), None);
     s.open_vault_graph();

@@ -54,6 +54,13 @@ pub static MOON: Icon = Icon {
     body: r#"<path d="M12.8 9.7A5.25 5.25 0 0 1 6.3 3.2 5.25 5.25 0 1 0 12.8 9.7Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" fill="none"/>"#,
 };
 
+/// The appearance follows the system: a circle half light, half dark.
+pub static SYSTEM_MODE: Icon = Icon {
+    name: "doc-system-mode",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.25" fill="none"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11Z" fill="currentColor"/>"#,
+};
+
 pub static COMMAND: Icon = Icon {
     name: "doc-command",
     view: 16.0,

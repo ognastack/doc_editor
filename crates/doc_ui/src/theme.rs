@@ -46,6 +46,8 @@ pub fn resolve(t: &Tokens) -> AppTokens {
 
 pub struct EditorTheme {
     pub kit: Kit,
+    /// The note editor's text.
+    pub editor_style: TextStyle,
     /// Every design value, with toolkit colours.
     pub t: Arc<AppTokens>,
     pub accent: Color,
@@ -74,6 +76,7 @@ impl EditorTheme {
         let kit = kit_from(&t);
         Self {
             kit,
+            editor_style: text_style(&t.typography.editor, &t.typography.fonts),
             accent: t.accent.base,
             wikilink_resolved: t.wikilinks.resolved,
             wikilink_missing: t.wikilinks.missing,
@@ -165,6 +168,38 @@ impl EditorTheme {
                 None
             }
         }
+    }
+}
+
+/// A family the user named, if the platform has it (or the app registered it). Named families
+/// are interned in the toolkit's bounded pool, so only a handful of names ever chosen are kept.
+pub fn font_family(name: Option<&str>) -> Option<rune::Family> {
+    let name = name?.trim();
+    if name.is_empty() || !font_exists(name) {
+        return None;
+    }
+    rune::Family::try_intern(name)
+}
+
+/// Whether a font family called `name` is installed (case doesn't matter).
+pub fn font_exists(name: &str) -> bool {
+    rune::text::installed_families()
+        .iter()
+        .any(|f| f.name().eq_ignore_ascii_case(name))
+}
+
+/// A theme's text style as the toolkit's, in the theme's fonts when they are set and exist.
+pub fn text_style(s: &doc_theme::TextStyle, fonts: &doc_theme::Fonts) -> TextStyle {
+    let st = TextStyle::new(s.size, s.weight).lh(s.line_height);
+    let st = if s.mono { st.mono() } else { st };
+    let family = if s.mono {
+        fonts.mono.as_deref()
+    } else {
+        fonts.ui.as_deref()
+    };
+    match font_family(family) {
+        Some(f) => TextStyle { family: f, ..st },
+        None => st,
     }
 }
 
@@ -280,10 +315,7 @@ fn kit_from(t: &AppTokens) -> Kit {
     kit.elevation.knob = shadows(&e.knob);
 
     let ty = &t.typography;
-    let style = |s: &doc_theme::TextStyle| {
-        let st = TextStyle::new(s.size, s.weight).lh(s.line_height);
-        if s.mono { st.mono() } else { st }
-    };
+    let style = |s: &doc_theme::TextStyle| text_style(s, &ty.fonts);
     kit.ty.ui = style(&ty.ui);
     kit.ty.ui_medium = style(&ty.ui_medium);
     kit.ty.ui_compact = style(&ty.ui_compact);
