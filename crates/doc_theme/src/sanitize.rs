@@ -20,7 +20,10 @@ pub fn number_range(key: &str) -> (f32, f32) {
         (6.0, 200.0)
     } else if last.ends_with("weight") {
         (100.0, 1000.0)
-    } else if ["alpha", "fade", "mix"].iter().any(|w| last.contains(w)) || last == "bounce" {
+    } else if ["alpha", "fade", "mix"].iter().any(|w| last.contains(w))
+        || last == "bounce"
+        || last == "label_room"
+    {
         (0.0, 1.0)
     } else if last == "duration" {
         (0.0, 10.0)
@@ -34,9 +37,11 @@ pub fn number_range(key: &str) -> (f32, f32) {
         // An icon's size.
         (0.0, 256.0)
     } else if key.starts_with("space.")
-        || ["padding", "gap", "margin", "spacing", "indent", "inset", "gutter"]
-            .iter()
-            .any(|w| last.contains(w))
+        || [
+            "padding", "gap", "margin", "spacing", "indent", "inset", "gutter",
+        ]
+        .iter()
+        .any(|w| last.contains(w))
     {
         (0.0, 256.0)
     } else {
@@ -231,6 +236,7 @@ mod tests {
         assert_eq!(number_range("welcome.stat_weight"), (100.0, 1000.0));
         assert_eq!(number_range("welcome.tile_icon"), (0.0, 256.0));
         assert_eq!(number_range("welcome.dashboard_width"), (0.0, 4000.0));
+        assert_eq!(number_range("graph.label_room"), (0.0, 1.0));
     }
 
     /// A theme can't set the new keys out of range either: each is pulled back in.

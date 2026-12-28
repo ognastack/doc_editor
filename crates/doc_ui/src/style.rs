@@ -119,14 +119,22 @@ impl EditorTheme {
     }
 
     /// `pane` as a card: the theme's card corners (its content clipped to them), a hairline
-    /// edge and the raised shadow. Under flat panes, `pane` exactly as it is.
+    /// edge and the raised shadow. A theme whose raised shadow already draws a ring round it
+    /// (Classic's) gets no edge as well, so the card isn't outlined twice. Under flat panes,
+    /// `pane` exactly as it is.
     pub fn pane(&self, pane: El) -> El {
         if !self.cards() {
             return pane;
         }
         let p = &self.t.panel;
         let pane = pane.radius(p.card_radius).clip_rounded(p.card_radius);
-        let pane = if p.card_border_width > 0.0 {
+        let ringed = self
+            .t
+            .elevation
+            .raised
+            .iter()
+            .any(|s| !s.inset && s.blur == 0.0 && s.spread > 0.0 && s.x == 0.0 && s.y == 0.0);
+        let pane = if p.card_border_width > 0.0 && !ringed {
             pane.border(p.card_border_width, self.kit.c.border_muted)
         } else {
             pane
@@ -134,17 +142,39 @@ impl EditorTheme {
         self.kit.elevate(pane, &self.kit.elevation.raised)
     }
 
+    /// A scroll bar on `viewport`. Under card panes its track keeps clear of the card's round
+    /// corners, so a thumb at either end isn't cut by them; under flat panes the kit's own.
+    pub fn scroll_bar(&self, viewport: El) -> El {
+        use rune_kit::{ScrollBar, ScrollBarStyle};
+        if !self.cards() {
+            return viewport.scroll_bar(&self.kit);
+        }
+        let style = ScrollBarStyle::from_kit(&self.kit).track_inset(self.t.panel.card_radius / 2.0);
+        viewport.scroll_bar_styled(style)
+    }
+
     /// A split between two panes: under card panes its divider is the gutter between them,
-    /// drawn in nothing but a faint hover. Under flat panes, `split` as it is.
+    /// drawn in nothing at rest, a faint hover under the pointer and the focus colour, softened,
+    /// while dragged; the whole gutter is its handle. Under flat panes, `split` as it is.
     pub fn split(&self, split: SplitPane) -> SplitPane {
         if !self.cards() {
             return split;
         }
+        let c = &self.kit.c;
         split
             .divider_width(self.t.panel.gutter)
+            .handle_size(self.t.panel.gutter)
             .divider_color(Color::TRANSPARENT)
-            .hover_color(self.kit.c.hover)
-            .active_color(self.kit.c.hover)
+            .hover_color(c.hover)
+            .active_color(self.kit.alpha(c.border_focus, 0.35))
+    }
+
+    /// A split between two parts of one card (a note's editor and preview, a diagram's source
+    /// and picture): a hairline in the separator colour, the same in every window.
+    pub fn inner_split(&self, split: SplitPane) -> SplitPane {
+        split
+            .divider_width(self.hairline())
+            .divider_color(self.kit.c.border_muted)
     }
 
     /// The width of a rule between a window's chrome (its top bar, status bar) and its panes:
@@ -153,11 +183,11 @@ impl EditorTheme {
         if self.cards() { 0.0 } else { self.hairline() }
     }
 
-    /// What a window is filled with behind its panes: the page under card panes, `flat`
-    /// otherwise.
+    /// What a window is filled with behind its panes: the page under card panes
+    /// (`panel.page`), `flat` otherwise.
     pub fn backdrop(&self, flat: Color) -> Color {
         if self.cards() {
-            self.t.surface.page
+            self.t.panel.page
         } else {
             flat
         }

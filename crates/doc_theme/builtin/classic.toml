@@ -301,7 +301,7 @@ border_width = 1
 style = "flat"
 card_radius = "xl"
 card_border_width = 1
-gutter = "s4"
+gutter = "s6"
 header_height = 36
 header_padding_x = "s4"
 header_gap = "s2"
@@ -402,6 +402,8 @@ sheet_header_room_narrow = 140
 narrow_window = 480
 
 [toolbar]
+tab_radius = "md"
+tab_active = "interaction.pressed"
 top.height = 42
 top.padding_x = "s5"
 top.padding_y = 0
@@ -472,6 +474,7 @@ find_gap = "s3"
 find_count_width = 58
 find_input_width = 220
 replace_indent = 30
+gutter_full_height = false
 
 [preview]
 bg = "preview"
@@ -562,6 +565,7 @@ label_fade = 0.85
 dim_label_fade = 0.5
 label_padding_x = 3
 label_radius = 3
+label_room = 0.3
 toolbar_padding_x = "s4"
 toolbar_padding_y = "s3"
 toolbar_gap = "s2"
@@ -581,6 +585,9 @@ item_bar.padding_x = "s5"
 item_bar.padding_y = 0
 item_bar.gap = 0
 item_bar.fill = "editor"
+chip_gap = "s1"
+labels_medium = false
+plain_items = false
 padding = "s10"
 fit_margin = "s2"
 message_padding = "s12"
@@ -601,6 +608,9 @@ border_alpha = 0.32
 chevron_alpha = 0.8
 
 [drawing]
+page_radius = 0
+page_edge = "border.muted"
+tool_plate = false
 fill_alpha = 0.25
 tool_on = "alpha(text, 0.12)"
 tool_radius = "md"
@@ -677,6 +687,9 @@ card_gap = 14
 swatch = 22
 label_width = 132
 field_width = 220
+segment_width = 0
+segment_indicator = "surface.base"
+controls_aligned = false
 
 [review]
 notice_padding_x = "s5"
@@ -746,6 +759,7 @@ recent_row.gap = "s5"
 recent_icon = 15
 actions_gap = "s5"
 action_icon = 15
+actions_in_row = false
 padding = "s12"
 dashboard = false
 dashboard_width = 980
@@ -951,6 +965,10 @@ divider = 1
 
 # The light mode.
 
+# The page under card panes (Panes: Cards): a shade under the chrome, so the cards stand off it.
+[light.panel]
+page = "mix(chrome, black, 0.05)"
+
 [light.palette]
 bg = "oklch(0.958 0.004 265)"
 card = "oklch(1 0 0)"
@@ -1073,6 +1091,9 @@ bubble.fill = "control_track"
 raw.fill = "control_track"
 
 # The dark mode.
+
+[dark.panel]
+page = "mix(chrome, black, 0.35)"
 
 [dark.palette]
 bg = "oklch(0.185 0.004 265)"

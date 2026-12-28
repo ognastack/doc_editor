@@ -415,7 +415,16 @@ fn setting(theme: &EditorTheme, label: &str, control: El) -> El {
 /// darker track and edges, so the chosen segment stands out from the rest.
 fn segmented_kit(theme: &EditorTheme) -> Kit {
     let mut k = theme.kit.clone();
-    if !theme.kit.dark {
+    if theme.kit.dark {
+        let fill = theme.t.appearance.segment_indicator;
+        // Only a theme that lifts the chosen segment needs a look of its own.
+        if fill != theme.kit.c.bg_base {
+            k.metrics.segmented_look = Some(SegmentedLook {
+                indicator_fill: fill,
+                ..SegmentedLook::kit(&theme.kit)
+            });
+        }
+    } else {
         let c = &theme.kit.c;
         k.metrics.segmented_look = Some(SegmentedLook {
             track_fill: c.border_base,
@@ -426,6 +435,20 @@ fn segmented_kit(theme: &EditorTheme) -> Kit {
         });
     }
     k
+}
+
+/// Each segmented control as wide as its labels need, or all as wide as the theme says.
+trait ThemedWidth {
+    fn themed_width(self, theme: &EditorTheme) -> Self;
+}
+
+impl ThemedWidth for SegmentedControl {
+    fn themed_width(self, theme: &EditorTheme) -> Self {
+        match theme.t.appearance.segment_width {
+            w if w > 0.0 => self.width(Some(w)),
+            _ => self.fit(),
+        }
+    }
 }
 
 fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
@@ -441,7 +464,7 @@ fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
     )
     .key("appearance-mode")
     .label("Mode")
-    .fit()
+    .themed_width(theme)
     .on_pick(|s: &mut AppState, idx, _| {
         s.set_appearance_mode(match idx {
             1 => AppearanceMode::Light,
@@ -461,7 +484,7 @@ fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
     )
     .key("appearance-density")
     .label("Density")
-    .fit()
+    .themed_width(theme)
     .on_pick(|s: &mut AppState, idx, _| {
         s.set_density(match idx {
             1 => Some(DensityChoice::Compact),
@@ -481,7 +504,7 @@ fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
     )
     .key("appearance-corners")
     .label("Corners")
-    .fit()
+    .themed_width(theme)
     .on_pick(|s: &mut AppState, idx, _| {
         s.set_corners(match idx {
             1 => CornerChoice::Sharp,
@@ -500,7 +523,7 @@ fn choices_section(s: &AppState, theme: &EditorTheme) -> El {
     )
     .key("appearance-panes")
     .label("Panes")
-    .fit()
+    .themed_width(theme)
     .on_pick(|s: &mut AppState, idx, _| {
         s.set_panes(match idx {
             1 => PaneChoice::Flat,
@@ -598,7 +621,11 @@ fn accent_section(s: &AppState, theme: &EditorTheme) -> El {
         col()
             .w_full()
             .gap(theme.sp(Space::S4))
-            .child(swatches)
+            .child(if theme.t.appearance.controls_aligned {
+                setting(theme, "Preset", swatches)
+            } else {
+                swatches
+            })
             .child(setting(theme, "Your own", custom)),
     )
 }
@@ -702,9 +729,12 @@ fn styles_section(s: &AppState, theme: &EditorTheme) -> El {
     }
     for (idx, style) in styles.iter().enumerate() {
         let id = style.id.clone();
-        let mut r = row().w_full().gap(theme.sp(Space::S3)).center_y().child(
-            Switch::new(on.contains(&style.id))
-                .label(style.name())
+        let aligned = theme.t.appearance.controls_aligned;
+        let switch = Switch::new(on.contains(&style.id)).label(style.name());
+        // In the control column, the name is the setting's label; the switch still says it.
+        let switch = if aligned { switch.hide_label() } else { switch };
+        let mut r = row().gap(theme.sp(Space::S3)).center_y().child(
+            switch
                 .control_size(ControlSize::Small)
                 .on_toggle(move |s: &mut AppState| s.toggle_style(&id))
                 .build(k)
@@ -717,7 +747,11 @@ fn styles_section(s: &AppState, theme: &EditorTheme) -> El {
                     .color(c.warning.fg),
             );
         }
-        list = list.child(r);
+        list = list.child(if aligned {
+            setting(theme, &style.name(), r)
+        } else {
+            r.w_full()
+        });
     }
     let actions = row()
         .gap(theme.sp(Space::S3))

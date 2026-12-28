@@ -109,6 +109,7 @@ fn is_card_window(content: &WindowContent) -> bool {
             | WindowContent::AgentActivity
             | WindowContent::FileViewer { .. }
             | WindowContent::VaultGraph
+            | WindowContent::Appearance
     )
 }
 
@@ -537,17 +538,18 @@ fn note_window_view(
         ViewMode::Split => {
             let ratio_key = key.to_owned();
             let reset_key = key.to_owned();
-            SplitPane::horizontal(
-                w.split_ratio,
-                editor(),
-                note_viewer_view(s, cx, key, note, theme),
-            )
-            .key(format!("window-split-{key}"))
-            .min_sizes(200.0, 200.0)
-            .label("Resize editor and preview")
-            .on_change(move |s: &mut AppState, r| s.set_window_split(&ratio_key, r))
-            .on_double_press(move |s: &mut AppState| s.set_window_split(&reset_key, 0.5))
-            .build(k)
+            theme
+                .inner_split(SplitPane::horizontal(
+                    w.split_ratio,
+                    editor(),
+                    note_viewer_view(s, cx, key, note, theme),
+                ))
+                .key(format!("window-split-{key}"))
+                .min_sizes(200.0, 200.0)
+                .label("Resize editor and preview")
+                .on_change(move |s: &mut AppState, r| s.set_window_split(&ratio_key, r))
+                .on_double_press(move |s: &mut AppState| s.set_window_split(&reset_key, 0.5))
+                .build(k)
         }
     };
     let mut root = col()

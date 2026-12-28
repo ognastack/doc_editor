@@ -2,6 +2,8 @@ pub mod activity_window;
 pub mod agent_pane;
 pub mod appearance;
 pub mod backlinks_pane;
+#[cfg(test)]
+mod card_tests;
 pub mod clip;
 pub mod dashboard;
 pub mod diagram_window;

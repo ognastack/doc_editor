@@ -22,9 +22,11 @@ on_primary = "accent.on_solid"
 bg = "alpha(accent, 0.24)"
 
 [wikilinks]
-resolved_bg = "alpha(accent, 0.09)"
-resolved_hover_bg = "alpha(accent, 0.18)"
-pad = 3
+# A soft tint that keeps clear of the words beside it.
+resolved_bg = "alpha(accent, 0.08)"
+resolved_hover_bg = "alpha(accent, 0.16)"
+missing_bg = "alpha(accent, 0.04)"
+pad = 1
 
 # Larger, softer corners. Card panes and cards use the upper steps, so the Corners choice
 # (sharp, round) changes them too.
@@ -53,6 +55,9 @@ mono.size = 12
 mono.line_height = 18
 editor.size = 13
 editor.line_height = 21
+
+[editor]
+gutter_full_height = true
 
 [button]
 sizes.regular.radius = "md"
@@ -88,7 +93,8 @@ radius = "sm"
 style = "card"
 card_radius = "xl"
 card_border_width = 1
-gutter = "s5"
+gutter = "s6"
+page = "surface.page"
 header_height = 40
 header_padding_x = "s6"
 padding = "s7"
@@ -105,6 +111,9 @@ surface.radius = "xxl"
 location.radius = "md"
 
 [toolbar]
+# The open tab is a white chip on the page, like the cards under it.
+tab_radius = "lg"
+tab_active = "card"
 top.height = 48
 top.padding_x = "s6"
 top.fill = "chrome"
@@ -140,16 +149,32 @@ header.fill = "editor"
 
 [graph]
 label_radius = 4
+# Card panes are narrower: leave the labels more of the width.
+label_room = 0.42
+
+[diagram]
+chip_gap = "s3"
+labels_medium = true
+plain_items = true
 
 [callout]
 radius = "xl"
 
+[appearance]
+segment_width = 500
+controls_aligned = true
+
 [drawing]
 bar.fill = "sidebar"
+page_radius = "lg"
+page_edge = "card_border"
+tool_plate = true
 
 [sidebar]
-inset = 10
-inset_bottom = 10
+header_padding_x = "s6"
+inset = "s6"
+inset_bottom = "s5"
+body_padding = "s6"
 header_padding_top = "s6"
 hit.radius = "md"
 
@@ -163,11 +188,14 @@ outgoing.radius = "lg"
 [welcome]
 card.border = "card_border"
 card.radius = "xxl"
+width = 600
+actions_in_row = true
+recent_row.border = "card_border"
 recent_row.radius = "xl"
 logo_radius = "lg"
 dashboard = true
 dashboard_width = 1000
-dashboard_gap = "s7"
+dashboard_gap = "s6"
 tile.fill = "card"
 tile.border = "card_border"
 tile.radius = "xl"
@@ -194,7 +222,10 @@ list_item.radius = "md"
 
 [agent]
 choice.radius = "xl"
-card.radius = "xl"
+# Tool calls, plans and permission asks: a soft fill and a faint edge in their colour.
+card.fill = "control_track"
+card.radius = "lg"
+card_border_alpha = 0.28
 bubble.radius = "xxl"
 
 [controls]
@@ -237,14 +268,14 @@ strong = "control_off"
 
 [dark.palette]
 bg = "oklch(0.158 0.008 264)"
-card = "oklch(0.208 0.011 264)"
-card_border = "oklch(1 0 0 / 0.07)"
+card = "oklch(0.225 0.012 264)"
+card_border = "oklch(1 0 0 / 0.09)"
 text = "oklch(0.95 0.004 264)"
 text_secondary = "oklch(0.74 0.014 264)"
-separator = "oklch(1 0 0 / 0.07)"
+separator = "oklch(1 0 0 / 0.1)"
 control_track = "oklch(1 0 0 / 0.06)"
 control_off = "oklch(1 0 0 / 0.12)"
-indicator = "oklch(0.44 0.012 264)"
+indicator = "oklch(0.5 0.014 264)"
 knob = "oklch(0.985 0 0)"
 hover = "oklch(1 0 0 / 0.035)"
 press = "oklch(1 0 0 / 0.065)"
@@ -253,19 +284,26 @@ shadow_soft = "oklch(0 0 0 / 0.3)"
 edge = "oklch(0 0 0 / 0.35)"
 knob_shadow = "oklch(0 0 0 / 0.35)"
 accent = "oklch(0.74 0.14 270)"
-editor = "oklch(0.208 0.011 264)"
-preview = "oklch(0.208 0.011 264)"
-sidebar = "oklch(0.208 0.011 264)"
+editor = "oklch(0.225 0.012 264)"
+preview = "oklch(0.225 0.012 264)"
+sidebar = "oklch(0.225 0.012 264)"
 chrome = "oklch(0.158 0.008 264)"
 statusbar = "oklch(0.158 0.008 264)"
 
+[dark.appearance]
+segment_indicator = "oklch(0.34 0.014 264)"
+
 [dark.surface]
-overlay = "oklch(0.235 0.012 264)"
+overlay = "oklch(0.255 0.013 264)"
 
 [dark.popover]
-palette.fill = "oklch(0.235 0.012 264)"
-menu.fill = "oklch(0.235 0.012 264)"
-tip.fill = "oklch(0.235 0.012 264)"
+palette.fill = "oklch(0.255 0.013 264)"
+menu.fill = "oklch(0.255 0.013 264)"
+tip.fill = "oklch(0.255 0.013 264)"
 
 [dark.dialog]
-surface.fill = "oklch(0.235 0.012 264)"
+surface.fill = "oklch(0.255 0.013 264)"
+
+# Fields and neutral buttons keep a visible edge on the dark cards.
+[dark.elevation]
+button = ["0 1 2 0 shadow_soft", "0 0 0 1 card_border"]

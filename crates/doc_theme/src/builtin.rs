@@ -88,13 +88,20 @@ mod tests {
                 .to_owned()
         };
         assert!(line("gutter").contains("\"s"), "{}", line("gutter"));
-        assert!(line("dashboard_gap").contains("\"s"), "{}", line("dashboard_gap"));
+        assert!(
+            line("dashboard_gap").contains("\"s"),
+            "{}",
+            line("dashboard_gap")
+        );
         let compact = Prefs {
             density: Some(Density::Compact),
             ..Prefs::default()
         };
         let (t, _) = resolve(&[&doc], &[], true, &compact);
-        assert!(t.panel.gutter < modern(true).panel.gutter, "scaled by density");
+        assert!(
+            t.panel.gutter < modern(true).panel.gutter,
+            "scaled by density"
+        );
     }
 
     /// The built-in file is read without a problem and sets every key in both modes, so no

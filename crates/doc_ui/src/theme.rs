@@ -393,7 +393,7 @@ fn kit_from(t: &AppTokens) -> Kit {
         ..PopoverMetrics::kit(&kit)
     });
     kit.metrics.tab_strip = Some(TabStripMetrics {
-        radius: t.radius.md,
+        radius: t.toolbar.tab_radius,
     });
     kit
 }

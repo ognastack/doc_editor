@@ -156,6 +156,7 @@ fn graph_body(s: &AppState, which: GraphWhich, toolbar: El, theme: &EditorTheme)
         .collect();
     let (pan, zoom, dimmed) = (panel.pan, panel.zoom, focus.is_some());
     let size_cell = panel.canvas_size.clone();
+    panel.label_room.set(theme.t.graph.label_room);
     let live = panel.live.clone();
     let accent = theme.accent;
 
