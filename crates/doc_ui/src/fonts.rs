@@ -4,8 +4,9 @@
 //! - **Inter** 4.1, the UI's sans: its Regular, Medium and SemiBold come with the UI toolkit
 //!   (byte for byte the files of the Inter 4.1 release), so none is added here. A Bold isn't
 //!   added either: bold text would change in every theme, Classic included.
-//! - **JetBrains Mono** 2.304, Regular and Bold, as WOFF2 (which the toolkit decodes): the
-//!   Modern theme's code and terminal face.
+//! - **JetBrains Mono** 2.304, Regular and Bold (TrueType: the toolkit decodes WOFF2 only
+//!   with a feature that adds a Brotli decoder and its dictionary): the Modern theme's code and
+//!   terminal face.
 //!
 //! They are registered with the toolkit the first time a theme (or the user) names their
 //! family, whether or not the system has it installed, and not before: a registered face joins
@@ -18,11 +19,11 @@ use std::sync::OnceLock;
 const FACES: &[(&str, &[u8])] = &[
     (
         "JetBrains Mono",
-        include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.woff2"),
+        include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
     ),
     (
         "JetBrains Mono",
-        include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Bold.woff2"),
+        include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf"),
     ),
 ];
 
@@ -73,9 +74,9 @@ mod tests {
     #[test]
     fn the_bundled_faces_are_fonts_of_their_family() {
         for (family, bytes) in FACES {
-            // WOFF2, compressed to about a third of the TrueType files.
-            assert_eq!(&bytes[..4], b"wOF2", "{family}");
-            assert!((50_000..150_000).contains(&bytes.len()), "{family}");
+            // TrueType: the toolkit reads it as it is.
+            assert_eq!(&bytes[..4], &[0, 1, 0, 0], "{family}");
+            assert!(bytes.len() > 100_000, "{family}");
         }
         assert!(is_bundled("jetbrains mono"));
         assert!(is_bundled("Inter"));
