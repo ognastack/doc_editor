@@ -224,6 +224,16 @@ impl AppState {
             if !accent {
                 prefs.accent = None;
             }
+            // A font chosen once and since uninstalled gives way to the theme's own (Modern's
+            // JetBrains Mono, say), not to the toolkit's.
+            for font in [&mut prefs.ui_font, &mut prefs.mono_font] {
+                if font
+                    .as_deref()
+                    .is_some_and(|f| !crate::theme::font_exists(f))
+                {
+                    *font = None;
+                }
+            }
             (a.styles.clone(), prefs)
         };
         let (tokens, problems) = self.look.registry.resolve(id, &styles, dark, &prefs);
@@ -1234,6 +1244,30 @@ mod tests {
         s.commit_appearance_field("prose_width");
         assert!(s.look.drafts.errors.is_empty());
         assert_eq!(s.theme().t.preview.prose_width, 900.0);
+    }
+
+    /// A saved font that is no longer installed falls back to the theme's own font, not the
+    /// toolkit's; an installed (or bundled) one is used.
+    #[test]
+    fn an_uninstalled_saved_font_gives_way_to_the_themes() {
+        let mut s = state();
+        s.kernel.config.appearance.theme = doc_theme::MODERN_ID.to_owned();
+        s.kernel.config.appearance.mono_font = Some("No Such Mono 9000".to_owned());
+        s.kernel.config.appearance.ui_font = Some("No Such Sans 9000".to_owned());
+        s.theme_changed();
+        let fonts = s.theme().t.typography.fonts.clone();
+        assert_eq!(fonts.mono.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(fonts.ui.as_deref(), Some("Inter"));
+        s.kernel.config.appearance.theme = CLASSIC_ID.to_owned();
+        s.kernel.config.appearance.mono_font = Some("JetBrains Mono".to_owned());
+        s.theme_changed();
+        let fonts = s.theme().t.typography.fonts.clone();
+        assert_eq!(
+            fonts.mono.as_deref(),
+            Some("JetBrains Mono"),
+            "bundled, so used"
+        );
+        assert_eq!(fonts.ui, None, "Classic's own");
     }
 
     #[test]
