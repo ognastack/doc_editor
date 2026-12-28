@@ -203,6 +203,20 @@ pub fn create_theme_file(path: &Path, text: &str) -> crate::Result<()> {
     Ok(())
 }
 
+/// Writes a theme file the Customize editor changed: atomically (an editor or the watcher never
+/// sees half of it), and never through a link, so a vault's theme can't make the app write
+/// outside the vault. A file larger than [`MAX_THEME_FILE_BYTES`] is refused.
+pub fn save_theme_file(path: &Path, text: &str) -> Result<(), String> {
+    if text.len() as u64 > MAX_THEME_FILE_BYTES {
+        return Err(too_big(text.len() as u64));
+    }
+    let link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    if link(path) || path.parent().is_some_and(link) {
+        return Err("it is a link to another file; it isn't written through".into());
+    }
+    crate::vault::atomic_write(path, text.as_bytes()).map_err(|e| e.to_string())
+}
+
 /// How long theme files must be quiet before a change is reported: an editor's save is often
 /// several writes.
 pub const THEME_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -443,6 +457,29 @@ mod tests {
         fs::write(outside.path().join("theme.toml"), "name = \"X\"").unwrap();
         let f = read_vault_theme(vault2.path()).unwrap();
         assert!(f.text.unwrap_err().contains("link"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_replaces_the_file_and_never_writes_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mine.toml");
+        fs::write(&path, "name = \"Mine\"\n").unwrap();
+        save_theme_file(&path, "name = \"Mine\"\n# edited\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "name = \"Mine\"\n# edited\n"
+        );
+
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.toml");
+        fs::write(&secret, "x").unwrap();
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        assert!(save_theme_file(&link, "y").unwrap_err().contains("link"));
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "x");
+        let big = "#".repeat(MAX_THEME_FILE_BYTES as usize + 1);
+        assert!(save_theme_file(&path, &big).is_err());
     }
 
     #[test]

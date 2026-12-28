@@ -17,6 +17,7 @@ pub mod query;
 pub mod runtime;
 pub mod search;
 pub mod slots;
+pub mod theme_edit;
 pub mod themes;
 pub mod workspace;
 
