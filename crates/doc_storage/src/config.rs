@@ -740,7 +740,7 @@ impl AppConfig {
                 );
                 Self {
                     save_blocked: true,
-                    ..Self::default()
+                    ..Self::for_existing_install()
                 }
             }
             Err(err) => {
@@ -770,9 +770,20 @@ impl AppConfig {
                         "using defaults".to_string()
                     }
                 );
-                Self::default()
+                Self::for_existing_install()
             }
         }
+    }
+
+    /// The defaults for someone whose config file is there but can't be used (unreadable, or
+    /// moved aside as corrupt): they have used the app before, so they keep the look a config
+    /// from before themes keeps, Classic ([`LEGACY_THEME`]) in the dark mode, not a new
+    /// install's.
+    pub fn for_existing_install() -> Self {
+        let mut cfg = Self::default();
+        cfg.appearance.theme = LEGACY_THEME.to_owned();
+        cfg.appearance.mode = ThemeMode::Dark.into();
+        cfg
     }
 
     pub fn save_default(&self) -> Result<()> {
@@ -1533,7 +1544,7 @@ mod tests {
         let path = dir.path().join("config.json");
         fs::write(&path, "{ truncated").unwrap();
         let cfg = AppConfig::load_or_recover(&path);
-        assert_eq!(cfg, AppConfig::default());
+        assert_eq!(cfg, AppConfig::for_existing_install());
         assert!(!path.exists());
         let backups: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
@@ -1755,6 +1766,33 @@ mod tests {
         assert_eq!(cfg.appearance.theme, LEGACY_THEME);
         let cfg = AppConfig::from_json(r#"{"appearance":{"theme":42}}"#).unwrap();
         assert_eq!(cfg.appearance.theme, FRESH_INSTALL_THEME);
+    }
+
+    /// A config that is there but can't be used still belongs to someone who used the app:
+    /// Classic in the dark mode, whether it was corrupt (moved aside) or unreadable (left).
+    #[test]
+    fn a_corrupt_or_unreadable_config_keeps_classic_and_dark() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, "{ not json").unwrap();
+        let cfg = AppConfig::load_or_recover(&path);
+        assert!(!path.exists(), "moved aside");
+        assert_eq!(cfg.appearance.theme, LEGACY_THEME);
+        assert_eq!(cfg.appearance.mode, AppearanceMode::Dark);
+        assert!(!cfg.save_blocked);
+
+        // A folder where the file should be can't be read as one.
+        let path = dir.path().join("unreadable.json");
+        fs::create_dir(&path).unwrap();
+        let cfg = AppConfig::load_or_recover(&path);
+        assert!(path.exists(), "left where it is");
+        assert!(cfg.save_blocked);
+        assert_eq!(cfg.appearance.theme, LEGACY_THEME);
+        assert_eq!(cfg.appearance.mode, AppearanceMode::Dark);
+
+        // No file at all is a new install.
+        let fresh = AppConfig::load_or_recover(&dir.path().join("none.json"));
+        assert_eq!(fresh.appearance.theme, FRESH_INSTALL_THEME);
     }
 
     #[test]
