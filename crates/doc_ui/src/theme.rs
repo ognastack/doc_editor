@@ -50,6 +50,9 @@ pub struct EditorTheme {
     pub editor_style: TextStyle,
     /// Every design value, with toolkit colours.
     pub t: Arc<AppTokens>,
+    /// The same values as worked out (at their density), with their own colours: what
+    /// plugins read and the Customize editor shows.
+    pub tokens: Arc<Tokens>,
     pub accent: Color,
     pub wikilink_resolved: Color,
     pub wikilink_missing: Color,
@@ -72,9 +75,11 @@ impl EditorTheme {
     /// The theme `tokens` describe: mapped onto the toolkit's `Kit` (colours, radii, shadows,
     /// type, motion and control metrics) and onto the colours the views read.
     pub fn from_tokens(tokens: &Tokens) -> Self {
-        let t = Arc::new(resolve(tokens));
+        let dense = tokens.densified();
+        let t = Arc::new(dense.map_colors(color));
         let kit = kit_from(&t);
         Self {
+            tokens: Arc::new(dense),
             kit,
             editor_style: text_style(&t.typography.editor, &t.typography.fonts),
             accent: t.accent.base,

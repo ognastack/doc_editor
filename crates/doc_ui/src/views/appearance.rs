@@ -203,7 +203,28 @@ fn themes_section(s: &AppState, theme: &EditorTheme) -> El {
         let selected = choice.id == chosen;
         cards = cards.child(theme_card(s, theme, &choice, idx, dark, selected));
     }
-    let mut body = col().w_full().gap(theme.sp(Space::S4)).child(cards);
+    let editable = matches!(
+        s.look
+            .registry
+            .editability(&chosen, s.vault_theme_editable()),
+        doc_kernel::themes::Editable::File(_)
+    );
+    let customize = Button::new("Customize…")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
+        .help(if editable {
+            "Edit every value of the theme in use"
+        } else {
+            "See every value of the theme in use, and make a copy to edit"
+        })
+        .on_press(|s: &mut AppState| s.open_customize())
+        .build(&theme.kit)
+        .key("appearance-customize");
+    let mut body = col()
+        .w_full()
+        .gap(theme.sp(Space::S4))
+        .child(cards)
+        .child(row().child(customize));
     if s.vault_has_theme() {
         body = body.child(
             Switch::new(s.vault_theme_in_use())
@@ -298,7 +319,7 @@ fn theme_card(
 
 /// The app in miniature, in theme `own`: a title bar, a sidebar of rows, and a note with a
 /// heading, lines of text, a link and a button.
-fn mock_up(own: &EditorTheme, w: f32, h: f32) -> El {
+pub(crate) fn mock_up(own: &EditorTheme, w: f32, h: f32) -> El {
     let k = &own.kit;
     let c = &k.c;
     let line = |width: f32, fill| {

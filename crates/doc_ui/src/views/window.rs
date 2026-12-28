@@ -110,6 +110,7 @@ fn is_card_window(content: &WindowContent) -> bool {
             | WindowContent::FileViewer { .. }
             | WindowContent::VaultGraph
             | WindowContent::Appearance
+            | WindowContent::Customize
     )
 }
 
@@ -221,6 +222,16 @@ pub(crate) fn appearance_content(
     theme: &EditorTheme,
 ) -> El {
     crate::views::appearance::appearance_view(s, theme)
+}
+
+pub(crate) fn customize_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    _key: &str,
+    _content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    crate::views::customize::customize_view(s, theme)
 }
 
 pub(crate) fn graph_content(

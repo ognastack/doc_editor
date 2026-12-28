@@ -1034,11 +1034,14 @@ plain_group! {
         /// A row's key column, and its value column.
         dim key_width: f32,
         dim value_width: f32,
-        /// A number's field, beside its range.
+        /// A number's field, beside its range or the steps of its scale.
         dim number_width: f32,
+        /// A colour's (or a font's) field, and the steps a corner radius may name.
+        dim field_width: f32,
+        dim steps_width: f32,
         /// A colour's swatch, beside its field.
         value swatch: f32,
-        /// The mock-up of the theme beside the toolbar: its width and height.
+        /// The theme in miniature, under the groups: its width and height.
         dim preview_width: f32,
         dim preview_height: f32,
     }
