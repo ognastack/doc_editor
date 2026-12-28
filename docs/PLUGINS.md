@@ -60,10 +60,12 @@ my-plugin/
       { "id": "reading-pill", "location": "status_bar_right", "title": "Reading Time" },
       { "id": "stats-window", "location": "window", "title": "Reading Stats" }
     ],
-    "events": ["note_opened", "note_changed", "note_saved"]
+    "events": ["note_opened", "note_changed", "note_saved", "theme_changed"]
   }
 }
 ```
+
+`events` may list `note_opened`, `note_changed`, `note_saved` and `theme_changed`.
 
 ### Capabilities
 
@@ -105,6 +107,87 @@ PluginResponse::CommandResult {
 - Each `host_call` costs 10,000 fuel plus 1 fuel per request/response byte, and one plugin invocation may make at most 512 host calls.
 - Per invocation: at most 16 toasts (500 characters each) and 1 MiB of editor inserts. Per plugin KV store: keys ≤ 256 bytes, values ≤ 64 KiB, ≤ 256 keys, ≤ 1 MiB total.
 - **Returned effects are capped too.** A response carries at most 64 effects, 16 `Notify` effects (500 characters each, as is a `CommandResult` message), 1 MiB of `InsertText` and one `RefreshSlots`; effects past a cap, and effects the plugin lacks the capability for (`InsertText` without `editor:write`, `OpenNote` without `vault:read`), are dropped. Inserts and toasts made through host calls count against the same caps as the returned effects, not on top of them.
+
+### Themes a plugin ships
+
+A plugin can ship themes: theme files (the same TOML as a theme of your own in the app's
+themes folder) in its folder, listed under `contributes.themes`. No capability is
+needed, and a plugin may ship only themes (with or without a module of its own).
+
+```json
+"contributes": {
+  "themes": [
+    { "id": "dusk", "path": "themes/dusk.toml" }
+  ]
+}
+```
+
+- A theme's `id` is 1–64 letters, digits, `-` or `_`, unique in the plugin. The app lists it as
+  `plugin:<plugin id>/<theme id>`, in the theme picker and on Appearance, labelled with the
+  plugin's name.
+- At most 16 themes, each a UTF-8 file of at most 1 MiB, inside the plugin's folder: a path
+  that is absolute, climbs out with `..`, goes through a linked folder or is itself a link is
+  refused, and so is the plugin's whole manifest.
+- The theme files are part of what you trust when you trust a vault's plugins: they count
+  towards its fingerprint, so changing one asks for trust again. A plugin that isn't trusted,
+  is disabled or failed to load gives no themes.
+- When the plugin goes away (disabled, removed, untrusted) while its theme is in use, the app
+  falls back to Modern if the theme extends Modern, else Classic, and says so in the status bar.
+- A plugin's themes can't be edited in place; Customize offers to duplicate one to edit.
+
+### Theme tokens (`get_theme_tokens`)
+
+`GetThemeTokens` gives the resolved values of the theme the app draws, in the current mode, so
+SVG blocks and panels can match it. It needs no capability, is read-only, and may be called
+while rendering.
+
+```json
+{ "call": "get_theme_tokens", "schema": 1 }
+```
+
+answers (the values here are only examples)
+
+```json
+{
+  "status": "theme_tokens",
+  "tokens": {
+    "schema": 1,
+    "revision": 7,
+    "theme_id": "builtin:modern",
+    "theme_name": "Modern",
+    "mode": "dark",
+    "palette": { "accent": "#8ab4ff", "red": "#f87171", "editor": "#16181d", "...": "..." },
+    "colors": {
+      "page": "#…", "sunken": "#…", "base": "#…", "raised": "#…", "overlay": "#…",
+      "preview": "#…", "text": "#…", "text_muted": "#…", "text_faint": "#…",
+      "on_accent": "#…", "border_muted": "#…", "border": "#…", "border_strong": "#…",
+      "focus": "#…", "accent": "#…", "accent_solid": "#…", "success": "#…",
+      "warning": "#…", "danger": "#…", "info": "#…", "selection": "#…", "link": "#…"
+    },
+    "radius": { "none": 0, "xs": 2, "sm": 4, "md": 6, "lg": 8, "xl": 12, "xxl": 16, "full": 999 },
+    "space": { "hair": 1, "s1": 2, "...": "...", "s40": 160 },
+    "border_width": 1,
+    "fonts": { "ui": null, "mono": null, "prose": null },
+    "font_sizes": { "ui": 13, "small": 12, "body": 15, "mono": 13, "editor": 15 }
+  }
+}
+```
+
+- Colours are sRGB hex: `#rrggbb`, or `#rrggbbaa` when translucent. Sizes are in points.
+  Spacing is after the user's density. A font is a family name, or `null` for the platform's.
+- **Versioning.** `schema` is `1` (`THEME_TOKENS_SCHEMA` in the SDK). Fields are only ever
+  added within a schema; a change that removes or changes the meaning of a field gets a new
+  schema number. Asking for a schema the host doesn't give is an error naming the one it gives;
+  leave `schema` out to take the host's own.
+- **Changes.** `revision` changes whenever the drawn theme does (another theme, the mode, an
+  accent, a snippet, an edit in Customize). The app draws slots and blocks again on its own;
+  a plugin that keeps state (a cached SVG) can subscribe to the `theme_changed` event,
+  `{ "event": "theme_changed", "revision": 8, "dark": false }`, which comes at most once per
+  change and never for the first theme.
+- In the Rust SDK: `doc_plugin_sdk::theme_tokens() -> Option<ThemeTokens>` (`None` outside the
+  app or before it has drawn). The reading stats example draws its sparkline in
+  `colors.accent`, `colors.accent_solid`, `colors.raised` and the border colours, falling back
+  to fixed colours without tokens.
 
 ## Quickstart in Rust (`doc_plugin_sdk`)
 
