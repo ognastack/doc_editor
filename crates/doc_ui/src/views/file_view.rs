@@ -11,7 +11,9 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Markdown};
 use crate::icons;
 use crate::state::AppState;
 use crate::state::files::{FileLoad, FileView};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
+use doc_theme::{IconSize, Space};
 
 /// Where the viewer is drawn, which decides its buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +31,7 @@ pub fn file_view(s: &AppState, path: &Path, place: FileViewPlace, theme: &Editor
             .key("file-view")
             .w_full()
             .h_full()
-            .padding(24.0)
+            .padding(theme.sp(Space::S12))
             .child(
                 text("This file is no longer in the vault.")
                     .font(k.ty.text_small)
@@ -103,7 +105,7 @@ fn header(view: &FileView, place: FileViewPlace, theme: &EditorTheme) -> El {
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
     };
-    let mut actions = row().gap(2.0).center_y().shrink();
+    let mut actions = row().gap(theme.sp(Space::S1)).center_y().shrink();
 
     let ready = |p: fn(&FilePreview) -> bool| matches!(&view.load, FileLoad::Ready(x) if p(x));
     if ready(|p| matches!(p, FilePreview::Table { .. })) {
@@ -183,17 +185,17 @@ fn header(view: &FileView, place: FileViewPlace, theme: &EditorTheme) -> El {
     row()
         .key("file-view-header")
         .w_full()
-        .px(14.0)
-        .py(8.0)
-        .gap(10.0)
+        .px(theme.t.panel.toolbar_padding_x)
+        .py(theme.t.panel.toolbar_padding_y)
+        .gap(theme.sp(Space::S5))
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
-        .child(icon(kind_icon(view), 16.0).color(c.icon_muted))
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
+        .child(icon(kind_icon(view), theme.icon(IconSize::Lg)).color(c.icon_muted))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
+                .gap(theme.sp(Space::Hair))
                 .child(
                     text(view.title())
                         .font(k.ty.ui_medium)
@@ -288,7 +290,7 @@ fn image_view(s: &AppState, view: &FileView, theme: &EditorTheme) -> El {
             .scroll_xy()
             .child(
                 col()
-                    .padding(16.0)
+                    .padding(theme.sp(Space::S8))
                     .child(col().w(w).h(h).fill(checker).pixels(image.pixels())),
             );
     }
@@ -297,7 +299,7 @@ fn image_view(s: &AppState, view: &FileView, theme: &EditorTheme) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .padding(16.0)
+        .padding(theme.sp(Space::S8))
         .child(
             col()
                 .w_full()
@@ -335,15 +337,20 @@ fn text_view(
         preview.text.trim_end_matches('\n')
     );
     let style = theme.markdown_style(2.0, None).prose_width(f32::MAX);
-    let mut content = col().w_full().px(20.0).py(16.0).gap(10.0).child(
-        Markdown::new(markdown)
-            .key(format!("file-text-md-{}", view.rel_path.display()))
-            .style(style)
-            .selectable(true)
-            .scroll_wide(true)
-            .windowed(true)
-            .build(&theme.kit),
-    );
+    let mut content = col()
+        .w_full()
+        .px(theme.sp(Space::S10))
+        .py(theme.sp(Space::S8))
+        .gap(theme.sp(Space::S5))
+        .child(
+            Markdown::new(markdown)
+                .key(format!("file-text-md-{}", view.rel_path.display()))
+                .style(style)
+                .selectable(true)
+                .scroll_wide(true)
+                .windowed(true)
+                .build(&theme.kit),
+        );
     if preview.truncated {
         content = content.child(cut_note(
             format!(
@@ -391,9 +398,11 @@ fn table_view(view: &FileView, table: &TablePreview, theme: &EditorTheme) -> El 
         c.text_muted,
         c.border_muted,
         c.layer_01,
-        c.layer_01.alpha(0.4),
+        theme.t.file_view.table_stripe,
     );
     let count = table.rows.len();
+    let cell_pad = (theme.sp(Space::S5), theme.sp(Space::S3));
+    let hairline = theme.hairline();
     let build = move |s: &AppState, i: usize| {
         let (border, head_fill, stripe) = (colors.2, colors.3, colors.4);
         let cells: &[String] = match s.files.views.get(&path).map(|v| &v.load) {
@@ -407,7 +416,7 @@ fn table_view(view: &FileView, table: &TablePreview, theme: &EditorTheme) -> El 
             .w(total)
             .min_h(30.0)
             .center_y()
-            .border_sides([0.0, 0.0, 1.0, 0.0], border);
+            .rule(edges::BOTTOM, hairline, border);
         if header {
             r = r.fill(head_fill);
         } else if i.is_multiple_of(2) {
@@ -421,7 +430,7 @@ fn table_view(view: &FileView, table: &TablePreview, theme: &EditorTheme) -> El 
         for (col_idx, w) in widths.iter().enumerate() {
             let t = cells.get(col_idx).map(String::as_str).unwrap_or("");
             r = r.child(
-                col().w(*w).px(10.0).py(6.0).child(
+                col().w(*w).px(cell_pad.0).py(cell_pad.1).child(
                     text(t.to_owned())
                         .font(font)
                         .color(color)
@@ -458,9 +467,9 @@ fn table_view(view: &FileView, table: &TablePreview, theme: &EditorTheme) -> El 
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(20.0)
-        .py(16.0)
-        .gap(10.0)
+        .px(theme.sp(Space::S10))
+        .py(theme.sp(Space::S8))
+        .gap(theme.sp(Space::S5))
         .child(
             col()
                 .key(format!("file-table-x-{shown}"))
@@ -492,7 +501,12 @@ fn table_view(view: &FileView, table: &TablePreview, theme: &EditorTheme) -> El 
 
 fn pdf_pages_view(view: &FileView, page_count: usize, theme: &EditorTheme) -> El {
     let k = &theme.kit;
-    let mut content = col().w_full().px(24.0).py(20.0).gap(16.0).items_center();
+    let mut content = col()
+        .w_full()
+        .px(theme.sp(Space::S12))
+        .py(theme.sp(Space::S10))
+        .gap(theme.sp(Space::S8))
+        .items_center();
     for (i, page) in view.pages.iter().enumerate() {
         let (w, h) = page.size();
         let ratio = if h > 0 { w as f32 / h as f32 } else { 0.77 };
@@ -500,10 +514,10 @@ fn pdf_pages_view(view: &FileView, page_count: usize, theme: &EditorTheme) -> El
             col()
                 .key(format!("file-pdf-page-{i}"))
                 .w_full()
-                .max_w(820.0)
+                .max_w(theme.t.file_view.page_max_width)
                 .aspect_ratio(ratio)
-                .radius(2.0)
-                .border(1.0, k.c.border_muted)
+                .radius(theme.t.file_view.page_radius)
+                .border(theme.t.border_width, k.c.border_muted)
                 .pixels_fit(page, SurfaceFit::Fit),
         );
     }
@@ -526,9 +540,9 @@ fn pdf_text_view(view: &FileView, pages: &[String], more: bool, theme: &EditorTh
         .w_full()
         .max_w(780.0)
         .self_center()
-        .px(28.0)
-        .py(20.0)
-        .gap(14.0)
+        .px(theme.sp(Space::S14))
+        .py(theme.sp(Space::S10))
+        .gap(theme.sp(Space::S7))
         .child(cut_note(
             "The text of each page. Layout, pictures and tables need the PDF's own app.".into(),
             theme,
@@ -576,6 +590,7 @@ fn pdf_text_view(view: &FileView, pages: &[String], more: bool, theme: &EditorTh
 
 fn details_view(s: &AppState, view: &FileView, reason: Option<&str>, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let abs: Option<PathBuf> = s
         .kernel
@@ -584,13 +599,9 @@ fn details_view(s: &AppState, view: &FileView, reason: Option<&str>, theme: &Edi
         .and_then(|st| st.resolve_safe(&view.rel_path).ok());
     let mut card = col()
         .key("file-details")
-        .w(420.0)
-        .padding(20.0)
-        .gap(8.0)
-        .radius(10.0)
-        .fill(c.layer_01)
-        .border(1.0, c.border_muted)
-        .child(icon(kind_icon(view), 28.0).color(c.icon_muted))
+        .w(t.file_view.details_width)
+        .surface(&t.file_view.details)
+        .child(icon(kind_icon(view), t.file_view.details_icon).color(c.icon_muted))
         .child(
             text(view.title())
                 .font(k.ty.ui_medium)
@@ -627,7 +638,7 @@ fn details_view(s: &AppState, view: &FileView, reason: Option<&str>, theme: &Edi
         .grow(1.0)
         .min_h(0.0)
         .center()
-        .padding(24.0)
+        .padding(theme.sp(Space::S12))
         .child(card)
 }
 

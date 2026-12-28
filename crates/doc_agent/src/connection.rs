@@ -436,6 +436,35 @@ impl AgentHandle {
         })
     }
 
+    /// A handle with no process behind it: alive, with no session, and nothing ever arrives.
+    /// For screenshots and tests that need the panel to look connected without running an
+    /// agent.
+    pub fn idle(program: impl Into<PathBuf>) -> Self {
+        let (event_tx, event_rx) = mpsc::channel();
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            outgoing: Mutex::new(None),
+            next_id: AtomicI64::new(1),
+            rpc: Mutex::new(RpcState::default()),
+            prompting: AtomicBool::new(false),
+            session_id: Mutex::new(None),
+            events: Mutex::new(event_tx),
+            wake: None,
+            wake_pending: AtomicBool::new(false),
+            last_stderr: Mutex::new(None),
+            stopped_by_user: AtomicBool::new(false),
+        });
+        Self {
+            shared,
+            events: event_rx,
+            commands: cmd_tx,
+            // No child: dropping the handle signals nothing.
+            child: Arc::new(Mutex::new(None)),
+            pid: 0,
+            program: program.into(),
+        }
+    }
+
     /// The resolved executable that was started.
     pub fn program(&self) -> &std::path::Path {
         &self.program
@@ -960,6 +989,16 @@ fn driver_loop(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_idle_handle_is_alive_without_a_process() {
+        let h = super::AgentHandle::idle("agent");
+        assert!(h.is_alive());
+        assert!(!h.has_session());
+        assert!(h.drain_events().is_empty());
+        h.kill();
+        assert!(!h.is_alive());
+    }
+
     use super::*;
 
     #[test]

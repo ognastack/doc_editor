@@ -5,12 +5,15 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use crate::icons;
 use crate::plugin_ui;
 use crate::state::{AppState, InspectorTab, NoteJump};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use crate::views::agent_pane::agent_view;
 use crate::views::graph_pane::graph_view;
+use doc_theme::IconSize;
 
 pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let plugin_tabs = s.kernel.slots.by_location(SlotLocation::InspectorTab);
@@ -19,14 +22,14 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
         let mut tab_row = row()
             .key("inspector-tabs-header")
             .w_full()
-            .h(36.0)
+            .h(t.panel.header_height)
             // More tabs than room (plugin tabs): scroll sideways rather than cut them off.
             .scroll_x()
             .scroll_x_wheel(true)
-            .px(8.0)
-            .gap(4.0)
+            .px(t.panel.header_padding_x)
+            .gap(t.panel.header_gap)
             .center_y()
-            .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted);
+            .rule(edges::BOTTOM, theme.hairline(), c.border_muted);
 
         let count = s
             .active_buffer()
@@ -69,7 +72,7 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
                 Button::new(label)
                     .variant(ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
-                    .leading(icon(glyph, 12.0).color(theme.accent))
+                    .leading(icon(glyph, theme.icon(IconSize::Sm)).color(theme.accent))
                     .on_press(move |s: &mut AppState| press(s))
                     .build(k)
             } else {
@@ -103,11 +106,13 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
                         ButtonVariant::Ghost
                     })
                     .control_size(ControlSize::Small)
-                    .leading(icon(&icons::PLUG, 12.0).color(if active {
-                        theme.accent
-                    } else {
-                        c.icon_muted
-                    }))
+                    .leading(
+                        icon(&icons::PLUG, theme.icon(IconSize::Sm)).color(if active {
+                            theme.accent
+                        } else {
+                            c.icon_muted
+                        }),
+                    )
                     .on_press(move |s: &mut AppState| {
                         s.layout.inspector_tab = InspectorTab::PluginSlot {
                             plugin_id: pid_cb.clone(),
@@ -146,7 +151,7 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
     let body_content = match &s.layout.inspector_tab {
         InspectorTab::PluginSlot { plugin_id, slot_id } => {
             if let Some(slot) = s.kernel.slots.find(plugin_id, slot_id) {
-                let mut panel = col().w_full().padding(12.0).gap(12.0);
+                let mut panel = col().w_full().padding(t.panel.padding).gap(t.panel.gap);
                 if let Some(node) = &slot.rendered {
                     panel = panel.child(plugin_ui::render_ui_node(
                         node,
@@ -195,10 +200,11 @@ pub fn backlinks_view(s: &AppState, theme: &EditorTheme) -> El {
 
 fn backlinks_content(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let Some(active_buf) = s.active_buffer() else {
-        return col().w_full().padding(16.0).child(
+        return col().w_full().padding(theme.t.panel.empty_padding).child(
             text("Open a note to view backlinks")
                 .font(k.ty.text_small)
                 .color(c.text_faint),
@@ -209,9 +215,12 @@ fn backlinks_content(s: &AppState, theme: &EditorTheme) -> El {
     let backlinks = s.kernel.index.backlinks_for(&rel_path);
     let outgoing = s.kernel.index.outgoing_for(&rel_path);
 
-    let mut content = col().w_full().padding(12.0).gap(16.0);
+    let mut content = col()
+        .w_full()
+        .padding(t.panel.padding)
+        .gap(t.panel.section_gap);
 
-    let mut backlinks_section = col().w_full().gap(6.0).child(
+    let mut backlinks_section = col().w_full().gap(t.links.list_gap).child(
         text(format!("LINKED MENTIONS ({})", backlinks.len()))
             .font(k.ty.small_medium)
             .color(c.text_faint),
@@ -231,18 +240,13 @@ fn backlinks_content(s: &AppState, theme: &EditorTheme) -> El {
                 col()
                     .key(format!("backlink-item-{idx}"))
                     .w_full()
-                    .px(10.0)
-                    .py(8.0)
-                    .gap(4.0)
-                    .radius(8.0)
-                    .fill(c.layer_01)
-                    .border(1.0, c.border_muted.alpha(0.6))
+                    .surface(&t.links.backlink)
                     .child(
                         row()
                             .w_full()
                             .justify_between()
                             .center_y()
-                            .gap(6.0)
+                            .gap(t.links.title_gap)
                             .child(
                                 text(bl.source_title)
                                     .font(k.ty.ui_medium)
@@ -266,7 +270,7 @@ fn backlinks_content(s: &AppState, theme: &EditorTheme) -> El {
 
     content = content.child(backlinks_section);
 
-    let mut outgoing_section = col().w_full().gap(6.0).child(
+    let mut outgoing_section = col().w_full().gap(t.links.list_gap).child(
         text(format!("OUTGOING LINKS ({})", outgoing.len()))
             .font(k.ty.small_medium)
             .color(c.text_faint),
@@ -300,14 +304,9 @@ fn backlinks_content(s: &AppState, theme: &EditorTheme) -> El {
                 row()
                     .key(format!("outgoing-item-{idx}"))
                     .w_full()
-                    .px(10.0)
-                    .py(7.0)
-                    .radius(7.0)
-                    .fill(c.layer_01)
-                    .border(1.0, c.border_muted.alpha(0.5))
+                    .surface(&t.links.outgoing)
                     .justify_between()
                     .center_y()
-                    .gap(8.0)
                     .child(
                         text(display)
                             .font(k.ty.text_small)

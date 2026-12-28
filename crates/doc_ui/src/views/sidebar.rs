@@ -12,10 +12,13 @@ use crate::icons;
 use crate::plugin_ui;
 use crate::shortcuts::{primary, shift_primary};
 use crate::state::{AppState, NewItemKind, NoteJump, SidebarMode};
+use crate::style::Styled;
 use crate::theme::EditorTheme;
+use doc_theme::{IconSize, Space};
 
 pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let vault_name = s.kernel.vault_name();
@@ -68,16 +71,16 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
     let vault_header = row()
         .key("sidebar-vault-header")
         .w_full()
-        .px(10.0)
-        .pt(8.0)
-        .pb(4.0)
+        .px(t.sidebar.header_padding_x)
+        .pt(t.sidebar.header_padding_top)
+        .pb(t.sidebar.header_padding_bottom)
         .center_y()
         .justify_between()
-        .gap(6.0)
+        .gap(t.sidebar.header_gap)
         .child(vault_switcher)
         .child(
             row()
-                .gap(2.0)
+                .gap(t.toolbar.item_gap)
                 .center_y()
                 .child(new_note_btn)
                 .child(new_folder_btn),
@@ -89,7 +92,10 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
         SidebarMode::Tags => crate::views::tags_pane::tags_panel(s, theme),
         SidebarMode::PluginSlot { plugin_id, slot_id } => {
             if let Some(slot) = s.kernel.slots.find(plugin_id, slot_id) {
-                let mut inner = col().w_full().padding(10.0).gap(10.0);
+                let mut inner = col()
+                    .w_full()
+                    .padding(theme.t.sidebar.plugin_padding)
+                    .gap(theme.t.sidebar.plugin_gap);
                 if let Some(node) = &slot.rendered {
                     inner = inner.child(plugin_ui::render_ui_node(
                         node,
@@ -121,10 +127,21 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
         .min_h(0.0)
         .fill(theme.sidebar_bg)
         .child(vault_header)
-        .child(col().w_full().px(10.0).pb(6.0).child(mode_switch));
+        .child(
+            col()
+                .w_full()
+                .px(t.sidebar.inset)
+                .pb(t.sidebar.inset_bottom)
+                .child(mode_switch),
+        );
 
     if !plugin_tabs.is_empty() {
-        let mut p_row = row().w_full().px(10.0).pb(6.0).gap(4.0).center_y();
+        let mut p_row = row()
+            .w_full()
+            .px(t.sidebar.inset)
+            .pb(t.sidebar.inset_bottom)
+            .gap(t.panel.header_gap)
+            .center_y();
         for slot in &plugin_tabs {
             let pid = slot.plugin_id.clone();
             let sid = slot.slot_id.clone();
@@ -144,11 +161,13 @@ pub fn sidebar_view(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> E
                         ButtonVariant::Ghost
                     })
                     .control_size(ControlSize::Small)
-                    .leading(icon(&icons::PLUG, 12.0).color(if active {
-                        theme.accent
-                    } else {
-                        c.icon_muted
-                    }))
+                    .leading(
+                        icon(&icons::PLUG, theme.icon(IconSize::Sm)).color(if active {
+                            theme.accent
+                        } else {
+                            c.icon_muted
+                        }),
+                    )
                     .on_press(move |s: &mut AppState| {
                         s.layout.sidebar_mode = SidebarMode::PluginSlot {
                             plugin_id: pid_cb.clone(),
@@ -171,6 +190,7 @@ fn node_label(n: &FileNode<()>) -> &str {
 
 fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let row_query = s.tree.filter.text.trim().to_lowercase();
 
     let filter = TextInput::new(&s.tree.filter)
@@ -228,9 +248,9 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
         .h_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(8.0)
-        .pb(8.0)
-        .gap(8.0)
+        .px(t.sidebar.body_padding)
+        .pb(t.sidebar.body_padding)
+        .gap(t.sidebar.body_gap)
         .child(filter)
         .child(tree);
 
@@ -357,6 +377,7 @@ fn files_panel(s: &AppState, theme: &EditorTheme, layer: &mut Vec<El>) -> El {
 
 fn search_panel(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let search_input = TextInput::new(&s.vault_search.query)
@@ -396,18 +417,21 @@ fn search_panel(s: &AppState, theme: &EditorTheme) -> El {
         )
     };
 
-    let mut list = col().w_full().gap(10.0).pb(12.0);
+    let mut list = col()
+        .w_full()
+        .gap(t.sidebar.result_spacing)
+        .pb(t.panel.padding);
     for (fi, file_res) in s.vault_search.results.iter().enumerate() {
         let mut group = col()
             .key(format!("search-file-{fi}"))
             .w_full()
-            .gap(4.0)
+            .gap(t.sidebar.result_gap)
             .child(
                 row()
                     .w_full()
-                    .gap(6.0)
+                    .gap(t.sidebar.result_title_gap)
                     .center_y()
-                    .child(icon(&icons::FILE_TEXT, 13.0).color(theme.accent))
+                    .child(icon(&icons::FILE_TEXT, t.sidebar.result_icon).color(theme.accent))
                     .child(
                         text(file_res.title.clone())
                             .font(k.ty.ui_medium)
@@ -428,17 +452,13 @@ fn search_panel(s: &AppState, theme: &EditorTheme) -> El {
                 row()
                     .key(format!("search-hit-{fi}-{mi}"))
                     .w_full()
-                    .px(8.0)
-                    .py(5.0)
-                    .gap(8.0)
-                    .radius(6.0)
-                    .fill(c.layer_01)
+                    .surface(&t.sidebar.hit)
                     .center_y()
                     .child(
                         text(format!("{line_no}"))
                             .font(k.ty.small)
                             .color(c.text_faint)
-                            .min_w(22.0),
+                            .min_w(t.sidebar.hit_line_width),
                     )
                     .child(
                         text(m.text.trim().to_string())
@@ -461,18 +481,23 @@ fn search_panel(s: &AppState, theme: &EditorTheme) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(8.0)
-        .pb(8.0)
-        .gap(8.0)
+        .px(t.sidebar.body_padding)
+        .pb(t.sidebar.body_padding)
+        .gap(t.sidebar.body_gap)
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(t.sidebar.header_gap)
                 .center_y()
                 .child(col().grow(1.0).min_w(0.0).child(search_input))
                 .child(case_btn),
         )
-        .child(text(summary).font(k.ty.small).color(c.text_faint).px(2.0))
+        .child(
+            text(summary)
+                .font(k.ty.small)
+                .color(c.text_faint)
+                .px(theme.sp(Space::S1)),
+        )
         .child(
             col()
                 .key("vault-search-scroll")
@@ -498,6 +523,7 @@ fn vault_switcher_menu(
     layer: &mut Vec<El>,
 ) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let trigger = k.interactive(
@@ -505,14 +531,14 @@ fn vault_switcher_menu(
             .key("sidebar-vault-switcher")
             .shrink()
             .min_w(0.0)
-            .px(6.0)
-            .py(4.0)
-            .ml(-6.0)
-            .radius(6.0)
-            .gap(4.0)
+            .px(t.sidebar.switcher.padding_x)
+            .py(t.sidebar.switcher.padding_y)
+            .ml(-t.sidebar.switcher.padding_x)
+            .radius(t.sidebar.switcher.radius)
+            .gap(t.sidebar.switcher.gap)
             .center_y()
             .fill(if s.vault_menu_open {
-                c.layer_02
+                t.sidebar.switcher.fill
             } else {
                 rune::Color::TRANSPARENT
             })
@@ -523,7 +549,7 @@ fn vault_switcher_menu(
                     .color(c.text_base)
                     .truncate(),
             )
-            .child(icon(&glyphs::CHEVRON_DOWN, 12.0).color(c.icon_muted))
+            .child(icon(&glyphs::CHEVRON_DOWN, t.sidebar.switcher_icon).color(c.icon_muted))
             .on_press(|s: &mut AppState| {
                 s.vault_menu_open = !s.vault_menu_open;
                 if s.vault_menu_open {

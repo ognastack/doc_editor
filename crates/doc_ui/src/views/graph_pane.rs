@@ -9,7 +9,9 @@ use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 use crate::icons;
 use crate::state::AppState;
 use crate::state::graph::{GraphFilterKind, GraphPanel, GraphWhich, LiveView};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
+use doc_theme::{IconSize, R, Space};
 
 /// Key of the graph's drawing area.
 pub const GRAPH_CANVAS_KEY: &str = "graph-canvas";
@@ -18,8 +20,6 @@ const LABEL_CHARS: usize = 28;
 const NEIGHBOUR_LABELS: usize = 24;
 /// In a crowded graph with nothing pointed at, how many of the biggest hubs are named.
 const HUB_LABELS: usize = 12;
-/// The footer under the canvas: name, kind and address of the node pointed at.
-const FOOTER_HEIGHT: f32 = 58.0;
 
 /// One node as the drawing needs it (its place comes from [`LiveView`]).
 #[derive(Clone, Copy)]
@@ -52,9 +52,9 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
     let toolbar = row()
         .key("graph-toolbar")
         .w_full()
-        .px(8.0)
-        .py(6.0)
-        .gap(4.0)
+        .px(theme.t.graph.toolbar_padding_x)
+        .py(theme.t.graph.toolbar_padding_y)
+        .gap(theme.t.graph.toolbar_gap)
         .center_y()
         .child(depth_button(1, "1 step"))
         .child(depth_button(2, "2 steps"))
@@ -92,7 +92,7 @@ pub fn graph_view(s: &AppState, theme: &EditorTheme) -> El {
 
     if s.active_buffer().is_none() {
         return col().key("graph-pane").w_full().grow(1.0).min_h(0.0).child(
-            col().w_full().padding(16.0).child(
+            col().w_full().padding(theme.sp(Space::S8)).child(
                 text("Open a note to see how it connects")
                     .font(k.ty.text_small)
                     .color(c.text_faint),
@@ -109,15 +109,7 @@ fn graph_body(s: &AppState, which: GraphWhich, toolbar: El, theme: &EditorTheme)
     let c = &k.c;
     let panel = s.graph(which);
 
-    let colors = NodeColors {
-        note: theme.accent,
-        source: c.success.icon,
-        missing: theme.wikilink_missing,
-        site: c.warning.icon,
-        tag: c.text_muted,
-        edge: c.border_base,
-        bg: theme.sidebar_bg,
-    };
+    let colors = theme.t.graph.clone();
     let focus = panel.focus();
     let lit_set: Option<Vec<bool>> = focus.map(|f| {
         let mut v = vec![false; panel.graph.nodes.len()];
@@ -147,7 +139,7 @@ fn graph_body(s: &AppState, which: GraphWhich, toolbar: El, theme: &EditorTheme)
         .map(|(i, n)| DrawNode {
             radius: panel.radius(i),
             kind: n.kind,
-            color: colors.of(n.kind),
+            color: node_color(&colors, n.kind),
             lit: is_lit(i),
             center: n.path.is_some()
                 && n.path.as_deref() == s.active_buffer().map(|b| b.rel_path.as_path()),
@@ -172,7 +164,7 @@ fn graph_body(s: &AppState, which: GraphWhich, toolbar: El, theme: &EditorTheme)
         .w_full()
         .grow(1.0)
         .min_h(120.0)
-        .clip_rounded(0.0)
+        .clip_rounded(theme.radius(R::None))
         .label(match which {
             GraphWhich::Local => format!(
                 "Connections of {}",
@@ -290,15 +282,15 @@ fn graph_body(s: &AppState, which: GraphWhich, toolbar: El, theme: &EditorTheme)
             .color(if is_lit(i) {
                 if strong { c.text_base } else { c.text_muted }
             } else {
-                fade(c.text_faint, 0.5)
+                fade(c.text_faint, theme.t.graph.dim_label_fade)
             });
         // The open note's and the focused node's names sit on a patch of background, so they
         // stay readable over a dense tangle of lines.
         let label_el = if strong {
             label_el
-                .fill(fade(theme.sidebar_bg, 0.85))
-                .px(3.0)
-                .radius(3.0)
+                .fill(fade(theme.sidebar_bg, theme.t.graph.label_fade))
+                .px(theme.t.graph.label_padding_x)
+                .radius(theme.t.graph.label_radius)
         } else {
             label_el
         };
@@ -350,11 +342,11 @@ fn node_footer(s: &AppState, which: GraphWhich, idx: Option<usize>, theme: &Edit
     let frame = col()
         .key("graph-footer")
         .w_full()
-        .h(FOOTER_HEIGHT)
-        .px(10.0)
-        .py(6.0)
-        .gap(2.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted);
+        .h(theme.t.graph.footer_height)
+        .px(theme.sp(Space::S5))
+        .py(theme.sp(Space::S3))
+        .gap(theme.sp(Space::S1))
+        .rule(edges::TOP, theme.hairline(), c.border_muted);
     let Some(node) = idx.and_then(|i| s.graph(which).graph.nodes.get(i)) else {
         return frame.child(
             text("Point at a dot to see what it is. Click to open; drag to move and pin.")
@@ -381,9 +373,9 @@ fn node_footer(s: &AppState, which: GraphWhich, idx: Option<usize>, theme: &Edit
     let mut footer = frame
         .child(
             row()
-                .gap(6.0)
+                .gap(theme.sp(Space::S3))
                 .center_y()
-                .child(icon(&icons::GRAPH, 11.0).color(c.icon_muted))
+                .child(icon(&icons::GRAPH, theme.icon(IconSize::Xs)).color(c.icon_muted))
                 .child(
                     text(node.label.clone())
                         .font(k.ty.ui_medium)
@@ -407,26 +399,17 @@ fn node_footer(s: &AppState, which: GraphWhich, idx: Option<usize>, theme: &Edit
     footer
 }
 
-#[derive(Clone, Copy)]
-struct NodeColors {
-    note: Color,
-    source: Color,
-    missing: Color,
-    site: Color,
-    tag: Color,
-    edge: Color,
-    bg: Color,
-}
+/// What the graph is drawn with.
+type GraphLook = doc_theme::GraphTokens<Color>;
 
-impl NodeColors {
-    fn of(&self, kind: GraphNodeKind) -> Color {
-        match kind {
-            GraphNodeKind::Note => self.note,
-            GraphNodeKind::Source => self.source,
-            GraphNodeKind::MissingNote => self.missing,
-            GraphNodeKind::Site | GraphNodeKind::WebLink => self.site,
-            GraphNodeKind::Tag => self.tag,
-        }
+/// A node's colour, by its kind.
+fn node_color(g: &GraphLook, kind: GraphNodeKind) -> Color {
+    match kind {
+        GraphNodeKind::Note => g.note,
+        GraphNodeKind::Source => g.source,
+        GraphNodeKind::MissingNote => g.missing,
+        GraphNodeKind::Site | GraphNodeKind::WebLink => g.site,
+        GraphNodeKind::Tag => g.tag,
     }
 }
 
@@ -448,7 +431,7 @@ fn draw(
     nodes: &[DrawNode],
     edges: &[(usize, usize, GraphEdgeKind, bool)],
     dimmed: bool,
-    colors: &NodeColors,
+    colors: &GraphLook,
     accent: Color,
 ) -> Shape {
     let (pan, zoom) = (live.pan, live.zoom);
@@ -465,17 +448,21 @@ fn draw(
             continue;
         }
         let base = match kind {
-            GraphEdgeKind::Tagged | GraphEdgeKind::Web => fade(colors.edge, 0.55),
+            GraphEdgeKind::Tagged | GraphEdgeKind::Web => fade(colors.edge, colors.tag_edge_fade),
             _ => colors.edge,
         };
         let color = if touches {
-            fade(accent, 0.8)
+            fade(accent, colors.focus_edge_fade)
         } else if dimmed {
-            fade(base, 0.3)
+            fade(base, colors.dim_edge_fade)
         } else {
             base
         };
-        let width = if touches { 1.6 } else { 1.0 };
+        let width = if touches {
+            colors.focus_edge_width
+        } else {
+            colors.edge_width
+        };
         shape = shape.line(at(pos(a)), at(pos(b)), width, LineCap::Round, color);
     }
     for (i, n) in nodes.iter().enumerate() {
@@ -484,10 +471,10 @@ fn draw(
         let color = if n.lit || !dimmed {
             n.color
         } else {
-            fade(n.color, 0.25)
+            fade(n.color, colors.dim_node_fade)
         };
         if n.center {
-            shape = circle(shape, p, r + 3.5, fade(accent, 0.35));
+            shape = circle(shape, p, r + 3.5, fade(accent, colors.center_ring_fade));
         }
         shape = match n.kind {
             GraphNodeKind::Note => circle(shape, p, r, color),
@@ -497,7 +484,7 @@ fn draw(
                 circle(s, p, r - 1.5, color)
             }
             GraphNodeKind::MissingNote => {
-                let s = circle(shape, p, r, fade(color, 0.8));
+                let s = circle(shape, p, r, fade(color, colors.missing_fade));
                 circle(s, p, (r - 1.6).max(1.0), colors.bg)
             }
             GraphNodeKind::Site | GraphNodeKind::WebLink => {
@@ -600,18 +587,23 @@ pub fn vault_graph_view(s: &AppState, theme: &EditorTheme) -> El {
     let mut toolbar = row()
         .key("vault-graph-toolbar")
         .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(4.0)
+        .px(theme.t.graph.vault_toolbar_padding_x)
+        .py(theme.t.graph.vault_toolbar_padding_y)
+        .gap(theme.t.graph.toolbar_gap)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(search);
     if not_found {
         toolbar = toolbar.child(text("No match").font(k.ty.small).color(c.text_faint));
     }
     toolbar = toolbar
         .child(row().grow(1.0))
-        .child(text("Show").font(k.ty.small).color(c.text_faint).px(4.0))
+        .child(
+            text("Show")
+                .font(k.ty.small)
+                .color(c.text_faint)
+                .px(theme.sp(Space::S2)),
+        )
         .child(toggle(
             "Tags",
             filter.tags,
@@ -682,8 +674,8 @@ pub fn vault_graph_view(s: &AppState, theme: &EditorTheme) -> El {
         .child(
             row()
                 .w_full()
-                .px(10.0)
-                .py(4.0)
+                .px(theme.sp(Space::S5))
+                .py(theme.sp(Space::S2))
                 .child(text(counts).font(k.ty.small).color(c.text_faint)),
         )
 }

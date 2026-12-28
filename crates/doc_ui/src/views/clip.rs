@@ -5,10 +5,12 @@ use rune_kit::{Button, ButtonVariant, ControlSize, TextInput};
 
 use crate::state::AppState;
 use crate::state::clip::{CLIP_URL_INPUT_KEY, ClipMode};
+use crate::style::Styled;
 use crate::theme::EditorTheme;
 
 pub fn clip_modal(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let Some(dialog) = &s.dialogs.clip else {
         return col();
@@ -70,7 +72,7 @@ pub fn clip_modal(s: &AppState, theme: &EditorTheme) -> El {
 
     let mut field = col()
         .w_full()
-        .gap(6.0)
+        .gap(t.dialog.label_gap)
         .child(
             text(if selection { "Copied from" } else { "Address" })
                 .font(k.ty.text_xsmall_medium)
@@ -83,16 +85,13 @@ pub fn clip_modal(s: &AppState, theme: &EditorTheme) -> El {
 
     let card = col()
         .key("clip-card")
-        .w(480.0)
+        .w(t.dialog.clip_width)
         .max_w_full()
-        .padding(20.0)
-        .gap(16.0)
-        .radius(12.0)
-        .fill(c.surface_raised)
-        .border(1.0, c.border_base)
+        .surface(&t.dialog.surface)
+        .gap(t.dialog.fields_gap)
         .child(
             col()
-                .gap(2.0)
+                .gap(t.dialog.title_gap)
                 .child(text(title).font(k.ty.body_medium).color(c.text_base))
                 .child(text(subtitle).font(k.ty.small).color(c.text_muted)),
         )
@@ -101,7 +100,7 @@ pub fn clip_modal(s: &AppState, theme: &EditorTheme) -> El {
             row()
                 .w_full()
                 .justify_end()
-                .gap(8.0)
+                .gap(t.dialog.actions_gap)
                 .child(
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
@@ -130,7 +129,7 @@ pub fn clip_modal(s: &AppState, theme: &EditorTheme) -> El {
         .w_full()
         .h_full()
         .center()
-        .padding(24.0)
+        .padding(t.dialog.margin)
         .fill(c.scrim)
         .modal_trap()
         .on_press(|s: &mut AppState| {

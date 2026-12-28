@@ -11,6 +11,7 @@ use rune_kit::{
 use crate::icons;
 use crate::shortcuts::primary;
 use crate::state::{AppState, TabViewState};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use doc_kernel::DocumentBuffer;
 
@@ -118,7 +119,12 @@ pub fn note_code_editor(
         .placeholder("Start writing Markdown… Use [[Note Name]] to link notes.")
         .spans(wikilink_spans)
         .text_highlights(highlights)
+        .selection_color(theme.t.selection.bg)
         .layout_handle(&view.layout_handle);
+    let editor = match theme.t.selection.caret {
+        Some(caret) => editor.caret_color(caret),
+        None => editor,
+    };
 
     let editor = match window {
         None => editor
@@ -269,7 +275,7 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
         .placeholder("Find in note…")
         .leading_icon(k.glyph.search)
         .clear_button()
-        .width(Some(220.0))
+        .width(Some(theme.t.editor.find_input_width))
         .on_edit(|s: &mut AppState| &mut s.find.query)
         .on_change(|s: &mut AppState, tx: &mut Tx| {
             s.recompute_find_matches();
@@ -363,7 +369,7 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
 
     let find_row = row()
         .w_full()
-        .gap(6.0)
+        .gap(theme.t.editor.find_gap)
         .center_y()
         .child(toggle_replace)
         .child(find_input)
@@ -379,7 +385,7 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
                         c.text_muted
                     },
                 )
-                .min_w(58.0),
+                .min_w(theme.t.editor.find_count_width),
         )
         .child(prev_btn)
         .child(next_btn)
@@ -388,17 +394,17 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
     let mut bar = col()
         .key("find-replace-bar")
         .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(6.0)
+        .px(theme.t.editor.find_padding_x)
+        .py(theme.t.editor.find_padding_y)
+        .gap(theme.t.editor.find_gap)
         .fill(c.layer_01)
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(find_row);
 
     if s.find.replace_open {
         let replace_input = TextInput::new(&s.find.replacement)
             .placeholder("Replace with…")
-            .width(Some(220.0))
+            .width(Some(theme.t.editor.find_input_width))
             .on_edit(|s: &mut AppState| &mut s.find.replacement)
             .on_key_preview(
                 |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| match ev.key {
@@ -432,8 +438,8 @@ fn find_replace_bar(s: &AppState, theme: &EditorTheme) -> El {
 
         let replace_row = row()
             .w_full()
-            .pl(30.0)
-            .gap(6.0)
+            .pl(theme.t.editor.replace_indent)
+            .gap(theme.t.editor.find_gap)
             .center_y()
             .child(replace_input)
             .child(replace_btn)

@@ -11,7 +11,9 @@ use doc_markdown::diagram::{DIAGRAM_TEMPLATES, diagram_items, diagram_kind};
 
 use crate::state::AppState;
 use crate::state::diagrams::DiagramDraft;
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
+use doc_theme::Space;
 
 /// Key of window `key`'s source editor.
 pub fn diagram_editor_key(key: &str) -> String {
@@ -46,11 +48,16 @@ pub fn diagram_window_view(
         .position_by_path(note)
         .map(|i| &s.kernel.buffers.buffers[i]);
 
-    let mut title = row().items_center().gap(6.0).min_w(0.0).shrink().child(
-        text(format!("Diagram {}", draft.index + 1))
-            .font(k.ty.body_medium)
-            .color(c.text_base),
-    );
+    let mut title = row()
+        .items_center()
+        .gap(theme.sp(Space::S3))
+        .min_w(0.0)
+        .shrink()
+        .child(
+            text(format!("Diagram {}", draft.index + 1))
+                .font(k.ty.body_medium)
+                .color(c.text_base),
+        );
     title = title.child(
         text(format!("in {}", doc_storage::note_title(note)))
             .font(k.ty.text_small)
@@ -78,9 +85,9 @@ pub fn diagram_window_view(
         .key(format!("diagram-header-{key}"))
         .w_full()
         .items_center()
-        .gap(8.0)
-        .px(12.0)
-        .py(6.0)
+        .gap(theme.sp(Space::S4))
+        .px(theme.sp(Space::S6))
+        .py(theme.sp(Space::S3))
         .fill(theme.chrome_bg)
         .child(title)
         .child(col().grow(1.0))
@@ -89,7 +96,7 @@ pub fn diagram_window_view(
     let mut templates = row()
         .key(format!("diagram-templates-{key}"))
         .items_center()
-        .gap(2.0)
+        .gap(theme.sp(Space::S1))
         .min_w(0.0)
         .shrink()
         .clip_fade_x_edges(0.0, 12.0)
@@ -97,7 +104,7 @@ pub fn diagram_window_view(
             text("Start from")
                 .font(k.ty.text_small)
                 .color(c.text_muted)
-                .px(4.0),
+                .px(theme.sp(Space::S2)),
         );
     for (i, t) in DIAGRAM_TEMPLATES.iter().enumerate() {
         let tkey = key.to_owned();
@@ -120,11 +127,9 @@ pub fn diagram_window_view(
     }
     let template_bar = row()
         .w_full()
-        .h(34.0)
-        .px(10.0)
+        .bar(&theme.t.diagram.template_bar)
         .center_y()
-        .fill(theme.editor_bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(templates);
 
     let mut root = col()
@@ -145,10 +150,13 @@ pub fn diagram_window_view(
     let body = SplitPane::horizontal(
         draft.split_ratio,
         source_editor(key, draft, theme),
-        // The drawing fits its pane: its share of the window, less the card's margins.
+        // The drawing fits its pane: its share of the window, less its padding and the room
+        // the pane keeps on each side.
         drawing(
             &draft.edit.text,
-            (window_width * (1.0 - draft.split_ratio) - 48.0).max(200.0),
+            (window_width * (1.0 - draft.split_ratio)
+                - 2.0 * (theme.t.diagram.padding + theme.t.diagram.fit_margin))
+                .max(200.0),
             theme,
         ),
     )
@@ -169,7 +177,7 @@ fn item_bar(key: &str, source: &str, theme: &EditorTheme) -> Option<El> {
     let mut items = row()
         .key(format!("diagram-items-{key}"))
         .items_center()
-        .gap(2.0)
+        .gap(theme.sp(Space::S1))
         .min_w(0.0)
         .shrink()
         .clip_fade_x_edges(0.0, 12.0)
@@ -177,7 +185,7 @@ fn item_bar(key: &str, source: &str, theme: &EditorTheme) -> Option<El> {
             text("Add")
                 .font(k.ty.text_small)
                 .color(c.text_muted)
-                .px(4.0),
+                .px(theme.sp(Space::S2)),
         );
     for (i, item) in diagram_items(kind).iter().enumerate() {
         let ikey = key.to_owned();
@@ -198,11 +206,9 @@ fn item_bar(key: &str, source: &str, theme: &EditorTheme) -> Option<El> {
     Some(
         row()
             .w_full()
-            .h(36.0)
-            .px(10.0)
+            .bar(&theme.t.diagram.item_bar)
             .center_y()
-            .fill(theme.editor_bg)
-            .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+            .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
             .child(items),
     )
 }
@@ -249,9 +255,9 @@ fn banner(key: &str, draft: &DiagramDraft, theme: &EditorTheme) -> Option<El> {
         .key(format!("diagram-banner-{key}"))
         .w_full()
         .items_center()
-        .gap(8.0)
-        .px(12.0)
-        .py(6.0)
+        .gap(theme.sp(Space::S4))
+        .px(theme.sp(Space::S6))
+        .py(theme.sp(Space::S3))
         .fill(c.warning.bg)
         .child(
             text(message)
@@ -316,14 +322,18 @@ fn drawing(source: &str, max_width: f32, theme: &EditorTheme) -> El {
         .diagram_max_width(max_width)
         .diagram_min_scale(0.3);
     let content = match rune_kit::mermaid::try_render(source, &style) {
-        Ok(el) => col().w_full().items_center().padding(20.0).child(el),
+        Ok(el) => col()
+            .w_full()
+            .items_center()
+            .padding(theme.t.diagram.padding)
+            .child(el),
         Err(e) => {
             let reason = e.to_string();
             let reason = capitalize(&reason);
             col()
                 .w_full()
-                .padding(24.0)
-                .gap(6.0)
+                .padding(theme.t.diagram.message_padding)
+                .gap(theme.sp(Space::S3))
                 .child(
                     text("Nothing to draw yet")
                         .font(k.ty.body_medium)

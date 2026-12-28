@@ -13,6 +13,7 @@ doc_kernel = { path = "../doc_kernel" }
 doc_markdown = { path = "../doc_markdown" }
 doc_plugin_api = { path = "../doc_plugin_api" }
 doc_storage = { path = "../doc_storage" }
+doc_theme = { path = "../doc_theme" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "a2c59a478a24bd14e40f8fa09a563a23b5135cd9", features = ["native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "a2c59a478a24bd14e40f8fa09a563a23b5135cd9", default-features = false, features = ["syntax", "markdown", "mermaid", "math", "code-editor", "shell-layout", "menu", "extra-widgets"] }
 serde = { version = "1", features = ["derive"] }
@@ -21,3 +22,5 @@ urlencoding = "2"
 
 [dev-dependencies]
 tempfile = "3"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "2", default-features = false, features = ["full", "parsing", "visit", "printing"] }

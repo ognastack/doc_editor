@@ -8,13 +8,9 @@ use rune_kit::{Button, ButtonVariant, ControlSize, SegmentedControl, TextInput};
 use crate::icons;
 use crate::state::AppState;
 use crate::state::activity::{ActivityRow, SourceKind};
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
-
-/// Where a refusal's reason starts: under the entry's summary.
-const REASON_INDENT: f32 = TIME_WIDTH + SOURCE_WIDTH + 2.0 * ROW_GAP;
-const TIME_WIDTH: f32 = 42.0;
-const SOURCE_WIDTH: f32 = 172.0;
-const ROW_GAP: f32 = 8.0;
+use doc_theme::{IconSize, Space};
 
 /// Key of the window's note filter.
 pub const ACTIVITY_FILTER_KEY: &str = "activity-filter";
@@ -28,7 +24,11 @@ pub fn activity_window_view(s: &AppState, theme: &EditorTheme) -> El {
     let w = &s.activity;
     let k = &theme.kit;
     let c = &k.c;
-    let mut body = col().w_full().gap(2.0).px(14.0).py(10.0);
+    let mut body = col()
+        .w_full()
+        .gap(theme.sp(Space::S1))
+        .px(theme.sp(Space::S7))
+        .py(theme.sp(Space::S5));
     if let Some(error) = &w.read_error {
         body = body.child(
             text(format!("Part of the log couldn't be read: {error}"))
@@ -48,7 +48,12 @@ pub fn activity_window_view(s: &AppState, theme: &EditorTheme) -> El {
             body = body.child(entry_row(theme, r));
         }
     }
-    let mut footer = row().w_full().gap(8.0).center_y().px(14.0).py(4.0);
+    let mut footer = row()
+        .w_full()
+        .gap(theme.sp(Space::S4))
+        .center_y()
+        .px(theme.sp(Space::S7))
+        .py(theme.sp(Space::S2));
     let mut footer_used = false;
     if matching > rows.len() {
         footer_used = true;
@@ -168,12 +173,12 @@ fn toolbar(s: &AppState, theme: &EditorTheme) -> El {
     row()
         .key("activity-toolbar")
         .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(6.0)
+        .px(theme.sp(Space::S5))
+        .py(theme.sp(Space::S4))
+        .gap(theme.sp(Space::S3))
         .flex_wrap()
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+        .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(sources)
         .child(refusals)
         .child(filter)
@@ -187,12 +192,12 @@ fn confirm_clear(theme: &EditorTheme) -> El {
     row()
         .key("activity-confirm-clear")
         .w_full()
-        .px(14.0)
-        .py(8.0)
-        .gap(8.0)
+        .px(theme.t.panel.toolbar_padding_x)
+        .py(theme.t.panel.toolbar_padding_y)
+        .gap(theme.t.panel.toolbar_gap)
         .center_y()
         .fill(c.danger.bg)
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.danger.border)
+        .rule(edges::BOTTOM, theme.hairline(), c.danger.border)
         .child(
             text("Clear this vault's whole activity log? This can't be undone.")
                 .font(k.ty.text_small)
@@ -225,8 +230,8 @@ fn day_heading(theme: &EditorTheme, day: &str, key: u64) -> El {
     row()
         .key(format!("activity-day-{key}"))
         .w_full()
-        .pt(10.0)
-        .pb(4.0)
+        .pt(theme.sp(Space::S5))
+        .pb(theme.sp(Space::S2))
         .child(
             text(day.to_uppercase())
                 .font(k.ty.small_medium)
@@ -248,15 +253,15 @@ fn source_cell(theme: &EditorTheme, r: &ActivityRow) -> El {
             .truncate()
     };
     let cell = row()
-        .w(SOURCE_WIDTH)
-        .gap(4.0)
+        .w(theme.t.review.activity_source_width)
+        .gap(theme.sp(Space::S2))
         .center_y()
         .help(r.source.clone());
     match r.source_kind {
         SourceKind::You => cell.child(label(c.text_base)),
         SourceKind::Panel => cell.child(label(theme.accent)),
         SourceKind::Terminal => cell
-            .child(icon(&icons::TERMINAL, 12.0).color(c.icon_muted))
+            .child(icon(&icons::TERMINAL, theme.icon(IconSize::Sm)).color(c.icon_muted))
             .child(
                 text(r.source.clone())
                     .font(k.ty.text_small)
@@ -270,23 +275,33 @@ fn source_cell(theme: &EditorTheme, r: &ActivityRow) -> El {
 }
 
 fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
+    let rv = &theme.t.review;
+    // Where a refusal's reason starts: under the entry's summary.
+    let reason_indent =
+        rv.activity_time_width + rv.activity_source_width + 2.0 * rv.activity_row_gap;
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let refusal = r.reason.is_some();
-    let muted_danger = c.danger.fg.mix(c.text_muted, 0.35);
+    let muted_danger = c.danger.fg.mix(c.text_muted, theme.t.review.reason_mix);
     let note_color = match (&r.open, refusal) {
         (Some(_), _) => theme.accent,
         (None, true) => c.text_muted,
         (None, false) => c.text_faint,
     };
-    let mut note = row().shrink().min_w(0.0).gap(4.0).center_y().child(
-        text(r.note.clone())
-            .font(k.ty.text_small)
-            .color(note_color)
-            .shrink()
-            .min_w(0.0)
-            .truncate(),
-    );
+    let mut note = row()
+        .shrink()
+        .min_w(0.0)
+        .gap(theme.sp(Space::S2))
+        .center_y()
+        .child(
+            text(r.note.clone())
+                .font(k.ty.text_small)
+                .color(note_color)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        );
     if let Some(now) = &r.now_at {
         note = note.child(
             text(format!("(now {now})"))
@@ -302,13 +317,13 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
     }
     let mut line = row()
         .w_full()
-        .gap(ROW_GAP)
+        .gap(rv.activity_row_gap)
         .center_y()
         .child(
             text(r.time.clone())
                 .font(k.ty.mono)
                 .color(c.text_faint)
-                .w(TIME_WIDTH),
+                .w(rv.activity_time_width),
         )
         .child(source_cell(theme, r))
         .child(
@@ -324,15 +339,15 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
     let mut entry = col()
         .key(format!("activity-entry-{}", r.key))
         .w_full()
-        .px(6.0)
-        .py(4.0)
-        .radius(4.0)
-        .gap(2.0)
+        .px(t.review.entry_padding_x)
+        .py(t.review.entry_padding_y)
+        .radius(t.review.entry_radius)
+        .gap(t.review.entry_gap)
         .child(line);
     if let Some(reason) = &r.reason {
         entry = entry.child(
             // Under the summary: past the time, the source and their gaps.
-            row().w_full().child(row().w(REASON_INDENT)).child(
+            row().w_full().child(row().w(reason_indent)).child(
                 text(reason.clone())
                     .font(k.ty.small)
                     .color(muted_danger)
@@ -376,9 +391,9 @@ fn empty_state(s: &AppState, theme: &EditorTheme) -> El {
     col()
         .key("activity-empty")
         .w_full()
-        .pt(80.0)
-        .px(40.0)
-        .gap(8.0)
+        .pt(theme.sp(Space::S40))
+        .px(theme.sp(Space::S20))
+        .gap(theme.sp(Space::S4))
         .center()
         .child(text(title).font(k.ty.body_medium).color(c.text_base))
         .child(
@@ -398,9 +413,9 @@ fn footer_note(theme: &EditorTheme) -> El {
     row()
         .key("activity-footer")
         .w_full()
-        .px(14.0)
-        .py(6.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .px(theme.sp(Space::S7))
+        .py(theme.sp(Space::S3))
+        .rule(edges::TOP, theme.hairline(), c.border_muted)
         .child(
             text(
                 "Records what agents do through the editor only, not changes plugins make in \

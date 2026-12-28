@@ -12,7 +12,9 @@ use crate::insert_tools::INSERT_TOOLS;
 use crate::shortcuts::{alt_primary, primary, shift_primary};
 use crate::state::AppState;
 use crate::state::formatting::toolbar_state;
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
+use doc_theme::Space;
 
 /// The toolbar's buttons, for a note whose text is `text` with the cursor at `cursor`.
 /// `key` keeps element keys apart between windows; `editor` is the key of the editor the
@@ -66,11 +68,17 @@ pub fn format_toolbar(
             .build(k)
             .key(format!("fmt-{key}-{cmd}"))
     };
-    let gap = || col().w(1.0).h(16.0).mx(4.0).fill(c.border_muted);
+    let gap = || {
+        col()
+            .w(theme.t.toolbar.separator_width)
+            .h(theme.t.toolbar.separator_height)
+            .mx(theme.t.toolbar.separator_margin)
+            .fill(c.border_muted)
+    };
 
     row()
         .key(format!("format-toolbar-{key}"))
-        .gap(2.0)
+        .gap(theme.sp(Space::S1))
         .center_y()
         // In a narrow window the toolbar gives way and fades out at its right edge.
         .shrink()
@@ -301,12 +309,9 @@ pub fn table_bar(
         row()
             .key(format!("table-bar-{key}"))
             .w_full()
-            .h(32.0)
-            .px(10.0)
-            .gap(2.0)
+            .bar(&theme.t.toolbar.table)
             .center_y()
-            .fill(theme.chrome_bg)
-            .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted)
+            .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
             .clip_fade_x_edges(0.0, 16.0)
             .child(menu_btn("Row ▾", "Add or delete rows", "rows", rows, true))
             .child(menu_btn(

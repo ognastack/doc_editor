@@ -13,6 +13,7 @@ use crate::icons;
 use crate::plugin_ui;
 use crate::state::AppState;
 use crate::state::images::ImageSource;
+use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 
 /// Where a note preview is drawn, which decides what its links, checkboxes and scrolling act on.
@@ -64,6 +65,7 @@ pub fn note_preview_view(
     host: PreviewHost,
 ) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     // A viewer's scroll area is keyed by its note, so following a link starts at the top.
@@ -74,7 +76,7 @@ pub fn note_preview_view(
     let scale = 2.0_f32;
     let col_width = cx
         .layout_size(&scroll_key)
-        .map(|z| (z[0] - 64.0).max(200.0));
+        .map(|z| (z[0] - 2.0 * t.preview.padding_x).max(200.0));
 
     // Typing doesn't change the prepared document until it pauses (`state::typing`), so the
     // rendered preview is reused for every keystroke in between. Everything the content reads
@@ -84,7 +86,7 @@ pub fn note_preview_view(
         id.to_owned(),
         prepared.revision,
         col_width.map(f32::to_bits),
-        format!("{:?}", s.theme_mode()),
+        format!("{:?}", s.theme_key()),
         format!("{host:?}"),
         // Opening or folding one of this note's callouts redraws it (not other notes).
         callout_folds_of(s, id),
@@ -94,9 +96,9 @@ pub fn note_preview_view(
         let mut content_col = col()
             .key("doc-preview-content")
             .w_full()
-            .px(32.0)
-            .py(28.0)
-            .gap(12.0);
+            .px(t.preview.padding_x)
+            .py(t.preview.padding_y)
+            .gap(t.preview.gap);
 
         if !prepared.metadata.is_empty() {
             content_col = content_col.child(frontmatter_header_view(&prepared.metadata, theme));
@@ -175,13 +177,9 @@ pub fn note_preview_view(
                         col()
                             .key(format!("plugin-block-{block_id}"))
                             .w_full()
-                            .max_w(740.0)
+                            .max_w(t.preview.prose_width)
                             .self_center()
-                            .padding(14.0)
-                            .gap(6.0)
-                            .radius(10.0)
-                            .fill(c.layer_01)
-                            .border(1.0, theme.accent.alpha(0.35))
+                            .surface(&t.preview.plugin_block)
                             .child(
                                 text(format!("Plugin block ({lang} · {plugin_id})"))
                                     .font(k.ty.small_medium)
@@ -219,13 +217,13 @@ pub fn note_preview_view(
             row()
                 .key("disk-conflict-banner")
                 .w_full()
-                .px(14.0)
-                .py(8.0)
-                .gap(8.0)
+                .px(t.banner.padding_x)
+                .py(t.banner.padding_y)
+                .gap(t.banner.icon_gap)
                 .center_y()
                 .fill(c.warning.bg)
-                .border_sides([0.0, 0.0, 1.0, 0.0], c.warning.border)
-                .child(icon(&icons::REFRESH, 14.0).color(c.warning.icon))
+                .rule(edges::BOTTOM, theme.hairline(), c.warning.border)
+                .child(icon(&icons::REFRESH, t.banner.icon).color(c.warning.icon))
                 .child(
                     text("Changed on disk while its tab had unsaved edits: resolve it in the main window.")
                         .font(k.ty.text_small_medium)
@@ -237,19 +235,19 @@ pub fn note_preview_view(
         let banner = row()
             .key("disk-conflict-banner")
             .w_full()
-            .px(14.0)
-            .py(8.0)
-            .gap(10.0)
+            .px(t.banner.padding_x)
+            .py(t.banner.padding_y)
+            .gap(t.banner.gap)
             .center_y()
             .justify_between()
             .fill(c.warning.bg)
-            .border_sides([0.0, 0.0, 1.0, 0.0], c.warning.border)
+            .rule(edges::BOTTOM, theme.hairline(), c.warning.border)
             .child(
                 row()
-                    .gap(8.0)
+                    .gap(t.banner.icon_gap)
                     .center_y()
                     .shrink()
-                    .child(icon(&icons::REFRESH, 14.0).color(c.warning.icon))
+                    .child(icon(&icons::REFRESH, t.banner.icon).color(c.warning.icon))
                     .child(
                         text("File changed on disk while you had unsaved edits.")
                             .font(k.ty.text_small_medium)
@@ -259,7 +257,7 @@ pub fn note_preview_view(
             )
             .child(
                 row()
-                    .gap(6.0)
+                    .gap(t.banner.actions_gap)
                     .center_y()
                     .child(
                         Button::new("Reload from disk")
@@ -308,19 +306,15 @@ pub fn note_preview_view(
 
 fn frontmatter_header_view(meta: &NoteMetadata, theme: &EditorTheme) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
 
     let mut card = col()
         .key("preview-frontmatter")
         .w_full()
-        .max_w(740.0)
+        .max_w(t.preview.prose_width)
         .self_center()
-        .px(12.0)
-        .py(9.0)
-        .gap(7.0)
-        .radius(8.0)
-        .fill(c.layer_01.alpha(0.75))
-        .border(1.0, c.border_muted.alpha(0.65));
+        .surface(&t.preview.properties);
 
     // Render non-tag frontmatter properties as compact key: value pills
     let props: Vec<(&String, String)> = meta
@@ -332,16 +326,16 @@ fn frontmatter_header_view(meta: &NoteMetadata, theme: &EditorTheme) -> El {
         .collect();
 
     if !props.is_empty() {
-        let mut props_row = row().w_full().gap(6.0).flex_wrap().center_y();
+        let mut props_row = row()
+            .w_full()
+            .gap(t.preview.chip_spacing)
+            .flex_wrap()
+            .center_y();
         for (prop_key, prop_val) in props {
             props_row = props_row.child(
                 row()
                     .key(format!("fm-prop-{prop_key}"))
-                    .px(7.0)
-                    .py(2.0)
-                    .gap(4.0)
-                    .radius(5.0)
-                    .fill(c.layer_02)
+                    .surface(&t.preview.property)
                     .center_y()
                     .child(
                         text(format!("{prop_key}:"))
@@ -355,16 +349,16 @@ fn frontmatter_header_view(meta: &NoteMetadata, theme: &EditorTheme) -> El {
     }
 
     if !meta.tags.is_empty() {
-        let mut tags_row = row().w_full().gap(6.0).flex_wrap().center_y();
+        let mut tags_row = row()
+            .w_full()
+            .gap(t.preview.chip_spacing)
+            .flex_wrap()
+            .center_y();
         for tag in &meta.tags {
             tags_row = tags_row.child(
                 row()
                     .key(format!("fm-tag-{tag}"))
-                    .px(7.0)
-                    .py(2.0)
-                    .radius(999.0)
-                    .fill(theme.accent.alpha(0.14))
-                    .border(1.0, theme.accent.alpha(0.32))
+                    .surface(&t.preview.tag)
                     .center_y()
                     .child(
                         text(format!("#{tag}"))
@@ -624,16 +618,14 @@ fn chunk_el(
 
 /// A callout's colour and icon.
 fn callout_look(theme: &EditorTheme, kind: CalloutKind) -> (Color, &'static Icon) {
-    let c = &theme.kit.c;
+    let c = &theme.t.callout.colors;
     match kind {
-        CalloutKind::Note | CalloutKind::Info => (theme.accent, &icons::CALLOUT_INFO),
-        CalloutKind::Tip | CalloutKind::Success => (c.success.fg, &icons::CALLOUT_TIP),
-        CalloutKind::Important | CalloutKind::Example => {
-            (Color::srgb_u8(0xa7, 0x8b, 0xfa), &icons::CALLOUT_IMPORTANT)
-        }
-        CalloutKind::Warning | CalloutKind::Question => (c.warning.fg, &icons::CALLOUT_WARNING),
-        CalloutKind::Danger => (c.danger.fg, &icons::CALLOUT_DANGER),
-        CalloutKind::Quote => (c.text_muted, &icons::QUOTE),
+        CalloutKind::Note | CalloutKind::Info => (c.note, &icons::CALLOUT_INFO),
+        CalloutKind::Tip | CalloutKind::Success => (c.tip, &icons::CALLOUT_TIP),
+        CalloutKind::Important | CalloutKind::Example => (c.important, &icons::CALLOUT_IMPORTANT),
+        CalloutKind::Warning | CalloutKind::Question => (c.warning, &icons::CALLOUT_WARNING),
+        CalloutKind::Danger => (c.danger, &icons::CALLOUT_DANGER),
+        CalloutKind::Quote => (c.quote, &icons::QUOTE),
     }
 }
 
@@ -657,6 +649,8 @@ fn callout_el(
     notes: &PreviewNotes,
 ) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
+    let co = &t.callout;
     let (tone, glyph) = callout_look(theme, kind);
     let base = format!("{}/{title}", place.parent);
     let nth = {
@@ -674,9 +668,9 @@ fn callout_el(
     let mut header = row()
         .key(format!("callout-title-{id}-{path}"))
         .w_full()
-        .gap(8.0)
+        .gap(co.header_gap)
         .center_y()
-        .child(icon(glyph, 15.0).color(tone))
+        .child(icon(glyph, co.icon).color(tone))
         .child(
             text(title.to_owned())
                 .font(k.ty.ui_medium)
@@ -685,7 +679,7 @@ fn callout_el(
                 .grow(1.0),
         );
     if fold.is_some() {
-        let chevron = icon(&icons::CHEVRON_DOWN, 14.0).color(tone.alpha(0.8));
+        let chevron = icon(&icons::CHEVRON_DOWN, co.chevron).color(tone.alpha(co.chevron_alpha));
         header = header.child(if open {
             chevron
         } else {
@@ -695,18 +689,20 @@ fn callout_el(
             s.toggle_callout_fold(&fold_key);
         }));
     }
-    let inner_width = col_width.map(|w| (w - 30.0).max(160.0));
+    // The body's width: the column's, less the card's padding and border on both sides.
+    let inner_width = col_width
+        .map(|w| (w - 2.0 * (co.padding_x + t.border_width)).max(t.preview.min_text_width));
     let mut card = col()
         .key(format!("callout-{id}-{path}"))
         .w_full()
-        .max_w(740.0)
+        .max_w(t.preview.prose_width)
         .self_center()
-        .px(14.0)
-        .py(10.0)
-        .gap(6.0)
-        .radius(8.0)
-        .fill(tone.alpha(0.09))
-        .border(1.0, tone.alpha(0.32))
+        .px(co.padding_x)
+        .py(co.padding_y)
+        .gap(co.gap)
+        .radius(co.radius)
+        .fill(tone.alpha(co.fill_alpha))
+        .border(t.border_width, tone.alpha(co.border_alpha))
         .child(header);
     if open {
         for (i, seg) in body.iter().enumerate() {
@@ -771,32 +767,35 @@ fn footnotes_el(
 ) -> El {
     let k = &theme.kit;
     let c = &k.c;
+    let p = &theme.t.preview;
     let mut list = col()
         .key(format!("preview-footnotes-{id}"))
         .w_full()
-        .max_w(740.0)
+        .max_w(p.prose_width)
         .self_center()
-        .pt(14.0)
-        .gap(2.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .pt(p.footnote_padding_top)
+        .gap(p.footnote_spacing)
+        .rule(edges::TOP, theme.hairline(), c.border_muted)
         .child(
             text("Footnotes")
                 .font(k.ty.small_medium)
                 .color(c.text_muted),
         );
-    let width = col_width.map(|w| (w - 30.0).max(160.0));
+    // The text's width: the column's, less the number and the gap after it.
+    let width =
+        col_width.map(|w| (w - (p.footnote_number_width + p.footnote_gap)).max(p.min_text_width));
     for f in &prepared.footnotes {
         list = list.child(
             row()
                 .key(footnote_row_key(f.number))
                 .w_full()
-                .gap(6.0)
+                .gap(p.footnote_gap)
                 .child(
                     text(format!("{}.", f.number))
                         .font(k.ty.ui)
                         .color(c.text_muted)
-                        .w(24.0)
-                        .pt(2.0),
+                        .w(p.footnote_number_width)
+                        .pt(p.footnote_number_padding_top),
                 )
                 .child(col().grow(1.0).min_w(0.0).child(chunk_el(
                     s,

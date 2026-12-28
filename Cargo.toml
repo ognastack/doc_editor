@@ -4,6 +4,7 @@ members = [
     "crates/doc_storage",
     "crates/doc_web",
     "crates/doc_markdown",
+    "crates/doc_theme",
     "crates/doc_plugin_api",
     "crates/doc_plugin_sdk",
     "crates/doc_kernel",

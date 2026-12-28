@@ -6,6 +6,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, SegmentedControl, TextInput};
 
 use crate::icons;
 use crate::state::AppState;
+use crate::style::Styled;
 use crate::theme::EditorTheme;
 use crate::views::overlays::{backdrop_padding, fit_height};
 use crate::views::welcome::vault_display_path;
@@ -15,6 +16,7 @@ pub const NAME_INPUT_KEY: &str = "new-vault-name";
 
 pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
     let k = &theme.kit;
+    let t = &theme.t;
     let c = &k.c;
     let Some(dialog) = &s.dialogs.new_vault else {
         return col();
@@ -50,20 +52,15 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
 
     let location = row()
         .w_full()
-        .gap(8.0)
+        .gap(t.dialog.actions_gap)
         .center_y()
         .child(
             row()
                 .grow(1.0)
                 .min_w(0.0)
-                .px(10.0)
-                .py(7.0)
-                .radius(7.0)
-                .fill(c.layer_01)
-                .border(1.0, c.border_muted)
-                .gap(8.0)
+                .surface(&t.dialog.location)
                 .center_y()
-                .child(icon(&icons::FOLDER_OPEN, 14.0).color(c.icon_muted))
+                .child(icon(&icons::FOLDER_OPEN, t.row.icon).color(c.icon_muted))
                 .child(
                     text(vault_display_path(&dialog.parent))
                         .font(k.ty.small)
@@ -111,21 +108,21 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
 
     let mut name_section = col()
         .w_full()
-        .gap(6.0)
+        .gap(t.dialog.label_gap)
         .child(label("Name"))
         .child(name_input);
     if let Some(preview) = preview {
         name_section = name_section.child(preview);
     }
 
-    let pad = backdrop_padding(window_h);
+    let pad = backdrop_padding(theme, window_h);
     let body = col()
         .w_full()
-        .padding(20.0)
-        .gap(16.0)
+        .padding(t.dialog.body_padding)
+        .gap(t.dialog.fields_gap)
         .child(
             col()
-                .gap(2.0)
+                .gap(t.dialog.title_gap)
                 .child(text("New Vault").font(k.ty.body_medium).color(c.text_base))
                 .child(
                     text("A vault is a folder of Markdown notes, one for each project.")
@@ -137,14 +134,14 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
         .child(
             col()
                 .w_full()
-                .gap(6.0)
+                .gap(t.dialog.label_gap)
                 .child(label("Location"))
                 .child(location),
         )
         .child(
             col()
                 .w_full()
-                .gap(6.0)
+                .gap(t.dialog.label_gap)
                 .child(label("Start with"))
                 .child(template),
         )
@@ -152,7 +149,7 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
             row()
                 .w_full()
                 .justify_end()
-                .gap(8.0)
+                .gap(t.dialog.actions_gap)
                 .child(
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
@@ -173,13 +170,16 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
     // In a window too short for the whole dialog (a small extra window), it scrolls.
     let card = col()
         .key("new-vault-card")
-        .w(460.0)
+        .w(t.dialog.form_width)
         .max_w_full()
-        .max_h(fit_height(f32::MAX, window_h, 2.0 * pad, 120.0))
+        .max_h(fit_height(
+            f32::MAX,
+            window_h,
+            2.0 * pad,
+            t.dialog.min_height,
+        ))
         .min_h(0.0)
-        .radius(12.0)
-        .fill(c.surface_raised)
-        .border(1.0, c.border_base)
+        .boxed(&t.dialog.surface)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
