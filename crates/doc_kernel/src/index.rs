@@ -44,6 +44,8 @@ struct NoteEntry {
     /// When the note last changed: its file time when the index was built, then the time of
     /// the last upsert that changed its text.
     modified: Option<SystemTime>,
+    /// How many words the note has.
+    words: usize,
     /// Hash of the indexed text: tells a real change from a re-read, and recognises the
     /// note under a new name.
     content_hash: [u8; 32],
@@ -110,6 +112,16 @@ pub struct VaultIndex {
     modified_generation: u64,
     /// Goes up when what notes connect to changes; see [`VaultIndex::links_generation`].
     links_generation: u64,
+}
+
+/// A note as a list of recent notes shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentNote {
+    pub rel_path: PathBuf,
+    /// File stem.
+    pub title: String,
+    pub modified: Option<SystemTime>,
+    pub words: usize,
 }
 
 /// What a property table can see of one indexed note.
@@ -380,6 +392,37 @@ impl VaultIndex {
 
     pub fn note_count(&self) -> usize {
         self.notes.len()
+    }
+
+    /// How many words the vault's notes have in all.
+    pub fn total_words(&self) -> usize {
+        self.notes.values().map(|n| n.words).sum()
+    }
+
+    /// The `limit` notes changed last, newest first. Notes changed in the same minute are in
+    /// path order, so a list taken twice reads the same.
+    pub fn recent_notes(&self, limit: usize) -> Vec<RecentNote> {
+        let minute = |t: Option<SystemTime>| {
+            t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() / 60)
+        };
+        let mut notes: Vec<&NoteEntry> = self.notes.values().collect();
+        notes.sort_by(|a, b| {
+            minute(b.modified)
+                .cmp(&minute(a.modified))
+                .then_with(|| a.slash_lower.cmp(&b.slash_lower))
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        });
+        notes
+            .into_iter()
+            .take(limit)
+            .map(|n| RecentNote {
+                rel_path: n.rel_path.clone(),
+                title: n.title.clone(),
+                modified: n.modified,
+                words: n.words,
+            })
+            .collect()
     }
 
     pub fn notes_with_tag(&self, tag: &str) -> Vec<PathBuf> {
@@ -686,6 +729,7 @@ impl VaultIndex {
             tags,
             frontmatter: metadata.frontmatter,
             modified: None,
+            words: doc_storage::word_and_char_count(content).0,
             content_hash: doc_storage::content_hash(content),
         };
         self.notes.insert(rel_path, entry);
@@ -872,6 +916,40 @@ mod tests {
     use super::*;
     use doc_storage::MemoryStore;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn counts_words_and_lists_the_notes_changed_last() {
+        let store = MemoryStore::with_notes(
+            "Test",
+            [
+                ("b.md", "one two three"),
+                ("a.md", "four five"),
+                ("Dir/c.md", "six"),
+            ],
+        )
+        .unwrap();
+        let mut index = VaultIndex::build_from_store(&store).unwrap();
+        assert_eq!(index.total_words(), 6);
+        // Unchanged since they were read: in path order.
+        let titles = |i: &VaultIndex| {
+            i.recent_notes(10)
+                .into_iter()
+                .map(|n| n.title)
+                .collect::<Vec<_>>()
+        };
+        let first = titles(&index);
+        assert_eq!(first.len(), 3);
+        assert_eq!(titles(&index), first, "the same every time");
+        index.upsert_note("a.md".into(), "four five and more words");
+        assert_eq!(index.total_words(), 9);
+        let recent = index.recent_notes(2);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].title, "a", "edited last, first");
+        assert_eq!(recent[0].words, 5);
+        assert!(recent[0].modified.is_some());
+        index.remove_note(Path::new("b.md"));
+        assert_eq!(index.total_words(), 6);
+    }
 
     #[test]
     fn markdown_extension_notes_resolve_by_path_and_get_short_links() {

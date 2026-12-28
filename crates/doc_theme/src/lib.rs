@@ -11,7 +11,8 @@
 //!   the status bar, the editor and preview, syntax, the terminal, the graph, callouts…
 //!
 //! plus shape ([`RadiusScale`], [`SpaceScale`], [`Density`], [`Elevation`]), [`Typography`]
-//! and [`Motion`]. [`classic`] is the app's original look.
+//! and [`Motion`]. [`classic`] is the app's original look;
+//! [`modern`] builds on it with card panes, softer shapes and a dashboard.
 //!
 //! Themes are TOML files ([`parse`]) that build on one another and on Classic, worked out by
 //! [`resolve`] with the user's [`Prefs`] on top. Every value has a key ([`keys`]) taken from
@@ -31,7 +32,9 @@ mod tokens;
 pub mod visit;
 mod write;
 
-pub use builtin::{CLASSIC_ID, CLASSIC_TOML, classic, classic_doc};
+pub use builtin::{
+    CLASSIC_ID, CLASSIC_TOML, MODERN_ID, MODERN_TOML, classic, classic_doc, modern, modern_doc,
+};
 pub use color::{Rgba, Source, contrast, luminance, srgb_decode, srgb_encode};
 pub use contrast::{ContrastCheck, Shortfall, TEXT_FLOOR, check_contrast, keep_text_readable};
 pub use expr::{ColorExpr, Expr, MAX_EXPR_DEPTH, parse_color, shown};

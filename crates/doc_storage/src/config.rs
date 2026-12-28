@@ -83,8 +83,21 @@ pub enum CornerChoice {
     Round,
 }
 
-/// The theme a new install starts in.
-pub const FRESH_INSTALL_THEME: &str = "builtin:classic";
+/// Whether panes are flat or cards, over the theme's own choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneChoice {
+    /// As the theme has them (Classic flat, Modern cards).
+    #[default]
+    ThemeDefault,
+    /// Edge to edge, split by rules.
+    Flat,
+    /// Rounded cards with gutters between them.
+    Cards,
+}
+
+/// The theme a new install starts in (in the mode the system is in).
+pub const FRESH_INSTALL_THEME: &str = "builtin:modern";
 
 /// The theme a config from before themes keeps: the look it always had. Separate from
 /// [`FRESH_INSTALL_THEME`], so changing what new installs get never moves anyone's app.
@@ -116,6 +129,10 @@ where
         serde_json::Value::String(s) if !s.trim().is_empty() => s,
         _ => fresh_install_theme_id(),
     })
+}
+
+fn is_theme_default(p: &PaneChoice) -> bool {
+    *p == PaneChoice::ThemeDefault
 }
 
 /// [`AppearancePreferences::styles`], keeping only the names that are text.
@@ -186,6 +203,13 @@ pub struct AppearancePreferences {
     pub density: Option<DensityChoice>,
     #[serde(default, deserialize_with = "lenient")]
     pub corners: CornerChoice,
+    /// Flat or card panes; unset (the default), the theme's own.
+    #[serde(
+        default,
+        skip_serializing_if = "is_theme_default",
+        deserialize_with = "lenient"
+    )]
+    pub panes: PaneChoice,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -235,6 +259,7 @@ impl Default for AppearancePreferences {
             accent: None,
             density: None,
             corners: CornerChoice::Default,
+            panes: PaneChoice::ThemeDefault,
             ui_font: None,
             mono_font: None,
             editor_font_size: None,
@@ -1607,6 +1632,87 @@ mod tests {
         assert_eq!(partial.appearance.mode, AppearanceMode::System);
         assert_eq!(partial.appearance.theme, FRESH_INSTALL_THEME);
         assert_eq!(partial.appearance.accent.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn the_pane_choice_reads_leniently_and_is_written_only_when_chosen() {
+        for (raw, want) in [
+            (r#""flat""#, PaneChoice::Flat),
+            (r#""cards""#, PaneChoice::Cards),
+            (r#""theme_default""#, PaneChoice::ThemeDefault),
+            (r#""bubbles""#, PaneChoice::ThemeDefault),
+            ("7", PaneChoice::ThemeDefault),
+            ("null", PaneChoice::ThemeDefault),
+        ] {
+            let cfg = AppConfig::from_json(&format!(
+                r#"{{"appearance":{{"theme":"builtin:classic","panes":{raw}}}}}"#
+            ))
+            .unwrap();
+            assert_eq!(cfg.appearance.panes, want, "{raw}");
+            assert_eq!(cfg.appearance.theme, "builtin:classic", "the rest is kept");
+        }
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.appearance.panes, PaneChoice::ThemeDefault);
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert!(!text.contains("panes"), "{text}");
+        cfg.appearance.panes = PaneChoice::Cards;
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert!(text.contains(r#""panes":"cards""#), "{text}");
+        assert_eq!(
+            AppConfig::from_json(&text).unwrap().appearance.panes,
+            PaneChoice::Cards
+        );
+    }
+
+    /// The pane choice is an appearance setting: saved with the appearance only, and kept
+    /// when the rest of the config is saved by another window.
+    #[test]
+    fn the_pane_choice_is_saved_with_the_appearance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut other = AppConfig::default();
+        other.view_mode = ViewMode::Editor;
+        other.save_to(&path).unwrap();
+        let mut mine = AppConfig::default();
+        mine.view_mode = ViewMode::Preview;
+        mine.appearance.panes = PaneChoice::Flat;
+        mine.save_appearance_to(&path).unwrap();
+        let disk = AppConfig::load_from(&path).unwrap();
+        assert_eq!(disk.appearance.panes, PaneChoice::Flat);
+        assert_eq!(
+            disk.view_mode,
+            ViewMode::Editor,
+            "only the appearance was written"
+        );
+    }
+
+    /// New installs start in Modern following the system; a config from before themes keeps
+    /// Classic in its mode; a config that chose a theme keeps it.
+    #[test]
+    fn which_theme_each_config_starts_in() {
+        assert_eq!(FRESH_INSTALL_THEME, "builtin:modern");
+        assert_eq!(LEGACY_THEME, "builtin:classic");
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = AppConfig::load_from(&dir.path().join("none.json")).unwrap();
+        assert_eq!(fresh.appearance.theme, "builtin:modern");
+        assert_eq!(fresh.appearance.mode, AppearanceMode::System);
+        assert_eq!(AppConfig::default().appearance.theme, "builtin:modern");
+
+        let old = AppConfig::from_json(r#"{"theme":"Light","view_mode":"Editor"}"#).unwrap();
+        assert_eq!(old.appearance.theme, "builtin:classic");
+        assert_eq!(old.appearance.mode, AppearanceMode::Light);
+        let older = AppConfig::from_json(r#"{"view_mode":"Editor"}"#).unwrap();
+        assert_eq!(older.appearance.theme, "builtin:classic");
+        assert_eq!(older.appearance.mode, AppearanceMode::Dark);
+
+        for chosen in ["builtin:classic", "builtin:modern", "user:ink"] {
+            let cfg = AppConfig::from_json(&format!(
+                r#"{{"appearance":{{"theme":"{chosen}","mode":"Dark"}}}}"#
+            ))
+            .unwrap();
+            assert_eq!(cfg.appearance.theme, chosen);
+            assert_eq!(cfg.appearance.mode, AppearanceMode::Dark);
+        }
     }
 
     #[test]

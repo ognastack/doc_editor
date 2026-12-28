@@ -418,7 +418,13 @@ pub enum PanelStyle {
 plain_group! {
     /// Side panes (backlinks, tags, agent, graph).
     pub struct PanelTokens {
+        /// Flat panes, or rounded cards on the page with gutters between them.
         value style: PanelStyle,
+        /// A card pane's corners (a radius step, so the Corners choice applies), its edge, and
+        /// the gutter between card panes and around them.
+        value card_radius: f32,
+        value card_border_width: f32,
+        dim gutter: f32,
         /// A pane's header row.
         dim header_height: f32,
         dim header_padding_x: f32,
@@ -922,6 +928,20 @@ group! {
         value action_icon: f32,
         /// Room around the card.
         dim padding: f32,
+        /// Whether an open vault with no note open shows a dashboard of cards (recent notes,
+        /// quick actions, the vault's numbers and tags) in place of an empty editor.
+        value dashboard: bool,
+        /// The dashboard: its widest, the gaps between its cards, a card, a quick action's
+        /// tile, a number's size, and a recent note's row.
+        dim dashboard_width: f32,
+        dim dashboard_gap: f32,
+        group tile: BoxStyle<C>,
+        group action: BoxStyle<C>,
+        value tile_icon: f32,
+        group stat_icon_box: BoxStyle<C>,
+        value stat_size: f32,
+        value stat_weight: f32,
+        group note_row: BoxStyle<C>,
     }
 }
 
