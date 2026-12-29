@@ -46,6 +46,7 @@ pub fn agent_view(s: &AppState, theme: &EditorTheme) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(status_bar(s, theme))
+        .children(web_sources_strip(s, theme))
         .child(body);
     if !s.agent.changes.is_empty() {
         pane = pane.child(changes_section(s, theme));
@@ -548,8 +549,7 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
                         .font(k.ty.small)
                         .color(c.text_faint),
                 )
-                .children((running && s.agent.editor_tools).then(|| editor_tools_chip(theme)))
-                .children(web_sources_chip(s, theme)),
+                .children((running && s.agent.editor_tools).then(|| editor_tools_chip(theme))),
         )
         .child(actions)
 }
@@ -578,15 +578,17 @@ fn editor_tools_chip(theme: &EditorTheme) -> El {
         )
 }
 
-/// The header's "Read N web sources" chip: the session read notes clipped from the web.
-/// Its tooltip lists them; pressing it shows the activity log.
-fn web_sources_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
+/// "Read N web sources" under the panel's header: the session read notes clipped from the
+/// web (with "· Asks first" when that makes its changes wait). Its tooltip lists them;
+/// pressing it shows the activity log. A strip of its own, so the header's name and chips
+/// keep their room.
+fn web_sources_strip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     let reads = s.web_reads(ExposureKey::Panel);
     if reads.is_empty() {
         return None;
     }
     let k = &theme.kit;
-    let t = &theme.t;
+    let c = &k.c;
     let n = reads.len();
     let mut label = format!("Read {n} web source{}", if n == 1 { "" } else { "s" });
     if s.asks_because_web(ExposureKey::Panel) {
@@ -596,17 +598,21 @@ fn web_sources_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
         k.interactive(
             row()
                 .key("agent-web-sources")
-                .chip(&t.chip)
-                .fill(k.c.warning.bg)
+                .w_full()
+                .px(theme.sp(Space::S6))
+                .py(theme.sp(Space::S2))
+                .gap(theme.sp(Space::S3))
                 .center_y()
-                .shrink()
-                .min_w(0.0)
+                .fill(c.warning.bg)
+                .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
                 .child(
                     text(label)
-                        .font(k.ty.small)
-                        .color(k.c.warning.fg)
+                        .font(k.ty.small_medium)
+                        .color(c.warning.fg)
                         .truncate(),
                 )
+                .child(row().grow(1.0).min_w(0.0))
+                .child(text("Activity").font(k.ty.small).color(c.text_muted))
                 .help(web_reads_help(
                     "This session's agent read notes clipped from the web",
                     reads,
