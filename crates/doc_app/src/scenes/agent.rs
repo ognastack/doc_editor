@@ -991,9 +991,11 @@ pub fn scene_agent_web_permission(s: &mut AppState) {
     s.status_message = None;
 }
 
-/// The access settings with "Ask once an agent has read web content" (on by default).
+/// The access settings with "Ask once an agent has read web content" turned off (it is on
+/// by default, as every other access scene shows).
 pub fn scene_agent_access_ask_web(s: &mut AppState) {
     access_scene_base(s, ApiAccess::ReadWrite);
+    s.set_asks_after_web(false);
     s.status_message = None;
 }
 
@@ -1045,6 +1047,46 @@ pub fn scene_agent_activity_web(s: &mut AppState) {
     s.open_agent_activity();
 }
 
+/// [`scene_agent_web_sources`] in the light theme.
+pub fn scene_agent_web_sources_light(s: &mut AppState) {
+    scene_agent_web_sources(s);
+    s.kernel.config.appearance.mode = ThemeMode::Light.into();
+}
+
+/// [`scene_agent_web_ask`] in the light theme.
+pub fn scene_agent_web_ask_light(s: &mut AppState) {
+    scene_agent_web_ask(s);
+    s.kernel.config.appearance.mode = ThemeMode::Light.into();
+}
+
+/// The web sources strip in a narrow Agent panel: the count is cut short, "Asks first" stays.
+pub fn scene_agent_web_sources_narrow(s: &mut AppState) {
+    web_session_base(s, 3);
+    s.layout.backlinks_ratio = 0.86;
+}
+
+/// The review window with a change that waits because the agent read web content: the
+/// list marks it and the change says why.
+pub fn scene_agent_review_web(s: &mut AppState) {
+    scene_agent_web_ask(s);
+    s.windows.registry = WindowRegistry::default();
+    s.open_review_window(None);
+    if let Some(id) = s.proposals.items.first().map(|p| p.id) {
+        s.select_proposal(id);
+    }
+    s.status_message = None;
+}
+
+/// The activity log's web reads alone, after terminal tools read two clippings: its
+/// "Terminal tools: start afresh" button (capture with `--window win-1`).
+pub fn scene_agent_activity_web_terminal(s: &mut AppState) {
+    activity_scene_base(s);
+    s.set_api_access(ApiAccess::ReadWrite);
+    read_web_sources(s, &doc_kernel::ActivitySource::api(Some("doc")), 2);
+    s.open_agent_activity_web();
+    s.status_message = None;
+}
+
 pub(super) const SCENES: &[Scene] = &[
     ("agent-review", scene_agent_review),
     ("agent-review-refused", scene_agent_review_refused),
@@ -1083,4 +1125,12 @@ pub(super) const SCENES: &[Scene] = &[
     ("agent-access-ask-web", scene_agent_access_ask_web),
     ("agent-web-status", scene_agent_web_status),
     ("agent-activity-web", scene_agent_activity_web),
+    ("agent-web-sources-light", scene_agent_web_sources_light),
+    ("agent-web-ask-light", scene_agent_web_ask_light),
+    ("agent-web-sources-narrow", scene_agent_web_sources_narrow),
+    ("agent-review-web", scene_agent_review_web),
+    (
+        "agent-activity-web-terminal",
+        scene_agent_activity_web_terminal,
+    ),
 ];
