@@ -30,9 +30,9 @@ pub use bridge::{
     toggle_checkbox_in_source,
 };
 pub use clip::{
-    CLIP_KIND_EXCERPT, CLIP_KIND_KEY, ClipError, ClipSource, Clipping, MAX_CLIP_DEPTH,
-    MAX_CLIP_HTML, SOURCE_URL_KEY, clean_tag, clip_file_stem, clip_page, clip_selection,
-    source_note, source_tag, text_to_html,
+    CLIP_KIND_EXCERPT, CLIP_KIND_KEY, CLIPPED_KEY, ClipError, ClipMarks, ClipSource, Clipping,
+    MAX_CLIP_DEPTH, MAX_CLIP_HTML, SOURCE_URL_KEY, clean_tag, clip_file_stem, clip_marks,
+    clip_page, clip_selection, is_invisible_char, source_note, source_tag, text_to_html,
 };
 pub use html_block::{HtmlBlock, HtmlBlockKind, find_html_blocks};
 pub use line_stats::line_stats;

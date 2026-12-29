@@ -95,6 +95,8 @@ pub struct WorkspaceKernel {
     pub activity: crate::activity::ActivityLog,
     /// Plugins' themes (from the plugin host) and the drawn theme's values (for plugins).
     pub plugin_look: crate::themes::PluginLook,
+    /// The vault's web notes (`provenance.rs`), valid while their key stays put.
+    pub(crate) web_cache: crate::provenance::WebCache,
 }
 
 impl Default for WorkspaceKernel {
@@ -126,6 +128,7 @@ impl WorkspaceKernel {
             disk_stats: Default::default(),
             activity: Default::default(),
             plugin_look: Default::default(),
+            web_cache: Default::default(),
         }
     }
 
@@ -1558,6 +1561,18 @@ mod tests {
         assert!(!is_visible_vault_file(store, &secret));
         assert!(!is_visible_vault_file(store, &root.join(".git/c.png")));
         assert!(!is_visible_vault_file(store, Path::new("img/b.png")));
+        // Addresses the preview could be handed as paths are never vault files (so never
+        // loaded): web, protocol-relative, file and UNC ones.
+        for url in [
+            "http://127.0.0.1:9/x.png",
+            "https://evil.example/x.png?q=secret",
+            "//evil.example/x.png",
+            "file:///etc/passwd",
+            "\\\\server\\share\\x.png",
+            "//server/share/x.png",
+        ] {
+            assert!(!is_visible_vault_file(store, Path::new(url)), "{url}");
+        }
         // A symlink out of the vault is not followed.
         #[cfg(unix)]
         {

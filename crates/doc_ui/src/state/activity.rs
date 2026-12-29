@@ -55,6 +55,8 @@ pub struct ActivityWindow {
     pub read_error: Option<String>,
     pub source: SourceFilter,
     pub refusals_only: bool,
+    /// Only reads of notes clipped from the web, and changes made after one.
+    pub web_only: bool,
     /// Text the note paths shown must contain.
     pub filter: TextEdit,
     /// How many matching entries are drawn, and for which filters (other filters draw the
@@ -79,6 +81,7 @@ impl Default for ActivityWindow {
             read_error: None,
             source: SourceFilter::All,
             refusals_only: false,
+            web_only: false,
             filter: TextEdit::new(""),
             shown: (ActivityFilter::default(), ACTIVITY_PAGE),
             confirm_clear: false,
@@ -93,6 +96,7 @@ impl ActivityWindow {
         ActivityFilter {
             source: self.source,
             refusals_only: self.refusals_only,
+            web_only: self.web_only,
             text: self.filter.text.clone(),
         }
     }
@@ -116,6 +120,12 @@ impl ActivityWindow {
     /// Show refusals only, or everything (from one page again).
     pub fn toggle_refusals_only(&mut self) {
         self.refusals_only = !self.refusals_only;
+        self.shown = (self.filter(), ACTIVITY_PAGE);
+    }
+
+    /// Show web reads (and changes made after one) only, or everything.
+    pub fn toggle_web_only(&mut self) {
+        self.web_only = !self.web_only;
         self.shown = (self.filter(), ACTIVITY_PAGE);
     }
 
@@ -173,6 +183,8 @@ pub struct ActivityRow {
     pub lines: Option<String>,
     /// A refusal's reason, in words.
     pub reason: Option<String>,
+    /// An agent's change made after it read web content in the same session.
+    pub after_web: bool,
     /// The row's stable key.
     pub key: u64,
 }
@@ -233,6 +245,7 @@ pub fn action_label(action: ActivityAction) -> &'static str {
         ActivityAction::Rejected => "rejected a change to",
         ActivityAction::Expired => "got no answer in time to change",
         ActivityAction::Withdrawn => "withdrew a change to",
+        ActivityAction::ReadWeb => "read web source",
         ActivityAction::Other => "changed",
     }
 }
@@ -318,9 +331,16 @@ impl AppState {
     /// Add an entry to the open vault's log (written at the next [`Self::flush_activity`]),
     /// and to the window's list if it is loaded. An agent's write that changed nothing is
     /// left out.
-    pub(crate) fn log_activity(&mut self, entry: ActivityEntry) {
+    pub(crate) fn log_activity(&mut self, mut entry: ActivityEntry) {
         if entry.is_no_op() {
             return;
+        }
+        // A change from a session that read web content says so.
+        if entry.is_agent_change()
+            && super::web_exposure::ExposureKey::of(&entry.source)
+                .is_some_and(|key| !self.web_reads(key).is_empty())
+        {
+            entry.after_web = true;
         }
         self.kernel.activity.record(entry.clone());
         if self.activity.focused && self.activity_window_showing() {
@@ -398,6 +418,15 @@ impl AppState {
         self.activity.confirm_clear = false;
         self.open_window(WindowContent::AgentActivity);
         self.reload_activity();
+    }
+
+    /// The activity log showing web reads, and changes made after one (from the panel's
+    /// strip and the status bar's count).
+    pub fn open_agent_activity_web(&mut self) {
+        self.open_agent_activity();
+        if self.has_vault() && !self.activity.web_only {
+            self.activity.toggle_web_only();
+        }
     }
 
     /// Read the open vault's log again (the current file; the older one too if it was
@@ -488,6 +517,7 @@ impl AppState {
                     vault: w.vault.clone(),
                     source: w.source,
                     refusals_only: w.refusals_only,
+                    web_only: w.web_only,
                     ..Default::default()
                 };
                 false
@@ -573,6 +603,7 @@ impl AppState {
                 open,
                 lines,
                 reason: e.reason.map(|r| reason_label(r).to_owned()),
+                after_web: e.after_web,
                 key: *seq,
             });
         }

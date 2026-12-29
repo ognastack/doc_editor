@@ -299,6 +299,15 @@ fn proposal_list_item(theme: &EditorTheme, p: &Proposal, selected: bool) -> El {
                 .gap(theme.sp(Space::S3))
                 .center_y()
                 .child(text(lines).font(k.ty.mono).color(c.text_faint))
+                .children(p.because_web.then(|| {
+                    text("After a web source")
+                        .font(k.ty.small)
+                        .color(c.warning.fg)
+                        .truncate()
+                        .min_w(0.0)
+                        .help(crate::state::proposals::BECAUSE_WEB)
+                        .key(format!("review-proposal-{id}-web"))
+                }))
                 .child(row().grow(1.0).min_w(0.0))
                 .child(
                     text(if p.stale.is_some() {
@@ -940,7 +949,14 @@ fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
                     .color(c.text_faint)
                     .truncate()
                     .min_w(0.0),
-                ),
+                )
+                .children(p.because_web.then(|| {
+                    text(crate::state::proposals::BECAUSE_WEB)
+                        .font(k.ty.small)
+                        .color(c.warning.fg)
+                        .wrap()
+                        .key("review-proposal-web")
+                })),
         )
         .child(proposal_buttons(s, theme, p, "review", true));
     let mut body = col().w_full().pb(theme.sp(Space::S8));

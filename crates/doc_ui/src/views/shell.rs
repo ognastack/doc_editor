@@ -790,6 +790,72 @@ fn agent_refusals_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     )
 }
 
+/// "Agents read N web sources": agent sessions read notes clipped from the web (the panel's
+/// agent's and terminal tools'). Shown for terminal tools' reads, or the panel's while the
+/// Agent panel isn't showing (its strip says so there); pressing it shows the activity log's
+/// web reads.
+fn agent_web_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
+    use crate::state::web_exposure::ExposureKey;
+    if !s.has_vault() {
+        return None;
+    }
+    let terminal = s.web_reads(ExposureKey::Terminal);
+    let panel_shown = s.agent_pane_showing();
+    let mut reads: Vec<crate::state::web_exposure::WebRead> = if panel_shown {
+        Vec::new()
+    } else {
+        s.web_reads(ExposureKey::Panel).to_vec()
+    };
+    for r in terminal {
+        if !reads.iter().any(|x| x.path == r.path) {
+            reads.push(r.clone());
+        }
+    }
+    if reads.is_empty() {
+        return None;
+    }
+    let k = &theme.kit;
+    let t = &theme.t;
+    let c = &k.c;
+    let n = reads.len();
+    let resets = if terminal.is_empty() {
+        "Since the agent started; it starts afresh with a new conversation."
+    } else {
+        "Since the vault opened, for terminal tools: they start afresh when you close the vault \
+         or press Start afresh in the activity log."
+    };
+    Some(
+        k.interactive(
+            row()
+                .key("status-agent-web")
+                .chip(&t.statusbar.chip)
+                .fill(c.warning.bg)
+                .shrink()
+                .min_w(0.0)
+                .child(
+                    text(format!(
+                        "Agents read {n} web source{}",
+                        if n == 1 { "" } else { "s" }
+                    ))
+                    .font(k.ty.small)
+                    .color(c.warning.fg)
+                    .truncate(),
+                )
+                .role("button")
+                .label(format!(
+                    "Agents read {n} web source{}: show activity",
+                    if n == 1 { "" } else { "s" }
+                ))
+                .help(crate::views::agent_pane::web_reads_help(
+                    "Agents read notes clipped from the web",
+                    &reads,
+                    resets,
+                ))
+                .on_press(|s: &mut AppState| s.open_agent_activity_web()),
+        ),
+    )
+}
+
 fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let t = &theme.t;
@@ -847,6 +913,7 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
         .gap(t.statusbar.group_gap)
         .center_y()
         .shrink()
+        .min_w(0.0)
         .child(
             row()
                 .gap(t.statusbar.chip.gap)
@@ -881,6 +948,9 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
         left_group = left_group.child(chip);
     }
     if let Some(chip) = agent_refusals_chip(s, theme) {
+        left_group = left_group.child(chip);
+    }
+    if let Some(chip) = agent_web_chip(s, theme) {
         left_group = left_group.child(chip);
     }
     if let Some(chip) = agent_changes_chip(s, theme) {

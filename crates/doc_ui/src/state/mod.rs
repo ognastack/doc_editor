@@ -41,8 +41,11 @@ mod templates;
 pub mod terminal;
 mod typing;
 mod vault_ops;
+#[cfg(test)]
+mod web_trust_tests;
 pub use new_vault::NewVaultDialog;
 mod viewer;
+pub mod web_exposure;
 pub use viewer::{ViewerDoc, ViewerSource};
 mod windows;
 pub use windows::{PendingMain, tx_window};
@@ -244,6 +247,8 @@ pub struct AppState {
     /// An `editor.open` held for the next frame: at most one is answered per frame, so a
     /// caller can't flick the user's tabs (and run plugins' on-open hooks) many times a frame.
     pub api_deferred: Option<doc_api::Call>,
+    /// The notes clipped from the web each agent session read (`state::web_exposure`).
+    pub web_exposure: web_exposure::WebExposure,
     pub agent_detection_done: bool,
     /// Login-shell `PATH`, resolved once in the background (GUI launches get a minimal `PATH`).
     pub login_path: agent::LoginPath,
@@ -342,6 +347,7 @@ impl AppState {
             terminal: terminal::TerminalPanel::default(),
             api: None,
             api_deferred: None,
+            web_exposure: Default::default(),
             agent_detection_done: false,
             login_path: Arc::new(std::sync::OnceLock::new()),
             windows: Default::default(),

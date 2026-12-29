@@ -15,6 +15,7 @@ pub mod endpoint;
 pub mod methods;
 pub mod protocol;
 pub mod server;
+pub mod untrusted;
 
 pub use client::Client;
 pub use endpoint::{ENV_ENDPOINT, ENV_TOKEN, new_token};

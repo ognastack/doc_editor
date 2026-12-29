@@ -694,9 +694,20 @@ impl AgentHandle {
     }
 
     pub fn respond_read(&self, id: acp::RequestId, result: Result<String, acp::Error>) {
-        let result = result.and_then(|content| {
-            serde_json::to_value(acp::ReadTextFileResponse::new(content))
-                .map_err(|e| rpc_error(e.to_string()))
+        self.respond_read_with_meta(id, result.map(|content| (content, None)));
+    }
+
+    /// Answer `fs/read_text_file` with the file's text and, when given, `_meta` (what the
+    /// editor knows of the text, such as where it came from).
+    pub fn respond_read_with_meta(
+        &self,
+        id: acp::RequestId,
+        result: Result<(String, Option<acp::Meta>), acp::Error>,
+    ) {
+        let result = result.and_then(|(content, meta)| {
+            let mut response = acp::ReadTextFileResponse::new(content);
+            response.meta = meta;
+            serde_json::to_value(response).map_err(|e| rpc_error(e.to_string()))
         });
         self.shared.respond(id, result);
     }

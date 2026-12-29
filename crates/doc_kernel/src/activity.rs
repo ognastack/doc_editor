@@ -7,8 +7,11 @@
 //! removed, and short hashes of the text before and after. The user's own Revert and Keep all
 //! (and, in the review window, each part kept or undone), and what became of the changes the
 //! vault asked the user about (applied, rejected, expired, withdrawn), are recorded too, so the
-//! log reads as a history. Reads are not recorded (too many to be
-//! useful), nor are writes that changed nothing.
+//! log reads as a history. Reads are not recorded (too many to be useful), except an agent's
+//! first read of each note clipped from the web in a session ([`ActivityAction::ReadWeb`],
+//! with a short hash of the text read); a change an agent makes after reading web content in
+//! the same session is marked ([`ActivityEntry::after_web`]). Writes that changed nothing are
+//! not recorded.
 //!
 //! This module is data and logic only: the words the window shows for sources, actions and
 //! reasons are the UI's (`doc_ui::state::activity`).
@@ -129,8 +132,8 @@ impl ActivitySource {
         }
     }
 
-    /// The same source with its name cleaned (see [`clean_untrusted`]).
-    fn cleaned(self) -> ActivitySource {
+    /// The same source with its name cleaned (see [`clean_untrusted`]), as the log keeps it.
+    pub fn cleaned(self) -> ActivitySource {
         match self {
             ActivitySource::Panel { name } => ActivitySource::Panel {
                 name: clean_untrusted(&name, MAX_NAME),
@@ -180,6 +183,9 @@ pub enum ActivityAction {
     /// A change waiting for the user was given up by the agent (it stopped, or its caller
     /// stopped waiting): nothing changed.
     Withdrawn,
+    /// An agent read a note clipped from the web (its first read of that note in a
+    /// session); `after` is the short hash of the text it read.
+    ReadWeb,
     /// An action from a newer version.
     #[serde(other)]
     Other,
@@ -269,6 +275,9 @@ pub struct ActivityEntry {
     /// What a refused request tried (`note.edit`, `write`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempted: Option<String>,
+    /// An agent's change made after it read web content in the same session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_web: bool,
 }
 
 impl ActivityEntry {
@@ -296,7 +305,35 @@ impl ActivityEntry {
             after: after.map(short_hash),
             reason: None,
             attempted: None,
+            after_web: false,
         }
+    }
+
+    /// `source`'s first read in its session of `note`, clipped from the web; `hash` is the
+    /// short hash of the text it read, when known.
+    pub fn read_web(
+        time: DateTime<Utc>,
+        source: ActivitySource,
+        note: &Path,
+        hash: Option<String>,
+    ) -> ActivityEntry {
+        let mut e = Self::change(time, source, ActivityAction::ReadWeb, note, None, None);
+        e.after = hash;
+        e
+    }
+
+    /// Whether the entry is a change an agent made (not a refusal, a read, or the user's).
+    pub fn is_agent_change(&self) -> bool {
+        matches!(
+            self.action,
+            ActivityAction::Created
+                | ActivityAction::Edited
+                | ActivityAction::Appended
+                | ActivityAction::Replaced
+                | ActivityAction::Renamed
+                | ActivityAction::LinksUpdated
+                | ActivityAction::Captured
+        ) && !matches!(self.source, ActivitySource::User | ActivitySource::Unknown)
     }
 
     /// A rename of a note from `from` to `to`.
@@ -328,6 +365,7 @@ impl ActivityEntry {
             after: None,
             reason: Some(reason),
             attempted: Some(attempted.to_owned()),
+            after_web: false,
         }
         .cleaned()
     }
@@ -497,11 +535,14 @@ pub enum SourceFilter {
     Terminal,
 }
 
-/// The window's filters: by source, refusals only, and text in the note's path.
+/// The window's filters: by source, refusals only, web reads only, and text in the note's
+/// path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActivityFilter {
     pub source: SourceFilter,
     pub refusals_only: bool,
+    /// Reads of notes clipped from the web, and changes made after one.
+    pub web_only: bool,
     pub text: String,
 }
 
@@ -511,12 +552,16 @@ impl ActivityFilter {
         ActivityMatcher {
             source: self.source,
             refusals_only: self.refusals_only,
+            web_only: self.web_only,
             needle: self.text.trim().to_lowercase(),
         }
     }
 
     pub fn is_active(&self) -> bool {
-        self.source != SourceFilter::All || self.refusals_only || !self.text.trim().is_empty()
+        self.source != SourceFilter::All
+            || self.refusals_only
+            || self.web_only
+            || !self.text.trim().is_empty()
     }
 }
 
@@ -525,6 +570,7 @@ impl ActivityFilter {
 pub struct ActivityMatcher {
     source: SourceFilter,
     refusals_only: bool,
+    web_only: bool,
     needle: String,
 }
 
@@ -541,6 +587,7 @@ impl ActivityMatcher {
         let in_path = |p: &str| p.to_lowercase().contains(&self.needle);
         source
             && (!self.refusals_only || e.is_refusal())
+            && (!self.web_only || e.action == ActivityAction::ReadWeb || e.after_web)
             && (self.needle.is_empty()
                 || in_path(&e.note)
                 || e.from.as_deref().is_some_and(in_path)
@@ -1031,6 +1078,34 @@ mod tests {
         assert!(line.contains("\"reason\":\"read_only\""), "{line}");
         assert_eq!(ActivityEntry::from_line(&line), Some(refused.clone()));
 
+        // A web read, and a change made after one, keep their marks; others don't write one.
+        let read = ActivityEntry::read_web(
+            refused.time,
+            ActivitySource::PanelMcp {
+                name: "Gemini".into(),
+            },
+            Path::new("Sources/Acme.md"),
+            Some(short_hash("page")),
+        );
+        let line = read.to_line();
+        assert!(line.contains("\"action\":\"read_web\""), "{line}");
+        assert!(!line.contains("after_web"), "{line}");
+        assert_eq!(ActivityEntry::from_line(&line), Some(read.clone()));
+        assert!(!read.is_agent_change() && !read.is_no_op());
+        let mut after = ActivityEntry::change(
+            refused.time,
+            ActivitySource::api(Some("doc")),
+            ActivityAction::Appended,
+            Path::new("Plan.md"),
+            Some("a\n"),
+            Some("a\nb\n"),
+        );
+        assert!(after.is_agent_change());
+        after.after_web = true;
+        let line = after.to_line();
+        assert!(line.contains("\"after_web\":true"), "{line}");
+        assert_eq!(ActivityEntry::from_line(&line), Some(after));
+
         // A record from a newer version still reads, as something unknown.
         let newer = r#"{"time":"2026-12-26T10:00:00Z","source":{"kind":"robot"},"action":"teleported","note":"X.md","reason":"too_tired","extra":1}"#;
         let e = ActivityEntry::from_line(newer).unwrap();
@@ -1419,6 +1494,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(shown(&f), 1);
+        // Web reads, and changes made after one.
+        let read = ActivityEntry::read_web(at(1, 0), api(None), Path::new("S/A.md"), None);
+        let mut after = panel.clone();
+        after.after_web = true;
+        let all = [&panel, &read, &after];
+        let f = ActivityFilter {
+            web_only: true,
+            ..Default::default()
+        };
+        assert!(f.is_active());
+        let m = f.matcher();
+        assert_eq!(all.iter().filter(|e| m.matches(e)).count(), 2);
     }
 
     #[test]
