@@ -33,24 +33,33 @@ fn state(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir, AppSt
     (dir, logs, s)
 }
 
-/// A binary the workspace builds, beside the test binary (`target/<profile>/<name>`):
-/// `cargo test --workspace` builds it from this checkout before any test runs. Missing, the
-/// test that needs it is skipped, except in CI (`CI` set), where that is a failure.
+/// A binary the workspace builds, in the profile folder above the test binary
+/// (`target/<profile>/<name>`): `cargo test --workspace` builds it from this checkout before
+/// any test runs. The test binary sits in `<profile>/deps/`, or deeper under
+/// `<profile>/build/<crate>/<hash>/` with newer cargo, so every folder above it is tried.
+/// Missing, the test that needs it is skipped, except in CI (`CI` set), where that is a
+/// failure.
 fn built(name: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?.parent()?;
-    let bin = dir.join(if cfg!(windows) {
+    let file = if cfg!(windows) {
         format!("{name}.exe")
     } else {
         name.to_owned()
-    });
-    if bin.is_file() {
-        return Some(bin);
+    };
+    let exe = std::env::current_exe().ok()?;
+    let mut tried = Vec::new();
+    for dir in exe.ancestors().skip(1) {
+        let bin = dir.join(&file);
+        if bin.is_file() {
+            return Some(bin);
+        }
+        tried.push(bin);
+        if dir.file_name().is_some_and(|n| n == "target") {
+            break;
+        }
     }
     assert!(
         std::env::var_os("CI").is_none(),
-        "{} is missing: CI runs `cargo test --workspace`, which builds it",
-        bin.display()
+        "{file} is missing (tried {tried:?}): CI runs `cargo test --workspace`, which builds it"
     );
     None
 }

@@ -1149,12 +1149,17 @@ mod tests {
         assert_eq!(err.code, codes::NO_VAULT);
     }
 
-    /// The built `doc` command beside the test binary (`target/<profile>/doc`), if there is one.
+    /// The built `doc` command in the profile folder above the test binary
+    /// (`target/<profile>/doc`), if there is one. The test binary sits in `<profile>/deps/`, or
+    /// deeper under `<profile>/build/<crate>/<hash>/` with newer cargo.
     fn doc_binary() -> Option<PathBuf> {
+        let file = if cfg!(windows) { "doc.exe" } else { "doc" };
         let exe = std::env::current_exe().ok()?;
-        let dir = exe.parent()?.parent()?;
-        let bin = dir.join(if cfg!(windows) { "doc.exe" } else { "doc" });
-        bin.is_file().then_some(bin)
+        exe.ancestors()
+            .skip(1)
+            .take_while(|d| d.file_name().is_some_and(|n| n != "target"))
+            .map(|d| d.join(file))
+            .find(|b| b.is_file())
     }
 
     /// Run `doc` with `args` (and `stdin`) against the state's server; its output and status.
