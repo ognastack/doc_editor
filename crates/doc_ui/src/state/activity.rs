@@ -173,6 +173,8 @@ pub struct ActivityRow {
     pub lines: Option<String>,
     /// A refusal's reason, in words.
     pub reason: Option<String>,
+    /// An agent's change made after it read web content in the same session.
+    pub after_web: bool,
     /// The row's stable key.
     pub key: u64,
 }
@@ -581,6 +583,7 @@ impl AppState {
                 open,
                 lines,
                 reason: e.reason.map(|r| reason_label(r).to_owned()),
+                after_web: e.after_web,
                 key: *seq,
             });
         }

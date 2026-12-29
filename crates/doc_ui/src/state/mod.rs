@@ -39,6 +39,8 @@ mod templates;
 pub mod terminal;
 mod typing;
 mod vault_ops;
+#[cfg(test)]
+mod web_trust_tests;
 pub use new_vault::NewVaultDialog;
 mod viewer;
 pub mod web_exposure;

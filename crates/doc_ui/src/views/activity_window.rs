@@ -315,6 +315,16 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
     if r.gone {
         note = note.child(text("(gone)").font(k.ty.small).color(c.text_faint));
     }
+    if r.after_web {
+        note = note.child(
+            row()
+                .key(format!("activity-entry-{}-web", r.key))
+                .chip(&t.chip)
+                .fill(c.warning.bg)
+                .child(text("after web read").font(k.ty.small).color(c.warning.fg))
+                .help("The agent made this change after reading a note clipped from the web"),
+        );
+    }
     let mut line = row()
         .w_full()
         .gap(rv.activity_row_gap)

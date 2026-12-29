@@ -11,6 +11,7 @@ use rune_kit::{
 
 use crate::icons;
 use crate::state::agent_access::access_label;
+use crate::state::web_exposure::ExposureKey;
 use crate::state::{AgentStatus, AppState, CUSTOM_PRESET, NoteJump};
 use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
@@ -165,6 +166,23 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
                 k,
             )
             .key("agent-ask-before-changes"),
+        )
+        .child(
+            described_checkbox(
+                Checkbox::new(s.asks_after_web())
+                    .label("Ask once an agent has read web content")
+                    .description(
+                        "When an agent reads a note clipped from the web, its later changes in \
+                         that session wait for you.",
+                    )
+                    .wrap()
+                    .on_toggle(|s: &mut AppState| {
+                        let ask = !s.asks_after_web();
+                        s.set_asks_after_web(ask)
+                    }),
+                k,
+            )
+            .key("agent-ask-after-web"),
         )
         .child(
             col()
@@ -530,7 +548,8 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
                         .font(k.ty.small)
                         .color(c.text_faint),
                 )
-                .children((running && s.agent.editor_tools).then(|| editor_tools_chip(theme))),
+                .children((running && s.agent.editor_tools).then(|| editor_tools_chip(theme)))
+                .children(web_sources_chip(s, theme)),
         )
         .child(actions)
 }
@@ -557,6 +576,67 @@ fn editor_tools_chip(theme: &EditorTheme) -> El {
              editor's own tools (doc mcp). They follow the agent's access settings for this \
              vault, like everything else it asks the editor for.",
         )
+}
+
+/// The header's "Read N web sources" chip: the session read notes clipped from the web.
+/// Its tooltip lists them; pressing it shows the activity log.
+fn web_sources_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
+    let reads = s.web_reads(ExposureKey::Panel);
+    if reads.is_empty() {
+        return None;
+    }
+    let k = &theme.kit;
+    let t = &theme.t;
+    let n = reads.len();
+    let mut label = format!("Read {n} web source{}", if n == 1 { "" } else { "s" });
+    if s.asks_because_web(ExposureKey::Panel) {
+        label.push_str(" · Asks first");
+    }
+    Some(
+        k.interactive(
+            row()
+                .key("agent-web-sources")
+                .chip(&t.chip)
+                .fill(k.c.warning.bg)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .child(
+                    text(label)
+                        .font(k.ty.small)
+                        .color(k.c.warning.fg)
+                        .truncate(),
+                )
+                .help(web_reads_help(
+                    "This session's agent read notes clipped from the web",
+                    reads,
+                ))
+                .on_press(|s: &mut AppState| s.open_agent_activity()),
+        ),
+    )
+}
+
+/// A tooltip listing web notes read: `intro`, then up to 8 as "path (site, date)", then
+/// "+N more".
+pub(crate) fn web_reads_help(intro: &str, reads: &[crate::state::web_exposure::WebRead]) -> String {
+    let mut out = format!("{intro}:");
+    for r in reads.iter().take(8) {
+        let about: Vec<&str> = [r.site.as_deref(), r.clipped.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let path = doc_api::untrusted::clean_text(&doc_storage::normalize_slash_path(&r.path), 80);
+        if about.is_empty() {
+            out.push_str(&format!("\n{path}"));
+        } else {
+            out.push_str(&format!("\n{path} ({})", about.join(", ")));
+        }
+    }
+    if reads.len() > 8 {
+        out.push_str(&format!("\n+{} more", reads.len() - 8));
+    }
+    out.push_str("\nText from web pages can try to steer an agent. Show the activity log.");
+    out
 }
 
 /// "Editor tools for the agent": whether the agent gets the editor's own tools when it
@@ -1175,6 +1255,22 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
             .key(format!("agent-perm-{idx}-bypass")),
         );
     }
+    if p.kind
+        .is_some_and(|k| matches!(k, acp::ToolKind::Execute | acp::ToolKind::Fetch))
+        && p.resolved.is_none()
+        && !s.web_reads(ExposureKey::Panel).is_empty()
+    {
+        entry = entry.child(
+            text(
+                "This agent read web content in this session; a command could send your notes \
+                 elsewhere.",
+            )
+            .font(k.ty.small)
+            .color(c.warning.fg)
+            .wrap()
+            .key(format!("agent-perm-{idx}-web")),
+        );
+    }
     if !p.locations.is_empty() {
         let mut where_ = col().w_full().gap(theme.sp(Space::Hair));
         for loc in &p.locations {
@@ -1470,6 +1566,15 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
                 .child(row().grow(1.0).min_w(0.0))
                 .child(text(lines).font(k.ty.mono).color(c.text_faint)),
         );
+    if p.because_web {
+        card = card.child(
+            text(crate::state::proposals::BECAUSE_WEB)
+                .font(k.ty.small)
+                .color(c.warning.fg)
+                .wrap()
+                .key(format!("agent-proposal-{}-web", p.id)),
+        );
+    }
     if let Some(why) = &p.stale {
         card = card.child(stale_notice(theme, why));
     } else if p.changed_at.is_some() {

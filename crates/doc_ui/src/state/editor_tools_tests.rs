@@ -14,7 +14,7 @@ use super::AppState;
 use super::agent::{AgentStatus, CUSTOM_PRESET, EDITOR_TOOLS_MISSING, EDITOR_TOOLS_TURNED_OFF};
 
 /// A state with a vault of `files`, read and write for agents, logging to its own folder.
-fn state(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir, AppState) {
+pub(super) fn state(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir, AppState) {
     let dir = tempfile::tempdir().unwrap();
     for (rel, content) in files {
         let p = dir.path().join(rel);
@@ -39,7 +39,7 @@ fn state(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir, AppSt
 /// `<profile>/build/<crate>/<hash>/` with newer cargo, so every folder above it is tried.
 /// Missing, the test that needs it is skipped, except in CI (`CI` set), where that is a
 /// failure.
-fn built(name: &str) -> Option<PathBuf> {
+pub(super) fn built(name: &str) -> Option<PathBuf> {
     let file = if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -66,7 +66,7 @@ fn built(name: &str) -> Option<PathBuf> {
 
 /// The editor's tools for a session starting now, as `agent_start` makes them: the server's
 /// endpoint and the token in them.
-fn tools(s: &mut AppState) -> (String, String) {
+pub(super) fn tools(s: &mut AppState) -> (String, String) {
     s.agent.doc_command = Some(PathBuf::from("/opt/doc-editor/doc"));
     let specs = s.agent_editor_tools();
     assert_eq!(specs.len(), 1);
@@ -77,7 +77,7 @@ fn tools(s: &mut AppState) -> (String, String) {
 }
 
 /// Run `client` on a thread with the scoped token, answering on this one as the app does.
-fn with_scoped_client<T: Send + 'static>(
+pub(super) fn with_scoped_client<T: Send + 'static>(
     s: &mut AppState,
     (endpoint, token): &(String, String),
     client: impl FnOnce(Client) -> T + Send + 'static,
@@ -95,7 +95,7 @@ fn with_scoped_client<T: Send + 'static>(
     handle.join().unwrap()
 }
 
-fn logged(s: &AppState) -> Vec<doc_kernel::ActivityEntry> {
+pub(super) fn logged(s: &AppState) -> Vec<doc_kernel::ActivityEntry> {
     let file = s.kernel.activity.file().expect("the log has a file");
     doc_kernel::activity::parse_log(&file.read_current().unwrap()).entries
 }
@@ -106,7 +106,7 @@ fn log_text(s: &AppState) -> String {
 }
 
 /// The panel's agent as its tool calls are logged (a long name cut short, as the log does).
-fn panel_tools(s: &AppState) -> ActivitySource {
+pub(super) fn panel_tools(s: &AppState) -> ActivitySource {
     use doc_kernel::activity::{MAX_NAME, clean_untrusted};
     match s.panel_agent_source() {
         ActivitySource::Panel { name } => ActivitySource::PanelMcp {

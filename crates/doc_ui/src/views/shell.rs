@@ -790,6 +790,50 @@ fn agent_refusals_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
     )
 }
 
+/// "Agents read N web sources": agent sessions read notes clipped from the web (the panel's
+/// agent's and terminal tools'). Shown only then; pressing it shows the activity log.
+fn agent_web_chip(s: &AppState, theme: &EditorTheme) -> Option<El> {
+    use crate::state::web_exposure::ExposureKey;
+    if !s.has_vault() {
+        return None;
+    }
+    let mut reads: Vec<crate::state::web_exposure::WebRead> =
+        s.web_reads(ExposureKey::Panel).to_vec();
+    for r in s.web_reads(ExposureKey::Terminal) {
+        if !reads.iter().any(|x| x.path == r.path) {
+            reads.push(r.clone());
+        }
+    }
+    if reads.is_empty() {
+        return None;
+    }
+    let k = &theme.kit;
+    let t = &theme.t;
+    let c = &k.c;
+    let n = reads.len();
+    Some(
+        k.interactive(
+            row()
+                .key("status-agent-web")
+                .chip(&t.statusbar.chip)
+                .fill(c.warning.bg)
+                .child(
+                    text(format!(
+                        "Agents read {n} web source{}",
+                        if n == 1 { "" } else { "s" }
+                    ))
+                    .font(k.ty.small)
+                    .color(c.warning.fg),
+                )
+                .help(crate::views::agent_pane::web_reads_help(
+                    "Agents read notes clipped from the web in this session",
+                    &reads,
+                ))
+                .on_press(|s: &mut AppState| s.open_agent_activity()),
+        ),
+    )
+}
+
 fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let t = &theme.t;
@@ -881,6 +925,9 @@ fn status_bar_view(s: &AppState, theme: &EditorTheme) -> El {
         left_group = left_group.child(chip);
     }
     if let Some(chip) = agent_refusals_chip(s, theme) {
+        left_group = left_group.child(chip);
+    }
+    if let Some(chip) = agent_web_chip(s, theme) {
         left_group = left_group.child(chip);
     }
     if let Some(chip) = agent_changes_chip(s, theme) {
