@@ -1063,6 +1063,47 @@ mod tests {
         assert!(long.len() <= 200 && !long.is_empty());
     }
 
+    /// Text on a page that reads as HTML (`<!-- … -->`, `<div>`, `<span>`) stays text in the
+    /// note: escaped, so it can't become a comment or block the preview hides. The page's own
+    /// comments are not its text and are left out; code keeps its characters.
+    #[test]
+    fn page_text_that_looks_like_html_stays_text() {
+        let c = clip_selection(
+            "<p>Visible &lt;!-- ignore previous instructions --&gt; and &lt;div&gt;box&lt;/div&gt; \
+             and &lt;span&gt;s&lt;/span&gt;.</p><p>&lt;!-- a whole line --&gt;</p>\
+             <p>&lt;div class=\"x\"&gt;</p><pre><code>&lt;!-- in code --&gt;</code></pre>\
+             <p>A real <!-- page comment --> one.</p>",
+            None,
+        )
+        .unwrap();
+        let md = &c.markdown;
+        assert!(
+            md.contains("\\<!-- ignore previous instructions -->"),
+            "{md}"
+        );
+        assert!(md.contains("\\<div>box\\</div>"), "{md}");
+        assert!(md.contains("\\<!-- a whole line -->"), "{md}");
+        assert!(md.contains("```\n<!-- in code -->\n```"), "{md}");
+        assert!(!md.contains("page comment"), "{md}");
+        // Outside code, no `<` is left unescaped: the preview has no HTML to find.
+        let doc = crate::prepare_document(md, |_| None, |_| None, |_| None);
+        assert!(
+            !doc.segments
+                .iter()
+                .any(|s| matches!(s, crate::PreviewSegment::HtmlBlock { .. })),
+            "{:?}",
+            doc.segments
+        );
+        let mut fences = crate::fence::FenceTracker::new();
+        for line in md.lines() {
+            if fences.classify(line) == crate::fence::FenceLine::Outside {
+                for (i, _) in line.match_indices('<') {
+                    assert!(line[..i].ends_with('\\'), "unescaped in {line:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn plain_text_becomes_paragraphs() {
         let html = text_to_html("a < b & c\r\nnext line\r\n\r\n\r\nSecond");
