@@ -90,6 +90,17 @@ pub fn note_part(source: &str, subpath: &Subpath) -> Result<Range<usize>, PartEr
     }
 }
 
+/// The line (from 1) a link's heading part (`Heading`, `A#B`, `^id`) jumps to in `source`:
+/// a block's first line, a section's heading. `None` when there is no such part.
+pub fn subpath_line(source: &str, heading: &str) -> Option<usize> {
+    let subpath = parse_subpath(Some(heading));
+    if subpath == Subpath::Whole {
+        return None;
+    }
+    let range = note_part(source, &subpath).ok()?;
+    Some(source[..range.start].matches('\n').count() + 1)
+}
+
 /// An embed target that can be a note: `![[Draft]]`, `![[Draft.md]]`, `![[v1.2 plan]]`
 /// (a dot in a name), or none (`![[#Heading]]`, this note); not `![[chart.png]]` or
 /// `![[report.pdf]]`.
@@ -219,6 +230,15 @@ mod tests {
         assert!(find_block_embeds("no embeds", 0).is_empty());
         // Front matter is skipped.
         assert!(find_block_embeds("![[x]]\n", 3).is_empty());
+    }
+
+    #[test]
+    fn links_jump_to_blocks_and_nested_sections() {
+        let src = "# T\n## A\n### B\nx\n## C\n### B\nPara\nends ^p\n";
+        assert_eq!(subpath_line(src, "C#B"), Some(6));
+        assert_eq!(subpath_line(src, "B"), Some(3));
+        assert_eq!(subpath_line(src, "^p"), Some(7));
+        assert_eq!(subpath_line(src, "^zz"), None);
     }
 
     #[test]

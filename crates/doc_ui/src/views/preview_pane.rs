@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use doc_kernel::core_commands;
 use doc_markdown::callout::{CalloutKind, plain_text};
 use doc_markdown::{
-    NoteMetadata, PreparedDocument, PreviewSegment, VaultLinkAction, parse_vault_url,
+    EmbedSegment, EmbedStatus, NoteMetadata, PreparedDocument, PreviewSegment, VaultLinkAction,
+    parse_vault_url,
 };
 use doc_plugin_api::BlockRenderOutput;
 use rune::{Color, Cx, El, Icon, ScrollPos, ScrollSpec, Tx, col, icon, memo, row, text};
@@ -88,8 +89,10 @@ pub fn note_preview_view(
         col_width.map(f32::to_bits),
         format!("{:?}", s.theme_key()),
         format!("{host:?}"),
-        // Opening or folding one of this note's callouts redraws it (not other notes).
+        // Opening or folding one of this note's callouts or embeds redraws it (not other
+        // notes).
         callout_folds_of(s, id),
+        embeds_expanded_of(s, id),
     );
     let content_col = memo("doc-preview-content", version, || {
         let seen = std::cell::RefCell::new(std::collections::HashMap::new());
@@ -113,90 +116,18 @@ pub fn note_preview_view(
                     .collect(),
             ),
         };
-        for (seg_idx, segment) in prepared.segments.iter().enumerate() {
-            match segment {
-                PreviewSegment::MarkdownChunk { markdown, task_map } => {
-                    content_col = content_col.child(chunk_el(
-                        s,
-                        theme,
-                        &host,
-                        format!("preview-md-{id}-{seg_idx}"),
-                        markdown,
-                        task_map,
-                        scale,
-                        col_width,
-                        &notes,
-                    ));
-                }
-                PreviewSegment::Callout {
-                    kind,
-                    title,
-                    fold,
-                    body,
-                } => {
-                    let path = seg_idx.to_string();
-                    content_col = content_col.child(callout_el(
-                        s,
-                        theme,
-                        &host,
-                        id,
-                        &path,
-                        &CalloutPlace {
-                            parent: String::new(),
-                            seen: &seen,
-                        },
-                        *kind,
-                        title,
-                        *fold,
-                        body,
-                        scale,
-                        col_width,
-                        &notes,
-                    ));
-                }
-                // Drawn as cards once the preview knows them.
-                PreviewSegment::Embed(_) => {}
-                PreviewSegment::CustomBlock {
-                    block_id,
-                    plugin_id,
-                    lang,
-                    raw_body,
-                    payload,
-                } => {
-                    let block_el = if let Ok(output) =
-                        serde_json::from_value::<BlockRenderOutput>(payload.clone())
-                    {
-                        plugin_ui::render_block_output(
-                            &output,
-                            plugin_id,
-                            block_id,
-                            s.preview.images.as_ref(),
-                            &s.preview.retained_images,
-                            scale,
-                            theme,
-                        )
-                    } else {
-                        col()
-                            .key(format!("plugin-block-{block_id}"))
-                            .w_full()
-                            .max_w(t.preview.prose_width)
-                            .self_center()
-                            .surface(&t.preview.plugin_block)
-                            .child(
-                                text(format!("Plugin block ({lang} · {plugin_id})"))
-                                    .font(k.ty.small_medium)
-                                    .color(theme.accent),
-                            )
-                            .child(
-                                text(raw_body.clone())
-                                    .font(k.ty.small)
-                                    .color(c.text_muted)
-                                    .wrap(),
-                            )
-                    };
-                    content_col = content_col.child(block_el);
-                }
-            }
+        let seg_cx = SegCx {
+            s,
+            theme,
+            host: &host,
+            id,
+            scale,
+            notes: &notes,
+            seen: &seen,
+            read_only: false,
+        };
+        for el in segments_el(&seg_cx, "", "", &prepared.segments, col_width) {
+            content_col = content_col.child(el);
         }
         if !prepared.footnotes.is_empty() {
             content_col = content_col.child(footnotes_el(
@@ -490,11 +421,126 @@ fn callout_folds_of(s: &AppState, note: &str) -> Vec<String> {
     keys
 }
 
-/// Where a callout sits, for its fold key: the key path of the callout around it, and how
-/// many callouts of each key path the note has drawn so far.
-struct CalloutPlace<'a> {
-    parent: String,
+/// The note's embeds shown in full, for its preview's memo.
+fn embeds_expanded_of(s: &AppState, note: &str) -> Vec<String> {
+    let prefix = format!("{note}\u{1f}");
+    let mut keys: Vec<String> = s
+        .preview
+        .expanded_embeds
+        .iter()
+        .filter(|k| k.starts_with(&prefix))
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// The key a long embed is remembered under when shown in full: the note, the callouts and
+/// embeds around it, and its own key (its link and how many same links came before).
+pub fn embed_fold_key(note: &str, parent: &str, key: &str) -> String {
+    format!("{note}\u{1f}{parent}/{key}")
+}
+
+/// What every segment of one preview shares: where it is drawn, its note, and how many
+/// callouts of each key path it has drawn so far (for their fold keys).
+struct SegCx<'a> {
+    s: &'a AppState,
+    theme: &'a EditorTheme,
+    host: &'a PreviewHost,
+    id: &'a str,
+    scale: f32,
+    notes: &'a PreviewNotes,
     seen: &'a std::cell::RefCell<std::collections::HashMap<String, usize>>,
+    /// Inside an embed: its tasks are toggled in its own note, not here.
+    read_only: bool,
+}
+
+/// The elements of `segments`, at key path `path` (empty at the top of the note) inside the
+/// callouts and embeds `parent` names.
+fn segments_el(
+    cx: &SegCx,
+    path: &str,
+    parent: &str,
+    segments: &[PreviewSegment],
+    col_width: Option<f32>,
+) -> Vec<El> {
+    let k = &cx.theme.kit;
+    let t = &cx.theme.t;
+    let c = &k.c;
+    let mut out = Vec::new();
+    for (i, seg) in segments.iter().enumerate() {
+        let sub = if path.is_empty() {
+            i.to_string()
+        } else {
+            format!("{path}.{i}")
+        };
+        match seg {
+            PreviewSegment::MarkdownChunk { markdown, task_map } => out.push(chunk_el(
+                cx.s,
+                cx.theme,
+                cx.host,
+                format!("preview-md-{}-{sub}", cx.id),
+                markdown,
+                task_map,
+                cx.scale,
+                col_width,
+                cx.notes,
+                cx.read_only,
+            )),
+            PreviewSegment::Callout {
+                kind,
+                title,
+                fold,
+                body,
+            } => out.push(callout_el(
+                cx, &sub, parent, *kind, title, *fold, body, col_width,
+            )),
+            PreviewSegment::Embed(e) => out.push(embed_el(cx, &sub, parent, e, col_width)),
+            // Plugin blocks are drawn at the top of a note only.
+            PreviewSegment::CustomBlock { .. } if !path.is_empty() => {}
+            PreviewSegment::CustomBlock {
+                block_id,
+                plugin_id,
+                lang,
+                raw_body,
+                payload,
+            } => {
+                let block_el = if let Ok(output) =
+                    serde_json::from_value::<BlockRenderOutput>(payload.clone())
+                {
+                    plugin_ui::render_block_output(
+                        &output,
+                        plugin_id,
+                        block_id,
+                        cx.s.preview.images.as_ref(),
+                        &cx.s.preview.retained_images,
+                        cx.scale,
+                        cx.theme,
+                    )
+                } else {
+                    col()
+                        .key(format!("plugin-block-{block_id}"))
+                        .w_full()
+                        .max_w(t.preview.prose_width)
+                        .self_center()
+                        .surface(&t.preview.plugin_block)
+                        .child(
+                            text(format!("Plugin block ({lang} · {plugin_id})"))
+                                .font(k.ty.small_medium)
+                                .color(cx.theme.accent),
+                        )
+                        .child(
+                            text(raw_body.clone())
+                                .font(k.ty.small)
+                                .color(c.text_muted)
+                                .wrap(),
+                        )
+                };
+                out.push(block_el);
+            }
+        }
+    }
+    out
 }
 
 /// The key of footnote `n`'s row under a preview (one preview a window).
@@ -525,6 +571,7 @@ fn chunk_el(
     scale: f32,
     col_width: Option<f32>,
     notes: &PreviewNotes,
+    read_only: bool,
 ) -> El {
     let k = &theme.kit;
     let style = theme.markdown_style(scale, col_width);
@@ -545,7 +592,7 @@ fn chunk_el(
             format!("{window}:{}", note.display())
         }
     };
-    Markdown::new(markdown.to_owned())
+    let md = Markdown::new(markdown.to_owned())
         .key(key)
         .style(style)
         .selectable(true)
@@ -614,8 +661,12 @@ fn chunk_el(
                     open_bracket_offset,
                 ),
             },
-        )
-        .build(k)
+        );
+    if read_only {
+        md.tasks_read_only().build(k)
+    } else {
+        md.build(k)
+    }
 }
 
 /// A callout's colour and icon.
@@ -636,36 +687,33 @@ fn callout_look(theme: &EditorTheme, kind: CalloutKind) -> (Color, &'static Icon
 /// way round.
 #[allow(clippy::too_many_arguments)]
 fn callout_el(
-    s: &AppState,
-    theme: &EditorTheme,
-    host: &PreviewHost,
-    id: &str,
+    cx: &SegCx,
     path: &str,
-    place: &CalloutPlace,
+    parent: &str,
     kind: CalloutKind,
     title: &str,
     fold: Option<bool>,
     body: &[PreviewSegment],
-    scale: f32,
     col_width: Option<f32>,
-    notes: &PreviewNotes,
 ) -> El {
+    let theme = cx.theme;
+    let id = cx.id;
     let k = &theme.kit;
     let t = &theme.t;
     let co = &t.callout;
     let (tone, glyph) = callout_look(theme, kind);
-    let base = format!("{}/{title}", place.parent);
+    let base = format!("{parent}/{title}");
     let nth = {
-        let mut seen = place.seen.borrow_mut();
+        let mut seen = cx.seen.borrow_mut();
         let n = seen.entry(base.clone()).or_insert(0);
         *n += 1;
         *n - 1
     };
-    let fold_key = callout_fold_key(id, &place.parent, title, nth);
+    let fold_key = callout_fold_key(id, parent, title, nth);
     let child_parent = format!("{base}#{nth}");
     let open = match fold {
         None => true,
-        Some(open_by_default) => open_by_default != s.preview.callout_folds.contains(&fold_key),
+        Some(open_by_default) => open_by_default != cx.s.preview.callout_folds.contains(&fold_key),
     };
     let mut header = row()
         .key(format!("callout-title-{id}-{path}"))
@@ -707,50 +755,179 @@ fn callout_el(
         .border(t.border_width, tone.alpha(co.border_alpha))
         .child(header);
     if open {
-        for (i, seg) in body.iter().enumerate() {
-            let sub = format!("{path}.{i}");
-            match seg {
-                PreviewSegment::MarkdownChunk { markdown, task_map } => {
-                    card = card.child(chunk_el(
-                        s,
-                        theme,
-                        host,
-                        format!("preview-md-{id}-{sub}"),
-                        markdown,
-                        task_map,
-                        scale,
-                        inner_width,
-                        notes,
-                    ));
-                }
-                PreviewSegment::Callout {
-                    kind,
-                    title,
-                    fold,
-                    body,
-                } => {
-                    card = card.child(callout_el(
-                        s,
-                        theme,
-                        host,
-                        id,
-                        &sub,
-                        &CalloutPlace {
-                            parent: child_parent.clone(),
-                            seen: place.seen,
-                        },
-                        *kind,
-                        title,
-                        *fold,
-                        body,
-                        scale,
-                        inner_width,
-                        notes,
-                    ));
-                }
-                PreviewSegment::CustomBlock { .. } | PreviewSegment::Embed(_) => {}
-            }
+        for el in segments_el(cx, path, &child_parent, body, inner_width) {
+            card = card.child(el);
         }
+    }
+    card
+}
+
+/// Why an embed shows no part, in words (`None` when it shows one).
+pub fn embed_status_text(e: &EmbedSegment) -> Option<String> {
+    let name = &e.title;
+    Some(match &e.status {
+        EmbedStatus::Ok => return None,
+        EmbedStatus::MissingNote => format!("No note \u{201c}{name}\u{201d}: click to create it"),
+        EmbedStatus::MissingHeading(h) => format!(
+            "\u{201c}{}\u{201d} has no heading \u{201c}{h}\u{201d}",
+            note_name(e)
+        ),
+        EmbedStatus::MissingBlock(id) => {
+            format!("No block ^{id} in \u{201c}{}\u{201d}", note_name(e))
+        }
+        EmbedStatus::Cycle => "A note can\u{2019}t embed itself".to_owned(),
+        EmbedStatus::TooDeep => format!(
+            "Embeds stop after {} levels",
+            doc_kernel::embed::MAX_EMBED_DEPTH
+        ),
+        EmbedStatus::TooLarge => "Too large to embed: open the note".to_owned(),
+        EmbedStatus::Hidden => "Not a note the vault shows".to_owned(),
+        EmbedStatus::LimitReached => format!(
+            "Only {} embeds are shown in a note",
+            doc_kernel::embed::MAX_EMBEDS_PER_NOTE
+        ),
+    })
+}
+
+/// The source note's name, from the card's link.
+fn note_name(e: &EmbedSegment) -> String {
+    match parse_vault_url(&e.url) {
+        Some(VaultLinkAction::OpenNote { rel_path, .. }) => rel_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        Some(VaultLinkAction::CreateNote { target, .. }) => target,
+        None => e.title.clone(),
+    }
+}
+
+/// A press that follows `url` as a link in this preview would (Cmd/Ctrl opens a window).
+fn follow_url(host: &PreviewHost, url: String) -> impl Fn(&mut AppState, &mut Tx) + 'static {
+    let host = host.clone();
+    move |s: &mut AppState, tx: &mut Tx| match &host {
+        PreviewHost::Main => s.handle_preview_link(&url, tx),
+        PreviewHost::Viewer { window, .. } => s.handle_viewer_link(window, &url, tx),
+    }
+}
+
+/// An embedded note, heading section or block: a card with a rule down its left edge, a
+/// header naming the source (a link to it), the part read-only, and "Show all" for a long
+/// one. One that can't show its part says why on a single muted line.
+fn embed_el(cx: &SegCx, path: &str, parent: &str, e: &EmbedSegment, col_width: Option<f32>) -> El {
+    let theme = cx.theme;
+    let k = &theme.kit;
+    let t = &theme.t;
+    let em = &t.embed;
+    let id = cx.id;
+    let card = col()
+        .key(format!("embed-{id}-{path}"))
+        .w_full()
+        .max_w(t.preview.prose_width)
+        .self_center()
+        .surface(&em.card)
+        .rule(edges::LEFT, em.rule_width, em.rule);
+
+    if let Some(why) = embed_status_text(e) {
+        let line = row()
+            .key(format!("embed-status-{id}-{path}"))
+            .w_full()
+            .gap(em.header_gap)
+            .center_y()
+            .child(icon(&icons::LINK, em.icon).color(em.status))
+            .child(text(why).font(k.ty.small).color(em.status).wrap().grow(1.0));
+        let line = if matches!(e.status, EmbedStatus::MissingNote) || !e.url.is_empty() {
+            k.interactive(line.on_press(follow_url(cx.host, e.url.clone())))
+        } else {
+            line
+        };
+        return card.child(line);
+    }
+
+    let mut header = row()
+        .key(format!("embed-header-{id}-{path}"))
+        .w_full()
+        .gap(em.header_gap)
+        .center_y()
+        .child(icon(&icons::FILE_TEXT, em.icon).color(em.icon_color))
+        .child(text("Embedded from").font(k.ty.small).color(em.label))
+        .child(
+            k.interactive(
+                text(e.title.clone())
+                    .key(format!("embed-title-{id}-{path}"))
+                    .font(k.ty.small_medium)
+                    .color(em.title)
+                    .truncate()
+                    .shrink()
+                    .on_press(follow_url(cx.host, e.url.clone())),
+            ),
+        );
+    if let Some(url) = &e.clipped_from {
+        let site = doc_markdown::url_site(url).unwrap_or_else(|| url.clone());
+        header = header.child(
+            row()
+                .key(format!("embed-clip-{id}-{path}"))
+                .surface(&em.badge)
+                .center_y()
+                .child(
+                    text(format!("Web clip \u{b7} {site}"))
+                        .font(k.ty.small)
+                        .color(em.badge_text),
+                ),
+        );
+    }
+    let inner_width = col_width.map(|w| {
+        (w - 2.0 * (em.card.padding_x + em.card.border_width) - em.rule_width)
+            .max(t.preview.min_text_width)
+    });
+    let inner = SegCx {
+        read_only: true,
+        ..*cx
+    };
+    let fold_key = embed_fold_key(id, parent, &e.key);
+    let child_parent = format!("{parent}/{}", e.key);
+    let expanded = cx.s.preview.expanded_embeds.contains(&fold_key);
+    let mut card = card.child(header);
+    for el in segments_el(&inner, path, &child_parent, &e.body, inner_width) {
+        card = card.child(el);
+    }
+    if expanded {
+        let rest_path = format!("{path}.rest");
+        for el in segments_el(&inner, &rest_path, &child_parent, &e.rest, inner_width) {
+            card = card.child(el);
+        }
+    }
+    if !e.footnotes.is_empty() {
+        let mut notes = col()
+            .key(format!("embed-footnotes-{id}-{path}"))
+            .w_full()
+            .gap(t.preview.footnote_spacing);
+        for f in &e.footnotes {
+            notes = notes.child(
+                text(format!("{}. {}", f.number, plain_text(&f.markdown)))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap(),
+            );
+        }
+        card = card.child(notes);
+    }
+    if !e.rest.is_empty() {
+        let label = if expanded {
+            "Show less".to_owned()
+        } else {
+            let n = e.hidden_lines;
+            format!(
+                "Show all \u{b7} {n} more line{}",
+                if n == 1 { "" } else { "s" }
+            )
+        };
+        let toggle = text(label)
+            .key(format!("embed-fold-{id}-{path}"))
+            .font(k.ty.small_medium)
+            .color(theme.accent)
+            .pt(em.fold_gap)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.toggle_embed_expanded(&fold_key));
+        card = card.child(k.interactive(toggle));
     }
     card
 }
@@ -809,6 +986,7 @@ fn footnotes_el(
                     scale,
                     width,
                     notes,
+                    false,
                 ))),
         );
     }

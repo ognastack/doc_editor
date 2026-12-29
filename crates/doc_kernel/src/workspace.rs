@@ -345,7 +345,11 @@ impl WorkspaceKernel {
         prepare_document_with_embeds(
             raw,
             transformed,
-            |target| self.index.resolve_wikilink(target),
+            // `[[#Heading]]` is a heading of this note.
+            |target| match target.trim() {
+                "" => Some(rel_path.to_path_buf()),
+                t => self.index.resolve_wikilink(t),
+            },
             |raw| self.resolve_note_asset(rel_path, raw),
             |block| self.builtin_block(block).or_else(|| block_renderer(block)),
             |req| Some(self.resolve_embed(rel_path, raw, req, &stack)),

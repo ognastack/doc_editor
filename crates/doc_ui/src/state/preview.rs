@@ -1,5 +1,5 @@
-//! What the preview keeps between frames: the math renderer, decoded images and the callouts
-//! the reader folded or opened.
+//! What the preview keeps between frames: the math renderer, decoded images, and the callouts
+//! and embeds the reader folded or opened.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -20,6 +20,9 @@ pub struct PreviewState {
     /// [`crate::views::preview_pane::callout_fold_key`]:
     /// each is the other way from how its note writes it.
     pub callout_folds: HashSet<String>,
+    /// Long embeds the reader opened in full ("Show all"), as their
+    /// [`crate::views::preview_pane::embed_fold_key`].
+    pub expanded_embeds: HashSet<String>,
 }
 
 impl Default for PreviewState {
@@ -29,6 +32,7 @@ impl Default for PreviewState {
             images: None,
             retained_images: Rc::new(RefCell::new(images::RetainedImages::default())),
             callout_folds: HashSet::new(),
+            expanded_embeds: HashSet::new(),
         }
     }
 }

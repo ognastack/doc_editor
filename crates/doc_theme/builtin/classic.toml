@@ -627,6 +627,32 @@ fill_alpha = 0.09
 border_alpha = 0.32
 chevron_alpha = 0.8
 
+[embed]
+card.fill = "alpha(card_border, 0.18)"
+card.border = "alpha(card_border, 0.6)"
+card.border_width = 1
+card.radius = "lg"
+card.padding_x = "s7"
+card.padding_y = "s5"
+card.gap = "s3"
+rule = "alpha(accent, 0.7)"
+rule_width = 3
+title = "text.base"
+label = "text.faint"
+icon_color = "accent"
+icon = 14
+header_gap = "s3"
+badge.fill = "alpha(accent, 0.12)"
+badge.border = "alpha(accent, 0.3)"
+badge.border_width = 1
+badge.radius = "full"
+badge.padding_x = "s3"
+badge.padding_y = 1
+badge.gap = 0
+badge_text = "accent"
+status = "text.muted"
+fold_gap = "s2"
+
 [drawing]
 page_radius = 0
 page_edge = "border.muted"

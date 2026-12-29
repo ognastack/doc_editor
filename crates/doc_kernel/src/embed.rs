@@ -70,12 +70,13 @@ impl EmbedTextCache {
 /// What is being drawn around an embed: each note and part, the host first.
 pub type EmbedStack = [(PathBuf, Subpath)];
 
-/// The words a link's subpath shows after the note's name.
+/// The words a link's subpath shows after the note's name: a heading path's.
 fn subpath_label(subpath: &Subpath) -> Option<String> {
     match subpath {
         Subpath::Whole => None,
         Subpath::Heading(path) => Some(path.join(" › ")),
-        Subpath::Block(id) => Some(format!("^{id}")),
+        // A block's ID is a name for links, not for people.
+        Subpath::Block(_) => None,
     }
 }
 
@@ -293,7 +294,10 @@ impl WorkspaceKernel {
             let with_notes = format!("{piece}{}", footnotes_for(source, &part, piece));
             prepare_embedded_part(
                 &with_notes,
-                |target| self.index.resolve_wikilink(target),
+                |target| match target.trim() {
+                    "" => Some(rel.clone()),
+                    t => self.index.resolve_wikilink(t),
+                },
                 |raw| self.resolve_note_asset(&rel, raw),
                 |block| self.builtin_block(block),
                 |inner| Some(self.resolve_embed(&rel, source, inner, &inner_stack)),
