@@ -16,13 +16,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use doc_kernel::theme_edit::{EditTarget, ThemeEditSession};
-use doc_kernel::themes::{Editable, prefs_from};
-use doc_storage::themes::{read_theme_file, save_theme_file};
+use doc_kernel::theme_edit::{DiskChange, EditTarget, Flushed, ThemeEditSession};
+use doc_kernel::themes::{Editable, VAULT_THEME_ID, prefs_from};
 use doc_theme::{Kind, Origin, Rgba, Scale, Scope, Slot, Tokens, number_range, scale_of};
 use rune::TextEdit;
 
 use super::{AppState, WakeKind};
+use crate::theme::EditorTheme;
 use crate::windows::WindowContent;
 
 /// How the token groups are gathered in the editor's list, in order: what colours are named,
@@ -114,9 +114,11 @@ pub enum ValueFrom {
 }
 
 impl ValueFrom {
-    pub fn label(&self) -> String {
+    /// The chip's text. `file` names what is edited when it isn't a file (a built-in or a
+    /// plugin's theme, shown read-only): its values then come from it by name.
+    pub fn label(&self, file: Option<&str>) -> String {
         match self {
-            ValueFrom::Here => "This file".into(),
+            ValueFrom::Here => file.map_or_else(|| "This file".into(), str::to_owned),
             ValueFrom::Theme(name) => name.clone(),
             ValueFrom::Snippet(name) => format!("Snippet: {name}"),
             ValueFrom::Choice => "Your choice".into(),
@@ -214,6 +216,12 @@ pub struct CustomizeState {
     /// Why the file couldn't be read or written.
     pub notice: Option<String>,
     last_write: Option<Instant>,
+    /// The window's own look, built when it opened, in both modes: edits never change how the
+    /// editor itself is drawn (a bad edit can't make it unreadable); they show in the main
+    /// window and the preview.
+    chrome: RefCell<Option<[Rc<EditorTheme>; 2]>>,
+    /// The Snippet / theme chooser in the toolbar, open or not.
+    pub target_picker: rune_kit::SelectState,
     rows: RefCell<Option<(RowsKey, Rc<RowModel>)>>,
     shown: RefCell<Option<(ShownKey, Rc<Vec<Item>>)>>,
     /// How many times the rows were worked out (tests: once per change, not per row).
@@ -226,6 +234,30 @@ impl CustomizeState {
         self.last_write
             .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
     }
+}
+
+/// The fields' accessible names and the search's highlight need what a row matched: the
+/// byte ranges of `words` in `text`, merged, in order (the matching is ASCII-case-blind).
+pub fn matches_in(text: &str, words: &[&str]) -> Vec<(usize, usize)> {
+    let lower = text.to_ascii_lowercase();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for w in words.iter().filter(|w| !w.is_empty()) {
+        let w = w.to_ascii_lowercase();
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(&w) {
+            out.push((from + i, from + i + w.len()));
+            from += i + w.len();
+        }
+    }
+    out.sort();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in out {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    merged
 }
 
 /// The value at a slot as text, to compare the modes.
@@ -329,8 +361,11 @@ impl AppState {
             self.customize.snippet = None;
             self.customize.drafts.clear();
             self.customize.errors.clear();
+            self.customize.chrome.replace(None);
         }
         self.windows.registry.open(WindowContent::Customize, None);
+        // The window's own look is the theme as it is now, before any edit.
+        let _ = self.customize_chrome_theme();
         self.ensure_customize_session();
     }
 
@@ -345,6 +380,26 @@ impl AppState {
         self.customize.drafts.clear();
         self.customize.errors.clear();
         self.ensure_customize_session();
+    }
+
+    /// The theme the Customize window draws itself with: the one in use when it opened, in
+    /// the mode the app is drawn in now.
+    pub fn customize_chrome_theme(&self) -> Rc<EditorTheme> {
+        let dark = self.theme_mode().is_dark();
+        if let Some(pair) = &*self.customize.chrome.borrow() {
+            return pair[usize::from(dark)].clone();
+        }
+        let id = self.chosen_theme_id();
+        let pair = [false, true].map(|d| {
+            if d == dark {
+                self.theme()
+            } else {
+                self.theme_preview_with_accent(&id, d)
+            }
+        });
+        let theme = pair[usize::from(dark)].clone();
+        *self.customize.chrome.borrow_mut() = Some(pair);
+        theme
     }
 
     fn customize_window_open(&self) -> bool {
@@ -378,11 +433,17 @@ impl AppState {
         self.customize_flush();
         self.customize.drafts.clear();
         self.customize.errors.clear();
-        match read_theme_file(&path) {
-            Ok(text) => {
-                let shown = shown_path(&path);
-                self.customize.session =
-                    Some(ThemeEditSession::new(edit_target, path, shown, text));
+        // A vault's theme is written only inside the vault.
+        let vault_root = match &edit_target {
+            EditTarget::Theme(id) if id == VAULT_THEME_ID => {
+                self.kernel.vault_root().map(Path::to_path_buf)
+            }
+            _ => None,
+        };
+        let shown = shown_path(&path);
+        match ThemeEditSession::open(edit_target, path.clone(), shown, vault_root.as_deref()) {
+            Ok(session) => {
+                self.customize.session = Some(session);
                 self.customize.notice = None;
             }
             Err(e) => {
@@ -397,11 +458,7 @@ impl AppState {
     pub fn sync_customize(&mut self) -> bool {
         if !self.customize_window_open() {
             if self.customize.session.is_some() {
-                self.customize_flush();
-                self.customize.session = None;
-                self.customize.drafts.clear();
-                self.customize.errors.clear();
-                self.customize.snippet = None;
+                self.customize_window_closing();
                 return true;
             }
             return false;
@@ -409,6 +466,14 @@ impl AppState {
         let before = self.customize.session.as_ref().map(|s| s.path.clone());
         self.ensure_customize_session();
         let mut changed = before != self.customize.session.as_ref().map(|s| s.path.clone());
+        // A field left: the runtime may write its unfocusing after `customize_blur` dropped
+        // the draft, bringing it back; one neither focused nor waiting on a fix goes.
+        let errors = &self.customize.errors;
+        let drafts = self.customize.drafts.len();
+        self.customize
+            .drafts
+            .retain(|k, d| d.focused || errors.contains_key(k));
+        changed |= drafts != self.customize.drafts.len();
         if self
             .customize
             .session
@@ -421,43 +486,145 @@ impl AppState {
         changed
     }
 
-    /// Write the edited file now, if it has edits not written.
+    /// Write the edited file now, if it has edits not written (a conflict waits for the
+    /// user's choice; a failed write for its pause, and is reported once).
     pub fn customize_flush(&mut self) {
         let Some(session) = &mut self.customize.session else {
+            return;
+        };
+        let shown = session.shown.clone();
+        let retry = match session.flush() {
+            Flushed::Nothing => return,
+            Flushed::Saved => {
+                self.customize.last_write = Some(Instant::now());
+                self.customize.notice = None;
+                return;
+            }
+            Flushed::Conflict => {
+                self.customize.notice = None;
+                self.set_status(format!(
+                    "{shown} changed on disk while you edited it: keep yours or take the file's"
+                ));
+                return;
+            }
+            Flushed::Failed { message, first } => {
+                let at = session.save_at();
+                let msg = format!("Couldn't save {shown}: {message}");
+                self.customize.notice = Some(msg.clone());
+                if first {
+                    self.set_status(msg);
+                }
+                at
+            }
+        };
+        // Tried again after the pause (or with the next edit), not on every poll.
+        if let Some(at) = retry {
+            self.schedule_wake(WakeKind::Theme, at + Duration::from_millis(25));
+        }
+    }
+
+    /// Edits not written when the window closes, the main window closes or the app quits: the
+    /// fields being typed in are used, and the file is written at once. What still can't be
+    /// written (a conflict, a failed write) is kept as a copy beside it, as notes are.
+    pub fn customize_flush_now(&mut self) {
+        self.customize_commit_all_drafts();
+        if let Some(session) = &mut self.customize.session {
+            session.make_save_due();
+        }
+        self.customize_flush();
+        let Some(session) = &self.customize.session else {
             return;
         };
         if !session.unsaved() {
             return;
         }
-        let text = session.text().to_owned();
-        match save_theme_file(&session.path, &text) {
-            Ok(()) => {
-                session.saved(&text);
-                self.customize.last_write = Some(Instant::now());
-                self.customize.notice = None;
-            }
-            Err(e) => {
-                let msg = format!("Couldn't save {}: {e}", session.path.display());
-                self.customize.notice = Some(msg.clone());
-                self.set_status(msg);
-            }
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
+        let stem = session
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "theme".into());
+        let copy = session
+            .path
+            .with_file_name(format!("{stem} (unsaved {stamp}).toml"));
+        match doc_storage::themes::create_theme_file(&copy, session.text()) {
+            Ok(()) => self.set_status(format!(
+                "Your theme edits are saved as {}",
+                shown_path(&copy)
+            )),
+            Err(e) => eprintln!(
+                "doc-editor: could not save theme edits as {}: {e}",
+                copy.display()
+            ),
         }
     }
 
-    /// Theme files were read again: the edited one, if changed by another editor and not here,
-    /// is taken as it is now; edits not written yet stay drawn.
+    /// The Customize window is closing: its edits are written, and editing stops.
+    pub fn customize_window_closing(&mut self) {
+        self.customize_flush_now();
+        self.customize.session = None;
+        self.customize.drafts.clear();
+        self.customize.errors.clear();
+        self.customize.snippet = None;
+        self.customize.notice = None;
+        self.customize.chrome.replace(None);
+    }
+
+    /// Use what is typed in every field (closing, quitting).
+    pub fn customize_commit_all_drafts(&mut self) {
+        let keys: Vec<String> = self.customize.drafts.keys().cloned().collect();
+        for key in keys {
+            self.customize_commit(&key);
+        }
+    }
+
+    /// Theme files were read again: the edited one, if changed by another editor, is taken as
+    /// it is now when no edits wait, else held as a conflict; edits not written yet stay drawn.
     pub(crate) fn customize_files_reloaded(&mut self) {
         let Some(session) = &mut self.customize.session else {
             return;
         };
-        if let Ok(text) = read_theme_file(&session.path)
-            && session.file_changed(&text)
-        {
-            self.customize.drafts.clear();
-            self.customize.errors.clear();
+        match session.disk_changed() {
+            DiskChange::Taken => {
+                self.customize.drafts.clear();
+                self.customize.errors.clear();
+            }
+            DiskChange::Conflict => {
+                let shown = session.shown.clone();
+                self.set_status(format!(
+                    "{shown} changed on disk while you edited it: keep yours or take the file's"
+                ));
+            }
+            DiskChange::Same => {}
         }
-        if session.unsaved() {
+        if self
+            .customize
+            .session
+            .as_ref()
+            .is_some_and(ThemeEditSession::unsaved)
+        {
             self.customize_draw_edits();
+        }
+    }
+
+    /// The file changed on disk while edits waited: write these edits over it.
+    pub fn customize_keep_mine(&mut self) {
+        if let Some(s) = &mut self.customize.session {
+            s.keep_mine();
+        }
+        self.customize_flush();
+    }
+
+    /// The file changed on disk while edits waited: use the file's version (Undo brings the
+    /// edits back).
+    pub fn customize_take_theirs(&mut self) {
+        if self
+            .customize
+            .session
+            .as_mut()
+            .is_some_and(ThemeEditSession::take_theirs)
+        {
+            self.customize_after_history();
         }
     }
 
@@ -466,7 +633,7 @@ impl AppState {
         let Some(session) = &self.customize.session else {
             return;
         };
-        let (doc, _) = session.doc();
+        let doc = session.doc().0.clone();
         match &session.target {
             EditTarget::Theme(id) => self.look.registry.preview_doc(id, doc),
             EditTarget::Snippet(id) => self.look.registry.preview_style(id, doc),
@@ -494,7 +661,11 @@ impl AppState {
         match session.set(scope, key, input) {
             Ok(changed) => {
                 self.customize.errors.remove(key);
-                self.customize.drafts.remove(key);
+                // The field being typed in keeps its text and its focus (Return); any other
+                // goes back to showing the value.
+                if self.customize.drafts.get(key).is_some_and(|d| !d.focused) {
+                    self.customize.drafts.remove(key);
+                }
                 if changed {
                     self.customize_edited();
                 }
@@ -507,7 +678,7 @@ impl AppState {
         }
     }
 
-    /// Use what was typed in `key`'s field (Return, or leaving it).
+    /// Use what was typed in `key`'s field (Return): the field keeps its text and focus.
     pub fn customize_commit(&mut self, key: &str) {
         let Some(draft) = self.customize.drafts.get(key) else {
             return;
@@ -520,21 +691,37 @@ impl AppState {
             .find(|r| r.key == key)
             .map(|r| r.text.clone());
         if current.as_deref() == Some(text.trim()) {
-            self.customize.drafts.remove(key);
             self.customize.errors.remove(key);
+            if !draft.focused {
+                self.customize.drafts.remove(key);
+            }
             return;
         }
         let _ = self.customize_set(key, &text);
     }
 
-    /// Take `key` out of the file (the mode shown first, else both), so the value it builds
-    /// on shows again.
+    /// `key`'s field lost focus: what was typed is used, and the field shows the value again
+    /// (unless it couldn't be used: then it keeps the text, with why, to fix).
+    pub fn customize_blur(&mut self, key: &str) {
+        if let Some(d) = self.customize.drafts.get_mut(key) {
+            d.focused = false;
+        }
+        self.customize_commit(key);
+        if !self.customize.errors.contains_key(key) {
+            self.customize.drafts.remove(key);
+        }
+    }
+
+    /// Take `key` out of the file where the value shown is set: the shown mode's table when it
+    /// sets the key, else the part both modes share (the other mode's table is left as it
+    /// is). The value it builds on then shows again.
     pub fn customize_reset(&mut self, key: &str) {
         let dark = self.customize_dark();
         let Some(session) = &mut self.customize.session else {
             return;
         };
-        let (doc, _) = session.doc();
+        let parsed = session.doc();
+        let doc = &parsed.0;
         let mode_entries = if dark { &doc.dark } else { &doc.light };
         let scope = if mode_entries.iter().any(|e| e.key == key) {
             Scope::of_mode(dark)
@@ -543,9 +730,8 @@ impl AppState {
         };
         match session.reset(scope, key) {
             Ok(true) => {
-                self.customize.drafts.remove(key);
                 self.customize.errors.remove(key);
-                self.customize_edited();
+                self.customize_after_history();
             }
             Ok(false) => {}
             Err(e) => {
@@ -556,17 +742,169 @@ impl AppState {
 
     pub fn customize_undo(&mut self) {
         if self.customize.session.as_mut().is_some_and(|s| s.undo()) {
-            self.customize.drafts.clear();
-            self.customize.errors.clear();
-            self.customize_edited();
+            self.customize_after_history();
         }
     }
 
     pub fn customize_redo(&mut self) {
         if self.customize.session.as_mut().is_some_and(|s| s.redo()) {
-            self.customize.drafts.clear();
-            self.customize.errors.clear();
-            self.customize_edited();
+            self.customize_after_history();
+        }
+    }
+
+    /// Many values may have changed at once (undo, redo, revert, the file's version): the
+    /// fields show the values again, except the one being typed in, which keeps its focus and
+    /// shows its key's value now.
+    fn customize_after_history(&mut self) {
+        self.customize.errors.clear();
+        self.customize.drafts.retain(|_, d| d.focused);
+        self.customize_edited();
+        if self.customize.drafts.is_empty() {
+            return;
+        }
+        let rows = self.customize_rows();
+        for (key, draft) in self.customize.drafts.iter_mut() {
+            if let Some(r) = rows.rows.iter().find(|r| &r.key == key) {
+                draft.replace_text(r.text.clone());
+                let end = draft.text.len();
+                draft.set_caret(end);
+            }
+        }
+    }
+
+    /// The value of a scale's `step` in the theme as shown (`radius.md` → 6).
+    pub fn customize_scale_value(&self, scale: Scale, step: &str) -> Option<f32> {
+        let key = scale.key_of(step);
+        self.customize_rows()
+            .rows
+            .iter()
+            .find(|r| r.key == key)
+            .and_then(|r| r.number)
+    }
+
+    /// The step of `scale` that `r` names, or whose size it equals.
+    pub fn customize_step_index(&self, r: &TokenRow, scale: Scale) -> Option<usize> {
+        let steps = scale.steps();
+        steps.iter().position(|st| *st == r.text).or_else(|| {
+            let v = r.number?;
+            steps
+                .iter()
+                .position(|st| self.customize_scale_value(scale, st) == Some(v))
+        })
+    }
+
+    /// The steps of `scale` just below and just above `r`'s value: the neighbours of the
+    /// step it is, else the nearest steps smaller and larger than its size.
+    pub fn customize_neighbour_steps(
+        &self,
+        r: &TokenRow,
+        scale: Scale,
+    ) -> (Option<usize>, Option<usize>) {
+        let steps = scale.steps();
+        if let Some(i) = self.customize_step_index(r, scale) {
+            return (i.checked_sub(1), (i + 1 < steps.len()).then_some(i + 1));
+        }
+        let v = r.number.unwrap_or(0.0);
+        let size = |st: &&str| self.customize_scale_value(scale, st).unwrap_or(0.0);
+        (
+            steps.iter().rposition(|st| size(&st) < v),
+            steps.iter().position(|st| size(&st) > v),
+        )
+    }
+
+    /// Step `key`'s number one way (`dir` 1 or -1): to the next step of its scale when it has
+    /// one, else by one (a tenth for values under 2), held to its range. A field being typed
+    /// in shows the new value.
+    pub fn customize_step(&mut self, key: &str, dir: i32) {
+        let Some(r) = self
+            .customize_rows()
+            .rows
+            .iter()
+            .find(|r| r.key == key)
+            .cloned()
+        else {
+            return;
+        };
+        let Editor::Number { lo, hi, scale } = r.editor else {
+            return;
+        };
+        let next = match scale {
+            Some(scale) => {
+                let (down, up) = self.customize_neighbour_steps(&r, scale);
+                match if dir < 0 { down } else { up } {
+                    Some(i) => scale.steps()[i].to_owned(),
+                    None => return,
+                }
+            }
+            None => {
+                let v = r.number.unwrap_or(0.0);
+                let by = if hi - lo <= 2.0 { 0.1 } else { 1.0 };
+                let n = ((v + by * dir as f32) / by).round() * by;
+                let n = n.clamp(lo, hi);
+                if n == v {
+                    return;
+                }
+                let s = format!("{n:.1}");
+                s.strip_suffix(".0").map(str::to_owned).unwrap_or(s)
+            }
+        };
+        if self.customize_set(key, &next).is_ok() {
+            let text = self
+                .customize_rows()
+                .rows
+                .iter()
+                .find(|r| r.key == key)
+                .map(|r| r.text.clone());
+            if let (Some(d), Some(text)) = (self.customize.drafts.get_mut(key), text) {
+                d.replace_text(text);
+                let end = d.text.len();
+                d.set_caret(end);
+            }
+        }
+    }
+
+    /// A press on a value that can't be edited here: say how to edit it.
+    pub fn customize_point_to_duplicate(&mut self) {
+        let why = match self.customize_editability() {
+            Editable::VaultLocked => {
+                "This is the vault's theme: choose \"Edit the vault's theme\" above to change it"
+            }
+            Editable::BuiltIn | Editable::Plugin => {
+                "This theme can't be changed itself: \"Duplicate to edit\" above makes your own copy"
+            }
+            _ => return,
+        };
+        self.set_status(why.to_owned());
+    }
+
+    /// ⌘Z and ⇧⌘Z (Ctrl on other systems) in the window, outside a field being typed in
+    /// (where they undo the typing): undo and redo the edits.
+    pub(crate) fn customize_window_key(&mut self, _key: &str, ev: &rune::KeyEvent) -> bool {
+        use rune::Key;
+        if ev.mods.alt
+            || self.customize.query.focused
+            || self.customize.drafts.values().any(|d| d.focused)
+        {
+            return false;
+        }
+        match ev.key {
+            Key::Command('z') if !ev.mods.shift => self.customize_undo(),
+            Key::Command('z' | 'Z' | 'y') => self.customize_redo(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The mode shown (and edited) changed: the fields show that mode's values.
+    pub fn customize_set_mode(&mut self, dark: bool) {
+        self.customize.mode = Some(dark);
+        self.customize.errors.clear();
+        self.customize.drafts.retain(|_, d| d.focused);
+        let rows = self.customize_rows();
+        for (key, draft) in self.customize.drafts.iter_mut() {
+            if let Some(r) = rows.rows.iter().find(|r| &r.key == key) {
+                draft.replace_text(r.text.clone());
+            }
         }
     }
 
@@ -578,9 +916,7 @@ impl AppState {
             .as_mut()
             .is_some_and(|s| s.revert_all())
         {
-            self.customize.drafts.clear();
-            self.customize.errors.clear();
-            self.customize_edited();
+            self.customize_after_history();
             self.set_status("Back to the file as it was");
         }
     }
@@ -597,6 +933,30 @@ impl AppState {
         self.persist_config();
         self.ensure_customize_session();
         self.set_status("You can edit this vault's theme: changes are saved in the vault");
+    }
+
+    /// Take back the yes to editing the open vault's own theme: its edits are written, and
+    /// the editor shows its values without changing them again.
+    pub fn stop_vault_theme_edits(&mut self) {
+        let Some(root) = self.kernel.vault_root().map(Path::to_path_buf) else {
+            return;
+        };
+        self.customize_flush_now();
+        self.kernel
+            .config
+            .appearance
+            .set_vault_theme_editable(&root, false);
+        self.persist_config();
+        self.ensure_customize_session();
+        self.set_status("The vault's theme is no longer edited here");
+    }
+
+    /// Whether the file edited is the open vault's own theme.
+    pub fn customize_edits_vault_theme(&self) -> bool {
+        self.customize
+            .session
+            .as_ref()
+            .is_some_and(|s| s.target == EditTarget::Theme(VAULT_THEME_ID.into()))
     }
 
     /// Where an edit of `key` goes: see [`TokenRow::scope`].
@@ -669,8 +1029,8 @@ impl AppState {
         let prov = reg.provenance(&theme_id, &styles, dark, &prefs);
 
         // What the edited file sets, for each mode.
-        let file_doc = self.customize.session.as_ref().map(|s| s.doc().0);
-        let file_doc = file_doc.as_ref().or_else(|| match &snippet {
+        let parsed = self.customize.session.as_ref().map(ThemeEditSession::doc);
+        let file_doc = parsed.as_ref().map(|p| &p.0).or_else(|| match &snippet {
             Some(id) => reg.styles().iter().find(|e| &e.id == id).map(|e| &e.doc),
             None => reg.get(&theme_id).map(|e| &e.doc),
         });
@@ -707,6 +1067,15 @@ impl AppState {
             Some(id) => id.clone(),
             None => theme_id.clone(),
         };
+        // What every theme builds on: the root of the chain (Classic), named as it is.
+        let root = || {
+            ValueFrom::Theme(
+                prov.chain
+                    .first()
+                    .map(|(_, name)| name.clone())
+                    .unwrap_or_else(|| "Classic".into()),
+            )
+        };
         let docs = doc_theme::docs();
         let mut rows = Vec::new();
         shown.for_each_slot(|k, slot| {
@@ -728,15 +1097,15 @@ impl AppState {
                 Some(Origin::Theme(i)) => match prov.chain.get(i) {
                     Some((id, _)) if snippet.is_none() && *id == edited_id => ValueFrom::Here,
                     Some((_, name)) => ValueFrom::Theme(name.clone()),
-                    None => ValueFrom::Theme("Classic".into()),
+                    None => root(),
                 },
                 Some(Origin::Snippet(i)) => match prov.snippets.get(i) {
                     Some((id, _)) if snippet.as_deref() == Some(id) => ValueFrom::Here,
                     Some((_, name)) => ValueFrom::Snippet(name.clone()),
-                    None => ValueFrom::Theme("Classic".into()),
+                    None => root(),
                 },
                 Some(Origin::Prefs) => ValueFrom::Choice,
-                None => ValueFrom::Theme("Classic".into()),
+                None => root(),
             };
             let set_here = shared.contains(k) || in_mode.contains(k);
             let scope = if per_mode || in_mode.contains(k) || other_mode.contains(k) {
@@ -794,8 +1163,14 @@ impl AppState {
         let words: Vec<&str> = key.query.split_whitespace().collect();
         let mut items = Vec::new();
         let mut last_group: Option<&str> = None;
+        // A search looks through every group; without one, the list shows the group picked.
+        let group = if words.is_empty() {
+            key.group.as_deref()
+        } else {
+            None
+        };
         for (i, r) in model.rows.iter().enumerate() {
-            if key.group.as_deref().is_some_and(|g| g != r.group) {
+            if group.is_some_and(|g| g != r.group) {
                 continue;
             }
             if snippet && !key.unset && !r.set_here {
@@ -1081,5 +1456,164 @@ mod tests {
         assert!(text.contains("[dark") || text.contains("dark."), "{text}");
         s.customize.mode = Some(false);
         assert_eq!(row(&s, "surface.page").scope, Scope::Light);
+    }
+
+    fn file(dir: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(dir.path().join("themes/mine.toml")).unwrap()
+    }
+
+    /// A field typed in but not yet used, and an edit waiting for its pause: both reach the
+    /// file when the window closes, the main window closes, or the app quits.
+    #[test]
+    fn typed_and_waiting_edits_are_written_on_close_and_quit() {
+        for how in ["window", "main window", "quit"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = mine(&dir);
+            s.customize_set("row.radius", "3").unwrap();
+            s.customize
+                .drafts
+                .insert("row.icon".into(), TextEdit::new("31"));
+            assert!(
+                !file(&dir).contains("radius = 3"),
+                "{how}: waits for a pause"
+            );
+            match how {
+                "window" => s.customize_window_closing(),
+                "main window" => s.flush_notes_on_close(),
+                _ => s.flush_before_quit(),
+            }
+            let text = file(&dir);
+            assert!(text.contains("radius = 3"), "{how}: {text}");
+            assert!(text.contains("icon = 31"), "{how}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_file_changed_on_disk_meanwhile_asks_keep_mine_or_take_theirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = mine(&dir);
+        s.customize_set("row.radius", "3").unwrap();
+        let theirs = "name = \"Mine\"\n[row]\nradius = 12\n";
+        write(dir.path().join("themes/mine.toml"), theirs);
+        s.customize.session.as_mut().unwrap().make_save_due();
+        s.customize_flush();
+        assert!(s.customize.session.as_ref().unwrap().conflict().is_some());
+        assert_eq!(file(&dir), theirs, "nothing written over theirs");
+        let status = s.status_message.clone().unwrap().0;
+        assert!(status.contains("changed on disk"), "{status}");
+        s.customize_flush_now();
+        assert_eq!(file(&dir), theirs);
+        // Quitting anyway keeps the edits beside it.
+        let copies: Vec<_> = std::fs::read_dir(dir.path().join("themes"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("(unsaved "))
+            .collect();
+        assert_eq!(copies.len(), 1);
+        std::fs::remove_file(copies[0].path()).unwrap();
+
+        s.customize_take_theirs();
+        assert_eq!(s.theme().t.row.radius, 12.0);
+        s.customize_undo();
+        assert_eq!(s.theme().t.row.radius, 3.0, "undo brings mine back");
+        s.customize_keep_mine();
+        s.customize_flush();
+        assert!(file(&dir).contains("radius = 3"), "{}", file(&dir));
+    }
+
+    /// Reset takes the value out of the shown mode's table when that sets it, else out of the
+    /// part both modes share; the other mode's table is left as it is.
+    #[test]
+    fn reset_takes_the_shown_modes_value_first() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("themes/mine.toml"),
+            "name = \"Mine\"\n[row]\nradius = 9\n[dark.row]\nradius = 4\n[light.row]\nradius = 2\n",
+        );
+        let mut s = state(&dir);
+        s.select_theme("user:mine");
+        s.open_customize();
+        assert_eq!(s.theme().t.row.radius, 4.0);
+        s.customize_reset("row.radius");
+        assert_eq!(s.theme().t.row.radius, 9.0, "the shared value shows");
+        s.customize_reset("row.radius");
+        assert_eq!(s.theme().t.row.radius, 7.0, "Classic's");
+        let text = s.customize.session.as_ref().unwrap().text().to_owned();
+        assert!(text.contains("[light.row]\nradius = 2"), "{text}");
+    }
+
+    #[test]
+    fn editing_the_vaults_theme_can_be_taken_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(&dir);
+        let vault = tempfile::tempdir().unwrap();
+        std::fs::write(vault.path().join("Note.md"), "# Note\n").unwrap();
+        write(
+            vault.path().join(".doc-editor/theme.toml"),
+            "name = \"Work\"\n",
+        );
+        s.kernel.open_local_vault(vault.path(), None).unwrap();
+        s.theme_vault_changed();
+        s.select_theme(VAULT_THEME_ID);
+        s.open_customize();
+        s.allow_vault_theme_edits();
+        assert!(s.customize_edits_vault_theme());
+        s.customize_set("row.radius", "4").unwrap();
+        s.stop_vault_theme_edits();
+        assert_eq!(s.customize_editability(), Editable::VaultLocked);
+        assert!(s.customize.session.is_none());
+        assert!(!s.customize_edits_vault_theme());
+        let text = std::fs::read_to_string(vault.path().join(".doc-editor/theme.toml")).unwrap();
+        assert!(
+            text.contains("radius = 4"),
+            "the edit made before is kept: {text}"
+        );
+    }
+
+    #[test]
+    fn a_search_looks_in_every_group_and_steps_follow_the_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = mine(&dir);
+        s.customize.group = Some("surface".into());
+        s.customize.query = TextEdit::new("row.radius");
+        let items = s.customize_items();
+        assert!(items.contains(&Item::Heading("row".into())), "{items:?}");
+
+        // Radius 9 is no step: Up goes to the next step larger, Down to the one smaller.
+        let r = row(&s, "row.radius");
+        assert_eq!(s.customize_step_index(&r, Scale::Radius), None);
+        s.customize_step("row.radius", 1);
+        let up = row(&s, "row.radius");
+        assert!(
+            Scale::Radius.steps().contains(&up.text.as_str()),
+            "{}",
+            up.text
+        );
+        assert!(up.number.unwrap() > 9.0);
+        // A number equal to a step's size counts as that step.
+        let md = s.customize_scale_value(Scale::Radius, "md").unwrap();
+        s.customize_set("row.radius", &format!("{md}")).unwrap();
+        let r = row(&s, "row.radius");
+        let at = s.customize_step_index(&r, Scale::Radius).unwrap();
+        assert_eq!(Scale::Radius.steps()[at], "md");
+    }
+
+    #[test]
+    fn undo_and_redo_keys_leave_a_field_being_typed_in_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = mine(&dir);
+        s.customize_set("row.radius", "3").unwrap();
+        let z = rune::KeyEvent {
+            key: rune::Key::Command('z'),
+            mods: rune::Mods::default(),
+        };
+        let mut typing = TextEdit::new("4");
+        typing.focused = true;
+        s.customize.drafts.insert("row.radius".into(), typing);
+        assert!(!s.customize_window_key("", &z));
+        assert_eq!(s.theme().t.row.radius, 3.0);
+        s.customize.drafts.clear();
+        assert!(s.customize_window_key("", &z));
+        assert_eq!(s.theme().t.row.radius, 9.0);
     }
 }

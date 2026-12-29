@@ -17,6 +17,8 @@ impl AppState {
     /// Write everything that can be written: diagram windows' drafts into their notes, every
     /// dirty note not in conflict with the disk, and the session.
     pub fn flush_before_quit(&mut self) {
+        // The Customize editor's edits, typed or waiting for their pause.
+        self.customize_flush_now();
         self.flush_all_dirty();
         self.flush_activity_now();
         self.save_current_session();
@@ -48,6 +50,7 @@ impl AppState {
     /// Write every dirty note not in conflict with the disk, and nothing else (no windows, no
     /// session), for the main window closing.
     pub fn flush_notes_on_close(&mut self) {
+        self.customize_flush_now();
         let _ = self.kernel.flush_all_dirty();
         let _ = self.kernel.activity.flush_now();
     }
@@ -58,6 +61,11 @@ impl AppState {
         // What can be saved without a choice is saved; a diagram window waiting for one keeps
         // its draft while the quit may still be held.
         self.flush_all_dirty_keeping_windows();
+        self.customize_commit_all_drafts();
+        if let Some(s) = &mut self.customize.session {
+            s.make_save_due();
+        }
+        self.customize_flush();
         let mut unsaved = self.kernel.unsaved_paths();
         unsaved.extend(
             self.windows

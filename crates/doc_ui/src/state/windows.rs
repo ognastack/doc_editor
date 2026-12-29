@@ -305,6 +305,15 @@ impl AppState {
         if self.windows.registry.get(&key).is_some() && self.windows.save_due.take().is_some() {
             self.save_current_session();
         }
+        // The Customize editor's edits are written as its window goes, typed ones too.
+        if self
+            .windows
+            .registry
+            .get(&key)
+            .is_some_and(|e| e.content == WindowContent::Customize)
+        {
+            self.customize_window_closing();
+        }
         self.forget_window(&key);
     }
 

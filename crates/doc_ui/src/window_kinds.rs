@@ -230,7 +230,7 @@ pub static CUSTOMIZE: WindowKind = WindowKind {
     name: "customize",
     view: view::customize_content,
     command: None,
-    key: None,
+    key: Some(AppState::customize_window_key),
     sync: Some(AppState::sync_customize),
     files_changed: None,
     poll: None,

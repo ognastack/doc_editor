@@ -78,9 +78,27 @@ pub fn scene_customize_snippet(s: &mut AppState) {
     s.customize_snippet(Some("tight-rows"));
 }
 
-/// The theme picker listing a theme a plugin ships, by the plugin's name, highlighted.
-pub fn scene_palette_themes_plugin(s: &mut AppState) {
-    customize_base(s, ThemeMode::Dark);
+/// A file changed on disk while edits waited to be written: "Keep mine" or "Take theirs".
+pub fn scene_customize_conflict(s: &mut AppState) {
+    customize_round(s);
+    s.customize.group = Some("row".into());
+    let _ = s.customize_set("row.radius", "3");
+    let path = s.customize.session.as_ref().map(|x| x.path.clone());
+    if let Some(path) = path {
+        let theirs = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("radius = ", "radius = 1");
+        std::fs::write(&path, theirs).expect("change the theme on disk");
+    }
+    if let Some(session) = &mut s.customize.session {
+        session.make_save_due();
+    }
+    s.customize_flush();
+    s.status_message = None;
+}
+
+/// Plugin "Dusk Themes" shipping the theme "Dusk".
+fn with_plugin_theme(s: &mut AppState) {
     let dusk = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/scenes/theme_fixtures/plugin/dusk.toml"),
     )
@@ -90,9 +108,33 @@ pub fn scene_palette_themes_plugin(s: &mut AppState) {
         .set_themes(vec![doc_kernel::themes::PluginThemes {
             plugin_id: "dusk-themes".into(),
             plugin_name: "Dusk Themes".into(),
-            themes: vec![("dusk".into(), dusk)],
+            themes: vec![("dusk".into(), dusk.into())],
         }]);
     s.sync_plugin_themes();
+}
+
+/// A plugin's theme in use: its values are shown, from the plugin, and copied to be edited.
+pub fn scene_customize_plugin(s: &mut AppState) {
+    customize_base(s, ThemeMode::Dark);
+    with_plugin_theme(s);
+    s.select_theme("plugin:dusk-themes/dusk");
+    s.open_customize();
+    s.customize.group = Some("accent".into());
+    s.status_message = None;
+}
+
+/// The Appearance window with a plugin's theme among the cards, labelled with the plugin.
+pub fn scene_appearance_plugin_theme(s: &mut AppState) {
+    customize_base(s, ThemeMode::Dark);
+    with_plugin_theme(s);
+    s.open_appearance();
+    s.status_message = None;
+}
+
+/// The theme picker listing a theme a plugin ships, by the plugin's name, highlighted.
+pub fn scene_palette_themes_plugin(s: &mut AppState) {
+    customize_base(s, ThemeMode::Dark);
+    with_plugin_theme(s);
     s.palette.mode = Some(PaletteMode::ThemePicker);
     s.palette.query = TextEdit::new("");
     s.theme_picker_opened();
@@ -108,5 +150,8 @@ pub(super) const SCENES: &[Scene] = &[
     ("customize-contrast", scene_customize_contrast),
     ("customize-builtin", scene_customize_builtin),
     ("customize-snippet", scene_customize_snippet),
+    ("customize-conflict", scene_customize_conflict),
+    ("customize-plugin", scene_customize_plugin),
+    ("appearance-plugin-theme", scene_appearance_plugin_theme),
     ("palette-themes-plugin", scene_palette_themes_plugin),
 ];
