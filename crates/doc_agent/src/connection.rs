@@ -46,6 +46,81 @@ pub const STRIPPED_ENV: &[&str] = &["DOC_EDITOR_ENDPOINT", "DOC_EDITOR_TOKEN"];
 type RpcResult = Result<Value, acp::Error>;
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// An MCP server the agent is given in `session/new`, which the agent starts itself over
+/// stdio (the transport every ACP v1 agent supports). Its `Debug` leaves the environment's
+/// values out, and they are never shown in what the agent reports (see [`AgentEvent`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpServerSpec {
+    /// The name the agent knows the server by.
+    pub name: String,
+    /// The server's executable: an absolute path.
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    /// Variables the agent sets for the server, and only for it: they reach neither the
+    /// agent's own environment nor its other tools.
+    pub env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for McpServerSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<String> = self
+            .env
+            .iter()
+            .map(|(name, _)| format!("{name}=<redacted>"))
+            .collect();
+        f.debug_struct("McpServerSpec")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &env)
+            .finish()
+    }
+}
+
+impl McpServerSpec {
+    /// The server as `session/new` lists it.
+    fn to_acp(&self) -> acp::McpServer {
+        acp::McpServer::Stdio(
+            acp::McpServerStdio::new(self.name.clone(), self.command.clone())
+                .args(self.args.clone())
+                .env(
+                    self.env
+                        .iter()
+                        .map(|(k, v)| acp::EnvVariable::new(k.clone(), v.clone()))
+                        .collect(),
+                ),
+        )
+    }
+}
+
+/// The `session/new` request for a session in `cwd` with `servers`.
+///
+/// Every server here is a stdio one, which ACP v1 requires every agent to support: the
+/// agent's `mcpCapabilities` only advertise the other transports (`http`, `sse`), so they hold
+/// none of these back.
+fn new_session_request(cwd: &std::path::Path, servers: &[McpServerSpec]) -> Value {
+    let servers = servers.iter().map(McpServerSpec::to_acp).collect();
+    serde_json::to_value(acp::NewSessionRequest::new(cwd.to_path_buf()).mcp_servers(servers))
+        .unwrap_or(Value::Null)
+}
+
+/// What stands in for a secret in text the agent sends back.
+const REDACTED: &str = "[redacted]";
+
+/// `text` with each of `secrets` replaced by [`REDACTED`].
+fn redact(text: String, secrets: &[String]) -> String {
+    secrets
+        .iter()
+        .filter(|s| !s.is_empty())
+        .fold(text, |text, secret| {
+            if text.contains(secret.as_str()) {
+                text.replace(secret.as_str(), REDACTED)
+            } else {
+                text
+            }
+        })
+}
+
 /// How to start an agent.
 pub struct SpawnOptions {
     pub command: AgentCommand,
@@ -57,6 +132,9 @@ pub struct SpawnOptions {
     pub env: Vec<(OsString, OsString)>,
     pub client_name: String,
     pub client_version: String,
+    /// MCP servers for the session (`session/new`'s `mcpServers`). The values of their
+    /// variables are kept out of every event (log lines, errors, the agent's messages).
+    pub mcp_servers: Vec<McpServerSpec>,
     /// Called after every event so the UI can repaint.
     pub wake: Option<Wake>,
 }
@@ -80,8 +158,10 @@ pub enum AgentEvent {
         /// Agent accepts embedded file contents in prompts.
         embedded_context: bool,
     },
-    /// A session exists; prompts can be sent.
-    SessionReady,
+    /// A session exists; prompts can be sent. `mcp_servers` says how many of the MCP servers
+    /// asked for it has: all of them, or none when the agent refused the session with them
+    /// (it was then started without, and a [`AgentEvent::Log`] line says so).
+    SessionReady { mcp_servers: usize },
     /// The agent needs the user to sign in before a session can start.
     AuthRequired {
         methods: Vec<AuthMethodInfo>,
@@ -139,6 +219,8 @@ struct Shared {
     last_stderr: Mutex<Option<String>>,
     /// The host asked to stop the agent (the exit is expected, not a failure).
     stopped_by_user: AtomicBool,
+    /// Values never shown in events: those of the MCP servers' variables.
+    secrets: Vec<String>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -151,6 +233,7 @@ fn rpc_error(message: impl Into<String>) -> acp::Error {
 
 impl Shared {
     fn emit(&self, event: AgentEvent) {
+        let event = self.redacted(event);
         let _ = lock(&self.events).send(event);
         if !self.wake_pending.swap(true, Ordering::SeqCst)
             && let Some(wake) = &self.wake
@@ -161,6 +244,43 @@ impl Shared {
 
     fn is_dead(&self) -> bool {
         lock(&self.rpc).dead
+    }
+
+    /// `event` with the secrets taken out of its text: log lines, errors, and the agent's
+    /// messages and thoughts (an agent may repeat what its tools were started with).
+    fn redacted(&self, event: AgentEvent) -> AgentEvent {
+        if self.secrets.is_empty() {
+            return event;
+        }
+        let r = |text: String| redact(text, &self.secrets);
+        match event {
+            AgentEvent::Log(line) => AgentEvent::Log(r(line)),
+            AgentEvent::Failed(message) => AgentEvent::Failed(r(message)),
+            AgentEvent::Exited { message } => AgentEvent::Exited {
+                message: r(message),
+            },
+            AgentEvent::AuthRequired { methods, message } => AgentEvent::AuthRequired {
+                methods,
+                message: r(message),
+            },
+            AgentEvent::TurnEnded { stop_reason, error } => AgentEvent::TurnEnded {
+                stop_reason,
+                error: error.map(r),
+            },
+            AgentEvent::Update(acp::SessionUpdate::AgentMessageChunk(mut chunk)) => {
+                if let acp::ContentBlock::Text(t) = &mut chunk.content {
+                    t.text = r(std::mem::take(&mut t.text));
+                }
+                AgentEvent::Update(acp::SessionUpdate::AgentMessageChunk(chunk))
+            }
+            AgentEvent::Update(acp::SessionUpdate::AgentThoughtChunk(mut chunk)) => {
+                if let acp::ContentBlock::Text(t) = &mut chunk.content {
+                    t.text = r(std::mem::take(&mut t.text));
+                }
+                AgentEvent::Update(acp::SessionUpdate::AgentThoughtChunk(chunk))
+            }
+            other => other,
+        }
     }
 
     fn write_message(&self, message: &Value) -> io::Result<()> {
@@ -374,6 +494,11 @@ impl AgentHandle {
             wake_pending: AtomicBool::new(false),
             last_stderr: Mutex::new(None),
             stopped_by_user: AtomicBool::new(false),
+            secrets: opts
+                .mcp_servers
+                .iter()
+                .flat_map(|m| m.env.iter().map(|(_, v)| v.clone()))
+                .collect(),
         });
         let child = Arc::new(Mutex::new(Some(child)));
         let (cmd_tx, cmd_rx) = mpsc::channel();
@@ -408,11 +533,14 @@ impl AgentHandle {
                 let shared = Arc::clone(&shared);
                 let client = acp::Implementation::new(opts.client_name, opts.client_version)
                     .title("Doc Editor".to_string());
-                let cwd = opts.cwd;
+                let session = SessionSetup {
+                    cwd: opts.cwd,
+                    mcp_servers: opts.mcp_servers,
+                };
                 let program_name = opts.command.program.clone();
                 thread::Builder::new()
                     .name("acp-driver".into())
-                    .spawn(move || driver_loop(&shared, &cmd_rx, cwd, client, &program_name))?;
+                    .spawn(move || driver_loop(&shared, &cmd_rx, session, client, &program_name))?;
             }
             Ok(())
         })();
@@ -453,6 +581,7 @@ impl AgentHandle {
             wake_pending: AtomicBool::new(false),
             last_stderr: Mutex::new(None),
             stopped_by_user: AtomicBool::new(false),
+            secrets: Vec::new(),
         });
         Self {
             shared,
@@ -809,7 +938,9 @@ fn stderr_loop(shared: &Shared, stderr: impl Read) {
         }
         let text = String::from_utf8_lossy(buf.trim_ascii());
         if !text.is_empty() {
-            let line: String = text.chars().take(MAX_LOG_LINE).collect();
+            // The secrets go before the line is cut: a cut could leave part of one.
+            let line = redact(text.into_owned(), &shared.secrets);
+            let line: String = line.chars().take(MAX_LOG_LINE).collect();
             *lock(&shared.last_stderr) = Some(line.chars().take(300).collect());
             shared.emit(AgentEvent::Log(line));
         }
@@ -833,13 +964,24 @@ fn auth_methods_info(methods: &[acp::AuthMethod], program: &str) -> Vec<AuthMeth
         .collect()
 }
 
+/// What the session is started with.
+struct SessionSetup {
+    /// The vault root.
+    cwd: PathBuf,
+    mcp_servers: Vec<McpServerSpec>,
+}
+
 fn driver_loop(
     shared: &Shared,
     commands: &Receiver<DriverCmd>,
-    cwd: PathBuf,
+    session: SessionSetup,
     client: acp::Implementation,
     program: &str,
 ) {
+    let SessionSetup {
+        cwd,
+        mut mcp_servers,
+    } = session;
     // Once the connection is dead the reader reports the exit; the driver stays quiet so the
     // transcript shows one clear notice instead of a cascade of "agent exited" errors.
     let emit = |event: AgentEvent| {
@@ -893,17 +1035,17 @@ fn driver_loop(
     });
     let auth_methods = auth_methods_info(&init.auth_methods, program);
 
-    // 2. Session in the vault root, signing in first when the agent requires it.
-    let new_session = || {
-        serde_json::to_value(acp::NewSessionRequest::new(cwd.clone()).mcp_servers(Vec::new()))
-            .unwrap_or(Value::Null)
-    };
+    // 2. Session in the vault root with the MCP servers, signing in first when the agent
+    // requires it.
     loop {
-        match shared.call("session/new", new_session(), Some(SETUP_TIMEOUT)) {
+        let request = new_session_request(&cwd, &mcp_servers);
+        match shared.call("session/new", request, Some(SETUP_TIMEOUT)) {
             Ok(value) => match serde_json::from_value::<acp::NewSessionResponse>(value) {
                 Ok(resp) => {
                     *lock(&shared.session_id) = Some(resp.session_id);
-                    emit(AgentEvent::SessionReady);
+                    emit(AgentEvent::SessionReady {
+                        mcp_servers: mcp_servers.len(),
+                    });
                     break;
                 }
                 Err(e) => {
@@ -943,6 +1085,15 @@ fn driver_loop(
                         Err(_) => return,
                     }
                 }
+            }
+            // An agent that can't take the servers still gets a session, without them: they
+            // are an extra, never a reason the agent doesn't start.
+            Err(e) if !mcp_servers.is_empty() && !shared.is_dead() => {
+                emit(AgentEvent::Log(format!(
+                    "The agent refused the session with MCP servers ({}); starting it without",
+                    e.message
+                )));
+                mcp_servers.clear();
             }
             Err(e) => {
                 emit(AgentEvent::Failed(format!(
@@ -1014,6 +1165,60 @@ mod tests {
         assert!(buf.len() <= 65);
     }
 
+    fn editor_tools() -> McpServerSpec {
+        McpServerSpec {
+            name: "doc-editor".into(),
+            command: PathBuf::from("/opt/doc-editor/doc"),
+            args: vec!["mcp".into()],
+            env: vec![
+                (
+                    "DOC_EDITOR_ENDPOINT".into(),
+                    "/run/doc-editor/api-1.sock".into(),
+                ),
+                ("DOC_EDITOR_TOKEN".into(), "0123456789abcdef".into()),
+            ],
+        }
+    }
+
+    /// `session/new` lists each server as ACP v1's stdio server: no `type`, the command, its
+    /// args, and its variables as name/value pairs; with none, an empty list.
+    #[test]
+    fn session_new_lists_the_mcp_servers() {
+        let cwd = std::env::temp_dir();
+        let request = new_session_request(&cwd, &[editor_tools()]);
+        assert_eq!(
+            request["mcpServers"],
+            json!([{
+                "name": "doc-editor",
+                "command": "/opt/doc-editor/doc",
+                "args": ["mcp"],
+                "env": [
+                    {"name": "DOC_EDITOR_ENDPOINT", "value": "/run/doc-editor/api-1.sock"},
+                    {"name": "DOC_EDITOR_TOKEN", "value": "0123456789abcdef"},
+                ],
+            }])
+        );
+        assert_eq!(request["cwd"], json!(cwd));
+        assert_eq!(new_session_request(&cwd, &[])["mcpServers"], json!([]));
+    }
+
+    /// The token is never in a server's `Debug`, nor in what the agent reports back.
+    #[test]
+    fn mcp_server_variables_are_kept_out_of_debug_and_events() {
+        let debug = format!("{:?}", editor_tools());
+        assert!(!debug.contains("0123456789abcdef"), "{debug}");
+        assert!(debug.contains("DOC_EDITOR_TOKEN=<redacted>"), "{debug}");
+        let secrets = vec!["0123456789abcdef".to_owned(), String::new()];
+        assert_eq!(
+            redact(
+                "token 0123456789abcdef, again 0123456789abcdef".into(),
+                &secrets
+            ),
+            "token [redacted], again [redacted]"
+        );
+        assert_eq!(redact("nothing".into(), &secrets), "nothing");
+    }
+
     #[test]
     fn overlong_stderr_lines_are_cut_and_reading_goes_on() {
         let mut input = vec![b'x'; 100];
@@ -1037,6 +1242,7 @@ mod tests {
             env: Vec::new(),
             client_name: "test".into(),
             client_version: "0".into(),
+            mcp_servers: Vec::new(),
             wake: None,
         }
     }
@@ -1130,6 +1336,7 @@ mod tests {
             env: Vec::new(),
             client_name: "test".into(),
             client_version: "0".into(),
+            mcp_servers: Vec::new(),
             wake: None,
         })
         .unwrap();

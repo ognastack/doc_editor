@@ -3,6 +3,13 @@
 //! The agent keeps its own sign-in and billing. Its file reads/writes are served by the kernel
 //! (vault-confined; open notes are edited in their buffer), every edit is recorded in a
 //! [`ChangeLog`] for review/revert, and tool permissions are asked inline in the transcript.
+//!
+//! The agent is also given the editor's own tools ("Editor tools": the `doc mcp` server, in
+//! `session/new`), so it can search, follow links and make link-aware edits through the
+//! editor API. They reach the API with a token made for that session alone, never the
+//! terminal's, and only through the same checks as every other API call (the access level,
+//! the allowed folders, Ask before each change). The token is taken back when the session
+//! ends in any way, and the calls made with it are logged as the panel agent's.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -11,17 +18,23 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use doc_agent::{
-    AgentCommand, AgentEvent, AgentHandle, AuthMethodInfo, ChangeLog, PRESETS, SpawnOptions,
-    Transcript, TranscriptItem, acp, file_uri, find_program, preset_by_id,
+    AgentCommand, AgentEvent, AgentHandle, AuthMethodInfo, ChangeLog, McpServerSpec, PRESETS,
+    SpawnOptions, Transcript, TranscriptItem, acp, file_uri, find_program, preset_by_id,
 };
 use doc_kernel::{AUTOSAVE_DEBOUNCE, ActivityAction, ActivityEntry, ActivitySource, AgentFsError};
 use doc_markdown::editor_ops::{byte_offset_to_line_col, snap_char_boundary};
+use doc_storage::config::ApiAccess;
 use rune::TextEdit;
 
 use super::AppState;
 
 /// Id of the user-defined command preset.
 pub const CUSTOM_PRESET: &str = "custom";
+/// The name the agent knows the editor's tools (`doc mcp`) by.
+pub const EDITOR_TOOLS_SERVER: &str = "doc-editor";
+/// What the panel says, once, when the editor's tools can't be given to the agent.
+pub const EDITOR_TOOLS_MISSING: &str =
+    "Editor tools unavailable: the doc tool wasn't found next to the app";
 const MAX_LOG_LINES: usize = 400;
 /// Notes larger than this are sent as a link the agent can read, not embedded in every prompt.
 const MAX_EMBEDDED_NOTE_BYTES: usize = 256 * 1024;
@@ -90,6 +103,15 @@ pub struct AgentPanel {
     /// The diffs permission cards show, worked out once per card: by request, then by the
     /// card's diff (see [`AppState::agent_permission_diff`]).
     pub permission_diffs: HashMap<acp::RequestId, Vec<Option<Arc<PermissionDiffRows>>>>,
+    /// The `doc` command the app ships beside itself, as the app found it at launch: the
+    /// editor's tools for the agent are `doc mcp`. `None`: the agent starts without them.
+    pub doc_command: Option<PathBuf>,
+    /// The session has the editor's tools (the agent took them in `session/new`).
+    pub editor_tools: bool,
+    /// The editor API token made for this session's editor tools, taken back when it ends.
+    pub editor_tools_token: Option<doc_api::ScopedToken>,
+    /// [`EDITOR_TOOLS_MISSING`] was shown already (it is said once per run).
+    pub editor_tools_missing_noted: bool,
     /// Write requests answered, for tests (there is no agent process to answer).
     #[cfg(test)]
     pub answered_writes: Vec<(acp::RequestId, Result<(), acp::Error>)>,
@@ -119,6 +141,10 @@ impl Default for AgentPanel {
             vault_folders: Vec::new(),
             raw_input_open: Default::default(),
             permission_diffs: HashMap::new(),
+            doc_command: None,
+            editor_tools: false,
+            editor_tools_token: None,
+            editor_tools_missing_noted: false,
             #[cfg(test)]
             answered_writes: Vec::new(),
         }
@@ -250,6 +276,86 @@ impl AppState {
         }
     }
 
+    /// The panel agent's name for its calls through the editor's tools (see
+    /// [`ActivitySource::PanelMcp`]): the same name as [`Self::panel_agent_source`].
+    fn panel_agent_name(&self) -> String {
+        match self.panel_agent_source() {
+            ActivitySource::Panel { name } => name,
+            _ => "Agent panel".to_owned(),
+        }
+    }
+
+    /// Whether the agent is given the editor's tools when it starts ("Editor tools for the
+    /// agent", on by default).
+    pub fn agent_editor_tools_enabled(&self) -> bool {
+        self.kernel.config.agent.editor_tools
+    }
+
+    /// Turn the editor's tools for the agent on or off (from the next start).
+    pub fn agent_set_editor_tools(&mut self, on: bool) {
+        self.kernel.config.agent.editor_tools = on;
+        self.persist_config();
+    }
+
+    /// The editor's tools for a session starting now: the `doc mcp` server, with the editor
+    /// API's endpoint and a token made for this session alone. None when the setting is
+    /// off, the vault's access is Off (the agent couldn't use them anyway), the app has no
+    /// `doc` command beside it (said once in the panel), or the API can't start: the agent
+    /// still starts, without them.
+    pub(crate) fn agent_editor_tools(&mut self) -> Vec<McpServerSpec> {
+        if !self.agent_editor_tools_enabled() || self.kernel.api_access() == ApiAccess::Off {
+            return Vec::new();
+        }
+        let Some(command) = self.agent.doc_command.clone() else {
+            if !self.agent.editor_tools_missing_noted {
+                self.agent.editor_tools_missing_noted = true;
+                self.agent.transcript.notice(EDITOR_TOOLS_MISSING, false);
+            }
+            return Vec::new();
+        };
+        // The endpoint only: the launch token is the user's shells', never the agent's.
+        let Some((endpoint, _)) = self.api_endpoint() else {
+            return Vec::new();
+        };
+        let name = self.panel_agent_name();
+        let Some(server) = &self.api else {
+            return Vec::new();
+        };
+        let token = match server.mint_token(&name) {
+            Ok(token) => token,
+            Err(e) => {
+                eprintln!("doc-editor: no token for the agent's editor tools: {e}");
+                return Vec::new();
+            }
+        };
+        let spec = McpServerSpec {
+            name: EDITOR_TOOLS_SERVER.to_owned(),
+            command,
+            args: vec!["mcp".to_owned()],
+            env: vec![
+                (doc_api::ENV_ENDPOINT.to_owned(), endpoint),
+                (doc_api::ENV_TOKEN.to_owned(), token.token().to_owned()),
+            ],
+        };
+        self.agent.editor_tools_token = Some(token);
+        vec![spec]
+    }
+
+    /// The session's editor tools end: their token is taken back (its connections are
+    /// refused from their next request, and a change of theirs waiting for the user is
+    /// withdrawn). Called whenever the agent stops, fails or exits, and on quit; harmless when
+    /// there are none.
+    pub fn end_agent_editor_tools(&mut self) {
+        self.agent.editor_tools = false;
+        let Some(token) = self.agent.editor_tools_token.take() else {
+            return;
+        };
+        if let Some(server) = &self.api {
+            server.revoke_token(token.id());
+        }
+        self.withdraw_revoked_proposals();
+    }
+
     /// Login-shell `PATH` if it has been resolved yet (see `attach_waker`).
     fn agent_path_env(&self) -> Option<OsString> {
         self.login_path.get().cloned().flatten()
@@ -343,6 +449,9 @@ impl AppState {
         // The agent's own tools may read files from disk: save pending edits first.
         self.flush_all_dirty_keeping_windows();
 
+        // A token from an earlier session never carries over.
+        self.end_agent_editor_tools();
+        let mcp_servers = self.agent_editor_tools();
         let wake = self.waker.clone();
         let spawned = AgentHandle::spawn(SpawnOptions {
             command: command.clone(),
@@ -351,8 +460,12 @@ impl AppState {
             env: Vec::new(),
             client_name: "doc-editor".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
+            mcp_servers,
             wake,
         });
+        if spawned.is_err() {
+            self.end_agent_editor_tools();
+        }
         match spawned {
             Ok(handle) => {
                 self.agent
@@ -372,8 +485,9 @@ impl AppState {
 
     /// Stop the agent process (pending permission cards are closed).
     pub fn agent_stop(&mut self) {
-        // Its changes waiting for the user go with it.
+        // Its changes waiting for the user go with it, and so does its editor tools' token.
         self.withdraw_panel_proposals();
+        self.end_agent_editor_tools();
         if let Some(handle) = self.agent.handle.take() {
             handle.kill();
             for id in self.agent.transcript.pending_permissions() {
@@ -636,8 +750,14 @@ impl AppState {
                 self.agent.agent_name = agent_name;
                 self.agent.embedded_context = embedded_context;
             }
-            AgentEvent::SessionReady => {
+            AgentEvent::SessionReady { mcp_servers } => {
                 self.agent.status = AgentStatus::Ready;
+                if mcp_servers > 0 && self.agent.editor_tools_token.is_some() {
+                    self.agent.editor_tools = true;
+                } else {
+                    // The agent refused them (the log says so): its token has no use.
+                    self.end_agent_editor_tools();
+                }
                 let name = self
                     .agent
                     .agent_name
@@ -696,10 +816,12 @@ impl AppState {
                 if let Some(handle) = self.agent.handle.take() {
                     handle.kill();
                 }
+                self.end_agent_editor_tools();
                 self.agent.status = AgentStatus::Failed(message);
             }
             AgentEvent::Exited { message } => {
                 self.withdraw_panel_proposals();
+                self.end_agent_editor_tools();
                 for id in self.agent.transcript.pending_permissions() {
                     self.agent
                         .transcript

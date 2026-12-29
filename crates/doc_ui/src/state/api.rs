@@ -4,7 +4,9 @@
 //! the agent's changes for review and revert).
 //!
 //! The server starts with the first terminal: shells in the terminal panel get its endpoint
-//! and token in their environment, and nothing else can find it.
+//! and token in their environment, and nothing else can find it. The Agent panel's agent
+//! gets the endpoint and a token made for its session alone, for the editor's tools (see
+//! `state::agent`); its calls are logged as the panel agent's.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -67,6 +69,14 @@ impl AppState {
             if call.is_cancelled() {
                 continue;
             }
+            // Its token was taken back (the panel agent's session ended) while it waited.
+            if self.api_call_revoked(&call) {
+                call.reply(Err(RpcError::new(
+                    codes::UNAUTHORIZED,
+                    "this token was revoked",
+                )));
+                continue;
+            }
             // What was typed reaches the index (links, tags, search) before a call reads it,
             // and before a rename retargets links from it. Once per poll: nothing is typed
             // between the calls of one poll.
@@ -116,7 +126,7 @@ impl AppState {
                 }
                 opened = true;
             }
-            let result = self.api_call_as(call.client.as_deref(), &call.method, &call.params);
+            let result = self.api_call_from(api_source(&call), &call.method, &call.params);
             let writes = method(&call.method).is_some_and(|m| m.kind != MethodKind::Read);
             if result.is_ok() && writes {
                 changed = true;
@@ -223,7 +233,17 @@ impl AppState {
         name: &str,
         params: &Value,
     ) -> Result<Value, RpcError> {
-        let source = ActivitySource::api(client);
+        self.api_call_from(ActivitySource::api(client), name, params)
+    }
+
+    /// Answer one request from `source` (see [`api_source`]), logging as
+    /// [`Self::api_call_as`] does. Every caller goes through the same checks.
+    pub fn api_call_from(
+        &mut self,
+        source: ActivitySource,
+        name: &str,
+        params: &Value,
+    ) -> Result<Value, RpcError> {
         let result = self.answer_api_call(&source, name, params);
         if let Err(e) = &result
             && method(name).is_some_and(|m| m.kind == MethodKind::Write)
@@ -648,6 +668,28 @@ impl AppState {
 
     fn after_api_rename(&mut self, from: &Path, to: &Path) {
         self.after_rename_in_ui(from, to);
+    }
+}
+
+impl AppState {
+    /// Whether `call` was made with a token taken back since (it may have waited in the queue,
+    /// or for the user): then it must not run. A call made with a token for one client when
+    /// there is no server any more counts as taken back too.
+    pub(crate) fn api_call_revoked(&self, call: &doc_api::Call) -> bool {
+        match &self.api {
+            Some(server) => !server.call_allowed(call),
+            None => call.scope.is_some(),
+        }
+    }
+}
+
+/// Who made `call`, for the activity log: the Agent panel's agent through the editor's tools
+/// when its token is the one made for that session (the app named it, so the name is the
+/// panel's), else a terminal tool by the name it gave itself.
+pub(crate) fn api_source(call: &doc_api::Call) -> ActivitySource {
+    match &call.scope {
+        Some(name) => ActivitySource::PanelMcp { name: name.clone() },
+        None => ActivitySource::api(call.client.as_deref()),
     }
 }
 

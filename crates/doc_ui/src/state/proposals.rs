@@ -452,7 +452,7 @@ impl AppState {
             return None;
         }
         call.hold();
-        let source = ActivitySource::api(call.client.as_deref());
+        let source = crate::state::api::api_source(&call);
         let request = call.method.clone();
         let origin = ProposalOrigin::Api {
             method: call.method.clone(),
@@ -889,6 +889,22 @@ impl AppState {
         }
     }
 
+    /// Withdraw the waiting changes whose token was taken back (the panel agent's editor
+    /// tools, when its session ended): nobody may answer them now.
+    pub(crate) fn withdraw_revoked_proposals(&mut self) {
+        let (revoked, rest): (Vec<Proposal>, Vec<Proposal>) =
+            std::mem::take(&mut self.proposals.items)
+                .into_iter()
+                .partition(|p| {
+                    matches!(&p.origin, ProposalOrigin::Api { call: Some(c), .. }
+                        if self.api_call_revoked(c))
+                });
+        self.proposals.items = rest;
+        for p in revoked {
+            self.finish_proposal(p, Outcome::Withdrawn(Withdrawal::AgentStopped));
+        }
+    }
+
     /// Withdraw every waiting change, answering each caller and logging each in the vault
     /// they were asked in: call before that vault closes (or the app quits).
     pub(crate) fn withdraw_all_proposals(&mut self, why: Withdrawal) {
@@ -937,6 +953,15 @@ impl AppState {
     /// Answer a proposal's request as `outcome` says, and log it. An applied change is
     /// logged as approved once it was made (after the agent's own entry for it).
     fn finish_proposal(&mut self, p: Proposal, outcome: Outcome) {
+        // Approved after its token was taken back: it isn't made, as if its caller had gone.
+        let outcome = match (&outcome, &p.origin) {
+            (Outcome::Applied, ProposalOrigin::Api { call: Some(c), .. })
+                if self.api_call_revoked(c) =>
+            {
+                Outcome::Withdrawn(Withdrawal::CallerGone)
+            }
+            _ => outcome,
+        };
         let id = p.id;
         let note = p.shown.note().to_path_buf();
         let user = ActivitySource::User;
@@ -965,12 +990,12 @@ impl AppState {
                 call,
                 method,
                 params,
-                client,
+                client: _,
             } => {
                 let result = match &outcome {
                     Outcome::Applied => {
                         self.api_time = Some(asked_at);
-                        let result = self.api_call_as(client.as_deref(), &method, &params);
+                        let result = self.api_call_from(source.clone(), &method, &params);
                         self.api_time = None;
                         Some(result)
                     }

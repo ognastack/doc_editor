@@ -39,6 +39,7 @@ fn init() -> AppState {
         s.use_theme_dir(doc_storage::config::AppConfig::default_config_dir().as_deref());
     }
     s.files.pdf_text = pdf_helper::read_pdf_text;
+    s.agent.doc_command = doc_command();
     let args = rune::extra_args();
     if args.iter().any(|a| a == SAFE_APPEARANCE_FLAG) {
         s.use_safe_appearance();
@@ -54,6 +55,20 @@ fn init() -> AppState {
         s.open_paths(&paths);
     }
     s
+}
+
+/// The `doc` command (the editor API's CLI and MCP server) the app ships beside itself: in
+/// the same folder (the macOS bundle's `Contents/MacOS`, the Windows and Linux archives, a
+/// build's `target/<profile>`), or in `../lib/doc-editor` from it (the .deb, which keeps the
+/// generic name off `/usr/bin`). The Agent panel gives it to the agent as its editor tools.
+fn doc_command() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "doc.exe" } else { "doc" };
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [dir.join(name), dir.join("../lib/doc-editor").join(name)]
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
 }
 
 fn setup(s: &mut AppState, wake: Waker) {

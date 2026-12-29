@@ -719,6 +719,8 @@ pub fn on_quit_request(
 /// App quit hook (`App::on_quit`), run before any window closes for the quit: the last
 /// chance to write edits still waiting for autosave, and diagram windows' drafts.
 pub fn on_quit(s: &mut AppState, _tx: &mut Tx) {
+    // The agent's editor tools stop working now, before the agent itself is stopped.
+    s.end_agent_editor_tools();
     s.flush_before_quit();
     // Edits that still can't be saved are kept as copies (once: the quit request may have).
     s.save_unsaved_as_copies();

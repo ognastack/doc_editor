@@ -22,6 +22,8 @@ pub mod review;
 mod theme_plugins;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 pub mod api;
+#[cfg(test)]
+mod editor_tools_tests;
 mod new_vault;
 pub mod note_windows;
 pub mod paste;
