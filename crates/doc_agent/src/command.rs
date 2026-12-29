@@ -95,6 +95,63 @@ pub fn preset_by_id(id: &str) -> Option<&'static AgentPreset> {
     PRESETS.iter().find(|p| p.id == id)
 }
 
+/// How to start an agent without the settings in its working folder (the vault's own
+/// `.claude/` or `.gemini/` config), for the agents that have a way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WithoutProjectSettings {
+    /// Variables to set for the agent process.
+    pub env: Vec<(OsString, OsString)>,
+    /// `session/new`'s `_meta`.
+    pub session_meta: Option<crate::acp::Meta>,
+    /// What still applies, in plain words.
+    pub caveat: &'static str,
+}
+
+/// `program`'s file name, lowercased, without a Windows launcher extension (the rule
+/// `doc_storage`'s agent families follow too).
+fn program_stem(program: &str) -> String {
+    let name = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_lowercase();
+    for ext in [".exe", ".cmd", ".bat", ".ps1"] {
+        if let Some(stem) = name.strip_suffix(ext) {
+            return stem.to_owned();
+        }
+    }
+    name
+}
+
+/// How `command`'s agent starts without the vault's settings, by its program's name:
+///
+/// - Claude Code's ACP adapter (`claude-agent-acp`): `session/new` asks for the user's own
+///   settings only (`_meta.claudeCode.options.settingSources = ["user"]`), so the project's
+///   settings files, and the hooks, helpers and MCP servers they name, aren't loaded.
+/// - Gemini CLI: `GEMINI_CLI_TRUST_WORKSPACE=false` treats the folder as untrusted, which
+///   drops its workspace settings (and their MCP servers and `.env`).
+/// - Anything else: no known way (`None`).
+pub fn without_project_settings(command: &AgentCommand) -> Option<WithoutProjectSettings> {
+    match program_stem(&command.program).as_str() {
+        "claude-agent-acp" | "claude-code-acp" => {
+            let meta = serde_json::json!({"claudeCode": {"options": {"settingSources": ["user"]}}});
+            Some(WithoutProjectSettings {
+                env: Vec::new(),
+                session_meta: meta.as_object().cloned(),
+                caveat: "Claude Code loads only your own settings. Its ACP adapter may still \
+                         read some values, such as permission rules, from these files.",
+            })
+        }
+        "gemini" => Some(WithoutProjectSettings {
+            env: vec![("GEMINI_CLI_TRUST_WORKSPACE".into(), "false".into())],
+            session_meta: None,
+            caveat: "Gemini CLI treats the vault as an untrusted folder. Instruction files such \
+                     as GEMINI.md may still be read.",
+        }),
+        _ => None,
+    }
+}
+
 /// Locate `program` the way a shell would: as-is when it contains a path separator, otherwise
 /// in each directory of `path_env` (or this process's `PATH`).
 ///
@@ -258,6 +315,43 @@ pub fn login_shell_path() -> Option<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_and_gemini_can_start_without_the_vault_settings() {
+        let skip = |program: &str| without_project_settings(&AgentCommand::new(program, ["x"]));
+        let claude = preset_by_id("claude").unwrap().command();
+        let meta = without_project_settings(&claude)
+            .unwrap()
+            .session_meta
+            .unwrap();
+        assert_eq!(
+            serde_json::Value::Object(meta),
+            serde_json::json!({"claudeCode": {"options": {"settingSources": ["user"]}}})
+        );
+        for program in [
+            "/opt/x/claude-agent-acp",
+            r"C:\npm\claude-agent-acp.cmd",
+            "Claude-Code-ACP.exe",
+        ] {
+            let s = skip(program).unwrap();
+            assert!(s.session_meta.is_some() && s.env.is_empty(), "{program}");
+        }
+        let gemini = without_project_settings(&preset_by_id("gemini").unwrap().command()).unwrap();
+        assert_eq!(
+            gemini.env,
+            [(
+                OsString::from("GEMINI_CLI_TRUST_WORKSPACE"),
+                OsString::from("false")
+            )]
+        );
+        assert!(gemini.session_meta.is_none());
+        assert!(
+            without_project_settings(&preset_by_id("antigravity").unwrap().command()).is_none()
+        );
+        for program in ["my-agent", "claude", "gemini-cli", ""] {
+            assert!(skip(program).is_none(), "{program}");
+        }
+    }
 
     #[test]
     fn display_quotes_arguments_with_spaces() {

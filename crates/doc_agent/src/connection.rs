@@ -99,10 +99,21 @@ impl McpServerSpec {
 /// Every server here is a stdio one, which ACP v1 requires every agent to support: the
 /// agent's `mcpCapabilities` only advertise the other transports (`http`, `sse`), so they hold
 /// none of these back.
-fn new_session_request(cwd: &std::path::Path, servers: &[McpServerSpec]) -> Value {
+///
+/// `meta` is the request's `_meta`: what an agent's adapter reads as its own options (how
+/// Claude Code is told to skip the vault's settings).
+fn new_session_request(
+    cwd: &std::path::Path,
+    servers: &[McpServerSpec],
+    meta: Option<&acp::Meta>,
+) -> Value {
     let servers = servers.iter().map(McpServerSpec::to_acp).collect();
-    serde_json::to_value(acp::NewSessionRequest::new(cwd.to_path_buf()).mcp_servers(servers))
-        .unwrap_or(Value::Null)
+    serde_json::to_value(
+        acp::NewSessionRequest::new(cwd.to_path_buf())
+            .mcp_servers(servers)
+            .meta(meta.cloned()),
+    )
+    .unwrap_or(Value::Null)
 }
 
 /// `$value` with each of `$secrets` taken out of its text, through its JSON form (a macro:
@@ -168,6 +179,8 @@ pub struct SpawnOptions {
     /// variables are kept out of every event (log lines, errors, the agent's messages, tool
     /// calls and permission requests).
     pub mcp_servers: Vec<McpServerSpec>,
+    /// `session/new`'s `_meta` (see [`crate::without_project_settings`]).
+    pub session_meta: Option<acp::Meta>,
     /// Called after every event so the UI can repaint.
     pub wake: Option<Wake>,
 }
@@ -579,6 +592,7 @@ impl AgentHandle {
                 let session = SessionSetup {
                     cwd: opts.cwd,
                     mcp_servers: opts.mcp_servers,
+                    meta: opts.session_meta,
                 };
                 let program_name = opts.command.program.clone();
                 thread::Builder::new()
@@ -1045,6 +1059,7 @@ struct SessionSetup {
     /// The vault root.
     cwd: PathBuf,
     mcp_servers: Vec<McpServerSpec>,
+    meta: Option<acp::Meta>,
 }
 
 fn driver_loop(
@@ -1057,6 +1072,7 @@ fn driver_loop(
     let SessionSetup {
         cwd,
         mut mcp_servers,
+        meta,
     } = session;
     // Once the connection is dead the reader reports the exit; the driver stays quiet so the
     // transcript shows one clear notice instead of a cascade of "agent exited" errors.
@@ -1114,7 +1130,7 @@ fn driver_loop(
     // 2. Session in the vault root with the MCP servers, signing in first when the agent
     // requires it.
     loop {
-        let request = new_session_request(&cwd, &mcp_servers);
+        let request = new_session_request(&cwd, &mcp_servers, meta.as_ref());
         match shared.call("session/new", request, Some(SETUP_TIMEOUT)) {
             Ok(value) => match serde_json::from_value::<acp::NewSessionResponse>(value) {
                 Ok(resp) => {
@@ -1262,7 +1278,7 @@ mod tests {
     #[test]
     fn session_new_lists_the_mcp_servers() {
         let cwd = std::env::temp_dir();
-        let request = new_session_request(&cwd, &[editor_tools()]);
+        let request = new_session_request(&cwd, &[editor_tools()], None);
         assert_eq!(
             request["mcpServers"],
             json!([{
@@ -1276,7 +1292,27 @@ mod tests {
             }])
         );
         assert_eq!(request["cwd"], json!(cwd));
-        assert_eq!(new_session_request(&cwd, &[])["mcpServers"], json!([]));
+        assert_eq!(
+            new_session_request(&cwd, &[], None)["mcpServers"],
+            json!([])
+        );
+        assert!(request["_meta"].is_null(), "no _meta unless given");
+    }
+
+    /// The `_meta` given goes in `session/new` as it is.
+    #[test]
+    fn session_new_carries_the_meta() {
+        let cwd = std::env::temp_dir();
+        let skip = crate::without_project_settings(&crate::AgentCommand::new(
+            "claude-agent-acp",
+            Vec::<String>::new(),
+        ))
+        .unwrap();
+        let request = new_session_request(&cwd, &[], skip.session_meta.as_ref());
+        assert_eq!(
+            request["_meta"],
+            json!({"claudeCode": {"options": {"settingSources": ["user"]}}})
+        );
     }
 
     /// The token is never in a server's `Debug`, nor in what the agent reports back.
@@ -1401,6 +1437,7 @@ mod tests {
             client_name: "test".into(),
             client_version: "0".into(),
             mcp_servers: Vec::new(),
+            session_meta: None,
             wake: None,
         }
     }
@@ -1495,6 +1532,7 @@ mod tests {
             client_name: "test".into(),
             client_version: "0".into(),
             mcp_servers: Vec::new(),
+            session_meta: None,
             wake: None,
         })
         .unwrap();

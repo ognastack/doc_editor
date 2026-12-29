@@ -18,6 +18,7 @@ fn spawn_with_mcp(cwd: &Path, env: Vec<(&str, &str)>, mcp: Vec<McpServerSpec>) -
         client_name: "doc-editor-test".into(),
         client_version: "0.0.0".into(),
         mcp_servers: mcp,
+        session_meta: None,
         wake: None,
     })
     .expect("spawn fake agent")
@@ -273,6 +274,7 @@ fn missing_programs_fail_to_spawn_with_a_clear_error() {
         client_name: "t".into(),
         client_version: "0".into(),
         mcp_servers: Vec::new(),
+        session_meta: None,
         wake: None,
     })
     .err()
@@ -443,4 +445,58 @@ fn the_token_never_reaches_the_host_in_what_the_agent_says() {
     assert!(seen.contains("Run with [redacted] [redacted]"), "{seen}");
     let log = AgentEvent::Log("starting tools with [redacted] [redacted]".into());
     assert!(seen.contains(&format!("{log:?}")), "{seen}");
+}
+
+/// `FAKE_AGENT_STARTED` notes each start before `initialize`; the record has `session/new`'s
+/// `_meta` and the agent's `GEMINI_CLI_TRUST_WORKSPACE` beside it.
+#[test]
+fn the_fake_notes_its_starts_and_the_session_meta() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = dir.path().join("started");
+    let record = dir.path().join("servers.json");
+    let skip = doc_agent::without_project_settings(&AgentCommand::new(
+        "claude-agent-acp",
+        Vec::<String>::new(),
+    ))
+    .unwrap();
+    for (meta, env) in [
+        (None, Vec::new()),
+        (
+            skip.session_meta.clone(),
+            vec![("GEMINI_CLI_TRUST_WORKSPACE".into(), "false".into())],
+        ),
+    ] {
+        let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = env;
+        env.push(("FAKE_AGENT_STARTED".into(), started.clone().into()));
+        env.push(("FAKE_AGENT_RECORD".into(), record.clone().into()));
+        let h = AgentHandle::spawn(SpawnOptions {
+            command: AgentCommand::new(env!("CARGO_BIN_EXE_doc-agent-fake"), Vec::<String>::new()),
+            cwd: dir.path().to_path_buf(),
+            path_env: None,
+            env,
+            client_name: "doc-editor-test".into(),
+            client_version: "0.0.0".into(),
+            mcp_servers: Vec::new(),
+            session_meta: meta,
+            wake: None,
+        })
+        .unwrap();
+        drop(ready(&h));
+        h.kill();
+    }
+    assert_eq!(
+        std::fs::read_to_string(&started).unwrap(),
+        "started\nstarted\n"
+    );
+    let seen: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("servers.json.meta.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        seen,
+        serde_json::json!({
+            "meta": {"claudeCode": {"options": {"settingSources": ["user"]}}},
+            "gemini_trust_workspace": "false",
+        })
+    );
 }

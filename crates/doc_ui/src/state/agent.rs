@@ -486,6 +486,7 @@ impl AppState {
             client_name: "doc-editor".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
             mcp_servers,
+            session_meta: None,
             wake,
         });
         if spawned.is_err() {
