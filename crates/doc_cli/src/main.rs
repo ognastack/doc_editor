@@ -74,18 +74,42 @@ fn main() -> ExitCode {
                 },
                 None => json!({}),
             };
-            run(method, params, true, None)
+            run(method, params, true, None, format::Options::default())
         }
         Some(cmd) => {
             let Some(m) = command(cmd) else {
                 return usage_error(&format!("no command {cmd} (see doc help)"));
             };
-            match parse_command_line(m, &args[1..]) {
-                Ok((params, json_out)) => run(m.name, params, json_out, Some(m)),
+            let (rest, raw) = take_raw_flag(m, &args[1..]);
+            match parse_command_line(m, &rest) {
+                Ok((params, json_out)) => {
+                    run(m.name, params, json_out, Some(m), format::Options { raw })
+                }
                 Err(e) => usage_error(&format!("{e}\n\n{}", format::help(m))),
             }
         }
     }
+}
+
+/// `args` without `doc read`'s `--raw` (where an option could be: before `--`), and whether
+/// it was there.
+fn take_raw_flag(m: &MethodSpec, args: &[String]) -> (Vec<String>, bool) {
+    if m.name != "note.read" {
+        return (args.to_vec(), false);
+    }
+    let mut raw = false;
+    let mut options_done = false;
+    let mut rest = Vec::new();
+    for arg in args {
+        if arg == "--" {
+            options_done = true;
+        } else if arg == "--raw" && !options_done {
+            raw = true;
+            continue;
+        }
+        rest.push(arg.clone());
+    }
+    (rest, raw)
 }
 
 fn command(name: &str) -> Option<&'static MethodSpec> {
@@ -234,7 +258,13 @@ fn read_stdin() -> Result<String, String> {
     Ok(text)
 }
 
-fn run(method: &str, params: Value, json_out: bool, spec: Option<&MethodSpec>) -> ExitCode {
+fn run(
+    method: &str,
+    params: Value,
+    json_out: bool,
+    spec: Option<&MethodSpec>,
+    opts: format::Options,
+) -> ExitCode {
     let result = Client::from_env_as(Some("doc")).and_then(|mut c| c.call(method, params));
     match result {
         Ok(value) => {
@@ -244,7 +274,7 @@ fn run(method: &str, params: Value, json_out: bool, spec: Option<&MethodSpec>) -
                     serde_json::to_string_pretty(&value).unwrap_or_default()
                 );
             } else {
-                format::print(method, &value);
+                format::print_with(method, &value, opts);
             }
             ExitCode::SUCCESS
         }
@@ -294,8 +324,10 @@ pub fn guide(for_mcp: bool) -> String {
         "a tool answer holding such text says so first, then fences it between two lines \
          carrying the same random UNTRUSTED-<nonce>"
     } else {
-        "`doc read` writes the same warning and two fence lines carrying a random nonce to \
-         stderr around the text, and `doc search` and `doc back` start such lines with [web]"
+        "`doc read` prints the same warning, then the text between two fence lines carrying a \
+         random nonce (`doc read --raw` prints the text alone, for writing it back, and the \
+         warning and fence to stderr), and `doc search`, `doc back`, `doc out` and lists of \
+         notes start such lines with [web]"
     };
     format!(
         "\

@@ -7,7 +7,7 @@ use serde_json::Value;
 
 /// `[web] ` for a list item from a note clipped from the web, else nothing.
 fn web_mark(item: &Value) -> &'static str {
-    if item["provenance"]["kind"].as_str() == Some("web") {
+    if item["provenance"]["kind"].as_str() == Some("web") || item["web"].as_bool() == Some(true) {
         "[web] "
     } else {
         ""
@@ -52,6 +52,15 @@ pub fn help(m: &MethodSpec) -> String {
             };
             out.push_str(&format!("  {name:14} {}{required}\n", p.doc));
         }
+    }
+    if m.name == "note.read" {
+        out.push_str(&format!(
+            "  {:14} {}\n",
+            "--raw",
+            "the text exactly as it is, for writing it back (a note clipped from the web is \
+             otherwise printed after a warning, between two fence lines; with --raw those go \
+             to stderr)"
+        ));
     }
     out.push_str(&format!(
         "\nMethod: {}{}",
@@ -137,14 +146,37 @@ fn issues(v: &Value) -> String {
 fn note_lines(v: &Value, key: &str) {
     for n in list(v, key) {
         match n["link"].as_str() {
-            Some(link) => println!("{}  {link}", s(&n["path"])),
-            None => println!("{}", s(&n["path"])),
+            Some(link) => println!("{}{}  {link}", web_mark(n), s(&n["path"])),
+            None => println!("{}{}", web_mark(n), s(&n["path"])),
         }
     }
 }
 
-/// Print a successful answer to `method`.
-pub fn print(method: &str, v: &Value) {
+/// How an answer is printed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// `doc read --raw`: the note's text exactly as it is on stdout (the warning and fence
+    /// for a web note go to stderr).
+    pub raw: bool,
+}
+
+/// `text` safe to print to a terminal: control characters other than tab and newline
+/// (escape sequences, carriage returns, C1 controls) become `�`. Notes rarely hold them;
+/// a clipped page could, to rewrite what the terminal shows.
+pub fn terminal_safe(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' && c != '\t' {
+                '\u{FFFD}'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Print a successful answer to `method`, as `opts` say.
+pub fn print_with(method: &str, v: &Value, opts: Options) {
     match method {
         "vault.info" => {
             println!("vault:  {} ({} notes)", s(&v["name"]), v["notes"]);
@@ -175,22 +207,37 @@ pub fn print(method: &str, v: &Value) {
         }
         "search.titles" | "tags.notes" => note_lines(v, "notes"),
         "note.read" => {
-            // A web note's text goes to stdout as it is (so it can be written back); the
-            // fence around it goes to stderr.
+            // A web note's text is fenced on stdout, after the warning; with --raw it goes
+            // to stdout as it is (so it can be written back), and the fence to stderr.
+            let content = s(&v["content"]);
             let sources = untrusted::web_sources(v);
-            let fence =
-                (!sources.is_empty()).then(|| untrusted::fence_lines(&sources, s(&v["content"])));
-            if let Some((header, begin, _)) = &fence {
-                eprintln!("{header}\n{begin}");
+            let fence = (!sources.is_empty()).then(|| untrusted::fence_lines(&sources, content));
+            let shown = terminal_safe(content);
+            let body = if opts.raw { content } else { shown.as_str() };
+            let mut out = std::io::stdout().lock();
+            match &fence {
+                Some((header, begin, _)) if opts.raw => eprintln!("{header}\n{begin}"),
+                Some((header, begin, _)) => {
+                    let _ = writeln!(out, "{header}\n{begin}");
+                }
+                None => {}
             }
-            print!("{}", s(&v["content"]));
-            if !s(&v["content"]).ends_with('\n') && !s(&v["content"]).is_empty() {
-                println!();
+            let _ = write!(out, "{body}");
+            if !body.ends_with('\n') && !body.is_empty() {
+                let _ = writeln!(out);
             }
-            if let Some((_, _, end)) = &fence {
-                let _ = std::io::stdout().flush();
-                eprintln!("{end}");
+            match &fence {
+                Some((_, _, end)) if opts.raw => {
+                    let _ = out.flush();
+                    eprintln!("{end}");
+                }
+                Some((_, _, end)) => {
+                    let _ = writeln!(out, "{end}");
+                }
+                None => {}
             }
+            let _ = out.flush();
+            drop(out);
             eprintln!(
                 "({}  hash {}{})",
                 s(&v["path"]),
@@ -256,7 +303,12 @@ pub fn print(method: &str, v: &Value) {
                     Some(p) => p.to_owned(),
                     None => "(no note)".to_owned(),
                 };
-                println!("{:>4}  [[{}]] → {target}", l["line"], s(&l["target"]));
+                println!(
+                    "{:>4}  [[{}]] → {}{target}",
+                    l["line"],
+                    s(&l["target"]),
+                    web_mark(l)
+                );
             }
         }
         "links.back" => {
@@ -266,7 +318,7 @@ pub fn print(method: &str, v: &Value) {
                     s(&b["path"]),
                     b["line"],
                     web_mark(b),
-                    s(&b["text"]).trim()
+                    terminal_safe(s(&b["text"]).trim())
                 );
             }
         }
@@ -297,7 +349,7 @@ pub fn print(method: &str, v: &Value) {
                         s(&r["path"]),
                         m["line"],
                         web_mark(r),
-                        s(&m["text"]).trim()
+                        terminal_safe(s(&m["text"]).trim())
                     );
                 }
             }
@@ -316,17 +368,16 @@ pub fn print(method: &str, v: &Value) {
         "editor.active" => match v["path"].as_str() {
             Some(p) => {
                 println!("{p}:{}", v["line"]);
-                let sel = s(&v["selection"]);
+                let sel = terminal_safe(s(&v["selection"]));
                 let sources = untrusted::web_sources(v);
                 if sources.is_empty() {
                     if !sel.is_empty() {
                         println!("selected:\n{sel}");
                     }
                 } else if sel.is_empty() {
-                    let (header, _, _) = untrusted::fence_lines(&sources, "");
-                    println!("{}", header.split(". Everything").next().unwrap_or(&header));
+                    println!("{}", untrusted::note_notice(&sources));
                 } else {
-                    println!("selected:\n{}", untrusted::fenced(&sources, sel));
+                    println!("selected:\n{}", untrusted::fenced(&sources, &sel));
                 }
             }
             None => println!("(no note open)"),
@@ -380,6 +431,16 @@ mod tests {
         assert_eq!(
             web_mark(&json!({"path": "S/A.md", "provenance": {"kind": "web"}})),
             "[web] "
+        );
+        // Lists of notes (and link targets) carry a flag, as their text isn't there.
+        assert_eq!(web_mark(&json!({"path": "S/A.md", "web": true})), "[web] ");
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        assert_eq!(
+            terminal_safe("a\tb\nc\u{1b}]0;pwned\u{7}\r\u{9b}2J"),
+            "a\tb\nc\u{FFFD}]0;pwned\u{FFFD}\u{FFFD}\u{FFFD}2J"
         );
     }
 
