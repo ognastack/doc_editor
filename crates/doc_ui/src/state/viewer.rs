@@ -125,6 +125,23 @@ impl AppState {
 
     /// Re-run the preview pipeline for cached viewer notes (links resolve differently after
     /// a rename, plugins were reloaded, …).
+    /// Prepare again the viewed notes whose text `pick` lets through. Returns whether any.
+    pub(crate) fn reprepare_viewer_docs_where(&mut self, pick: impl Fn(&str) -> bool) -> bool {
+        let docs: Vec<(String, String)> = self
+            .viewer_docs
+            .iter()
+            .filter(|(_, d)| pick(&d.content))
+            .map(|(id, d)| (id.clone(), d.content.clone()))
+            .collect();
+        for (id, content) in &docs {
+            let prepared = self.prepare_document_for(Path::new(id), content);
+            if let Some(doc) = self.viewer_docs.get_mut(id) {
+                doc.prepared = prepared;
+            }
+        }
+        !docs.is_empty()
+    }
+
     pub(crate) fn reprepare_viewer_docs(&mut self) {
         let docs: Vec<(String, String)> = self
             .viewer_docs

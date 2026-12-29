@@ -65,6 +65,106 @@ impl Slot<'_> {
 /// A value with keys: calls `f` once per value inside it, with the value's full key.
 pub trait Visit {
     fn visit(&mut self, path: &mut String, f: &mut dyn FnMut(&str, Slot<'_>));
+
+    /// Calls `f` with the key of each value or group inside that has a doc comment, and the
+    /// comment (a group's own comment under the group's key). Values without one say nothing.
+    fn describe(&self, path: &mut String, f: &mut dyn FnMut(&str, &str)) {
+        let _ = (path, f);
+    }
+}
+
+/// Describes `value` under `path.name`: `docs` (the field's attributes, as `stringify!` writes
+/// them) first, then whatever the value says of itself.
+pub fn describe_field<T: Visit + ?Sized>(
+    path: &mut String,
+    name: &str,
+    docs: &str,
+    value: &T,
+    f: &mut dyn FnMut(&str, &str),
+) {
+    let len = path.len();
+    if len > 0 {
+        path.push('.');
+    }
+    path.push_str(name);
+    describe_here(path, docs, f);
+    value.describe(path, f);
+    path.truncate(len);
+}
+
+/// Calls `f` with `path` and the doc comment in `attrs` (attributes as `stringify!` writes
+/// them), if they hold one. Nothing for the root.
+pub fn describe_here(path: &str, attrs: &str, f: &mut dyn FnMut(&str, &str)) {
+    if path.is_empty() {
+        return;
+    }
+    let doc = doc_text(attrs);
+    if !doc.is_empty() {
+        f(path, &doc);
+    }
+}
+
+/// A doc comment's line as shown to a user: no code marks or Rust paths.
+fn clean_doc(line: &str) -> String {
+    let mut out = line
+        .replace("crate::", "")
+        .replace("[`", "")
+        .replace("`]", "");
+    out.retain(|c| c != '`');
+    out.trim().to_owned()
+}
+
+/// The text of every `doc = "…"` in `attrs` (plain or raw string literals), one line each,
+/// joined into one paragraph.
+pub fn doc_text(attrs: &str) -> String {
+    let mut lines = Vec::new();
+    let mut rest = attrs;
+    while let Some(at) = rest.find("doc") {
+        rest = &rest[at + 3..];
+        let Some(after) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let after = after.trim_start();
+        let (line, used) = if let Some(raw) = after.strip_prefix('r') {
+            let hashes = raw.len() - raw.trim_start_matches('#').len();
+            let Some(body) = raw[hashes..].strip_prefix('"') else {
+                continue;
+            };
+            let close = format!("\"{}", "#".repeat(hashes));
+            match body.find(&close) {
+                Some(end) => (body[..end].to_owned(), &body[end + close.len()..]),
+                None => (body.to_owned(), ""),
+            }
+        } else if let Some(body) = after.strip_prefix('"') {
+            let mut line = String::new();
+            let mut chars = body.char_indices();
+            let mut end = body.len();
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '"' => {
+                        end = i + 1;
+                        break;
+                    }
+                    '\\' => match chars.next().map(|(_, c)| c) {
+                        Some('n' | 't') => line.push(' '),
+                        Some(c) => line.push(c),
+                        None => {}
+                    },
+                    c => line.push(c),
+                }
+            }
+            (line, &body[end.min(body.len())..])
+        } else {
+            continue;
+        };
+        lines.push(clean_doc(&line));
+        rest = used;
+    }
+    lines
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Visits `value` under `path.name`.
@@ -278,61 +378,90 @@ impl Visit for Motion {
     }
 }
 
-impl Visit for Tokens {
-    /// Every value but `name` and `dark`, which say which theme and mode these are.
-    fn visit(&mut self, path: &mut String, f: &mut dyn FnMut(&str, Slot<'_>)) {
-        field(path, "palette", &mut self.palette, f);
-        field(path, "surface", &mut self.surface, f);
-        field(path, "fill", &mut self.fill, f);
-        field(path, "text", &mut self.text, f);
-        field(path, "icon", &mut self.icon, f);
-        field(path, "border", &mut self.border, f);
-        field(path, "accent", &mut self.accent, f);
-        field(path, "interaction", &mut self.interaction, f);
-        field(path, "states", &mut self.states, f);
-        field(path, "selection", &mut self.selection, f);
-        field(path, "find", &mut self.find, f);
-        field(path, "wikilinks", &mut self.wikilinks, f);
-        field(path, "radius", &mut self.radius, f);
-        field(path, "space", &mut self.space, f);
-        field(path, "density", &mut self.density, f);
-        field(path, "border_width", &mut self.border_width, f);
-        field(path, "icon_size", &mut self.icon_size, f);
-        field(path, "elevation", &mut self.elevation, f);
-        field(path, "typography", &mut self.typography, f);
-        field(path, "motion", &mut self.motion, f);
-        field(path, "button", &mut self.button, f);
-        field(path, "field", &mut self.field, f);
-        field(path, "card", &mut self.card, f);
-        field(path, "row", &mut self.row, f);
-        field(path, "tree_row", &mut self.tree_row, f);
-        field(path, "chip", &mut self.chip, f);
-        field(path, "pill", &mut self.pill, f);
-        field(path, "panel", &mut self.panel, f);
-        field(path, "popover", &mut self.popover, f);
-        field(path, "dialog", &mut self.dialog, f);
-        field(path, "toolbar", &mut self.toolbar, f);
-        field(path, "statusbar", &mut self.statusbar, f);
-        field(path, "banner", &mut self.banner, f);
-        field(path, "editor", &mut self.editor, f);
-        field(path, "preview", &mut self.preview, f);
-        field(path, "syntax", &mut self.syntax, f);
-        field(path, "terminal", &mut self.terminal, f);
-        field(path, "graph", &mut self.graph, f);
-        field(path, "diagram", &mut self.diagram, f);
-        field(path, "callout", &mut self.callout, f);
-        field(path, "drawing", &mut self.drawing, f);
-        field(path, "sidebar", &mut self.sidebar, f);
-        field(path, "file_view", &mut self.file_view, f);
-        field(path, "review", &mut self.review, f);
-        field(path, "appearance", &mut self.appearance, f);
-        field(path, "links", &mut self.links, f);
-        field(path, "welcome", &mut self.welcome, f);
-        field(path, "plugin_ui", &mut self.plugin_ui, f);
-        field(path, "agent", &mut self.agent, f);
-        field(path, "controls", &mut self.controls, f);
-    }
+/// Every group of [`Tokens`] with its key, in order, and what it is for when its own type
+/// doesn't say (the scales and the standalone values).
+macro_rules! token_fields {
+    ($m:ident) => {
+        $m! {
+            palette: "Named colours the rest of the theme is built from.",
+            surface: "",
+            fill: "",
+            text: "",
+            icon: "",
+            border: "",
+            accent: "",
+            interaction: "",
+            states: "",
+            selection: "",
+            find: "",
+            wikilinks: "",
+            radius: "Corner radii, from none to fully round, in points. Parts name a step (\"md\").",
+            space: "Spacing steps, in points before density. Parts name a step (\"s4\").",
+            density: "How roomy the app is: compact, regular or comfortable.",
+            border_width: "Hairline borders, in points.",
+            icon_size: "Icon sizes, in points.",
+            elevation: "Shadows: \"x y blur spread colour\" layers, \"inset\" for inner ones.",
+            typography: "Fonts and text styles: size, weight, line height.",
+            motion: "Animation lengths and springs.",
+            button: "Buttons: their sizes.",
+            field: "Text fields: their sizes.",
+            card: "",
+            row: "",
+            tree_row: "",
+            chip: "",
+            pill: "",
+            panel: "",
+            popover: "",
+            dialog: "",
+            toolbar: "",
+            statusbar: "",
+            banner: "",
+            editor: "",
+            preview: "",
+            syntax: "",
+            terminal: "",
+            graph: "",
+            diagram: "",
+            callout: "",
+            drawing: "",
+            sidebar: "",
+            file_view: "",
+            review: "",
+            appearance: "",
+            customize: "",
+            links: "",
+            welcome: "",
+            plugin_ui: "",
+            agent: "",
+            controls: "",
+        }
+    };
 }
+
+macro_rules! visit_tokens {
+    ($($name:ident: $doc:literal),* $(,)?) => {
+        impl Visit for Tokens {
+            /// Every value but `name` and `dark`, which say which theme and mode these are.
+            fn visit(&mut self, path: &mut String, f: &mut dyn FnMut(&str, Slot<'_>)) {
+                $(field(path, stringify!($name), &mut self.$name, f);)*
+            }
+
+            fn describe(&self, path: &mut String, f: &mut dyn FnMut(&str, &str)) {
+                $(
+                    let len = path.len();
+                    path.push_str(stringify!($name));
+                    if !$doc.is_empty() {
+                        f(path, $doc);
+                    }
+                    self.$name.describe(path, f);
+                    path.truncate(len);
+                )*
+            }
+        }
+    };
+}
+
+token_fields!(visit_tokens);
 
 impl Tokens {
     /// Calls `f` with every value's key and the value.
@@ -350,6 +479,33 @@ pub fn keys() -> &'static [(String, Kind)] {
         Tokens::default().for_each_slot(|key, slot| out.push((key.to_owned(), slot.kind())));
         out
     })
+}
+
+/// Every key (of a value or a group) that has a description, with it: the doc comments the
+/// token structs carry.
+pub fn docs() -> &'static HashMap<String, String> {
+    static DOCS: OnceLock<HashMap<String, String>> = OnceLock::new();
+    DOCS.get_or_init(|| {
+        let mut out: HashMap<String, String> = HashMap::new();
+        let mut path = String::new();
+        Tokens::default().describe(&mut path, &mut |key, doc| {
+            // A field's own comment comes before its type's, and wins.
+            out.entry(key.to_owned()).or_insert_with(|| doc.to_owned());
+        });
+        out
+    })
+}
+
+/// What the value at `key` is for: its own description, else the nearest group's it is in.
+pub fn doc_of(key: &str) -> Option<&'static str> {
+    let docs = docs();
+    let mut k = key;
+    loop {
+        if let Some(d) = docs.get(k) {
+            return Some(d.as_str());
+        }
+        k = &k[..k.rfind('.')?];
+    }
 }
 
 /// The kind of the value at `key`, if a theme can set it.
@@ -402,6 +558,38 @@ mod tests {
                 &dump[dump.find(default).unwrap().saturating_sub(120)..][..160]
             );
         }
+    }
+
+    #[test]
+    fn doc_comments_describe_values_and_groups() {
+        assert_eq!(
+            doc_of("surface.page"),
+            Some("The window behind everything.")
+        );
+        // A value without its own comment takes its group's.
+        assert_eq!(
+            doc_of("states.danger.bg"),
+            Some("One status: a tinted background, its text, border and icon.")
+        );
+        assert_eq!(
+            doc_of("surface"),
+            Some("Surfaces from the deepest to the top-most.")
+        );
+        assert!(doc_of("radius.md").is_some_and(|d| d.contains("Corner radii")));
+        assert!(
+            doc_of("panel.style").is_some_and(|d| d.starts_with("Flat panes")),
+            "{:?}",
+            doc_of("panel.style")
+        );
+        // Every key has some description.
+        for (key, _) in keys() {
+            assert!(doc_of(key).is_some(), "{key} has no description");
+        }
+        assert_eq!(
+            doc_text(r#"# [doc = " A \"quoted\" `code` line."] # [doc = r" Two."]"#),
+            "A \"quoted\" code line. Two."
+        );
+        assert_eq!(doc_text(r###"doc = r#" Raw "here"."#"###), r#"Raw "here"."#);
     }
 
     #[test]

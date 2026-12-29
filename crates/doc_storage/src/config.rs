@@ -249,6 +249,14 @@ pub struct AppearancePreferences {
         deserialize_with = "lenient_choices"
     )]
     pub vault_themes: HashMap<String, bool>,
+    /// Canonical vault roots whose own theme the user let the Customize editor change: it
+    /// writes the vault's file, which belongs to the vault (and to whoever shares it).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_names"
+    )]
+    pub vault_theme_edits: Vec<String>,
 }
 
 impl Default for AppearancePreferences {
@@ -266,6 +274,7 @@ impl Default for AppearancePreferences {
             prose_width: None,
             styles: Vec::new(),
             vault_themes: HashMap::new(),
+            vault_theme_edits: Vec::new(),
         }
     }
 }
@@ -282,6 +291,20 @@ impl AppearancePreferences {
     pub fn set_vault_theme_choice(&mut self, vault_root: &Path, use_it: bool) {
         self.vault_themes
             .insert(vault_root.to_string_lossy().to_string(), use_it);
+    }
+
+    /// Whether the user let the Customize editor change the vault's own theme file.
+    pub fn vault_theme_editable(&self, vault_root: &Path) -> bool {
+        let key = vault_root.to_string_lossy();
+        self.vault_theme_edits.iter().any(|v| *v == key)
+    }
+
+    pub fn set_vault_theme_editable(&mut self, vault_root: &Path, editable: bool) {
+        let key = vault_root.to_string_lossy().to_string();
+        self.vault_theme_edits.retain(|v| *v != key);
+        if editable {
+            self.vault_theme_edits.push(key);
+        }
     }
 }
 
@@ -1734,7 +1757,7 @@ mod tests {
             r##"{"view_mode":"Editor","appearance":{"theme":"user:ink","mode":"HighContrast",
                 "density":"spacious","corners":"pill","editor_font_size":"16",
                 "prose_width":null,"accent":7,"styles":["a",3,"b"],
-                "vault_themes":{"/v/a":true,"/v/b":"yes"}}}"##,
+                "vault_themes":{"/v/a":true,"/v/b":"yes"},"vault_theme_edits":["/v/a",4]}}"##,
         )
         .unwrap();
         assert_eq!(cfg.view_mode, ViewMode::Editor);
@@ -1748,6 +1771,8 @@ mod tests {
         assert_eq!(a.styles, ["a", "b"]);
         assert_eq!(a.vault_theme_choice(Path::new("/v/a")), Some(true));
         assert_eq!(a.vault_theme_choice(Path::new("/v/b")), None);
+        assert!(a.vault_theme_editable(Path::new("/v/a")));
+        assert!(!a.vault_theme_editable(Path::new("/v/b")));
 
         // A block that isn't one at all reads as a config from before appearance settings:
         // the old mode (or Dark) and Classic.

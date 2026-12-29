@@ -1024,6 +1024,30 @@ group! {
 }
 
 plain_group! {
+    /// The Customize window: every value of a theme or a snippet, by group, to edit.
+    pub struct CustomizeTokens {
+        /// The column of groups on the left.
+        dim nav_width: f32,
+        /// A value's row, as tall as its controls; and a group's heading row.
+        dim row_height: f32,
+        dim heading_height: f32,
+        /// A row's key column, and its value column.
+        dim key_width: f32,
+        dim value_width: f32,
+        /// A number's field, beside its range or the steps of its scale.
+        dim number_width: f32,
+        /// A colour's (or a font's) field, and the steps a corner radius may name.
+        dim field_width: f32,
+        dim steps_width: f32,
+        /// A colour's swatch, beside its field.
+        value swatch: f32,
+        /// The theme in miniature, under the groups: its width and height.
+        dim preview_width: f32,
+        dim preview_height: f32,
+    }
+}
+
+plain_group! {
     /// The review and agent activity windows.
     pub struct ReviewTokens {
         /// A notice on a change (not undone, can't be applied, changed since shown); its colours
@@ -1164,6 +1188,7 @@ pub struct Tokens<C = crate::Rgba> {
     pub file_view: FileViewTokens<C>,
     pub review: ReviewTokens,
     pub appearance: AppearanceTokens<C>,
+    pub customize: CustomizeTokens,
     pub links: LinkTokens<C>,
     pub welcome: WelcomeTokens<C>,
     pub plugin_ui: PluginUiTokens<C>,
@@ -1229,6 +1254,7 @@ impl<C: Copy> Tokens<C> {
             file_view: self.file_view.densified(k),
             review: self.review.densified(k),
             appearance: self.appearance.densified(k),
+            customize: self.customize.densified(k),
             links: self.links.densified(k),
             welcome: self.welcome.densified(k),
             agent: self.agent.densified(k),
@@ -1288,6 +1314,7 @@ impl<C: Copy> Tokens<C> {
             file_view: self.file_view.map_colors(f),
             review: self.review.map_colors(f),
             appearance: self.appearance.map_colors(f),
+            customize: self.customize.map_colors(f),
             links: self.links.map_colors(f),
             welcome: self.welcome.map_colors(f),
             agent: self.agent.map_colors(f),

@@ -14,7 +14,7 @@ fn in_modern(s: &mut AppState, setup: fn(&mut AppState)) {
 }
 
 /// The light mode when the app was started with `--light`.
-fn light_if_asked(s: &mut AppState) {
+pub(super) fn light_if_asked(s: &mut AppState) {
     if rune::extra_args().iter().any(|a| a == "--light") {
         s.kernel.config.appearance.mode = ThemeMode::Light.into();
     }

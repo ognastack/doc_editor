@@ -330,7 +330,7 @@ fn place_of(places: &HashMap<String, (usize, usize)>, key: &str) -> (usize, usiz
 }
 
 /// The kind of value `key` holds: a design value's, or a colour for any `palette.<name>`.
-fn key_kind(key: &str) -> Option<Kind> {
+pub(crate) fn key_kind(key: &str) -> Option<Kind> {
     if let Some(kind) = kind_of(key) {
         return Some(kind);
     }
@@ -411,7 +411,7 @@ fn flatten(v: &rune_toml::Value, path: &mut Vec<String>, out: &mut Vec<(String, 
     }
 }
 
-fn raw(v: &rune_toml::Value) -> Raw {
+pub(crate) fn raw(v: &rune_toml::Value) -> Raw {
     use rune_toml::Value;
     match v {
         Value::String(s) => Raw::Str(s.clone()),

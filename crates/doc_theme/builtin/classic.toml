@@ -691,6 +691,19 @@ segment_width = 0
 segment_indicator = "surface.base"
 controls_aligned = false
 
+[customize]
+nav_width = 184
+row_height = 40
+heading_height = 34
+key_width = 240
+value_width = 500
+number_width = 96
+field_width = 260
+steps_width = 456
+swatch = 20
+preview_width = 172
+preview_height = 96
+
 [review]
 notice_padding_x = "s5"
 notice_padding_y = 7

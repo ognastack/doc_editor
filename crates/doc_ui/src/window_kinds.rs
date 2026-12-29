@@ -80,6 +80,7 @@ pub static KINDS: &[&WindowKind] = &[
     &ACTIVITY,
     &REVIEW,
     &APPEARANCE,
+    &CUSTOMIZE,
     &PROBE,
 ];
 
@@ -94,6 +95,7 @@ pub fn kind_of(content: &WindowContent) -> &'static WindowKind {
         WindowContent::AgentActivity => &ACTIVITY,
         WindowContent::AgentReview => &REVIEW,
         WindowContent::Appearance => &APPEARANCE,
+        WindowContent::Customize => &CUSTOMIZE,
         WindowContent::Diagram { .. } => &DIAGRAM,
         WindowContent::Drawing { .. } => &DRAWING,
         WindowContent::Probe { .. } => &PROBE,
@@ -218,6 +220,18 @@ pub static APPEARANCE: WindowKind = WindowKind {
     command: None,
     key: None,
     sync: None,
+    files_changed: None,
+    poll: None,
+    file_left: FileLeft::Stays,
+};
+
+/// The Customize editor: its edits are written once they pause, and when it closes.
+pub static CUSTOMIZE: WindowKind = WindowKind {
+    name: "customize",
+    view: view::customize_content,
+    command: None,
+    key: Some(AppState::customize_window_key),
+    sync: Some(AppState::sync_customize),
     files_changed: None,
     poll: None,
     file_left: FileLeft::Stays,
@@ -411,6 +425,7 @@ mod tests {
             | WindowContent::AgentActivity
             | WindowContent::AgentReview
             | WindowContent::Appearance
+            | WindowContent::Customize
             | WindowContent::Diagram { .. }
             | WindowContent::Drawing { .. }
             | WindowContent::Probe { .. } => {}
@@ -435,6 +450,7 @@ mod tests {
             WindowContent::AgentActivity,
             WindowContent::AgentReview,
             WindowContent::Appearance,
+            WindowContent::Customize,
             WindowContent::Diagram {
                 note: "a.md".into(),
                 index: 0,
@@ -679,6 +695,7 @@ mod tests {
             r#"{"kind":"agent_activity"}"#,
             r#"{"kind":"agent_review"}"#,
             r#"{"kind":"appearance"}"#,
+            r#"{"kind":"customize"}"#,
             r#"{"kind":"diagram","note":"a.md","index":0}"#,
             r#"{"kind":"drawing","file":"Drawings/a.svg"}"#,
             r#"{"kind":"probe","label":"p","note":null}"#,

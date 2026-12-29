@@ -1,6 +1,7 @@
 use doc_plugin_sdk::{
     BadgeTone, BlockRenderOutput, HostRequest, HostResponse, NoteSnapshot, PluginEffect,
-    PluginRequest, PluginResponse, TextTone, UiNode, call_host, export_plugin,
+    PluginRequest, PluginResponse, TextTone, ThemeTokens, UiNode, call_host, export_plugin,
+    theme_tokens,
 };
 
 struct NoteMetrics {
@@ -385,7 +386,77 @@ fn render_status_pill(note: Option<&NoteSnapshot>) -> PluginResponse {
     }
 }
 
+/// The sparkline's colours: the app's theme when the host gives it (`get_theme_tokens`), else
+/// a fixed dark violet set.
+struct SparkColors {
+    line: String,
+    bar: String,
+    dot: String,
+    card: String,
+    grid: String,
+    axis: String,
+    radius: f32,
+}
+
+impl SparkColors {
+    fn from_theme() -> Self {
+        match theme_tokens() {
+            Some(t) => Self::from_tokens(&t),
+            None => Self::fallback(),
+        }
+    }
+
+    fn from_tokens(t: &ThemeTokens) -> Self {
+        let c = &t.colors;
+        SparkColors {
+            line: c.accent.clone(),
+            bar: c.accent_solid.clone(),
+            dot: c.raised.clone(),
+            card: c.raised.clone(),
+            grid: c.border_muted.clone(),
+            axis: c.border.clone(),
+            radius: t.radius.get("lg").copied().unwrap_or(10.0).min(24.0),
+        }
+    }
+
+    fn fallback() -> Self {
+        SparkColors {
+            line: "#a78bfa".into(),
+            bar: "#7c5cff".into(),
+            dot: "#c4b5fd".into(),
+            card: "#18181f".into(),
+            grid: "#2e2e3d".into(),
+            axis: "#3b3b4f".into(),
+            radius: 10.0,
+        }
+    }
+}
+
+/// Only `#rgb`, `#rrggbb` or `#rrggbbaa` goes into the SVG: a colour is text from outside.
+fn svg_color(c: &str, fallback: &str) -> String {
+    let hex = c.strip_prefix('#').unwrap_or("");
+    if matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        c.to_owned()
+    } else {
+        fallback.to_owned()
+    }
+}
+
 fn render_sparkline_svg_block(info: &str, body: &str) -> PluginResponse {
+    let fixed = SparkColors::fallback();
+    let theme = SparkColors::from_theme();
+    let line = svg_color(&theme.line, &fixed.line);
+    let bar = svg_color(&theme.bar, &fixed.bar);
+    let dot = svg_color(&theme.dot, &fixed.dot);
+    let card = svg_color(&theme.card, &fixed.card);
+    let grid = svg_color(&theme.grid, &fixed.grid);
+    let axis = svg_color(&theme.axis, &fixed.axis);
+    let card_rx = if theme.radius.is_finite() {
+        theme.radius.max(0.0)
+    } else {
+        fixed.radius
+    };
+
     let mut title = info
         .split_whitespace()
         .skip(1)
@@ -459,14 +530,14 @@ fn render_sparkline_svg_block(info: &str, body: &str) -> PluginResponse {
 
         let bh = (base_y - y).max(2.0);
         bars_svg.push_str(&format!(
-            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"3\" fill=\"#7c5cff\" fill-opacity=\"0.22\"/>",
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"3\" fill=\"{bar}\" fill-opacity=\"0.22\"/>",
             x - bar_w * 0.5,
             y,
             bar_w,
             bh
         ));
         dots_svg.push_str(&format!(
-            "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"4.0\" fill=\"#c4b5fd\" stroke=\"#7c5cff\" stroke-width=\"2\"/>"
+            "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"4.0\" fill=\"{dot}\" stroke=\"{bar}\" stroke-width=\"2\"/>"
         ));
     }
     if let Some(&(last_x, _)) = points.last() {
@@ -479,17 +550,17 @@ fn render_sparkline_svg_block(info: &str, body: &str) -> PluginResponse {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"560\" height=\"132\" viewBox=\"0 0 560 132\">",
             "<defs>",
             "<linearGradient id=\"sp-grad\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">",
-            "<stop offset=\"0%\" stop-color=\"#7c5cff\" stop-opacity=\"0.38\"/>",
-            "<stop offset=\"100%\" stop-color=\"#7c5cff\" stop-opacity=\"0.02\"/>",
+            "<stop offset=\"0%\" stop-color=\"{bar}\" stop-opacity=\"0.38\"/>",
+            "<stop offset=\"100%\" stop-color=\"{bar}\" stop-opacity=\"0.02\"/>",
             "</linearGradient>",
             "</defs>",
-            "<rect x=\"1\" y=\"1\" width=\"558\" height=\"130\" rx=\"10\" fill=\"#18181f\" stroke=\"#2e2e3d\" stroke-width=\"1\"/>",
-            "<line x1=\"{pad_x:.1}\" y1=\"{pad_top:.1}\" x2=\"{rx:.1}\" y2=\"{pad_top:.1}\" stroke=\"#2e2e3d\" stroke-dasharray=\"4 4\" stroke-width=\"1\"/>",
-            "<line x1=\"{pad_x:.1}\" y1=\"{mid_y:.1}\" x2=\"{rx:.1}\" y2=\"{mid_y:.1}\" stroke=\"#2e2e3d\" stroke-dasharray=\"4 4\" stroke-width=\"1\"/>",
-            "<line x1=\"{pad_x:.1}\" y1=\"{base_y:.1}\" x2=\"{rx:.1}\" y2=\"{base_y:.1}\" stroke=\"#3b3b4f\" stroke-width=\"1\"/>",
+            "<rect x=\"1\" y=\"1\" width=\"558\" height=\"130\" rx=\"{card_rx:.1}\" fill=\"{card}\" stroke=\"{grid}\" stroke-width=\"1\"/>",
+            "<line x1=\"{pad_x:.1}\" y1=\"{pad_top:.1}\" x2=\"{rx:.1}\" y2=\"{pad_top:.1}\" stroke=\"{grid}\" stroke-dasharray=\"4 4\" stroke-width=\"1\"/>",
+            "<line x1=\"{pad_x:.1}\" y1=\"{mid_y:.1}\" x2=\"{rx:.1}\" y2=\"{mid_y:.1}\" stroke=\"{grid}\" stroke-dasharray=\"4 4\" stroke-width=\"1\"/>",
+            "<line x1=\"{pad_x:.1}\" y1=\"{base_y:.1}\" x2=\"{rx:.1}\" y2=\"{base_y:.1}\" stroke=\"{axis}\" stroke-width=\"1\"/>",
             "{bars_svg}",
             "<polygon points=\"{area_pts}\" fill=\"url(#sp-grad)\"/>",
-            "<polyline points=\"{polyline_pts}\" fill=\"none\" stroke=\"#a78bfa\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+            "<polyline points=\"{polyline_pts}\" fill=\"none\" stroke=\"{line}\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
             "{dots_svg}",
             "</svg>"
         ),
@@ -502,6 +573,12 @@ fn render_sparkline_svg_block(info: &str, body: &str) -> PluginResponse {
         area_pts = area_pts,
         polyline_pts = polyline_pts,
         dots_svg = dots_svg,
+        bar = bar,
+        card = card,
+        card_rx = card_rx,
+        grid = grid,
+        axis = axis,
+        line = line,
     );
 
     let caption = if title.is_empty() {

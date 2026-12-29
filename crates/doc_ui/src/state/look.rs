@@ -100,6 +100,14 @@ pub struct LookState {
     pub picker_highlight: Option<String>,
     /// `--safe-appearance`: Classic, with no snippets or choices, for this run.
     pub safe: bool,
+    /// The plugins' themes as last taken from the kernel, by its revision.
+    pub plugin_themes_seen: u64,
+    /// What the design values plugins read were last worked out for, and how many times.
+    pub tokens_published: Option<(ThemeKey, String)>,
+    pub tokens_revision: u64,
+    /// The values plugins read changed and their blocks weren't drawn again yet: set where the
+    /// values are worked out, cleared only by `follow_theme_in_plugins`.
+    pub tokens_dirty: bool,
     pub drafts: AppearanceDrafts,
 }
 
@@ -108,8 +116,8 @@ pub struct LookState {
 pub struct ThemeChoice {
     pub id: String,
     pub name: String,
-    /// "Built in", "Yours", "This vault", "Plugin".
-    pub source: &'static str,
+    /// "Built in", "Yours", "This vault", or the name of the plugin it comes from.
+    pub source: String,
 }
 
 /// The title bars' scheme for `mode`.
@@ -254,6 +262,12 @@ impl AppState {
             .clone()
     }
 
+    /// Theme `id` in the `dark` or light mode exactly as it would be drawn (the user's accent
+    /// too), built now and not kept.
+    pub(crate) fn theme_preview_with_accent(&self, id: &str, dark: bool) -> Rc<EditorTheme> {
+        Rc::new(self.build_theme(id, dark, true).0)
+    }
+
     /// The theme itself changed (not only the mode): the next frame builds it again, and
     /// everything kept from the old one is drawn again.
     pub fn theme_changed(&mut self) {
@@ -336,7 +350,7 @@ impl AppState {
 
     /// Put the picker's row on its highlighted theme, after the list changed (a reload); a
     /// theme that is gone gives way to the first row.
-    fn sync_theme_picker(&mut self) {
+    pub(crate) fn sync_theme_picker(&mut self) {
         if self.palette.mode != Some(PaletteMode::ThemePicker) {
             return;
         }
@@ -430,7 +444,10 @@ impl AppState {
         let problems = self.theme_problems();
         if problems.is_empty() {
             self.look.reported.clear();
-            self.set_status("Themes reloaded");
+            // The Customize editor's own saves aren't news.
+            if !self.customize.wrote_recently() {
+                self.set_status("Themes reloaded");
+            }
         } else if *problems != self.look.reported {
             self.look.reported = problems.to_vec();
             let errors = problems
@@ -454,6 +471,8 @@ impl AppState {
 
     fn reload_themes_quietly(&mut self) {
         self.look.registry.load(&self.look.sources);
+        // Edits the Customize editor hasn't written yet stay drawn.
+        self.customize_files_reloaded();
         self.theme_changed();
         self.sync_theme_picker();
     }
@@ -479,7 +498,7 @@ impl AppState {
 
     /// Change the appearance choices with `f`; nothing happens (no rebuild, no save) when
     /// that changes nothing.
-    fn change_appearance(
+    pub(crate) fn change_appearance(
         &mut self,
         f: impl FnOnce(&mut doc_storage::config::AppearancePreferences),
     ) {

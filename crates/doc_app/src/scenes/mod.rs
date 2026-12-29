@@ -17,6 +17,7 @@ use rune::TextEdit;
 
 mod agent;
 mod appearance;
+mod customize;
 mod diagrams;
 mod drawing;
 mod editor;
@@ -53,6 +54,7 @@ const GROUPS: &[&[Scene]] = &[
     graph::SCENES,
     files::SCENES,
     plugins::SCENES,
+    customize::SCENES,
     vaults::SCENES,
     windows::SCENES,
     diagrams::SCENES,

@@ -5,6 +5,7 @@ pub mod backlinks_pane;
 #[cfg(test)]
 mod card_tests;
 pub mod clip;
+pub mod customize;
 pub mod dashboard;
 pub mod diagram_window;
 pub mod drawing_window;

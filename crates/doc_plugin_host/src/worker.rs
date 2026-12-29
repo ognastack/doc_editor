@@ -587,13 +587,18 @@ impl PluginRuntime for ThreadedPluginRuntime {
 }
 
 /// Merge incoming lifecycle events while collapsing redundant consecutive `NoteChanged` events
-/// for the same note into the latest snapshot so rapid typing never queues hundreds of Wasm calls.
+/// for the same note into the latest snapshot so rapid typing never queues hundreds of Wasm calls,
+/// and `ThemeChanged` events into the latest.
 fn coalesce_events(acc: &mut Vec<PluginEvent>, incoming: Vec<PluginEvent>) {
     for ev in incoming {
         if let PluginEvent::NoteChanged { ref rel_path, .. } = ev {
             acc.retain(|prev| {
                 !matches!(prev, PluginEvent::NoteChanged { rel_path: p, .. } if p == rel_path)
             });
+        }
+        // Only the latest look matters (dragging a colour sends many).
+        if let PluginEvent::ThemeChanged { .. } = ev {
+            acc.retain(|prev| !matches!(prev, PluginEvent::ThemeChanged { .. }));
         }
         acc.push(ev);
     }
