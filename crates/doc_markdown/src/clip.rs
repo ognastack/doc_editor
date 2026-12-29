@@ -1163,4 +1163,23 @@ mod tests {
         assert_eq!(marks("no front matter"), None);
         assert_eq!(marks("---\nclipped: [\n---\nbroken"), None);
     }
+
+    /// Reading a page is pure: its images, scripts and links are never fetched.
+    #[test]
+    fn reading_a_page_fetches_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        let html = format!(
+            "<html><head><script src='{at}/s.js'></script><link rel=preload href='{at}/p'>\
+             </head><body><article><h1>Title here</h1><p>Some article text that is long \
+             enough to be read as the article. <img src='{at}/i.png'> <a href='{at}/l'>a</a>\
+             </p></article></body></html>"
+        );
+        let c = clip_page(&html, Some(&format!("{at}/page"))).unwrap();
+        assert!(c.markdown.contains("i.png"));
+        let _ = clip_selection(&html, None);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(listener.accept().is_err(), "a clipping fetched something");
+    }
 }

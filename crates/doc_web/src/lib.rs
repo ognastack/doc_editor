@@ -965,6 +965,53 @@ mod tests {
         assert_eq!(page.html, "<html><body><p>héllo</p></body></html>");
     }
 
+    /// Clipping downloads the page alone: its images, preloads, scripts and styles (which
+    /// could carry what a page learned to another address) are never fetched.
+    #[test]
+    fn a_clipped_page_is_the_only_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let at = format!("http://{addr}");
+        let html = format!(
+            "<html><head><link rel=preload href='{at}/font.woff2' as=font>\
+             <link rel=stylesheet href='{at}/s.css'><script src='{at}/s.js'></script>\
+             <meta http-equiv=refresh content='0;url={at}/next'></head><body>\
+             <article><h1>T</h1><p>Text <img src='{at}/i.png'> <img srcset='{at}/j.png 2x'>\
+             <iframe src='{at}/f'></iframe></p></article></body></html>"
+        );
+        let page = ok("text/html", html.as_bytes());
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = requests.clone();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < until {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let line = String::from_utf8_lossy(&buf[..n])
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .to_owned();
+                        seen.lock().unwrap().push(line);
+                        let _ = stream.write_all(&page);
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                }
+            }
+        });
+        let fetched = local(&format!("{at}/article")).unwrap();
+        assert!(fetched.html.contains("i.png"));
+        server.join().unwrap();
+        assert_eq!(
+            *requests.lock().unwrap(),
+            vec!["GET /article HTTP/1.1".to_owned()]
+        );
+    }
+
     #[test]
     fn other_charsets_are_decoded_and_plain_text_is_wrapped() {
         let base = serve(vec![ok("text/html; charset=iso-8859-1", b"<p>caf\xe9</p>")]);
