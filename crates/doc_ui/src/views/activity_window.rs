@@ -150,6 +150,43 @@ fn toolbar(s: &AppState, theme: &EditorTheme) -> El {
         .on_press(|s: &mut AppState| s.activity.toggle_refusals_only())
         .build(k)
         .key("activity-refusals-only");
+    let web = Button::new("Web reads")
+        .variant(if w.web_only {
+            ButtonVariant::Neutral
+        } else {
+            ButtonVariant::Ghost
+        })
+        .control_size(ControlSize::Small)
+        .help("Show only reads of notes clipped from the web, and changes made after one")
+        .on_press(|s: &mut AppState| s.activity.toggle_web_only())
+        .build(k)
+        .key("activity-web-only");
+    // Terminal tools that read web content have their changes wait until the vault closes,
+    // or until the user says they start afresh.
+    let terminal_reads = s
+        .web_reads(crate::state::web_exposure::ExposureKey::Terminal)
+        .len();
+    let afresh = (terminal_reads > 0).then(|| {
+        Button::new("Terminal tools: start afresh")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .help(format!(
+                "Terminal tools read {terminal_reads} web source{} since the vault opened{}. \
+                 Start afresh: what they read earlier no longer makes their changes wait (do this \
+                 once you've checked what they did).",
+                if terminal_reads == 1 { "" } else { "s" },
+                if s.asks_because_web(crate::state::web_exposure::ExposureKey::Terminal) {
+                    ", so their changes wait for you"
+                } else {
+                    ""
+                }
+            ))
+            .on_press(|s: &mut AppState| {
+                s.web_start_afresh(crate::state::web_exposure::ExposureKey::Terminal)
+            })
+            .build(k)
+            .key("activity-terminal-afresh")
+    });
     let filter = row().w(190.0).shrink().min_w(96.0).child(
         TextInput::new(&w.filter)
             .placeholder("Filter by note…")
@@ -181,8 +218,10 @@ fn toolbar(s: &AppState, theme: &EditorTheme) -> El {
         .rule(edges::BOTTOM, theme.hairline(), c.border_muted)
         .child(sources)
         .child(refusals)
+        .child(web)
         .child(filter)
         .child(row().grow(1.0).min_w(0.0))
+        .children(afresh)
         .child(clear)
 }
 
@@ -321,7 +360,11 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
                 .key(format!("activity-entry-{}-web", r.key))
                 .chip(&t.chip)
                 .fill(c.warning.bg)
-                .child(text("after web read").font(k.ty.small).color(c.warning.fg))
+                .child(
+                    text("after reading a web source")
+                        .font(k.ty.small)
+                        .color(c.warning.fg),
+                )
                 .help("The agent made this change after reading a note clipped from the web"),
         );
     }

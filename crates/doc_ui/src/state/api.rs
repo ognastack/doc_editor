@@ -55,6 +55,9 @@ impl AppState {
     /// Answer waiting requests. Returns whether any did something to show.
     pub fn poll_api(&mut self) -> bool {
         // Changes waiting for the user: expired, withdrawn, or worked out again.
+        // What searches found in notes clipped from the web counts before anything is
+        // decided this frame (an ACP write answered elsewhere included).
+        self.drain_search_hits();
         let mut changed = self.poll_proposals();
         let mut caught_up = false;
         let mut opened = false;
@@ -178,6 +181,7 @@ impl AppState {
         // Which notes are web content, taken here (the worker has no kernel).
         let web = self.kernel.web_notes();
         let hits_to = self.web_exposure.sender();
+        let generation = ExposureKey::of(&source).map_or(0, |k| self.web_exposure.generation(k));
         Ok(move || {
             let cancel = Arc::new(AtomicBool::new(false));
             let mut results = doc_kernel::search_vault_fulltext_with(
@@ -207,7 +211,11 @@ impl AppState {
             }).collect::<Vec<_>>() });
             // Before the answer: the caller's next call (a write) must see this read.
             if !hits.is_empty() {
-                let _ = hits_to.send(SearchHits { source, hits });
+                let _ = hits_to.send(SearchHits {
+                    source,
+                    generation,
+                    hits,
+                });
             }
             Ok(answer)
         })
@@ -494,13 +502,21 @@ impl AppState {
             "links.out" => {
                 let rel = self.note_ref(&p, "note")?;
                 let k = &self.kernel;
-                json!({ "path": normalize_slash_path(&rel), "provenance": k.note_provenance(&rel).to_json(), "links": k.index.outgoing_for(&rel).iter().map(|l| json!({
-                    "target": l.raw_target,
-                    "heading": l.heading,
-                    "alias": l.alias,
-                    "path": l.resolved_path.as_deref().map(normalize_slash_path),
-                    "line": l.line,
-                })).collect::<Vec<_>>() })
+                let web = k.web_notes();
+                json!({ "path": normalize_slash_path(&rel), "provenance": k.note_provenance(&rel).to_json(), "links": k.index.outgoing_for(&rel).iter().map(|l| {
+                    let mut item = json!({
+                        "target": l.raw_target,
+                        "heading": l.heading,
+                        "alias": l.alias,
+                        "path": l.resolved_path.as_deref().map(normalize_slash_path),
+                        "line": l.line,
+                    });
+                    // A target clipped from the web is marked (its text isn't in the answer).
+                    if l.resolved_path.as_deref().is_some_and(|p| web.contains_key(p)) {
+                        item["web"] = json!(true);
+                    }
+                    item
+                }).collect::<Vec<_>>() })
             }
             "links.back" => {
                 let rel = self.note_ref(&p, "note")?;
@@ -669,11 +685,16 @@ impl AppState {
     }
 
     fn note_summary(&self, rel: &Path) -> Value {
-        json!({
+        let mut summary = json!({
             "path": normalize_slash_path(rel),
             "title": doc_storage::note_title(rel),
             "link": self.kernel.note_link(rel, None, None).ok(),
-        })
+        });
+        // Clipped from the web: said, as its text isn't in the answer.
+        if self.kernel.web_notes().contains_key(rel) {
+            summary["web"] = json!(true);
+        }
+        summary
     }
 
     fn write_json(&self, w: &NoteWrite) -> Value {

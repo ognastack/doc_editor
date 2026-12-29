@@ -7,9 +7,11 @@
 //!   note sent with a prompt) and through its editor tools (calls with the token made for its
 //!   session). It starts afresh when the agent starts and on New conversation.
 //! - [`ExposureKey::Terminal`]: every terminal tool (the launch token is shared by all the
-//!   terminal's shells). It starts afresh when the vault closes, and on quit.
+//!   terminal's shells). It starts afresh when the vault closes, on quit, and when the user
+//!   says so (Start afresh in the activity window).
 //!
-//! Each note's first read in a session is logged ([`doc_kernel::ActivityAction::ReadWeb`]).
+//! Each note's first read in a session is logged ([`doc_kernel::ActivityAction::ReadWeb`]),
+//! the first [`MAX_LOGGED_WEB_READS`] of a session (a big search could find hundreds).
 //! What an agent does with what it read (copying it into another note) is not followed: a
 //! later read of that note counts as a vault read.
 
@@ -57,6 +59,8 @@ pub enum ReadVia {
     Search,
     /// In a backlink's snippet.
     Backlinks,
+    /// The agent's own Read or Search tool named it (or the folder holding it).
+    AgentTool,
 }
 
 /// One web note a session read.
@@ -76,6 +80,9 @@ pub struct WebRead {
 /// the answer is held as it should be).
 pub(crate) struct SearchHits {
     pub source: ActivitySource,
+    /// The session's generation when the search started: hits from before it started
+    /// afresh (a new conversation, another vault) are dropped.
+    pub generation: u64,
     pub hits: Vec<(PathBuf, WebOrigin)>,
 }
 
@@ -83,6 +90,8 @@ pub(crate) struct SearchHits {
 pub struct WebExposure {
     panel: Vec<WebRead>,
     terminal: Vec<WebRead>,
+    /// Bumped each time a session starts afresh, per [`ExposureKey`].
+    generations: [u64; 2],
     tx: Sender<SearchHits>,
     rx: Receiver<SearchHits>,
 }
@@ -93,6 +102,7 @@ impl Default for WebExposure {
         WebExposure {
             panel: Vec::new(),
             terminal: Vec::new(),
+            generations: [0; 2],
             tx,
             rx,
         }
@@ -118,6 +128,12 @@ impl WebExposure {
     /// `key`'s session starts afresh.
     pub fn clear(&mut self, key: ExposureKey) {
         self.reads_mut(key).clear();
+        self.generations[key as usize] += 1;
+    }
+
+    /// `key`'s session's generation: a search started now sends its hits with it.
+    pub(crate) fn generation(&self, key: ExposureKey) -> u64 {
+        self.generations[key as usize]
     }
 
     /// Where search workers send their web hits.
@@ -126,9 +142,15 @@ impl WebExposure {
     }
 }
 
+/// The most web reads logged per session; later ones still count, without a line each.
+pub const MAX_LOGGED_WEB_READS: usize = 50;
+
 /// The transcript's notice when the panel's agent first reads web content in a session.
 pub const PANEL_READ_WEB: &str = "The agent read a note clipped from the web. Text from web \
      pages can try to steer an agent: check what it does next.";
+/// … when that was the note sent with a prompt.
+pub const PANEL_SENT_WEB: &str = "You sent a note clipped from the web. Text from web pages \
+     can try to steer an agent: check what it does next.";
 /// … and the line added when that makes its changes wait for the user.
 pub const PANEL_NOW_ASKS: &str = " Its changes now wait for you to apply them.";
 
@@ -161,6 +183,8 @@ impl AppState {
             return false;
         }
         let first = reads.is_empty();
+        let logged = reads.len() < MAX_LOGGED_WEB_READS;
+        let sent = via == ReadVia::Prompt;
         reads.push(WebRead {
             path: rel.to_path_buf(),
             site,
@@ -168,10 +192,12 @@ impl AppState {
             via,
             at,
         });
-        self.log_activity(ActivityEntry::read_web(at, source.clone(), rel, hash));
+        if logged {
+            self.log_activity(ActivityEntry::read_web(at, source.clone(), rel, hash));
+        }
         if first && key == ExposureKey::Panel {
-            let mut notice = PANEL_READ_WEB.to_owned();
-            if !self.asks_before_changes() && self.asks_after_web() {
+            let mut notice = if sent { PANEL_SENT_WEB } else { PANEL_READ_WEB }.to_owned();
+            if self.asks_because_web(ExposureKey::Panel) {
                 notice.push_str(PANEL_NOW_ASKS);
             }
             self.agent.transcript.notice(notice, false);
@@ -182,6 +208,10 @@ impl AppState {
     /// Record the web notes an API answer holds (each object with a web `"provenance"`), as
     /// read by `source` through `method`.
     pub(crate) fn record_web_answer(&mut self, source: &ActivitySource, method: &str, v: &Value) {
+        // The active note with nothing selected: its text isn't in the answer.
+        if method == "editor.active" && v["selection"].as_str().is_none_or(str::is_empty) {
+            return;
+        }
         let mut found = Vec::new();
         collect_web(v, &mut found);
         for (path, provenance, content) in found {
@@ -205,7 +235,18 @@ impl AppState {
 
     /// Take in the web hits search workers sent.
     pub(crate) fn drain_search_hits(&mut self) {
-        while let Ok(SearchHits { source, hits }) = self.web_exposure.rx.try_recv() {
+        while let Ok(SearchHits {
+            source,
+            generation,
+            hits,
+        }) = self.web_exposure.rx.try_recv()
+        {
+            let Some(key) = ExposureKey::of(&source) else {
+                continue;
+            };
+            if generation != self.web_exposure.generation(key) {
+                continue;
+            }
             for (path, origin) in hits {
                 self.record_web_read(
                     &source,
@@ -247,9 +288,42 @@ impl AppState {
         self.asks_before_changes() || self.asks_because_web(key)
     }
 
-    /// Whether `key`'s changes wait only because it read web content.
+    /// Whether `key`'s changes wait only because it read web content (and it may make
+    /// changes at all: under Read only or Off there are none to wait).
     pub fn asks_because_web(&self, key: ExposureKey) -> bool {
-        !self.asks_before_changes() && self.asks_after_web() && !self.web_reads(key).is_empty()
+        !self.asks_before_changes()
+            && self.asks_after_web()
+            && !self.web_reads(key).is_empty()
+            && self
+                .kernel
+                .check_agent_op(doc_kernel::AgentOp::Write)
+                .is_ok()
+    }
+
+    /// Whether the Agent panel is showing (its strip then says what the panel's agent read).
+    pub fn agent_pane_showing(&self) -> bool {
+        self.layout.backlinks_open && self.layout.inspector_tab == super::InspectorTab::Agent
+    }
+
+    /// `key`'s session starts afresh: what it read from the web no longer makes its changes
+    /// wait (the user's choice; for the terminal's tools, otherwise only when the vault
+    /// closes).
+    pub fn web_start_afresh(&mut self, key: ExposureKey) {
+        if self.web_reads(key).is_empty() {
+            return;
+        }
+        self.drain_search_hits();
+        self.web_exposure.clear(key);
+        self.set_status(match key {
+            ExposureKey::Terminal => {
+                "Terminal tools start afresh: reading web content earlier no longer makes \
+                 their changes wait"
+            }
+            ExposureKey::Panel => {
+                "The agent starts afresh: reading web content earlier no longer makes its \
+                 changes wait"
+            }
+        });
     }
 }
 

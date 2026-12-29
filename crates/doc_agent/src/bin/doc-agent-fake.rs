@@ -3,6 +3,8 @@
 //! The first text block of each prompt selects a script:
 //! - `read <rel>`: `fs/read_text_file` on `<cwd>/<rel>`, then reply with what was read
 //!   (`READ:<text>`, then `META:<json>` when the answer has `_meta`);
+//! - `own-read <rel>`: read `<cwd>/<rel>` with its own Read tool (a tool call with that
+//!   location, completed; the editor isn't asked), then reply `OWN-READ:<bytes>`;
 //! - `write <rel> <content…>`: announce a tool call, ask permission, then (if allowed)
 //!   `fs/write_text_file`;
 //! - `slow`: wait until `session/cancel` arrives, then end the turn as cancelled;
@@ -120,6 +122,23 @@ impl Agent {
                     }
                     Err(e) => self.say(&format!("READ-ERROR:{e}")),
                 }
+            }
+            "own-read" => {
+                let rel = words.next().unwrap_or("");
+                let path = self.abs(rel);
+                self.update(acp::SessionUpdate::ToolCall(
+                    acp::ToolCall::new("r1", format!("Read {rel}"))
+                        .kind(acp::ToolKind::Read)
+                        .locations(vec![acp::ToolCallLocation::new(path.clone())]),
+                ));
+                let n = std::fs::read(&path).map_or(0, |b| b.len());
+                self.update(acp::SessionUpdate::ToolCallUpdate(
+                    acp::ToolCallUpdate::new(
+                        "r1",
+                        acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Completed),
+                    ),
+                ));
+                self.say(&format!("OWN-READ:{n}"));
             }
             "write" => {
                 let rel = words.next().unwrap_or("").to_string();

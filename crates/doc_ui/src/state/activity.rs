@@ -55,6 +55,8 @@ pub struct ActivityWindow {
     pub read_error: Option<String>,
     pub source: SourceFilter,
     pub refusals_only: bool,
+    /// Only reads of notes clipped from the web, and changes made after one.
+    pub web_only: bool,
     /// Text the note paths shown must contain.
     pub filter: TextEdit,
     /// How many matching entries are drawn, and for which filters (other filters draw the
@@ -79,6 +81,7 @@ impl Default for ActivityWindow {
             read_error: None,
             source: SourceFilter::All,
             refusals_only: false,
+            web_only: false,
             filter: TextEdit::new(""),
             shown: (ActivityFilter::default(), ACTIVITY_PAGE),
             confirm_clear: false,
@@ -93,6 +96,7 @@ impl ActivityWindow {
         ActivityFilter {
             source: self.source,
             refusals_only: self.refusals_only,
+            web_only: self.web_only,
             text: self.filter.text.clone(),
         }
     }
@@ -116,6 +120,12 @@ impl ActivityWindow {
     /// Show refusals only, or everything (from one page again).
     pub fn toggle_refusals_only(&mut self) {
         self.refusals_only = !self.refusals_only;
+        self.shown = (self.filter(), ACTIVITY_PAGE);
+    }
+
+    /// Show web reads (and changes made after one) only, or everything.
+    pub fn toggle_web_only(&mut self) {
+        self.web_only = !self.web_only;
         self.shown = (self.filter(), ACTIVITY_PAGE);
     }
 
@@ -410,6 +420,15 @@ impl AppState {
         self.reload_activity();
     }
 
+    /// The activity log showing web reads, and changes made after one (from the panel's
+    /// strip and the status bar's count).
+    pub fn open_agent_activity_web(&mut self) {
+        self.open_agent_activity();
+        if self.has_vault() && !self.activity.web_only {
+            self.activity.toggle_web_only();
+        }
+    }
+
     /// Read the open vault's log again (the current file; the older one too if it was
     /// loaded), oldest first by time.
     pub fn reload_activity(&mut self) {
@@ -498,6 +517,7 @@ impl AppState {
                     vault: w.vault.clone(),
                     source: w.source,
                     refusals_only: w.refusals_only,
+                    web_only: w.web_only,
                     ..Default::default()
                 };
                 false

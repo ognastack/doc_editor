@@ -535,11 +535,14 @@ pub enum SourceFilter {
     Terminal,
 }
 
-/// The window's filters: by source, refusals only, and text in the note's path.
+/// The window's filters: by source, refusals only, web reads only, and text in the note's
+/// path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActivityFilter {
     pub source: SourceFilter,
     pub refusals_only: bool,
+    /// Reads of notes clipped from the web, and changes made after one.
+    pub web_only: bool,
     pub text: String,
 }
 
@@ -549,12 +552,16 @@ impl ActivityFilter {
         ActivityMatcher {
             source: self.source,
             refusals_only: self.refusals_only,
+            web_only: self.web_only,
             needle: self.text.trim().to_lowercase(),
         }
     }
 
     pub fn is_active(&self) -> bool {
-        self.source != SourceFilter::All || self.refusals_only || !self.text.trim().is_empty()
+        self.source != SourceFilter::All
+            || self.refusals_only
+            || self.web_only
+            || !self.text.trim().is_empty()
     }
 }
 
@@ -563,6 +570,7 @@ impl ActivityFilter {
 pub struct ActivityMatcher {
     source: SourceFilter,
     refusals_only: bool,
+    web_only: bool,
     needle: String,
 }
 
@@ -579,6 +587,7 @@ impl ActivityMatcher {
         let in_path = |p: &str| p.to_lowercase().contains(&self.needle);
         source
             && (!self.refusals_only || e.is_refusal())
+            && (!self.web_only || e.action == ActivityAction::ReadWeb || e.after_web)
             && (self.needle.is_empty()
                 || in_path(&e.note)
                 || e.from.as_deref().is_some_and(in_path)
@@ -1485,6 +1494,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(shown(&f), 1);
+        // Web reads, and changes made after one.
+        let read = ActivityEntry::read_web(at(1, 0), api(None), Path::new("S/A.md"), None);
+        let mut after = panel.clone();
+        after.after_web = true;
+        let all = [&panel, &read, &after];
+        let f = ActivityFilter {
+            web_only: true,
+            ..Default::default()
+        };
+        assert!(f.is_active());
+        let m = f.matcher();
+        assert_eq!(all.iter().filter(|e| m.matches(e)).count(), 2);
     }
 
     #[test]
