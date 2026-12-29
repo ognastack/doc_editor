@@ -219,6 +219,48 @@ impl<C: Copy> Shadow<C> {
     }
 }
 
+/// The most layers a gradient value lists.
+pub const MAX_GRADIENT_LAYERS: usize = 8;
+
+/// The most colour stops one gradient layer has (the toolkit draws at most this many).
+pub const MAX_GRADIENT_STOPS: usize = 16;
+
+/// Where a gradient layer's colours run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientShape {
+    /// Along a line at `angle` degrees, as CSS writes it: 0 runs to the top, 90 to the right,
+    /// 180 down.
+    Linear { angle: f32 },
+    /// Out from `center` (fractions of the box: `[0.5, 0.5]` is its middle) to an ellipse
+    /// whose radii are fractions of the box's width and height.
+    Radial { center: [f32; 2], radius: [f32; 2] },
+}
+
+impl Default for GradientShape {
+    /// Top to bottom.
+    fn default() -> Self {
+        GradientShape::Linear { angle: 180.0 }
+    }
+}
+
+/// One gradient layer: a shape and its colour stops, each at a position from 0 (the start
+/// of the line, or the centre) to 1 (its end, or the ellipse's edge), in order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gradient<C = crate::Rgba> {
+    pub shape: GradientShape,
+    pub stops: Vec<(f32, C)>,
+}
+
+impl<C: Copy> Gradient<C> {
+    /// The same gradient with every colour passed through `f`.
+    pub fn map_colors<D: Copy>(&self, f: &mut impl FnMut(C) -> D) -> Gradient<D> {
+        Gradient {
+            shape: self.shape,
+            stops: self.stops.iter().map(|&(t, c)| (t, f(c))).collect(),
+        }
+    }
+}
+
 /// Shadows as data: lists of layers painted in order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Elevation<C = crate::Rgba> {

@@ -121,7 +121,7 @@ pub fn clip_modal(s: &AppState, theme: &EditorTheme) -> El {
         )
         .on_press(|_: &mut AppState| {});
 
-    let card = k.elevate(card, &k.elevation.overlay);
+    let card = theme.float(card);
 
     col()
         .key("clip-backdrop")

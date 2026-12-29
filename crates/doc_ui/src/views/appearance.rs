@@ -334,9 +334,13 @@ pub(crate) fn mock_up(own: &EditorTheme, w: f32, h: f32) -> El {
     let gap = if cards { own.sp(Space::S2) } else { 0.0 };
     let card = |e: El| {
         if cards {
-            e.radius(own.radius(R::Md))
-                .clip_rounded(own.radius(R::Md))
-                .border(own.hairline(), c.border_muted)
+            // Glass shows its rim; the mock-up is too small to be worth a blur.
+            own.glass(
+                e.radius(own.radius(R::Md))
+                    .clip_rounded(own.radius(R::Md))
+                    .border(own.hairline(), c.border_muted),
+                0.0,
+            )
         } else {
             e
         }
@@ -398,25 +402,28 @@ pub(crate) fn mock_up(own: &EditorTheme, w: f32, h: f32) -> El {
                 .fill(own.accent)
                 .child(line(w * 0.1, c.icon_contrast)),
         );
-    col()
-        .w(w)
-        .h(h)
-        .radius(own.radius(R::Lg))
-        .clip_rounded(own.radius(R::Lg))
-        .border(own.hairline(), c.border_muted)
-        .fill(own.backdrop(own.chrome_bg))
-        .child(bar)
-        .child(
-            row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .gap(gap)
-                .px(gap)
-                .pb(gap)
-                .child(card(sidebar))
-                .child(card(note)),
-        )
+    own.page(
+        col()
+            .w(w)
+            .h(h)
+            .radius(own.radius(R::Lg))
+            .clip_rounded(own.radius(R::Lg))
+            .border(own.hairline(), c.border_muted)
+            .fill(own.backdrop(own.chrome_bg)),
+        (w, h),
+    )
+    .child(bar)
+    .child(
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(gap)
+            .px(gap)
+            .pb(gap)
+            .child(card(sidebar))
+            .child(card(note)),
+    )
 }
 
 /// A labelled row: the label in a fixed column, then the control.
@@ -952,6 +959,8 @@ mod tests {
         press(&mut rt, Key::Down);
         assert_eq!(rt.state.active_theme_id(), doc_theme::MODERN_ID);
         press(&mut rt, Key::Down);
+        assert_eq!(rt.state.active_theme_id(), doc_theme::PRISM_ID);
+        press(&mut rt, Key::Down);
         assert_eq!(rt.state.active_theme_id(), "user:big");
         assert_eq!(rt.state.theme().t.row.radius, 20.0);
         assert_ne!(
@@ -968,8 +977,9 @@ mod tests {
         // Enter keeps the highlighted theme.
         rt.update(|s, tx| s.execute_command(core_commands::SELECT_THEME, tx));
         frames(&mut rt);
-        press(&mut rt, Key::Down);
-        press(&mut rt, Key::Down);
+        for _ in 0..3 {
+            press(&mut rt, Key::Down);
+        }
         press(&mut rt, Key::Enter);
         assert_eq!(rt.state.kernel.config.appearance.theme, "user:big");
     }

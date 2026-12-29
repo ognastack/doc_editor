@@ -1,0 +1,210 @@
+# Prism: frosted glass over light. Panes and overlays are translucent panes that blur a vivid
+# gradient page behind them, each under a bright rim and a soft coloured glow. Deep indigo,
+# violet, magenta and cyan in the dark; pastel cyan, lavender and peach in the light.
+#
+# Built on Modern (its card panes, Inter and JetBrains Mono, its dashboard): only what differs
+# is here. When the system asks to reduce transparency, the page turns `glass.solid` and every
+# pane and overlay is drawn opaque over it.
+name = "Prism"
+extends = "builtin:modern"
+
+[surface]
+# The page and the bars on it are clear: the glass page shows through them.
+page = "alpha(bg, 0)"
+chrome = "alpha(bg, 0)"
+statusbar = "alpha(bg, 0)"
+# Inverse parts (a view's main button) are the accent, with what sits on it: Classic's card
+# and text are translucent here, so they can't be.
+inverse = "accent.solid"
+
+[text]
+inverse = "accent.on_solid"
+
+[icon]
+inverse = "accent.on_solid"
+
+[panel]
+page = "alpha(bg, 0)"
+# The rim draws each pane's edge.
+card_border_width = 0
+
+[glass]
+blur = 24
+# The editor's pane is nearly opaque, so typing redraws no blur.
+editor_blur = 0
+overlay_blur = 30
+saturate = 1.35
+edge_width = 1
+solid = "bg"
+
+[accent]
+solid = "violet"
+on_solid = "white"
+primary = "accent.solid"
+on_primary = "accent.on_solid"
+
+# Larger, softer corners than Modern's.
+[radius]
+xs = 4
+sm = 7
+md = 10
+lg = 13
+xl = 18
+xxl = 24
+
+[toolbar]
+# The top bar sits on the page.
+top.fill = "alpha(bg, 0)"
+tab_active = "card"
+
+[statusbar]
+bar.fill = "alpha(bg, 0)"
+
+[welcome]
+stat_icon_box.fill = "alpha(accent, 0.18)"
+chart_bar = "alpha(accent, 0.55)"
+chart_bar_today = "accent"
+
+[selection]
+bg = "alpha(accent, 0.3)"
+
+[row]
+selected_fill = "alpha(accent, 0.2)"
+
+[tree_row]
+open_fill = "alpha(accent, 0.12)"
+current_fill = "alpha(accent, 0.2)"
+
+# The light mode: a luminous pastel sky of cyan, lavender and peach under milky glass.
+
+[light.palette]
+bg = "oklch(0.955 0.02 290)"
+card = "oklch(1 0 0 / 0.5)"
+card_border = "oklch(1 0 0 / 0.75)"
+text = "oklch(0.2 0.035 285)"
+text_secondary = "oklch(0.42 0.04 285)"
+separator = "oklch(0.32 0.06 285 / 0.1)"
+control_track = "oklch(0.32 0.06 285 / 0.06)"
+control_off = "oklch(0.32 0.06 285 / 0.22)"
+indicator = "oklch(1 0 0)"
+knob = "oklch(1 0 0)"
+hover = "oklch(0.32 0.06 285 / 0.05)"
+press = "oklch(0.32 0.06 285 / 0.09)"
+shadow = "oklch(0.5 0.16 295 / 0.2)"
+shadow_soft = "oklch(0.4 0.08 290 / 0.08)"
+edge = "oklch(0.35 0.08 290 / 0.16)"
+knob_shadow = "oklch(0.3 0.08 290 / 0.28)"
+accent = "oklch(0.5 0.25 295)"
+violet = "oklch(0.55 0.25 295)"
+cyan = "oklch(0.68 0.15 220)"
+editor = "oklch(1 0 0 / 0.58)"
+preview = "oklch(1 0 0 / 0.58)"
+sidebar = "oklch(1 0 0 / 0.5)"
+chrome = "oklch(0.955 0.02 290)"
+statusbar = "oklch(0.955 0.02 290)"
+
+[light.glass]
+page = [
+  "linear(150deg, oklch(0.95 0.035 220) 0%, oklch(0.94 0.04 295) 50%, oklch(0.95 0.035 45) 100%)",
+  "radial(8% 6%, 60% 70%, oklch(0.88 0.09 205 / 0.85), oklch(0.88 0.09 205 / 0))",
+  "radial(92% 12%, 55% 60%, oklch(0.84 0.11 300 / 0.8), oklch(0.84 0.11 300 / 0))",
+  "radial(85% 100%, 60% 60%, oklch(0.88 0.09 45 / 0.85), oklch(0.88 0.09 45 / 0))",
+  "radial(5% 95%, 45% 50%, oklch(0.88 0.08 345 / 0.6), oklch(0.88 0.08 345 / 0))",
+]
+edge = "oklch(1 0 0 / 0.95)"
+# Violet into blue: the dashboard's figures and its chart.
+accent = ["linear(110deg, accent, oklch(0.55 0.17 240))"]
+edge_low = "oklch(1 0 0 / 0.35)"
+
+[light.surface]
+base = "oklch(1 0 0 / 0.86)"
+raised = "oklch(1 0 0 / 0.9)"
+overlay = "oklch(0.99 0.006 290 / 0.92)"
+
+[light.popover]
+palette.fill = "oklch(1 0 0 / 0.66)"
+palette.border = "oklch(1 0 0 / 0.8)"
+menu.fill = "oklch(1 0 0 / 0.78)"
+tip.fill = "oklch(1 0 0 / 0.86)"
+
+[light.dialog]
+surface.fill = "oklch(1 0 0 / 0.72)"
+
+[light.fill]
+strong = "control_off"
+
+# Behind a dialog or the palette: a lavender veil, not grey over the pastels.
+[light.interaction]
+scrim = "oklch(0.45 0.1 290 / 0.14)"
+
+[light.elevation]
+raised = ["0 12 32 -10 shadow", "0 1 2 0 shadow_soft"]
+floating = ["0 18 40 -12 shadow", "0 2 6 0 shadow_soft"]
+overlay = ["0 28 64 -16 oklch(0.45 0.2 295 / 0.3)", "0 4 14 0 shadow_soft"]
+
+# The dark mode: indigo, violet, magenta and cyan glowing out of near black, under smoked glass.
+
+[dark.palette]
+bg = "oklch(0.13 0.035 285)"
+card = "oklch(1 0 0 / 0.07)"
+card_border = "oklch(1 0 0 / 0.12)"
+text = "oklch(0.97 0.01 285)"
+text_secondary = "oklch(0.85 0.03 285)"
+separator = "oklch(1 0 0 / 0.1)"
+control_track = "oklch(1 0 0 / 0.08)"
+control_off = "oklch(1 0 0 / 0.16)"
+indicator = "oklch(0.55 0.05 285)"
+knob = "oklch(0.99 0 0)"
+hover = "oklch(1 0 0 / 0.06)"
+press = "oklch(1 0 0 / 0.1)"
+shadow = "oklch(0.3 0.22 295 / 0.5)"
+shadow_soft = "oklch(0 0 0 / 0.35)"
+edge = "oklch(0 0 0 / 0.4)"
+knob_shadow = "oklch(0 0 0 / 0.4)"
+accent = "oklch(0.8 0.15 300)"
+violet = "oklch(0.56 0.26 295)"
+cyan = "oklch(0.72 0.15 215)"
+editor = "oklch(0.15 0.04 285 / 0.55)"
+preview = "oklch(0.15 0.04 285 / 0.55)"
+sidebar = "oklch(1 0 0 / 0.06)"
+chrome = "oklch(0.13 0.035 285)"
+statusbar = "oklch(0.13 0.035 285)"
+
+[dark.glass]
+page = [
+  "linear(160deg, oklch(0.14 0.05 285) 0%, oklch(0.11 0.04 280) 50%, oklch(0.13 0.06 320) 100%)",
+  "radial(12% 4%, 55% 65%, oklch(0.4 0.2 292 / 0.55), oklch(0.4 0.2 292 / 0))",
+  "radial(90% 8%, 50% 55%, oklch(0.5 0.13 215 / 0.55), oklch(0.5 0.13 215 / 0))",
+  "radial(88% 100%, 55% 60%, oklch(0.42 0.22 345 / 0.6), oklch(0.42 0.22 345 / 0))",
+  "radial(5% 100%, 45% 50%, oklch(0.4 0.18 265 / 0.5), oklch(0.4 0.18 265 / 0))",
+]
+edge = "oklch(1 0 0 / 0.3)"
+# Violet into cyan: the dashboard's figures and its chart.
+accent = ["linear(110deg, accent, oklch(0.84 0.13 205))"]
+edge_low = "oklch(1 0 0 / 0.05)"
+
+[dark.surface]
+base = "oklch(0.22 0.04 285 / 0.9)"
+raised = "oklch(0.22 0.04 285 / 0.92)"
+overlay = "oklch(0.2 0.045 285 / 0.94)"
+
+[dark.popover]
+palette.fill = "oklch(0.24 0.05 285 / 0.6)"
+palette.border = "oklch(1 0 0 / 0.16)"
+menu.fill = "oklch(0.2 0.05 285 / 0.8)"
+tip.fill = "oklch(0.2 0.05 285 / 0.88)"
+
+[dark.dialog]
+surface.fill = "oklch(0.2 0.05 285 / 0.72)"
+
+[dark.interaction]
+scrim = "oklch(0.06 0.04 285 / 0.4)"
+
+[dark.appearance]
+segment_indicator = "oklch(1 0 0 / 0.16)"
+
+[dark.elevation]
+raised = ["0 14 36 -12 shadow", "0 1 2 0 shadow_soft"]
+floating = ["0 18 44 -12 shadow", "0 2 6 0 shadow_soft"]
+overlay = ["0 30 70 -16 oklch(0.35 0.24 300 / 0.55)", "0 4 14 0 shadow_soft"]
+button = ["0 1 2 0 shadow_soft", "0 0 0 1 card_border"]

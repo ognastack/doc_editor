@@ -32,15 +32,16 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // window (a change redraws them all from `poll`).
     s.see_system_dark(cx.system_dark());
     let theme = s.theme();
-    let theme: &EditorTheme = &theme;
+    let theme: &EditorTheme = theme.for_transparency(cx.system_reduced_transparency());
     theme.apply_to_window(cx);
     let mut layer = Vec::new();
 
     if !s.has_vault() {
-        let mut root = col()
-            .key("app-root-welcome")
-            .w_full()
-            .h_full()
+        let mut root = theme
+            .page(
+                col().key("app-root-welcome").w_full().h_full(),
+                cx.window_size(),
+            )
             .child(welcome_view(s, &theme));
         if s.shows_overlays_in(MAIN_WINDOW) {
             push_overlays(s, &theme, cx.window_size(), &mut layer);
@@ -66,11 +67,15 @@ pub fn app_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         push_overlays(s, &theme, cx.window_size(), &mut layer);
     }
 
-    let mut root = col()
-        .key("app-root")
-        .w_full()
-        .h_full()
-        .fill(theme.backdrop(theme.chrome_bg))
+    let mut root = theme
+        .page(
+            col()
+                .key("app-root")
+                .w_full()
+                .h_full()
+                .fill(theme.backdrop(theme.chrome_bg)),
+            cx.window_size(),
+        )
         .child(top)
         .child(body)
         .child(status);
@@ -545,7 +550,11 @@ fn center_document_area(s: &AppState, cx: &mut Cx<AppState>, theme: &EditorTheme
             .min_h(0.0)
             .child(panes),
     );
-    if dashboard { area } else { theme.pane(area) }
+    if dashboard {
+        area
+    } else {
+        theme.editor_pane(area)
+    }
 }
 
 /// Whether the main area shows the dashboard: the theme has one, a vault is open, and neither a

@@ -12,7 +12,7 @@ fn modern_asked() -> bool {
 }
 
 /// The demo vault in `mode`, reading themes from a fresh copy of the `good` fixtures.
-fn customize_base(s: &mut AppState, mode: ThemeMode) {
+pub(super) fn customize_base(s: &mut AppState, mode: ThemeMode) {
     vault_scene_base(s);
     s.kernel.config.appearance.mode = mode.into();
     super::modern::light_if_asked(s);

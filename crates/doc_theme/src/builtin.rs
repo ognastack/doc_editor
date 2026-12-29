@@ -19,6 +19,36 @@ pub const MODERN_ID: &str = "builtin:modern";
 /// JetBrains Mono, and a dashboard when no note is open. Builds on Classic.
 pub const MODERN_TOML: &str = include_str!("../builtin/modern.toml");
 
+/// Prism's id.
+pub const PRISM_ID: &str = "builtin:prism";
+
+/// Prism: frosted glass panes and overlays over a vivid gradient page, with bright rims,
+/// coloured glows and a violet-to-cyan accent. Builds on Modern.
+pub const PRISM_TOML: &str = include_str!("../builtin/prism.toml");
+
+/// Prism's theme file, read.
+pub fn prism_doc() -> &'static ThemeDoc {
+    static DOC: OnceLock<ThemeDoc> = OnceLock::new();
+    DOC.get_or_init(|| parse(PRISM_TOML, "builtin/prism.toml").0)
+}
+
+/// Prism in the dark (`true`) or the light mode.
+pub fn prism(dark: bool) -> Tokens {
+    static BUILT: OnceLock<[Tokens; 2]> = OnceLock::new();
+    let [light, dark_t] = BUILT.get_or_init(|| {
+        [false, true].map(|d| {
+            resolve(
+                &[classic_doc(), modern_doc(), prism_doc()],
+                &[],
+                d,
+                &Prefs::default(),
+            )
+            .0
+        })
+    });
+    if dark { dark_t.clone() } else { light.clone() }
+}
+
 /// Modern's theme file, read.
 pub fn modern_doc() -> &'static ThemeDoc {
     static DOC: OnceLock<ThemeDoc> = OnceLock::new();
@@ -332,6 +362,162 @@ mod tests {
             let track = t.fill.strong;
             assert!(track.alpha >= 0.15, "{name}: {track:?}");
             assert_ne!(track, t.palette.card, "{name}: white on white");
+        }
+    }
+
+    /// Prism is read and worked out without a problem in both modes, on top of Modern.
+    #[test]
+    fn prism_reads_cleanly() {
+        let (doc, diags) = parse(PRISM_TOML, "prism.toml");
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(doc.extends.as_deref(), Some(MODERN_ID));
+        for dark in [false, true] {
+            let (t, diags) = resolve(
+                &[classic_doc(), modern_doc(), &doc],
+                &[],
+                dark,
+                &Prefs::default(),
+            );
+            assert!(diags.is_empty(), "{diags:?}");
+            assert_eq!(t, prism(dark));
+            assert_eq!(t.name, "Prism");
+            let mut sane = t.clone();
+            assert!(sane.sanitize().is_empty(), "in range");
+        }
+    }
+
+    /// Prism written out reads back exactly, gradients and all.
+    #[test]
+    fn prism_round_trips_through_a_theme_file() {
+        let text = write_theme("Prism", "", &prism(false), &prism(true));
+        let (doc, diags) = parse(&text, "prism.toml");
+        assert!(diags.is_empty(), "{diags:?}");
+        for dark in [false, true] {
+            let (t, diags) = resolve(&[&doc], &[], dark, &Prefs::default());
+            assert!(diags.is_empty(), "{diags:?}");
+            assert_eq!(t, prism(dark), "dark {dark}");
+        }
+        assert!(text.contains("radial("), "{text}");
+    }
+
+    /// Prism is glass over a gradient page: Modern's card panes and dashboard, translucent
+    /// panes, a blur, a rim and an accent gradient. Classic and Modern have none of it.
+    #[test]
+    fn prism_is_glass_over_a_gradient() {
+        for dark in [false, true] {
+            let p = prism(dark);
+            assert!(p.has_glass());
+            assert_eq!(p.panel.style, PanelStyle::Card);
+            assert!(p.welcome.dashboard);
+            assert!(p.glass.page.len() >= 3, "a base and glows");
+            assert!(p.glass.blur > 0.0 && p.glass.overlay_blur > 0.0);
+            assert!(p.glass.edge_width > 0.0);
+            assert!(!p.glass.accent.is_empty());
+            assert_eq!(p.glass.solid.alpha, 1.0);
+            for glass in [p.surface.sidebar, p.surface.editor, p.popover.palette.fill] {
+                assert!(glass.alpha < 1.0, "translucent: {glass:?}");
+            }
+            assert!(
+                p.surface.editor.alpha > p.surface.sidebar.alpha,
+                "the editor's glass is the least clear"
+            );
+            assert_eq!(p.typography.fonts.ui.as_deref(), Some("Inter"));
+            for t in [classic(dark), modern(dark)] {
+                assert!(!t.has_glass(), "{}", t.name);
+                assert!(t.glass.page.is_empty() && t.glass.accent.is_empty());
+            }
+        }
+    }
+
+    /// The surfaces Prism's text sits on, beyond the core ones `check_contrast` covers: the
+    /// overlays (over a pane, blurred) and the dashboard's tiles and cards.
+    fn prism_extra_surfaces(t: &Tokens) -> Vec<(&'static str, Rgba)> {
+        vec![
+            ("popover.palette.fill", t.popover.palette.fill),
+            ("popover.menu.fill", t.popover.menu.fill),
+            ("dialog.surface.fill", t.dialog.surface.fill),
+            ("welcome.tile.fill", t.welcome.tile.fill),
+            ("welcome.card.fill", t.welcome.card.fill),
+            ("card.strong.fill", t.card.strong.fill),
+        ]
+    }
+
+    /// WCAG AA in both modes, worst case: body and secondary text 4.5:1 on every glass surface
+    /// over the brightest and darkest parts of the gradient behind it, overlays over a pane
+    /// too, and the same once reduced transparency turns the glass opaque.
+    #[test]
+    fn prism_meets_wcag_aa_over_its_gradient() {
+        for dark in [false, true] {
+            let glass = prism(dark);
+            for (label, t) in [("glass", glass.clone()), ("solid", glass.solidified())] {
+                let mut report = String::new();
+                for check in crate::check_contrast(&t) {
+                    report.push_str(&format!("{check:?}\n"));
+                    assert!(check.passes(), "dark {dark} {label}: {check:?}");
+                    if check.fg != "border.focus" {
+                        assert!(check.ratio >= 4.5, "dark {dark} {label}: {check:?}");
+                    }
+                }
+                for (name, bg) in prism_extra_surfaces(&t) {
+                    // On the page, and (overlays) over the editor's pane.
+                    let mut ratio = crate::contrast_in(&t, t.text.muted, bg);
+                    for under in t.reads_as(t.surface.editor) {
+                        let [r, g, b] = bg.over(under);
+                        ratio =
+                            ratio.min(crate::contrast(t.text.muted, Rgba::linear(r, g, b, 1.0)));
+                    }
+                    report.push_str(&format!("text.muted on {name}: {ratio:.2}\n"));
+                    assert!(ratio >= 4.5, "dark {dark} {label}: {name} {ratio}");
+                }
+                println!("Prism dark {dark} {label}:\n{report}");
+                let on = crate::contrast(t.accent.on_solid, t.accent.solid);
+                assert!(on >= 4.5, "dark {dark}: on the accent {on}");
+                // A view's main button is drawn in the inverse colour, its label on it.
+                for (name, fg) in [
+                    ("accent.on_solid", t.accent.on_solid),
+                    ("text.inverse", t.text.inverse),
+                    ("icon.inverse", t.icon.inverse),
+                ] {
+                    let r = crate::contrast(fg, t.surface.inverse);
+                    assert!(r >= 4.5, "dark {dark} {label}: {name} on inverse {r}");
+                }
+                let link = crate::contrast_in(&t, t.text.accent, t.surface.preview);
+                assert!(link >= 4.5, "dark {dark} {label}: links {link}");
+                // The dashboard's large figures, set in the accent's gradient: 3:1 for large
+                // text at every stop, on the tiles.
+                for g in &t.glass.accent {
+                    for (_, c) in &g.stops {
+                        let r = crate::contrast_in(&t, *c, t.welcome.tile.fill);
+                        assert!(r >= 3.0, "dark {dark} {label}: figure stop {c:?} {r}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reduced transparency leaves no glass: a flat page, no blur, and every pane, bar and
+    /// overlay opaque.
+    #[test]
+    fn prism_turns_opaque_under_reduced_transparency() {
+        for dark in [false, true] {
+            let s = prism(dark).solidified();
+            assert!(s.glass.page.is_empty());
+            assert_eq!(
+                s.glass.blur + s.glass.editor_blur + s.glass.overlay_blur,
+                0.0
+            );
+            for c in [
+                s.panel.page,
+                s.surface.page,
+                s.surface.chrome,
+                s.surface.editor,
+                s.surface.sidebar,
+                s.surface.overlay,
+                s.popover.palette.fill,
+                s.dialog.surface.fill,
+            ] {
+                assert_eq!(c.alpha, 1.0, "{c:?}");
+            }
         }
     }
 }

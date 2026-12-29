@@ -188,6 +188,17 @@ mod tests {
             .expect("listed");
         assert_eq!(choice.source, "From Looks Pack");
         assert_eq!(choice.name, "Dusk");
+        // Listed after the three built in, Prism last of those.
+        let ids: Vec<String> = s.theme_choices().into_iter().map(|c| c.id).collect();
+        assert_eq!(
+            ids[..4],
+            [
+                doc_theme::CLASSIC_ID,
+                doc_theme::MODERN_ID,
+                doc_theme::PRISM_ID,
+                "plugin:looks/dusk"
+            ]
+        );
         s.select_theme("plugin:looks/dusk");
         assert_eq!(s.theme().t.row.radius, 11.0);
 

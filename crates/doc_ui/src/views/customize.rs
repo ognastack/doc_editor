@@ -1504,6 +1504,35 @@ mod tests {
     }
 
     #[test]
+    fn under_prism_the_window_draws_opaque_and_lists_the_glass_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = state(&dir);
+        s.select_theme(doc_theme::PRISM_ID);
+        s.open_customize();
+        s.customize.group = Some("glass".into());
+        let mut rt = window(s);
+        // The target chooser names the theme in use.
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(
+            texts.iter().any(|t| t.contains("Theme · Prism")),
+            "{texts:?}"
+        );
+        assert!(has(&rt, "customize-h-glass"));
+        for key in ["glass.page", "glass.blur", "glass.edge", "glass.accent"] {
+            assert!(has(&rt, &format!("customize-row-{key}")), "{key}");
+        }
+        assert!(has(&rt, "customize-field-glass.page"));
+        // The app keeps its glass; the editor's own look is the opaque form of it.
+        let chrome = rt.state.customize_chrome_theme();
+        assert!(rt.state.theme().tokens.has_glass());
+        assert!(!chrome.tokens.has_glass());
+        assert_eq!(chrome.tokens.surface.base.alpha, 1.0);
+        rt.update(|s, _| s.set_appearance_mode(AppearanceMode::Light));
+        frames(&mut rt);
+        assert!(!rt.state.customize_chrome_theme().tokens.has_glass());
+    }
+
+    #[test]
     fn the_window_keeps_its_look_while_the_theme_is_edited() {
         let dir = tempfile::tempdir().unwrap();
         let s = mine(&dir);

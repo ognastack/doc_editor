@@ -8,9 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::expr::{ColorExpr, Expr, ShadowExpr, parse_color};
+use crate::expr::{ColorExpr, Expr, GradientExpr, ShadowExpr, parse_color};
 use crate::file::{Diagnostic, Entry, MAX_DIAGNOSTICS, ThemeDoc};
-use crate::scale::Shadow;
+use crate::scale::{Gradient, Shadow};
 use crate::tokens::{PanelStyle, Tokens};
 use crate::visit::{Kind, Slot, kind_of};
 use crate::{Density, Rgba};
@@ -76,6 +76,7 @@ enum Val {
     PanelStyle(PanelStyle),
     Pair(Option<[f32; 2]>),
     Shadows(Vec<Shadow>),
+    Gradients(Vec<Gradient>),
 }
 
 impl Val {
@@ -90,6 +91,7 @@ impl Val {
             Val::PanelStyle(_) => Kind::PanelStyle,
             Val::Pair(_) => Kind::Pair,
             Val::Shadows(_) => Kind::Shadows,
+            Val::Gradients(_) => Kind::Gradients,
         }
     }
 
@@ -230,6 +232,11 @@ impl Ctx {
                     .map(|s| self.shadow(s))
                     .collect::<Result<_, _>>()?,
             ),
+            Expr::Gradients(list) => Val::Gradients(
+                list.iter()
+                    .map(|g| self.gradient(g))
+                    .collect::<Result<_, _>>()?,
+            ),
             Expr::Ref(other) => {
                 let other_kind =
                     kind_of(other).ok_or_else(|| format!("there's no value called {other}"))?;
@@ -258,6 +265,17 @@ impl Ctx {
             spread: s.spread,
             color: self.color(&s.color)?,
             inset: s.inset,
+        })
+    }
+
+    fn gradient(&mut self, g: &GradientExpr) -> Result<Gradient, String> {
+        Ok(Gradient {
+            shape: g.shape,
+            stops: g
+                .stops
+                .iter()
+                .map(|(t, c)| Ok((*t, self.color(c)?)))
+                .collect::<Result<_, String>>()?,
         })
     }
 
@@ -328,6 +346,7 @@ pub fn resolve(
             (Slot::PanelStyle(s), Val::PanelStyle(v)) => *s = v,
             (Slot::Pair(s), Val::Pair(v)) => *s = v,
             (Slot::Shadows(s), Val::Shadows(v)) => *s = v,
+            (Slot::Gradients(s), Val::Gradients(v)) => *s = v,
             _ => {}
         }
     });

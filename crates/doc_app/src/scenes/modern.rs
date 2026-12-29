@@ -27,7 +27,7 @@ pub fn scene_modern_note(s: &mut AppState) {
 
 /// The demo vault with every tab closed, its notes' times pinned to a fixed clock (so "Last
 /// edited" and the activity chart read the same on every run).
-fn dashboard_base(s: &mut AppState) {
+pub(super) fn dashboard_base(s: &mut AppState) {
     load_demo_vault(s);
     dashboard_base_after_load(s);
 }

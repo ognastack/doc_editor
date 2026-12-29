@@ -2,6 +2,7 @@
 //! (`#rrggbb`, `oklch(…)`, a palette name, another key, `mix(…)`, `alpha(…)`), numbers and the
 //! scales' step names, and the few named choices.
 
+use crate::scale::{GradientShape, MAX_GRADIENT_LAYERS, MAX_GRADIENT_STOPS};
 use crate::visit::{Kind, RADIUS_NAMES, SPACE_NAMES};
 use crate::{Density, PanelStyle, Rgba};
 
@@ -66,6 +67,16 @@ pub struct ShadowExpr {
     pub inset: bool,
 }
 
+/// One gradient layer as written: `"linear(160deg, #0b0820, #241a5c 60%, #3b1050)"` or
+/// `"radial(20% 15%, 60% 55%, alpha(violet, 0.5), transparent)"` (its centre, then its radii,
+/// as percentages of the box). A stop's position is optional: stops without one are spread
+/// evenly between their neighbours.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GradientExpr {
+    pub shape: GradientShape,
+    pub stops: Vec<(f32, ColorExpr)>,
+}
+
 /// A value as written, for a key of a known [`Kind`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
@@ -80,6 +91,7 @@ pub enum Expr {
     PanelStyle(PanelStyle),
     Pair(Option<[f32; 2]>),
     Shadows(Vec<ShadowExpr>),
+    Gradients(Vec<GradientExpr>),
     /// The same value as another key of the same kind (and for numbers, a scale step:
     /// `"md"` is `radius.md`, `"s4"` is `space.s4`).
     Ref(String),
@@ -232,7 +244,125 @@ pub fn expr_for(kind: Kind, raw: &Raw) -> Result<Expr, String> {
             Raw::Str(s) if is_key_path(s.trim()) => Ok(Expr::Ref(s.trim().to_owned())),
             _ => wrong("a list of shadows"),
         },
+        Kind::Gradients => match raw {
+            Raw::Array(items) if items.len() > MAX_GRADIENT_LAYERS => Err(format!(
+                "lists {} gradients; a value has at most {MAX_GRADIENT_LAYERS}",
+                items.len()
+            )),
+            Raw::Array(items) => items
+                .iter()
+                .map(|item| match item {
+                    Raw::Str(s) => parse_gradient(s),
+                    other => Err(format!(
+                        "a gradient is written as text (\"linear(180deg, #000, #fff)\"), not {}",
+                        other.describe()
+                    )),
+                })
+                .collect::<Result<_, _>>()
+                .map(Expr::Gradients),
+            Raw::Str(s) if s.trim().eq_ignore_ascii_case("none") => Ok(Expr::Gradients(Vec::new())),
+            Raw::Str(s) if is_key_path(s.trim()) => Ok(Expr::Ref(s.trim().to_owned())),
+            Raw::Str(s) => parse_gradient(s).map(|g| Expr::Gradients(vec![g])),
+            _ => wrong("a list of gradients"),
+        },
     }
+}
+
+/// One gradient layer: `linear(<angle>deg, <stops>)` or
+/// `radial(<x> <y>, <rx> <ry>, <stops>)`, each stop a colour and an optional position
+/// (`#fff 40%`). Positions and the radial's centre and radii are percentages, or fractions
+/// from 0 to 1.
+pub fn parse_gradient(s: &str) -> Result<GradientExpr, String> {
+    let mut p = Parser { s, i: 0, depth: 0 };
+    let kind = p.word().to_owned();
+    if !p.eat('(') {
+        return Err(format!(
+            "\"{}\" isn't a gradient: write \"linear(180deg, #000, #fff)\" or \
+             \"radial(50% 50%, 60% 60%, #fff, transparent)\"",
+            shown(s)
+        ));
+    }
+    let shape = match kind.as_str() {
+        "linear" => GradientShape::Linear { angle: p.angle()? },
+        "radial" => {
+            let center = [p.number(1.0)?, p.number(1.0)?];
+            p.expect(',', "after the gradient's centre")?;
+            let radius = [p.number(1.0)?, p.number(1.0)?];
+            GradientShape::Radial { center, radius }
+        }
+        other => {
+            return Err(format!(
+                "\"{}(…)\" isn't a gradient: use linear or radial",
+                shown(other)
+            ));
+        }
+    };
+    let mut stops: Vec<(Option<f32>, ColorExpr)> = Vec::new();
+    while p.eat(',') {
+        if stops.len() == MAX_GRADIENT_STOPS {
+            return Err(format!(
+                "the gradient \"{}\" has more than {MAX_GRADIENT_STOPS} colours",
+                shown(s)
+            ));
+        }
+        let color = p.color()?;
+        p.ws();
+        let at = match p.peek() {
+            Some(c) if c.is_ascii_digit() || c == '.' || c == '-' => Some(p.number(1.0)?),
+            _ => None,
+        };
+        stops.push((at, color));
+    }
+    p.expect(')', "to close the gradient")?;
+    p.ws();
+    if p.i < s.len() {
+        return Err(format!(
+            "unexpected \"{}\" after the gradient in \"{}\"",
+            shown(&s[p.i..]),
+            shown(s)
+        ));
+    }
+    if stops.is_empty() {
+        return Err(format!("the gradient \"{}\" has no colours", shown(s)));
+    }
+    Ok(GradientExpr {
+        shape,
+        stops: spread_stops(stops),
+    })
+}
+
+/// Stops with every position filled in: the first at 0 and the last at 1 unless written,
+/// the rest without one spread evenly between the stops either side.
+fn spread_stops(stops: Vec<(Option<f32>, ColorExpr)>) -> Vec<(f32, ColorExpr)> {
+    let n = stops.len();
+    let mut at: Vec<Option<f32>> = stops.iter().map(|(a, _)| *a).collect();
+    if at[0].is_none() {
+        at[0] = Some(0.0);
+    }
+    if n > 1 && at[n - 1].is_none() {
+        at[n - 1] = Some(1.0);
+    }
+    let mut i = 0;
+    while i < n {
+        if at[i].is_some() {
+            i += 1;
+            continue;
+        }
+        let start = i - 1;
+        let mut end = i;
+        while at[end].is_none() {
+            end += 1;
+        }
+        let (a, b) = (at[start].unwrap_or(0.0), at[end].unwrap_or(1.0));
+        for (k, slot) in at.iter_mut().enumerate().take(end).skip(i) {
+            *slot = Some(a + (b - a) * (k - start) as f32 / (end - start) as f32);
+        }
+        i = end;
+    }
+    at.into_iter()
+        .zip(stops)
+        .map(|(a, (_, c))| (a.unwrap_or(0.0), c))
+        .collect()
 }
 
 /// One shadow layer: two to four numbers (x, y, blur, spread), a colour, and `inset` at the
@@ -367,6 +497,25 @@ impl Parser<'_> {
         if self.peek() == Some('%') {
             self.i += 1;
             return Ok(n / 100.0 * pct_of);
+        }
+        Ok(n)
+    }
+
+    /// An angle in degrees, `deg` after it optional (`160deg`).
+    fn angle(&mut self) -> Result<f32, String> {
+        self.ws();
+        let start = self.i;
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() || matches!(c, '.' | '-' | '+') {
+                self.i += 1;
+            } else {
+                break;
+            }
+        }
+        let n = parse_finite(&self.s[start..self.i])
+            .ok_or_else(|| format!("expected an angle (\"180deg\") in \"{}\"", shown(self.s)))?;
+        if self.s[self.i..].starts_with("deg") {
+            self.i += 3;
         }
         Ok(n)
     }
@@ -684,5 +833,68 @@ mod tests {
         assert!(err.chars().count() < 200, "{}", err.len());
         assert!(err.contains('…'));
         assert_eq!(shown("a\nb"), "a b");
+    }
+
+    #[test]
+    fn reads_linear_and_radial_gradients() {
+        let g = parse_gradient("linear(160deg, #000, #fff 40%, alpha(accent, 0.5), #111)").unwrap();
+        assert_eq!(g.shape, GradientShape::Linear { angle: 160.0 });
+        let at: Vec<f32> = g.stops.iter().map(|(t, _)| *t).collect();
+        for (got, want) in at.iter().zip([0.0, 0.4, 0.7, 1.0]) {
+            assert!(
+                (got - want).abs() < 1e-6,
+                "unplaced stops are spread evenly: {at:?}"
+            );
+        }
+        assert_eq!(
+            g.stops[2].1,
+            ColorExpr::Alpha(Box::new(ColorExpr::Name("accent".into())), 0.5)
+        );
+        let r = parse_gradient("radial(20% 15%, 60% 0.5, violet, transparent)").unwrap();
+        assert_eq!(
+            r.shape,
+            GradientShape::Radial {
+                center: [0.2, 0.15],
+                radius: [0.6, 0.5]
+            }
+        );
+        assert_eq!(r.stops.len(), 2);
+        // One layer on its own, a list, or none.
+        let one = expr_for(
+            Kind::Gradients,
+            &Raw::Str("linear(90deg, #000, #fff)".into()),
+        );
+        assert!(matches!(one, Ok(Expr::Gradients(ref v)) if v.len() == 1));
+        assert_eq!(
+            expr_for(Kind::Gradients, &Raw::Str("none".into())),
+            Ok(Expr::Gradients(Vec::new()))
+        );
+        assert_eq!(
+            expr_for(Kind::Gradients, &Raw::Str("glass.accent".into())),
+            Ok(Expr::Ref("glass.accent".into()))
+        );
+    }
+
+    #[test]
+    fn bad_gradients_say_why() {
+        for bad in [
+            "conic(0deg, #000)",
+            "linear(90deg)",
+            "linear(sideways, #000, #fff)",
+            "linear(90deg, #000, #fff",
+            "linear(90deg, #000, #fff) extra",
+            "radial(50% 50%, #000)",
+            "#000",
+        ] {
+            assert!(parse_gradient(bad).is_err(), "{bad}");
+        }
+        let many = format!("linear(0deg{})", ", #000".repeat(MAX_GRADIENT_STOPS + 1));
+        assert!(parse_gradient(&many).unwrap_err().contains("more than"));
+        let layers = Raw::Array(vec![
+            Raw::Str("linear(0deg, #000)".into());
+            MAX_GRADIENT_LAYERS + 1
+        ]);
+        assert!(expr_for(Kind::Gradients, &layers).is_err());
+        assert!(expr_for(Kind::Gradients, &Raw::Num(3.0)).is_err());
     }
 }

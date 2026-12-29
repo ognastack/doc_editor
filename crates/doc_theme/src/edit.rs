@@ -13,13 +13,13 @@
 
 use rune_toml::{DocumentMut, Value};
 
-use crate::expr::{ColorExpr, Expr, expr_for};
+use crate::expr::{ColorExpr, Expr, GradientExpr, expr_for};
 use crate::file::{key_kind, raw};
 use crate::sanitize::number_range;
-use crate::scale::Density;
+use crate::scale::{Density, GradientShape};
 use crate::tokens::PanelStyle;
 use crate::visit::Kind;
-use crate::write::{color_literal, number, toml_string};
+use crate::write::{color_literal, fraction, number, toml_string};
 
 /// Where in a file a value is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -133,8 +133,39 @@ pub fn expr_text(e: &Expr) -> String {
                 .collect();
             format!("[{}]", layers.join(", "))
         }
+        Expr::Gradients(list) if list.is_empty() => "none".into(),
+        Expr::Gradients(list) => match list.as_slice() {
+            [one] => gradient_text(one),
+            list => {
+                let layers: Vec<String> = list
+                    .iter()
+                    .map(|g| toml_string(&gradient_text(g)))
+                    .collect();
+                format!("[{}]", layers.join(", "))
+            }
+        },
         Expr::Ref(k) => short_ref(k),
     }
+}
+
+/// One gradient layer as written (`linear(160deg, #0b0820 0%, violet 100%)`), every stop
+/// with its position.
+fn gradient_text(g: &GradientExpr) -> String {
+    let mut out = match g.shape {
+        GradientShape::Linear { angle } => format!("linear({}deg", number(angle)),
+        GradientShape::Radial { center, radius } => format!(
+            "radial({} {}, {} {}",
+            fraction(center[0]),
+            fraction(center[1]),
+            fraction(radius[0]),
+            fraction(radius[1])
+        ),
+    };
+    for (t, c) in &g.stops {
+        out.push_str(&format!(", {} {}", color_text(c), fraction(*t)));
+    }
+    out.push(')');
+    out
 }
 
 /// A key another value names, as written: a scale's step by its name alone.
@@ -481,6 +512,72 @@ page = "#f3f4f7"
         assert_eq!(scale_of("row.padding_y"), Some(Scale::Space));
         assert_eq!(scale_of("radius.md"), None);
         assert_eq!(scale_of("surface.page"), None);
+    }
+
+    #[test]
+    fn gradients_are_set_removed_and_read_back() {
+        let one = "linear(160deg, #0b0820 0%, violet 100%)";
+        let two = r#"["linear(150deg, oklch(0.95 0.035 220) 0%, #241a5c 60%, accent 100%)", "radial(20% 15%, 60% 55%, alpha(violet, 0.5) 0%, alpha(violet, 0) 100%)"]"#;
+        for text in [one, two, "none", "glass.accent"] {
+            let v = parse_input("glass.page", text).unwrap();
+            let out = set_value(FILE, Scope::Dark, "glass.page", &v).unwrap();
+            assert_eq!(
+                value_of(&out, true, "glass.page").as_deref(),
+                Some(text),
+                "{out}"
+            );
+            assert_eq!(value_of(&out, false, "glass.page"), None);
+            assert!(out.contains("# The brand colour."), "{out}");
+            let back = remove_value(&out, Scope::Dark, "glass.page").unwrap();
+            assert_eq!(value_of(&back, true, "glass.page"), None);
+            assert!(!is_set(&back, Scope::Dark, "glass.page"));
+        }
+
+        // Stops written without positions read back with them, as the same gradient.
+        let v = parse_input("glass.accent", "linear(110deg, accent, #3b82f6)").unwrap();
+        let out = set_value("", Scope::Shared, "glass.accent", &v).unwrap();
+        let shown = value_of(&out, false, "glass.accent").unwrap();
+        assert_eq!(shown, "linear(110deg, accent 0%, #3b82f6 100%)");
+        let again = set_value(
+            "",
+            Scope::Shared,
+            "glass.accent",
+            &parse_input("glass.accent", &shown).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value_of(&again, false, "glass.accent"), Some(shown));
+
+        // A bad gradient is refused with why.
+        for bad in [
+            "linear(160deg)",
+            "conic(0deg, #000, #fff)",
+            "linear(160deg, #000, nope(",
+            "[1, 2]",
+            "12",
+        ] {
+            let e = parse_input("glass.page", bad).unwrap_err();
+            assert!(!e.is_empty(), "{bad}");
+        }
+        assert!(
+            parse_input("glass.page", "linear(160deg)")
+                .unwrap_err()
+                .contains("no colours")
+        );
+        assert!(
+            parse_input("glass.page", "conic(0deg, #000)")
+                .unwrap_err()
+                .contains("linear or radial")
+        );
+
+        // Gradients name no scale step, and neither do the glass group's numbers.
+        for key in [
+            "glass.page",
+            "glass.accent",
+            "glass.blur",
+            "glass.edge_width",
+        ] {
+            assert_eq!(scale_of(key), None, "{key}");
+        }
     }
 
     #[test]

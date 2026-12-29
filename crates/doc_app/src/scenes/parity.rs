@@ -225,6 +225,9 @@ fn render_one(
 ) -> Vec<(String, String)> {
     let label = if mode.is_dark() { "dark" } else { "light" };
     let mut rt = headless(scene, mode);
+    if super::prism::REDUCED_TRANSPARENCY.contains(&name) {
+        rt.set_system_reduced_transparency(true);
+    }
     settle(&mut rt);
     let mut digests = Vec::new();
     let mut text = dump_dir.map(|_| String::new());

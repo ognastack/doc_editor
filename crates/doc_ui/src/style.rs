@@ -2,8 +2,11 @@
 //! radius, colour or spacing of their own: `.surface(&t.dialog.surface)`,
 //! `.list_row(t, selected)`, `.chip(&t.chip)`, `theme.sp(Space::S4)`.
 
-use doc_theme::{BarTokens, BoxStyle, ChipTokens, IconSize, PanelStyle, PillTokens, R, Space};
-use rune::{Color, El};
+use doc_theme::{
+    BarTokens, BoxStyle, ChipTokens, Gradient, GradientShape, IconSize, PanelStyle, PillTokens, R,
+    Space,
+};
+use rune::{BackdropBlur, Color, El};
 use rune_kit::SplitPane;
 
 use crate::theme::{AppTokens, EditorTheme};
@@ -120,9 +123,19 @@ impl EditorTheme {
 
     /// `pane` as a card: the theme's card corners (its content clipped to them), a hairline
     /// edge and the raised shadow. A theme whose raised shadow already draws a ring round it
-    /// (Classic's) gets no edge as well, so the card isn't outlined twice. Under flat panes,
+    /// (Classic's) gets no edge as well, so the card isn't outlined twice. Under glass, the
+    /// card blurs the page behind it (`glass.blur`) under the glass's rim. Under flat panes,
     /// `pane` exactly as it is.
     pub fn pane(&self, pane: El) -> El {
+        self.card_pane(pane, self.t.glass.blur)
+    }
+
+    /// The editor's pane: [`Self::pane`], with the editor's own blur (`glass.editor_blur`).
+    pub fn editor_pane(&self, pane: El) -> El {
+        self.card_pane(pane, self.t.glass.editor_blur)
+    }
+
+    fn card_pane(&self, pane: El, blur: f32) -> El {
         if !self.cards() {
             return pane;
         }
@@ -139,7 +152,81 @@ impl EditorTheme {
         } else {
             pane
         };
-        self.kit.elevate(pane, &self.kit.elevation.raised)
+        self.glass(self.kit.elevate(pane, &self.kit.elevation.raised), blur)
+    }
+
+    /// `card` floating over the window (a dialog, the command palette, a menu): the overlay
+    /// shadow, and under glass, a blur of what is behind it (`glass.overlay_blur`) and the
+    /// glass's rim.
+    pub fn float(&self, card: El) -> El {
+        let card = self.kit.elevate(card, &self.kit.elevation.overlay);
+        self.glass(card, self.t.glass.overlay_blur)
+    }
+
+    /// `el` as glass: the rim when the theme draws one (`glass.edge_width`), and a blur of
+    /// what is behind it `sigma` points wide, its colour deepened by `glass.saturate`.
+    /// Without glass, `el` as it is.
+    pub fn glass(&self, el: El, sigma: f32) -> El {
+        let g = &self.t.glass;
+        let el = if g.edge_width > 0.0 {
+            el.border_gradient(g.edge_width, g.edge, g.edge_low)
+        } else {
+            el
+        };
+        if sigma <= 0.0 {
+            return el;
+        }
+        let blur = BackdropBlur::new(sigma);
+        el.backdrop_blur(if g.saturate == 1.0 {
+            blur
+        } else {
+            blur.saturate(g.saturate)
+        })
+    }
+
+    /// `root`, a window's root box, filled with the theme's page: its gradient layers
+    /// (`glass.page`) over `panel.page`, sized to the window, `size`. A theme without a
+    /// gradient page leaves `root` as it is. Call it before adding the root's children, so
+    /// the layers lie under them.
+    pub fn page(&self, root: El, size: (f32, f32)) -> El {
+        let layers = &self.t.glass.page;
+        if layers.is_empty() {
+            return root;
+        }
+        let mut root = root.fill(self.t.panel.page);
+        for layer in layers {
+            let fill = rune::el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+            root = root.child(paint_gradient(fill, layer, size));
+        }
+        root
+    }
+
+    /// The accent's gradient (`glass.accent`, its first layer, along its line: a radial one
+    /// runs left to right), at `opacity`, for what the views paint with it; none when the theme
+    /// uses a flat accent.
+    pub fn accent_gradient(&self, opacity: f32) -> Option<rune::Gradient> {
+        let g = self.t.glass.accent.first()?;
+        let angle = match g.shape {
+            GradientShape::Linear { angle } => angle,
+            GradientShape::Radial { .. } => 90.0,
+        };
+        let stops: Vec<(f32, Color)> = g
+            .stops
+            .iter()
+            .map(|&(t, c)| (t, c.alpha(c.a * opacity)))
+            .collect();
+        Some(rune::Gradient::linear_deg(angle, stops))
+    }
+
+    /// `el` painted with the accent's gradient at `opacity` over a clear fill; with a flat
+    /// accent, filled with `flat`.
+    pub fn accent_fill(&self, el: El, flat: Color, opacity: f32) -> El {
+        match self.accent_gradient(opacity) {
+            Some(g) => el
+                .fill(Color::TRANSPARENT)
+                .linear_gradient(g.angle(), g.stops()),
+            None => el.fill(flat),
+        }
     }
 
     /// A scroll bar on `viewport`. Under card panes its track keeps clear of the card's round
@@ -204,7 +291,20 @@ impl EditorTheme {
             .grow(1.0)
             .min_h(0.0)
             .padding(self.gutter())
-            .child(self.pane(content))
+            .child(self.editor_pane(content))
+    }
+}
+
+/// `el` painted with the gradient `g`; a radial gradient's centre and radii are fractions of
+/// `size`, the box it fills.
+fn paint_gradient(el: El, g: &Gradient<Color>, size: (f32, f32)) -> El {
+    match g.shape {
+        GradientShape::Linear { angle } => el.linear_gradient(angle.to_radians(), &g.stops),
+        GradientShape::Radial { center, radius } => el.radial_gradient(
+            center,
+            [(radius[0] * size.0).max(1.0), (radius[1] * size.1).max(1.0)],
+            &g.stops,
+        ),
     }
 }
 

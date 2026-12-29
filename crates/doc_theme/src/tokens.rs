@@ -1130,6 +1130,47 @@ group! {
     }
 }
 
+group! {
+    /// Frosted glass: card panes and overlays that let a gradient page show through them,
+    /// blurred, under a bright rim. A theme without glass (Classic, Modern) leaves every value
+    /// off: no page gradient, no blur and no rim, so it draws exactly as flat colour.
+    ///
+    /// The glass itself is the panes' own fills (`surface.editor`, `surface.sidebar`,
+    /// `popover.palette.fill`…) set translucent: these values say what shows through them.
+    /// When the system asks to reduce transparency, the page is `solid` instead of the
+    /// gradient, nothing is blurred, and every translucent surface is made opaque over `solid`
+    /// ([`Tokens::solidified`]).
+    pub struct GlassTokens {
+        /// The page behind card panes, as gradient layers painted in order over `panel.page`
+        /// (the first usually opaque, the rest soft radial glows); none paints the page's
+        /// colour alone.
+        gradients page: Vec<crate::Gradient<C>>,
+        /// The page's flat colour under reduced transparency, which translucent surfaces are
+        /// made opaque over.
+        color solid,
+        /// How much card panes blur what is behind them (a Gaussian's deviation, in points);
+        /// 0 blurs nothing.
+        value blur: f32,
+        /// The blur behind the editor's pane, apart from the others' as it redraws as you
+        /// type; 0 blurs nothing.
+        value editor_blur: f32,
+        /// The blur behind popovers, the command palette and dialogs.
+        value overlay_blur: f32,
+        /// How vivid what shows through the glass is: 1 as it is, more to deepen its colour.
+        value saturate: f32,
+        /// The glass's rim at the top, where it is lit: a hairline fading to `edge_low` at
+        /// the bottom.
+        color edge,
+        /// The rim's colour at the bottom.
+        color edge_low,
+        /// How wide the rim is, in points; 0 draws no rim (card panes keep their own edge).
+        value edge_width: f32,
+        /// The accent as a gradient, for what the views paint with one (the dashboard's
+        /// figures and chart); none uses the flat accent.
+        gradients accent: Vec<crate::Gradient<C>>,
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 
 /// Every design value of one theme in one mode.
@@ -1171,6 +1212,7 @@ pub struct Tokens<C = crate::Rgba> {
     pub chip: ChipTokens<C>,
     pub pill: PillTokens<C>,
     pub panel: PanelTokens<C>,
+    pub glass: GlassTokens<C>,
     pub popover: PopoverTokens<C>,
     pub dialog: DialogTokens<C>,
     pub toolbar: ToolbarTokens<C>,
@@ -1237,6 +1279,7 @@ impl<C: Copy> Tokens<C> {
             chip: self.chip.densified(k),
             pill: self.pill.densified(k),
             panel: self.panel.densified(k),
+            glass: self.glass.densified(k),
             popover: self.popover.densified(k),
             dialog: self.dialog.densified(k),
             toolbar: self.toolbar.densified(k),
@@ -1297,6 +1340,7 @@ impl<C: Copy> Tokens<C> {
             chip: self.chip.map_colors(f),
             pill: self.pill.map_colors(f),
             panel: self.panel.map_colors(f),
+            glass: self.glass.map_colors(f),
             popover: self.popover.map_colors(f),
             dialog: self.dialog.map_colors(f),
             toolbar: self.toolbar.map_colors(f),

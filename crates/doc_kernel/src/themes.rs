@@ -14,9 +14,9 @@ use std::sync::Arc;
 use doc_storage::config::{AppearancePreferences, CornerChoice, DensityChoice, PaneChoice};
 use doc_storage::themes::{ThemeFile, list_theme_files, read_vault_theme, vault_has_theme};
 use doc_theme::{
-    CLASSIC_ID, Corners, Density, Diagnostic, MODERN_ID, PanelStyle, Prefs, ThemeDoc, Tokens,
-    chain, classic_doc, clean_name, keep_text_readable, modern_doc, parse, resolve, sort_problems,
-    toml_string, write_theme,
+    CLASSIC_ID, Corners, Density, Diagnostic, MODERN_ID, PRISM_ID, PanelStyle, Prefs, ThemeDoc,
+    Tokens, chain, classic_doc, clean_name, keep_text_readable, modern_doc, parse, prism_doc,
+    resolve, sort_problems, toml_string, write_theme,
 };
 
 /// The id of the open vault's own theme.
@@ -628,9 +628,15 @@ pub fn plugin_theme_identity(id: &str, name: &str) -> (String, String) {
 
 /// The design values plugins read ([`doc_plugin_api::ThemeTokens`]) from the drawn theme `t`
 /// (worked out, density applied), listed as `id` ([`plugin_theme_identity`]), at `revision`.
+///
+/// A glass theme's colours are given in its opaque form ([`Tokens::solidified`]): a plugin
+/// paints them flat, with nothing behind them to show through, so a translucent surface would
+/// read wrong. The schema has nothing for glass itself.
 pub fn plugin_theme_tokens(t: &Tokens, id: &str, revision: u64) -> doc_plugin_api::ThemeTokens {
     use doc_plugin_api::{THEME_TOKENS_SCHEMA, ThemeColors, ThemeFonts, ThemeTokens};
     use doc_theme::visit::{RADIUS_NAMES, SPACE_NAMES};
+    let solid = t.solidified();
+    let t = &solid;
     let hex = |c: doc_theme::Rgba| c.to_hex();
     let mut palette = std::collections::BTreeMap::new();
     t.palette.clone().for_each_palette(|name, c| {
@@ -710,18 +716,22 @@ pub fn plugin_theme_tokens(t: &Tokens, id: &str, revision: u64) -> doc_plugin_ap
     }
 }
 
-/// The built-in themes: Classic first (what everything builds on), then Modern.
+/// The built-in themes: Classic first (what everything builds on), then Modern, then Prism.
 fn builtins() -> Vec<ThemeEntry> {
-    [(CLASSIC_ID, classic_doc()), (MODERN_ID, modern_doc())]
-        .into_iter()
-        .map(|(id, doc)| ThemeEntry {
-            id: id.to_owned(),
-            source: ThemeSource::BuiltIn,
-            doc: doc.clone(),
-            path: None,
-            problems: Vec::new(),
-        })
-        .collect()
+    [
+        (CLASSIC_ID, classic_doc()),
+        (MODERN_ID, modern_doc()),
+        (PRISM_ID, prism_doc()),
+    ]
+    .into_iter()
+    .map(|(id, doc)| ThemeEntry {
+        id: id.to_owned(),
+        source: ThemeSource::BuiltIn,
+        doc: doc.clone(),
+        path: None,
+        problems: Vec::new(),
+    })
+    .collect()
 }
 
 /// A file's theme: what it says, or (when it can't be read) nothing, with why.
@@ -863,6 +873,9 @@ pub fn duplicate_template(name: &str, base_id: &str, base_name: &str) -> String 
 # Every value a theme can set has a key; see the built-in Classic theme for all of them.
 # A value may be a colour (#rrggbb, #rrggbbaa, oklch(L C H), a palette name, another key,
 # mix(a, b, 0.5) or alpha(colour, 0.5)), a number, or a step of a scale ("md", "s4").
+# A gradient is "linear(160deg, #0b0820, #3b1050 60%)" or
+# "radial(20% 15%, 60% 55%, alpha(violet, 0.5), transparent)": [glass] lists the page's
+# layers, the blur behind panes and overlays and their rim (see the built-in Prism).
 # Save the file and the app changes at once.
 
 name = {name}
@@ -945,6 +958,7 @@ mod tests {
             [
                 "builtin:classic",
                 "builtin:modern",
+                "builtin:prism",
                 "user:dusk",
                 "user:harbour",
                 "vault"
@@ -1154,6 +1168,28 @@ mod tests {
     }
 
     #[test]
+    fn tokens_for_plugins_give_a_glass_themes_opaque_colours() {
+        let reg = ThemeRegistry::new();
+        for dark in [false, true] {
+            let (t, _) = reg.resolve(PRISM_ID, &[], dark, &Prefs::default());
+            assert!(t.has_glass());
+            let opaque = t.solidified();
+            let tokens = plugin_theme_tokens(&t, PRISM_ID, 1);
+            assert_eq!(tokens.theme_name, "Prism");
+            for (got, want) in [
+                (&tokens.colors.page, opaque.surface.page),
+                (&tokens.colors.base, opaque.surface.base),
+                (&tokens.colors.raised, opaque.surface.raised),
+                (&tokens.colors.overlay, opaque.surface.overlay),
+                (&tokens.colors.preview, opaque.surface.preview),
+            ] {
+                assert_eq!(*got, want.to_hex());
+                assert_eq!(want.alpha, 1.0, "{got} is opaque");
+            }
+        }
+    }
+
+    #[test]
     fn only_the_users_files_and_an_allowed_vault_theme_are_editable() {
         let dir = tempfile::tempdir().unwrap();
         let vault = dir.path().join("vault");
@@ -1202,6 +1238,24 @@ mod tests {
             doc_theme::Origin::Snippet(0)
         );
         assert_eq!(p.values["text.base"].origin, doc_theme::Origin::Theme(0));
+    }
+
+    #[test]
+    fn prism_is_built_in_after_modern_and_new_installs_keep_modern() {
+        let reg = ThemeRegistry::new();
+        let ids: Vec<&str> = reg.themes().iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, [CLASSIC_ID, MODERN_ID, PRISM_ID]);
+        let e = reg.get(PRISM_ID).expect("built in");
+        assert_eq!(e.source, ThemeSource::BuiltIn);
+        assert_eq!(e.name(), "Prism");
+        assert!(reg.problems().is_empty(), "{:?}", reg.problems());
+        let a = AppearancePreferences::default();
+        assert_eq!(a.theme, MODERN_ID, "new installs still start in Modern");
+        for dark in [false, true] {
+            let (t, problems) = reg.resolve(PRISM_ID, &[], dark, &prefs_from(&a));
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(t, doc_theme::prism(dark));
+        }
     }
 
     #[test]

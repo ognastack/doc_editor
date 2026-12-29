@@ -147,12 +147,7 @@ fn stat_tile(theme: &EditorTheme, key: &str, glyph: &'static rune::Icon, label: 
                 .w_full()
                 .gap(theme.sp(Space::S4))
                 .center_y()
-                .child(
-                    row()
-                        .surface(&w.stat_icon_box)
-                        .center()
-                        .child(icon(glyph, w.tile_icon).color(theme.accent)),
-                )
+                .child(icon_box(theme).child(icon(glyph, w.tile_icon).color(theme.accent)))
                 .child(
                     text(label.to_owned())
                         .font(k.ty.small_medium)
@@ -160,6 +155,18 @@ fn stat_tile(theme: &EditorTheme, key: &str, glyph: &'static rune::Icon, label: 
                         .truncate(),
                 ),
         )
+}
+
+/// The tinted box behind a figure's or an action's icon: tinted with the accent's gradient
+/// when the theme has one, at the box's own tint.
+fn icon_box(theme: &EditorTheme) -> El {
+    let b = &theme.t.welcome.stat_icon_box;
+    let tinted = row().surface(b).center();
+    if theme.accent_gradient(1.0).is_some() {
+        theme.accent_fill(tinted, b.fill, b.fill.a)
+    } else {
+        tinted
+    }
 }
 
 /// One number in a card.
@@ -171,13 +178,16 @@ fn stat(
     value: usize,
 ) -> El {
     let k = &theme.kit;
+    let figure = text(grouped(value))
+        .font(figure_style(theme))
+        .color(k.c.text_base);
+    // A theme with an accent gradient sets its figures in it, across the figure itself.
+    let figure = match theme.accent_gradient(1.0) {
+        Some(g) => figure.text_gradient(g),
+        None => figure.truncate(),
+    };
     stat_tile(theme, key, glyph, label)
-        .child(
-            text(grouped(value))
-                .font(figure_style(theme))
-                .color(k.c.text_base)
-                .truncate(),
-        )
+        .child(figure)
         .role("group")
         .label(format!("{label}: {}", grouped(value)))
 }
@@ -340,12 +350,7 @@ fn action(
         .min_w(0.0)
         .surface(&w.action)
         .center_y()
-        .child(
-            row()
-                .surface(&w.stat_icon_box)
-                .center()
-                .child(icon(glyph, w.tile_icon).color(theme.accent)),
-        )
+        .child(icon_box(theme).child(icon(glyph, w.tile_icon).color(theme.accent)))
         .child(
             col()
                 .grow(1.0)
@@ -445,15 +450,19 @@ fn activity(data: &DashboardData, theme: &EditorTheme) -> El {
                 .h(theme.sp(Space::S1))
                 .fill(w.chart_track)
         } else {
-            rune::el()
-                .w_full()
-                .h_frac(n as f32 / scale)
-                .min_h(theme.sp(Space::S2))
-                .fill(if today {
-                    w.chart_bar_today
-                } else {
-                    w.chart_bar
-                })
+            let flat = if today {
+                w.chart_bar_today
+            } else {
+                w.chart_bar
+            };
+            theme.accent_fill(
+                rune::el()
+                    .w_full()
+                    .h_frac(n as f32 / scale)
+                    .min_h(theme.sp(Space::S2)),
+                flat,
+                flat.a,
+            )
         };
         bars = bars.child(
             col()

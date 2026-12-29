@@ -272,6 +272,7 @@ fn slot_value(slot: &Slot<'_>) -> String {
         Slot::PanelStyle(p) => doc_theme::panel_style_name(**p).into(),
         Slot::Pair(p) => format!("{p:?}"),
         Slot::Shadows(s) => format!("{s:?}"),
+        Slot::Gradients(g) => format!("{g:?}"),
     }
 }
 
@@ -291,7 +292,7 @@ fn editor_for(key: &str, kind: Kind) -> Editor {
         Kind::Font => Editor::Font,
         Kind::Density => Editor::Density,
         Kind::PanelStyle => Editor::PanelStyle,
-        Kind::Pair | Kind::Shadows => Editor::Text,
+        Kind::Pair | Kind::Shadows | Kind::Gradients => Editor::Text,
     }
 }
 
@@ -383,7 +384,8 @@ impl AppState {
     }
 
     /// The theme the Customize window draws itself with: the one in use when it opened, in
-    /// the mode the app is drawn in now.
+    /// the mode the app is drawn in now, opaque ([`EditorTheme::opaque`]) so its long lists
+    /// stay readable over a glass theme's page.
     pub fn customize_chrome_theme(&self) -> Rc<EditorTheme> {
         let dark = self.theme_mode().is_dark();
         if let Some(pair) = &*self.customize.chrome.borrow() {
@@ -391,11 +393,12 @@ impl AppState {
         }
         let id = self.chosen_theme_id();
         let pair = [false, true].map(|d| {
-            if d == dark {
+            let theme = if d == dark {
                 self.theme()
             } else {
                 self.theme_preview_with_accent(&id, d)
-            }
+            };
+            EditorTheme::opaque(&theme)
         });
         let theme = pair[usize::from(dark)].clone();
         *self.customize.chrome.borrow_mut() = Some(pair);
@@ -1596,6 +1599,79 @@ mod tests {
         let r = row(&s, "row.radius");
         let at = s.customize_step_index(&r, Scale::Radius).unwrap();
         assert_eq!(Scale::Radius.steps()[at], "md");
+    }
+
+    #[test]
+    fn the_glass_group_is_listed_described_and_its_gradients_edited_as_text() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("themes/frost.toml"),
+            "# Frost.\nname = \"Frost\"\nextends = \"builtin:prism\"\n",
+        );
+        let mut s = state(&dir);
+        s.select_theme("user:frost");
+        s.open_customize();
+        let model = s.customize_rows();
+        assert!(model.groups.iter().any(|(g, _)| g == "glass"));
+        assert!(
+            !doc_theme::docs()["glass"].is_empty(),
+            "the group is described"
+        );
+        let glass: Vec<String> = doc_theme::keys()
+            .iter()
+            .filter(|(k, _)| k.starts_with("glass."))
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert_eq!(glass.len(), 10, "{glass:?}");
+        for key in &glass {
+            let r = row(&s, key);
+            assert_eq!(r.group, "glass");
+            assert!(!r.doc.is_empty(), "{key} is described");
+            assert_ne!(r.from, ValueFrom::Here, "{key}");
+        }
+        let page = row(&s, "glass.page");
+        assert_eq!(page.editor, Editor::Text);
+        assert!(page.text.starts_with("[\"linear("), "{}", page.text);
+        assert_eq!(page.from, ValueFrom::Theme("Prism".into()));
+        assert_eq!(row(&s, "glass.accent").editor, Editor::Text);
+        assert!(matches!(
+            row(&s, "glass.blur").editor,
+            Editor::Number { scale: None, .. }
+        ));
+        assert_eq!(row(&s, "glass.blur").from, ValueFrom::Theme("Prism".into()));
+
+        // A gradient is set as typed, drawn at once, and reset to Prism's.
+        let prism_accent = s.theme().tokens.glass.accent.clone();
+        let typed = "linear(90deg, #ff0000 0%, #0000ff 100%)";
+        s.customize_set("glass.accent", typed).unwrap();
+        let r = row(&s, "glass.accent");
+        assert_eq!(r.text, typed);
+        assert_eq!(r.from, ValueFrom::Here);
+        assert!(r.set_here);
+        let drawn = &s.theme().tokens.glass.accent;
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(
+            drawn[0].shape,
+            doc_theme::GradientShape::Linear { angle: 90.0 }
+        );
+        assert!(s.customize.session.as_ref().unwrap().text().contains(typed));
+
+        // A bad one is refused with why, and the drawn value stays.
+        let err = s
+            .customize_set("glass.accent", "linear(90deg)")
+            .unwrap_err();
+        assert!(err.contains("no colours"), "{err}");
+        assert_eq!(s.customize.errors.get("glass.accent"), Some(&err));
+        assert_eq!(s.theme().tokens.glass.accent.len(), 1);
+
+        s.customize_reset("glass.accent");
+        assert_eq!(s.theme().tokens.glass.accent, prism_accent);
+        assert_eq!(
+            row(&s, "glass.accent").from,
+            ValueFrom::Theme("Prism".into())
+        );
+        let text = s.customize.session.as_ref().unwrap().text();
+        assert!(!text.contains("accent ="), "{text}");
     }
 
     #[test]
