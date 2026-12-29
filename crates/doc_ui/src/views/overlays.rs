@@ -555,15 +555,18 @@ fn embed_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El
             } else {
                 c.icon_muted
             }))
-            .child(
-                // The label (a note, #heading or ^id) gives way last: the detail first.
-                text(pick.label.clone())
+            .child({
+                // The label (a note, #heading or ^id) gives way last: the detail first. A
+                // short one stays whole; a long one keeps a few words and an ellipsis.
+                let label = text(pick.label.clone())
                     .font(k.ty.ui_medium)
-                    .color(c.text_base)
-                    .truncate()
-                    .shrink()
-                    .min_w(t.row.icon * 4.0),
-            )
+                    .color(c.text_base);
+                if pick.label.chars().count() > 28 {
+                    label.truncate().shrink().min_w(t.row.icon * 8.0)
+                } else {
+                    label
+                }
+            })
             .child(col().grow(1.0))
             .child(
                 text(pick.detail.clone())
