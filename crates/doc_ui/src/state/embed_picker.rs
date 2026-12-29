@@ -103,6 +103,7 @@ impl AppState {
                 .map(|b| {
                     let first = text[b.block.clone()].lines().next().unwrap_or("").trim();
                     let first = first.strip_suffix(&format!("^{}", b.id)).unwrap_or(first);
+                    let first = strip_block_lead(first.trim());
                     EmbedPick {
                         label: format!("^{}", b.id),
                         detail: first.trim().to_owned(),
@@ -193,6 +194,34 @@ impl AppState {
                 tx.copy(link);
             }
             Err(why) => self.set_status(why),
+        }
+    }
+}
+
+/// A block's first line without what starts it as a list item, task or quote, so the picker
+/// shows its words.
+fn strip_block_lead(line: &str) -> &str {
+    let mut line = line;
+    loop {
+        let before = line;
+        line = line.trim_start_matches('>').trim_start();
+        for lead in [
+            "- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "- ", "* ", "+ ",
+        ] {
+            if let Some(rest) = line.strip_prefix(lead) {
+                line = rest;
+            }
+        }
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0
+            && let Some(rest) = line[digits..]
+                .strip_prefix(". ")
+                .or_else(|| line[digits..].strip_prefix(") "))
+        {
+            line = rest;
+        }
+        if line == before {
+            return line.trim();
         }
     }
 }
@@ -383,5 +412,13 @@ mod tests {
             "x\n\n",
             "the /query is gone"
         );
+    }
+
+    #[test]
+    fn block_details_drop_list_task_and_quote_leads() {
+        assert_eq!(super::strip_block_lead("- [x] Ship it"), "Ship it");
+        assert_eq!(super::strip_block_lead("> - Quoted item"), "Quoted item");
+        assert_eq!(super::strip_block_lead("12. Twelfth"), "Twelfth");
+        assert_eq!(super::strip_block_lead("Plain words"), "Plain words");
     }
 }

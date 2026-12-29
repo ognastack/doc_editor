@@ -450,6 +450,11 @@ where
             full_rendered.push('\n');
         }
         full_rendered.push_str(&rewritten);
+        // The blank lines between two embed cards draw nothing but a gap of their own.
+        let after_embed = matches!(segments.last(), Some(PreviewSegment::Embed(_)));
+        if after_embed && rewritten.trim().is_empty() {
+            return;
+        }
         segments.extend(split_callouts(rewritten, task_map, 0));
     };
 
@@ -755,6 +760,29 @@ mod tests {
                 hash: Some([1; 32]),
             }],
         }
+    }
+
+    #[test]
+    fn blank_lines_between_embeds_are_no_segment() {
+        let src = "Intro\n\n![[A]]\n\n![[B]]\n\nAfter\n";
+        let doc = prepare_document_with_embeds(
+            src,
+            src,
+            |_| None,
+            |_| None,
+            |_| None,
+            |req| Some(card(&req.target, "Body\n")),
+        );
+        let kinds: Vec<&str> = doc
+            .segments
+            .iter()
+            .map(|s| match s {
+                PreviewSegment::MarkdownChunk { .. } => "md",
+                PreviewSegment::Embed(_) => "embed",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["md", "embed", "embed", "md"]);
     }
 
     #[test]

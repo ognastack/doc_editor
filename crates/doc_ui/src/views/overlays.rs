@@ -561,11 +561,10 @@ fn embed_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El
                 c.icon_muted
             }))
             .child(
+                // The label (a note, #heading or ^id) stays whole; the detail gives way.
                 text(pick.label.clone())
                     .font(k.ty.ui_medium)
-                    .color(c.text_base)
-                    .truncate()
-                    .shrink(),
+                    .color(c.text_base),
             )
             .child(col().grow(1.0))
             .child(

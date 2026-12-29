@@ -628,7 +628,7 @@ border_alpha = 0.32
 chevron_alpha = 0.8
 
 [embed]
-card.fill = "alpha(card_border, 0.18)"
+card.fill = "alpha(text_secondary, 0.08)"
 card.border = "alpha(card_border, 0.6)"
 card.border_width = 1
 card.radius = "lg"
