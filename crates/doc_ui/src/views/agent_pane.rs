@@ -1141,6 +1141,8 @@ fn item_view(s: &AppState, theme: &EditorTheme, idx: usize, item: &TranscriptIte
                 Markdown::new(md.clone())
                     .key(format!("agent-md-{idx}"))
                     .style(style)
+                    // An agent's raw HTML and comments are shown as written, never dropped.
+                    .html_as_text(true)
                     .selectable(true)
                     .on_link_tx(|s: &mut AppState, url, tx| s.agent_open_link(url, tx))
                     .build(k),

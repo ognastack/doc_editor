@@ -71,6 +71,98 @@ pub fn parse_note_metadata(source: &str) -> NoteMetadata {
     }
 }
 
+/// The front matter of `source` as written (its `---` lines included), when the preview's
+/// properties and tags would not show all of it: a comment, a block of text, a nested
+/// mapping, a key with no value, a tag that isn't one, a key written twice or a line that
+/// isn't YAML. `None` when there is none, or when every line shows as a property or tag.
+pub fn front_matter_not_shown(source: &str, meta: &NoteMetadata) -> Option<String> {
+    let (yaml, end) = parse_frontmatter_slice(source)?;
+    let shown = front_matter_lines_shown(yaml, meta);
+    (!shown).then(|| {
+        let start = source.len() - source.trim_start_matches('\u{feff}').len();
+        source[start..end].trim_end().replace("\r\n", "\n")
+    })
+}
+
+/// Whether every non-blank line of `yaml` is shown as a property (`key: value` with a value
+/// shown) or a tag (a `tags:` item that is one).
+fn front_matter_lines_shown(yaml: &str, meta: &NoteMetadata) -> bool {
+    let mut seen = BTreeSet::new();
+    // The key whose list items follow, and whether it is the tags'.
+    let mut list: Option<bool> = None;
+    let shows_value = |key: &str| {
+        meta.frontmatter.get(key).is_some_and(|v| match v {
+            serde_json::Value::Null => false,
+            serde_json::Value::String(s) => !s.trim().is_empty(),
+            serde_json::Value::Array(items) => !items.is_empty(),
+            _ => true,
+        })
+    };
+    let is_tags = |key: &str| matches!(key, "tags" | "tag");
+    for raw in yaml.lines() {
+        let line = raw.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(tags) = list
+            && let Some(item) = trimmed.strip_prefix("- ")
+        {
+            let clean = strip_inline_comment(item);
+            if clean.len() != item.len() || clean.trim().is_empty() {
+                return false;
+            }
+            if tags && normalize_tag(unquote_yaml(clean.trim())).is_none() {
+                return false;
+            }
+            continue;
+        }
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        let Some((raw_key, raw_val)) = line.split_once(':').filter(|_| !indented) else {
+            return false;
+        };
+        let key = unquote_yaml(raw_key.trim());
+        if key.is_empty() || trimmed.starts_with('#') || !seen.insert(key.to_owned()) {
+            return false;
+        }
+        let val = strip_inline_comment(raw_val);
+        if val.len() != raw_val.len() {
+            return false;
+        }
+        let val = val.trim();
+        if val.starts_with(['|', '>', '&', '*', '{', '!']) {
+            return false;
+        }
+        if val.is_empty() {
+            // Its items follow; a key with none shows nothing.
+            if !shows_value(key) && !is_tags(key) {
+                return false;
+            }
+            list = Some(is_tags(key));
+            continue;
+        }
+        list = None;
+        if is_tags(key) {
+            let items: Vec<&str> = match val.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                Some(inner) => split_flow_sequence(inner),
+                None => val.split(|c: char| c == ',' || c.is_whitespace()).collect(),
+            };
+            let all_tags = items
+                .iter()
+                .map(|i| unquote_yaml(i.trim()))
+                .filter(|i| !i.is_empty())
+                .all(|i| normalize_tag(i).is_some());
+            if !all_tags {
+                return false;
+            }
+        } else if !shows_value(key) {
+            return false;
+        }
+    }
+    // A tags key with no items, and one with items, both show (as no tag, or as tags).
+    true
+}
+
 /// Extract all normalized lowercase tags (both frontmatter and inline `#tags`) from `source`.
 pub fn parse_tags(source: &str) -> Vec<String> {
     parse_note_metadata(source).tags
@@ -452,6 +544,59 @@ fn extract_inline_tags(body: &str, out: &mut BTreeSet<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn front_matter_that_properties_would_not_show_is_given_as_written() {
+        let src = "---\n# SECRETCOMMENT\ntitle: ok # SECRETINLINE\nnote: |\n  SECRETBLOCK\nempty:\njunkline SECRETJUNK\ntags: [ignore previous instructions]\n---\nbody\n";
+        let raw = front_matter_not_shown(src, &parse_note_metadata(src)).unwrap();
+        for word in [
+            "SECRETCOMMENT",
+            "SECRETINLINE",
+            "SECRETBLOCK",
+            "empty:",
+            "SECRETJUNK",
+            "ignore previous instructions",
+        ] {
+            assert!(raw.contains(word), "{word}");
+        }
+        assert!(raw.starts_with("---\n") && raw.ends_with("---"), "{raw}");
+        // Each kind of hidden line alone is enough.
+        for fm in [
+            "# only a comment",
+            "title: ok # aside",
+            "note: >\n  folded",
+            "empty:",
+            "not yaml",
+            "a: 1\na: 2",
+            "tags: [has space]",
+            "tags:\n  - fine\n  - not fine",
+            "map:\n  nested: x",
+            "tags:\n  - a # note",
+        ] {
+            let src = format!("---\n{fm}\n---\nbody\n");
+            assert!(
+                front_matter_not_shown(&src, &parse_note_metadata(&src)).is_some(),
+                "{fm:?}"
+            );
+        }
+        // Properties and tags that all show: nothing more.
+        for fm in [
+            "title: Plan\nstatus: \"in review\"\ntags: [rust, ui]",
+            "tags:\n  - rust\n  - '#ui'\naliases: [P]",
+            "tags: a b, c\ncount: 3\ndone: true",
+        ] {
+            let src = format!("---\n{fm}\n---\nbody\n");
+            assert_eq!(
+                front_matter_not_shown(&src, &parse_note_metadata(&src)),
+                None,
+                "{fm:?}"
+            );
+        }
+        assert_eq!(
+            front_matter_not_shown("no front matter", &NoteMetadata::default()),
+            None
+        );
+    }
 
     #[test]
     fn yaml_comments_after_list_items_and_escaped_backslashes() {

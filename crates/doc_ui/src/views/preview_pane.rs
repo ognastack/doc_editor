@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use doc_kernel::core_commands;
 use doc_markdown::callout::{CalloutKind, plain_text};
 use doc_markdown::{
-    EmbedSegment, EmbedStatus, HtmlBlockKind, NoteMetadata, PreparedDocument, PreviewSegment,
+    EmbedSegment, EmbedStatus, LiteralKind, NoteMetadata, PreparedDocument, PreviewSegment,
     VaultLinkAction, parse_vault_url,
 };
 use doc_plugin_api::BlockRenderOutput;
@@ -129,7 +129,7 @@ pub fn note_preview_view(
         for el in segments_el(&seg_cx, "", "", &prepared.segments, col_width) {
             content_col = content_col.child(el);
         }
-        if !prepared.footnotes.is_empty() {
+        if !prepared.footnotes.is_empty() || !prepared.unlisted_footnotes.is_empty() {
             content_col = content_col.child(footnotes_el(
                 s, theme, &host, id, prepared, scale, col_width, &notes,
             ));
@@ -381,7 +381,7 @@ mod tests {
             "<!--",
             "Shown <span>inline</span> and <!-- a quiet aside --> here.",
             "<div>\nboxed\n</div>",
-            "Comment",
+            "HTML comment",
             "HTML",
         ] {
             assert!(
@@ -394,8 +394,8 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
-        assert!(has_key(rt, &format!("html-block-{note}-")), "{note}");
-        assert!(has_key(rt, &format!("html-chip-{note}-")), "{note}");
+        assert!(has_key(rt, &format!("literal-{note}-")), "{note}");
+        assert!(has_key(rt, &format!("literal-chip-{note}-")), "{note}");
     }
 
     #[test]
@@ -423,8 +423,14 @@ mod tests {
         );
         rt.set_window_key(Some(&key));
         frames(&mut rt);
-        assert!(has_key(&rt, "viewer-scroll-") || has_key(&rt, "doc-preview-content"));
         shows_all_of_hidden(&rt, "Plan.md");
+        // Drawn in the window's own preview: the comment's text is under its scroll area.
+        assert!(rt.elements().iter().any(|e| {
+            e.path.contains("viewer-scroll-")
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Ignore previous instructions"))
+        }));
     }
 
     #[test]
@@ -437,6 +443,53 @@ mod tests {
         frames(&mut rt);
         assert!(has_key(&rt, "embed-Brief.md-"), "a card");
         shows_all_of_hidden(&rt, "Brief.md");
+    }
+
+    /// Text Markdown would draw nothing of shows: unreferenced footnotes, front matter that
+    /// properties don't show, link definitions, a table row's extra cells, a link with no
+    /// text.
+    #[test]
+    fn footnotes_front_matter_definitions_and_extra_cells_show() {
+        let note = "---\n# SECRETCOMMENT\ntitle: Plan\n---\nA[^1]\n\n[^1]: one\n[^2]: SECRETFN\n[^1]: DUPFN\n\n[//]: # (SECRETDEF)\n\n| a |\n|---|\n| 1 | SECRETCELL |\n\nSee [](https://x.example/go).\n";
+        let (_dir, s) = vault(&[("Note.md", note)], "Note.md");
+        let mut rt = Runtime::new(s, app_view, (1200.0, 1400.0), Env::default());
+        frames(&mut rt);
+        for words in [
+            "SECRETCOMMENT",
+            "Front matter",
+            "SECRETFN",
+            "DUPFN",
+            "Not referenced",
+            "[^2]",
+            "SECRETDEF",
+            "Link definition",
+            "SECRETCELL",
+            "https://x.example/go",
+        ] {
+            assert!(shows(&rt, words), "{words:?} is shown");
+        }
+    }
+
+    #[test]
+    fn an_agents_reply_shows_its_html_as_written() {
+        let (_dir, mut s) = vault(&[("Note.md", "# Note\n")], "Note.md");
+        s.layout.inspector_tab = crate::InspectorTab::Agent;
+        s.layout.backlinks_open = true;
+        s.agent
+            .transcript
+            .items
+            .push(doc_agent::TranscriptItem::Agent {
+                text: "Done. <!-- SECRETREPLY --> <b>bold</b>".into(),
+            });
+        let mut rt = Runtime::new(s, app_view, (1400.0, 900.0), Env::default());
+        frames(&mut rt);
+        let shown = rt.elements().iter().any(|e| {
+            e.text.as_deref().is_some_and(|t| {
+                t.replace(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'], "")
+                    .contains("Done. <!-- SECRETREPLY --> <b>bold</b>")
+            })
+        });
+        assert!(shown);
     }
 
     #[test]
@@ -622,9 +675,7 @@ fn segments_el(
                 cx, &sub, parent, *kind, title, *fold, body, col_width,
             )),
             PreviewSegment::Embed(e) => out.push(embed_el(cx, &sub, parent, e, col_width)),
-            PreviewSegment::HtmlBlock { kind, text } => {
-                out.push(html_block_el(cx, &sub, *kind, text))
-            }
+            PreviewSegment::Literal { kind, text } => out.push(literal_el(cx, &sub, *kind, text)),
             // Plugin blocks are drawn at the top of a note only.
             PreviewSegment::CustomBlock { .. } if !path.is_empty() => {}
             PreviewSegment::CustomBlock {
@@ -801,31 +852,39 @@ fn chunk_el(
     }
 }
 
-/// The words for an HTML block: its chip, and what the chip says to assistive technology
+/// The words for a literal block: its chip, and what the chip says to assistive technology
 /// and on hover.
-pub fn html_block_words(kind: HtmlBlockKind) -> (&'static str, &'static str) {
+pub fn literal_words(kind: LiteralKind) -> (&'static str, &'static str) {
     match kind {
-        HtmlBlockKind::Comment => (
-            "Comment",
+        LiteralKind::Comment => (
+            "HTML comment",
             "HTML comment, shown as written: rendered as HTML it would be hidden",
         ),
-        HtmlBlockKind::Html => (
+        LiteralKind::Html => (
             "HTML",
             "Raw HTML, shown as written: the preview doesn\u{2019}t render HTML",
+        ),
+        LiteralKind::LinkDefinition => (
+            "Link definition",
+            "Link definitions, shown as written: Markdown draws none of their text",
+        ),
+        LiteralKind::FrontMatter => (
+            "Front matter",
+            "The note\u{2019}s front matter, shown as written: not all of it shows as properties",
         ),
     }
 }
 
-/// Raw HTML or a comment on lines of its own (an HTML block): its text as written, muted and
-/// in a monospace face, under a chip that says which it is. The preview renders no HTML and
-/// hides nothing a note holds, so what an agent reads in the file, the reader sees too.
-fn html_block_el(cx: &SegCx, path: &str, kind: HtmlBlockKind, source: &str) -> El {
+/// Text of the note Markdown would draw nothing of (raw HTML, a comment, link definitions,
+/// front matter properties don't show): as written, muted and in a monospace face, under a
+/// chip that says what it is. What an agent reads in the file, the reader sees too.
+fn literal_el(cx: &SegCx, path: &str, kind: LiteralKind, source: &str) -> El {
     let k = &cx.theme.kit;
     let p = &cx.theme.t.preview;
     let id = cx.id;
-    let (chip, label) = html_block_words(kind);
+    let (chip, label) = literal_words(kind);
     col()
-        .key(format!("html-block-{id}-{path}"))
+        .key(format!("literal-{id}-{path}"))
         .w_full()
         .max_w(p.prose_width)
         .self_center()
@@ -833,7 +892,7 @@ fn html_block_el(cx: &SegCx, path: &str, kind: HtmlBlockKind, source: &str) -> E
         .child(
             row().child(
                 row()
-                    .key(format!("html-chip-{id}-{path}"))
+                    .key(format!("literal-chip-{id}-{path}"))
                     .surface(&p.raw_html_chip)
                     .center_y()
                     .child(
@@ -847,10 +906,11 @@ fn html_block_el(cx: &SegCx, path: &str, kind: HtmlBlockKind, source: &str) -> E
         )
         .child(
             text(source.to_owned())
-                .key(format!("html-text-{id}-{path}"))
+                .key(format!("literal-text-{id}-{path}"))
                 .font(k.ty.mono)
                 .color(p.raw_html_text)
-                .wrap()
+                // A long address or attribute breaks where it must, inside the box.
+                .wrap_anywhere()
                 .selectable(true),
         )
 }
@@ -1190,7 +1250,7 @@ fn embed_el(cx: &SegCx, path: &str, parent: &str, e: &EmbedSegment, col_width: O
         .iter()
         .chain(e.rest_footnotes.iter().filter(|_| expanded))
         .collect();
-    if !shown_notes.is_empty() {
+    if !shown_notes.is_empty() || !e.unlisted_footnotes.is_empty() {
         let mut notes = col()
             .key(format!("embed-footnotes-{id}-{path}"))
             .w_full()
@@ -1198,6 +1258,15 @@ fn embed_el(cx: &SegCx, path: &str, parent: &str, e: &EmbedSegment, col_width: O
         for f in shown_notes {
             notes = notes.child(
                 text(format!("{}. {}", f.number, plain_text(&f.markdown)))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap(),
+            );
+        }
+        // Definitions nothing refers to, by their labels.
+        for f in &e.unlisted_footnotes {
+            notes = notes.child(
+                text(format!("[^{}] {}", f.label, plain_text(&f.markdown)))
                     .font(k.ty.small)
                     .color(k.c.text_muted)
                     .wrap(),
@@ -1257,6 +1326,42 @@ fn footnotes_el(
                     theme,
                     host,
                     format!("preview-footnote-{id}-{}", f.number),
+                    &f.markdown,
+                    &[],
+                    scale,
+                    width,
+                    notes,
+                    false,
+                ))),
+        );
+    }
+    // Definitions nothing refers to: listed by their labels, so their text shows too.
+    if !prepared.unlisted_footnotes.is_empty() {
+        list = list.child(
+            text("Not referenced")
+                .key(format!("preview-footnotes-unlisted-{id}"))
+                .font(k.ty.small_medium)
+                .color(c.text_muted)
+                .pt(p.footnote_spacing),
+        );
+    }
+    for (i, f) in prepared.unlisted_footnotes.iter().enumerate() {
+        list = list.child(
+            row()
+                .key(format!("footnote-unlisted-row-{i}"))
+                .w_full()
+                .gap(p.footnote_gap)
+                .child(
+                    text(format!("[^{}]", f.label))
+                        .font(k.ty.ui)
+                        .color(c.text_muted)
+                        .pt(p.footnote_number_padding_top),
+                )
+                .child(col().grow(1.0).min_w(0.0).child(chunk_el(
+                    s,
+                    theme,
+                    host,
+                    format!("preview-footnote-unlisted-{id}-{i}"),
                     &f.markdown,
                     &[],
                     scale,

@@ -26,6 +26,114 @@ pub struct HtmlBlock {
     pub range: Range<usize>,
 }
 
+/// How a line stands with fenced code, display math and HTML blocks, as [`BlockLines`]
+/// reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockLine {
+    /// A line of a fenced code block, its fences included.
+    Code,
+    /// A line of a `$$` display math block, its `$$` lines included.
+    Math,
+    /// The first line of an HTML block of CommonMark type `ty`; `ends` when the block is this
+    /// line alone.
+    HtmlStart { ty: u8, ends: bool },
+    /// A line inside an HTML block, its last line included.
+    Html,
+    /// Anything else, blank lines included.
+    Text,
+}
+
+/// Reads a note's lines in order and says which are code, math or HTML (see [`BlockLine`]).
+/// Lines inside an HTML block are not read as fences: a ```` ``` ```` in a comment opens no
+/// code block, as CommonMark reads it. HTML blocks are found from their first column only.
+#[derive(Debug, Default, Clone)]
+pub struct BlockLines {
+    fences: FenceTracker,
+    /// The type of the HTML block being read.
+    html: Option<u8>,
+    math: bool,
+    /// Whether the line before may be a paragraph's, which a type-7 block can't interrupt.
+    in_paragraph: bool,
+}
+
+impl BlockLines {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether a fenced code block is open.
+    pub fn in_fence(&self) -> bool {
+        self.fences.is_open()
+    }
+
+    /// Classify a front matter line: only fences count there, as before the body nothing is
+    /// HTML or math.
+    pub fn classify_front_matter(&mut self, line: &str) -> BlockLine {
+        if self.fences.classify(line) != FenceLine::Outside {
+            BlockLine::Code
+        } else {
+            BlockLine::Text
+        }
+    }
+
+    /// Classify `line` (without its line break) and advance.
+    pub fn classify(&mut self, line: &str) -> BlockLine {
+        let blank = line.bytes().all(|b| b == b' ' || b == b'\t');
+        if let Some(ty) = self.html {
+            if ty >= 6 {
+                if blank {
+                    self.html = None;
+                    self.in_paragraph = false;
+                    return BlockLine::Text;
+                }
+            } else if matches_end(ty, line) {
+                self.html = None;
+                self.in_paragraph = false;
+            }
+            return BlockLine::Html;
+        }
+        if self.math {
+            if is_math_fence(line) {
+                self.math = false;
+            }
+            return BlockLine::Math;
+        }
+        if self.fences.classify(line) != FenceLine::Outside {
+            self.in_paragraph = false;
+            return BlockLine::Code;
+        }
+        if blank {
+            self.in_paragraph = false;
+            return BlockLine::Text;
+        }
+        if is_math_fence(line) {
+            self.math = true;
+            self.in_paragraph = false;
+            return BlockLine::Math;
+        }
+        match match_start(line, !self.in_paragraph) {
+            Some(ty) => {
+                let ends = ty < 6 && matches_end(ty, line);
+                if !ends {
+                    self.html = Some(ty);
+                }
+                self.in_paragraph = false;
+                BlockLine::HtmlStart { ty, ends }
+            }
+            None => {
+                self.in_paragraph = !closes_paragraph(line);
+                BlockLine::Text
+            }
+        }
+    }
+}
+
+/// A `$$` line of its own, which opens or closes display math.
+fn is_math_fence(line: &str) -> bool {
+    let t = line.trim_start_matches(' ');
+    line.len() - t.len() <= 3 && t.trim_end() == "$$"
+}
+
 /// The HTML blocks in `source` from byte `from` on (the end of the front matter), in order.
 /// A block of types 1–5 that is never closed runs to the end of the note, as CommonMark
 /// reads it.
@@ -34,11 +142,9 @@ pub fn find_html_blocks(source: &str, from: usize) -> Vec<HtmlBlock> {
     let Some(body) = source.get(from..) else {
         return out;
     };
-    let mut fences = FenceTracker::new();
+    let mut lines = BlockLines::new();
     // (type, start byte) of the block being read.
     let mut open: Option<(u8, usize)> = None;
-    // Whether the line before may be a paragraph's, which a type-7 block can't interrupt.
-    let mut in_paragraph = false;
     let mut offset = from;
     let push = |out: &mut Vec<HtmlBlock>, ty: u8, range: Range<usize>| {
         let kind = if ty == 2 {
@@ -48,40 +154,28 @@ pub fn find_html_blocks(source: &str, from: usize) -> Vec<HtmlBlock> {
         };
         out.push(HtmlBlock { kind, range });
     };
-
     for raw in body.split_inclusive('\n') {
         let start = offset;
         offset += raw.len();
         let line = raw.trim_end_matches(['\r', '\n']);
-        // Every line goes through the tracker, so fences agree with the rest of the crate.
-        let class = fences.classify(line);
-        let blank = line.bytes().all(|b| b == b' ' || b == b'\t');
-
-        if let Some((ty, at)) = open {
-            if ty >= 6 {
-                if blank {
-                    push(&mut out, ty, at..start);
+        match lines.classify(line) {
+            BlockLine::HtmlStart { ty, ends: true } => push(&mut out, ty, start..offset),
+            BlockLine::HtmlStart { ty, ends: false } => open = Some((ty, start)),
+            BlockLine::Html => {
+                // The last line of a block of types 1–5 is its own.
+                if let Some((ty, at)) = open
+                    && lines.html.is_none()
+                {
+                    push(&mut out, ty, at..offset);
                     open = None;
-                    in_paragraph = false;
                 }
-            } else if matches_end(ty, line) {
-                push(&mut out, ty, at..offset);
-                open = None;
-                in_paragraph = false;
             }
-            continue;
-        }
-        if class != FenceLine::Outside || blank {
-            in_paragraph = false;
-            continue;
-        }
-        match match_start(line, !in_paragraph) {
-            Some(ty) if ty < 6 && matches_end(ty, line) => {
-                push(&mut out, ty, start..offset);
-                in_paragraph = false;
+            _ => {
+                // A blank line ends a block of type 6 or 7, and is not part of it.
+                if let Some((ty, at)) = open.take() {
+                    push(&mut out, ty, at..start);
+                }
             }
-            Some(ty) => open = Some((ty, start)),
-            None => in_paragraph = !closes_paragraph(line),
         }
     }
     if let Some((ty, at)) = open {
@@ -92,7 +186,7 @@ pub fn find_html_blocks(source: &str, from: usize) -> Vec<HtmlBlock> {
 
 /// Whether `line` (not blank) leaves no paragraph open after it: an ATX heading or a
 /// thematic break. Anything else may start or continue one.
-fn closes_paragraph(line: &str) -> bool {
+pub(crate) fn closes_paragraph(line: &str) -> bool {
     let t = line.trim_start_matches(' ');
     if line.len() - t.len() > 3 {
         return false;

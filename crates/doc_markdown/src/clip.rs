@@ -1152,7 +1152,7 @@ mod tests {
         assert!(
             !doc.segments
                 .iter()
-                .any(|s| matches!(s, crate::PreviewSegment::HtmlBlock { .. })),
+                .any(|s| matches!(s, crate::PreviewSegment::Literal { .. })),
             "{:?}",
             doc.segments
         );
