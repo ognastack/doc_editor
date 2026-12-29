@@ -28,7 +28,7 @@ pub use bridge::{
 pub use clip::{
     CLIP_KIND_EXCERPT, CLIP_KIND_KEY, CLIPPED_KEY, ClipError, ClipMarks, ClipSource, Clipping,
     MAX_CLIP_DEPTH, MAX_CLIP_HTML, SOURCE_URL_KEY, clean_tag, clip_file_stem, clip_marks,
-    clip_page, clip_selection, source_note, source_tag, text_to_html,
+    clip_page, clip_selection, is_invisible_char, source_note, source_tag, text_to_html,
 };
 pub use line_stats::line_stats;
 pub use links::{ExternalLink, parse_external_links, url_site};

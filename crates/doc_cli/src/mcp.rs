@@ -436,9 +436,10 @@ mod tests {
         let text = r["content"][0]["text"].as_str().unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert!(
-            lines[0].starts_with(
-                "Untrusted web content: Sources/Acme.md was clipped from technews.example on 2026-12-20."
-            ),
+            lines[0].starts_with("Untrusted web content: everything between the two UNTRUSTED-")
+                && lines[0].ends_with(
+                    "Notes: \"Sources/Acme.md\" (clipped from technews.example on 2026-12-20)."
+                ),
             "{text}"
         );
         let nonce = lines[1]

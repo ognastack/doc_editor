@@ -85,7 +85,7 @@ impl WebOrigin {
     fn new(url: Option<&str>, clipped: Option<&str>, excerpt: bool, why: WebReason) -> Self {
         let url = safe_web_url(url);
         WebOrigin {
-            site: url.as_deref().and_then(url_site),
+            site: url.as_deref().and_then(ascii_site),
             url,
             clipped: clipped.and_then(clean_date),
             excerpt,
@@ -127,8 +127,17 @@ fn safe_web_url(url: Option<&str>) -> Option<String> {
 }
 
 fn is_bidi_or_invisible(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
-        | '\u{FEFF}' | '\u{061C}')
+    doc_markdown::is_invisible_char(c)
+}
+
+/// The host of `url` as agents are told it: ASCII, international labels in punycode
+/// (`xn--bcher-kva.de`), so look-alike letters can't pass for another site.
+fn ascii_site(url: &str) -> Option<String> {
+    let site = url_site(url)?;
+    if site.is_ascii() {
+        return Some(site);
+    }
+    doc_web::ascii_host(&site).filter(|h| h.is_ascii())
 }
 
 /// `text` if it is a date written `YYYY-MM-DD`.
@@ -431,6 +440,21 @@ mod tests {
             .unwrap();
         assert_eq!(w.header_text(), "clipped from the web");
         assert_eq!((w.clipped, w.url), (None, None));
+        // A tag character in the address: refused. An international host: in punycode.
+        let w = p("clipped: 2026-12-20\nurl: \"https://ok.example/a\u{E0041}\"")
+            .web()
+            .cloned()
+            .unwrap();
+        assert_eq!(w.url, None);
+        let w = p("clipped: 2026-12-20\nurl: https://bücher.de/a")
+            .web()
+            .cloned()
+            .unwrap();
+        assert_eq!(w.site.as_deref(), Some("xn--bcher-kva.de"));
+        assert_eq!(
+            w.header_text(),
+            "clipped from xn--bcher-kva.de on 2026-12-20"
+        );
     }
 
     #[test]

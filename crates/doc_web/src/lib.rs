@@ -165,7 +165,7 @@ pub fn normalize_url(input: &str) -> Result<String, FetchError> {
 }
 
 /// `host` lowercased, each non-ASCII label in punycode; `None` when it isn't a host name.
-fn ascii_host(host: &str) -> Option<String> {
+pub fn ascii_host(host: &str) -> Option<String> {
     // As browsers map them: fullwidth letters and ideographic full stops are plain ones.
     let mapped: String = host
         .chars()
@@ -984,7 +984,8 @@ mod tests {
         let seen = requests.clone();
         listener.set_nonblocking(true).unwrap();
         let server = std::thread::spawn(move || {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            // Listen a while after the page is served, for any request it would set off.
+            let mut until = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while std::time::Instant::now() < until {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
@@ -998,6 +999,7 @@ mod tests {
                             .to_owned();
                         seen.lock().unwrap().push(line);
                         let _ = stream.write_all(&page);
+                        until = std::time::Instant::now() + std::time::Duration::from_millis(400);
                     }
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
                 }
