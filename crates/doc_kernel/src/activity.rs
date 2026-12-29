@@ -132,8 +132,8 @@ impl ActivitySource {
         }
     }
 
-    /// The same source with its name cleaned (see [`clean_untrusted`]).
-    fn cleaned(self) -> ActivitySource {
+    /// The same source with its name cleaned (see [`clean_untrusted`]), as the log keeps it.
+    pub fn cleaned(self) -> ActivitySource {
         match self {
             ActivitySource::Panel { name } => ActivitySource::Panel {
                 name: clean_untrusted(&name, MAX_NAME),

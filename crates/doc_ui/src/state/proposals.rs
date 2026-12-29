@@ -575,6 +575,9 @@ impl AppState {
         plan: PlannedChange,
         asked_at: NaiveDateTime,
     ) {
+        // Named as the log will name it: an agent's name is cleaned and cut there, so the
+        // card, the review window and the log entries all say the same.
+        let source = source.cleaned();
         self.proposals.next_id += 1;
         let id = self.proposals.next_id;
         let now = Instant::now();

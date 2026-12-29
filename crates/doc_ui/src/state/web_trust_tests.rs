@@ -645,3 +645,30 @@ fn permission_warnings_after_web_reads_fit_the_tool() {
     assert!(w(None).unwrap().contains("doesn't send your notes"));
     assert_eq!(w(Some(acp::ToolKind::Read)), None);
 }
+
+/// A held change names its agent as the log does: a long command path (a custom agent in a
+/// deep folder) is cut the same in both, so the card, the review window and the log agree.
+#[test]
+fn a_held_change_names_its_agent_as_the_log_does() {
+    let (_dir, _logs, mut s) = vault();
+    s.kernel.config.agent.preset = Some(super::agent::CUSTOM_PRESET.into());
+    s.kernel.config.agent.custom_program = format!("/{}/agent", "deep".repeat(30));
+    let scoped = tools(&mut s);
+    with_scoped_client(&mut s, &scoped, |mut c| {
+        c.call("note.read", json!({"note": "Acme"})).unwrap()
+    });
+    acp_write(&mut s, 1, "Plan.md", "PWNED\n");
+    let panel = s.panel_agent_source().cleaned();
+    let ActivitySource::Panel { name } = &panel else {
+        panic!("{panel:?}")
+    };
+    assert!(name.ends_with('\u{2026}'), "{name}");
+    assert_eq!(s.proposals.items.len(), 1);
+    assert!(s.proposals.items[0].because_web);
+    assert_eq!(s.proposals.items[0].source, panel);
+    let read = logged(&s)
+        .into_iter()
+        .find(|e| e.action == ActivityAction::ReadWeb)
+        .unwrap();
+    assert_eq!(read.source, panel_tools(&s));
+}
