@@ -101,6 +101,11 @@ fn cut_chars(text: String, max: usize) -> String {
 pub enum ActivitySource {
     /// The Agent panel's agent, by the name of its preset (or its command).
     Panel { name: String },
+    /// The Agent panel's agent through the editor's tools (`doc mcp`, given to it when its
+    /// session started) with the token the editor made for that session, by the same name
+    /// as [`ActivitySource::Panel`]. The editor names it from the token, so unlike a terminal
+    /// tool's name it isn't the caller's own claim.
+    PanelMcp { name: String },
     /// A terminal tool through the editor API, by the name it gave (`doc`, `doc mcp`), if
     /// any. The name is self-declared: informational only.
     Api {
@@ -128,6 +133,9 @@ impl ActivitySource {
     fn cleaned(self) -> ActivitySource {
         match self {
             ActivitySource::Panel { name } => ActivitySource::Panel {
+                name: clean_untrusted(&name, MAX_NAME),
+            },
+            ActivitySource::PanelMcp { name } => ActivitySource::PanelMcp {
                 name: clean_untrusted(&name, MAX_NAME),
             },
             ActivitySource::Api { client } => ActivitySource::api(client.as_deref()),
@@ -357,7 +365,9 @@ impl ActivityEntry {
                 *field = cut_chars(std::mem::take(field), max);
             }
             match &mut short.source {
-                ActivitySource::Panel { name } => *name = cut_chars(std::mem::take(name), max),
+                ActivitySource::Panel { name } | ActivitySource::PanelMcp { name } => {
+                    *name = cut_chars(std::mem::take(name), max)
+                }
                 ActivitySource::Api { client: Some(c) } => *c = cut_chars(std::mem::take(c), max),
                 _ => {}
             }
@@ -522,7 +532,10 @@ impl ActivityMatcher {
     pub fn matches(&self, e: &ActivityEntry) -> bool {
         let source = match self.source {
             SourceFilter::All => true,
-            SourceFilter::Panel => matches!(e.source, ActivitySource::Panel { .. }),
+            SourceFilter::Panel => matches!(
+                e.source,
+                ActivitySource::Panel { .. } | ActivitySource::PanelMcp { .. }
+            ),
             SourceFilter::Terminal => matches!(e.source, ActivitySource::Api { .. }),
         };
         let in_path = |p: &str| p.to_lowercase().contains(&self.needle);
@@ -912,6 +925,59 @@ mod tests {
             "note.write",
             RefusalReason::ReadOnly,
         )
+    }
+
+    /// The Agent panel's agent through the editor's tools is its own kind of source: it
+    /// round-trips, its name is cleaned, it counts as the panel's in the filter, and an older
+    /// version reads it as unknown rather than failing the log.
+    #[test]
+    fn the_panel_agents_tool_calls_are_their_own_source() {
+        let source = ActivitySource::PanelMcp {
+            name: "Gemini\u{7} CLI".into(),
+        };
+        let entry = ActivityEntry::change(
+            at(9, 0),
+            source,
+            ActivityAction::Appended,
+            Path::new("Plan.md"),
+            Some("a\n"),
+            Some("a\nb\n"),
+        );
+        let line = entry.to_line();
+        assert!(line.contains(r#""kind":"panel_mcp""#), "{line}");
+        let back = ActivityEntry::from_line(&line).unwrap();
+        assert_eq!(
+            back.source,
+            ActivitySource::PanelMcp {
+                name: "Gemini CLI".into()
+            }
+        );
+        let panel = ActivityFilter {
+            source: SourceFilter::Panel,
+            ..Default::default()
+        };
+        let terminal = ActivityFilter {
+            source: SourceFilter::Terminal,
+            ..Default::default()
+        };
+        assert!(panel.matcher().matches(&back));
+        assert!(!terminal.matcher().matches(&back));
+        // As a version without it reads the line.
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Panel {
+                #[allow(dead_code)]
+                name: String,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let raw: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Older>(raw["source"].clone()).unwrap(),
+            Older::Unknown
+        );
     }
 
     #[test]
