@@ -93,6 +93,11 @@ pub(crate) fn trust_body(s: &AppState, theme: &EditorTheme, p: &ConfigTrustPromp
         }
     }
 
+    // What changed comes first: it is what there is to decide on.
+    if !p.new && !review.changes.is_empty() {
+        content = content.child(changes(s, theme, p));
+    }
+
     // What runs.
     if summary.runs_commands() || !summary.helpers.is_empty() {
         let mut sec = section(theme, "RUNS COMMANDS");
@@ -151,7 +156,7 @@ pub(crate) fn trust_body(s: &AppState, theme: &EditorTheme, p: &ConfigTrustPromp
                 exact_text(theme, &names.join(", "), false)
                     .font(k.ty.mono)
                     .color(c.text_base)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
             sec = sec.child(faint(theme, &format!("in {file} (values not shown)")));
         }
@@ -171,7 +176,7 @@ pub(crate) fn trust_body(s: &AppState, theme: &EditorTheme, p: &ConfigTrustPromp
                 exact_text(theme, rel, false)
                     .font(k.ty.mono)
                     .color(c.text_base)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         }
         if summary.more_files > 0 {
@@ -190,7 +195,7 @@ pub(crate) fn trust_body(s: &AppState, theme: &EditorTheme, p: &ConfigTrustPromp
                     exact_text(theme, &u.file, false)
                         .font(k.ty.mono)
                         .color(c.text_base)
-                        .wrap(),
+                        .wrap_anywhere(),
                 )
                 .child(faint(theme, &u.error))
                 .child(raw_text(
@@ -201,10 +206,6 @@ pub(crate) fn trust_body(s: &AppState, theme: &EditorTheme, p: &ConfigTrustPromp
         }
         content = content.child(sec);
     }
-    if !p.new && !review.changes.is_empty() {
-        content = content.child(changes(s, theme, p));
-    }
-
     content = content.child(buttons(theme, p, family));
     col()
         .key("agent-config-trust")
@@ -250,7 +251,7 @@ fn warning(theme: &EditorTheme, words: &str) -> El {
             exact_text(theme, words, false)
                 .font(k.ty.text_small)
                 .color(k.c.warning.fg)
-                .wrap(),
+                .wrap_anywhere(),
         )
 }
 
@@ -269,29 +270,30 @@ fn command_item(theme: &EditorTheme, label: &str, command: &str, file: &str) -> 
             row()
                 .w_full()
                 .gap(theme.sp(Space::S3))
+                .justify_between()
+                .flex_wrap()
                 .child(
                     exact_text(theme, label, false)
                         .font(k.ty.small_medium)
                         .color(c.text_muted)
                         .shrink()
                         .min_w(0.0)
-                        .wrap(),
+                        .wrap_anywhere(),
                 )
-                .child(row().grow(1.0))
                 .child(
                     exact_text(theme, file, false)
                         .font(k.ty.small)
                         .color(c.text_faint)
                         .shrink()
                         .min_w(0.0)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         )
         .child(
             exact_text(theme, command, false)
                 .font(k.ty.mono)
                 .color(c.text_base)
-                .wrap(),
+                .wrap_anywhere(),
         )
 }
 
@@ -309,7 +311,7 @@ fn raw_text(theme: &EditorTheme, raw: &str, key: &str) -> El {
             exact_text(theme, &shown, false)
                 .font(k.ty.mono)
                 .color(k.c.text_muted)
-                .wrap(),
+                .wrap_anywhere(),
         );
     if lines.len() > RAW_LINES {
         out = out.child(faint(
@@ -352,7 +354,7 @@ fn changes(s: &AppState, theme: &EditorTheme, p: &ConfigTrustPrompt) -> El {
                             .color(c.text_base)
                             .shrink()
                             .min_w(0.0)
-                            .wrap(),
+                            .wrap_anywhere(),
                     )
                     .child(row().grow(1.0).min_w(0.0))
                     .child(
