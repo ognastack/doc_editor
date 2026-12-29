@@ -188,7 +188,7 @@ fn starting_without_the_settings_is_reused_while_they_stay_the_same() {
     assert!(launch.skipped);
     assert_eq!(
         Value::Object(launch.session_meta.unwrap()),
-        json!({"claudeCode": {"options": {"settingSources": ["user"]}}})
+        json!({"claudeCode": {"options": {"settingSources": ["user"], "strictMcpConfig": true}}})
     );
     assert!(notices(&s).iter().any(|n| n == STARTED_WITHOUT_SETTINGS));
     assert!(!s.agent_config_trusted_for_selected(), "not trusted");
@@ -327,6 +327,8 @@ fn the_agent_starts_only_after_the_vault_settings_are_trusted_end_to_end() {
         record.to_string_lossy().into_owned(),
         "--started".into(),
         started.to_string_lossy().into_owned(),
+        "--agent-info".into(),
+        "@agentclientprotocol/claude-agent-acp@0.120.1".into(),
     ];
     let meta = || -> Value {
         serde_json::from_str(&std::fs::read_to_string(&meta_file).unwrap()).unwrap()
@@ -388,7 +390,7 @@ fn the_agent_starts_only_after_the_vault_settings_are_trusted_end_to_end() {
     assert_eq!(starts(&started), 2);
     assert_eq!(
         meta()["meta"],
-        json!({"claudeCode": {"options": {"settingSources": ["user"]}}})
+        json!({"claudeCode": {"options": {"settingSources": ["user"], "strictMcpConfig": true}}})
     );
 
     // 6. Restart: no prompt, the same way again.
@@ -420,8 +422,12 @@ fn gemini_is_told_the_vault_is_untrusted_end_to_end() {
     let (dir, _logs, _data, mut s) = vault_with_config(&program.to_string_lossy());
     std::fs::create_dir_all(dir.path().join(".gemini")).unwrap();
     std::fs::write(dir.path().join(".gemini/settings.json"), "{}").unwrap();
-    s.kernel.config.agent.custom_args =
-        vec!["--record".into(), record.to_string_lossy().into_owned()];
+    s.kernel.config.agent.custom_args = vec![
+        "--record".into(),
+        record.to_string_lossy().into_owned(),
+        "--agent-info".into(),
+        "gemini-cli@0.74.1".into(),
+    ];
     s.agent_start();
     s.agent_start_without_project_settings();
     pump(&mut s, "never ready", &|s| {

@@ -26,6 +26,9 @@
 //! started at all. With `--record <file>`, `session/new`'s `_meta` and the agent's
 //! `GEMINI_CLI_TRUST_WORKSPACE` are also written to `<file>.meta.json`.
 //!
+//! `--agent-info <name>@<version>` (or `FAKE_AGENT_INFO`) is what `initialize` says the agent
+//! is (`fake-agent@1.0` otherwise).
+//!
 //! Set `FAKE_AGENT_REQUIRE_AUTH=1` to make `session/new` fail with `auth_required` until
 //! `authenticate` succeeds, and `FAKE_AGENT_REJECT_MCP=1` to refuse a `session/new` that
 //! has MCP servers (`=internal` to fail it instead, as an agent whose servers didn't start).
@@ -342,6 +345,20 @@ fn record_file() -> Option<std::ffi::OsString> {
     std::env::var_os("FAKE_AGENT_RECORD").or_else(|| args.next())
 }
 
+/// The `agentInfo` name and version: `--agent-info <name>@<version>`, `FAKE_AGENT_INFO`, or
+/// `fake-agent` 1.0.
+fn agent_info() -> (String, String) {
+    let mut args = std::env::args().skip_while(|a| a != "--agent-info").skip(1);
+    std::env::var("FAKE_AGENT_INFO")
+        .ok()
+        .or_else(|| args.next())
+        .and_then(|i| {
+            i.rsplit_once('@')
+                .map(|(n, v)| (n.to_owned(), v.to_owned()))
+        })
+        .unwrap_or_else(|| ("fake-agent".to_owned(), "1.0".to_owned()))
+}
+
 /// The file `--started <file>` or `FAKE_AGENT_STARTED` names.
 fn started_file() -> Option<std::ffi::OsString> {
     let mut args = std::env::args_os().skip_while(|a| a != "--started").skip(1);
@@ -409,9 +426,10 @@ fn main() {
                     agent_client_protocol_schema::ProtocolVersion::LATEST,
                 )
                 .agent_capabilities(caps)
-                .agent_info(
-                    acp::Implementation::new("fake-agent", "1.0").title("Fake Agent".to_string()),
-                );
+                .agent_info({
+                    let (name, version) = agent_info();
+                    acp::Implementation::new(name, version).title("Fake Agent".to_string())
+                });
                 if require_auth {
                     resp = resp.auth_methods(vec![acp::AuthMethod::Agent(
                         acp::AuthMethodAgent::new("fake-login", "Fake login"),

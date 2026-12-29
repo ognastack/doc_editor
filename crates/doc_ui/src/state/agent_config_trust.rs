@@ -32,6 +32,8 @@ pub struct ConfigLaunch {
     pub session_meta: Option<acp::Meta>,
     /// Started without the vault's settings.
     pub skipped: bool,
+    /// The agents that honour that: any other is stopped before its session.
+    pub require: Option<doc_agent::AgentRequirement>,
 }
 
 impl ConfigLaunch {
@@ -40,6 +42,7 @@ impl ConfigLaunch {
             env: how.env.clone(),
             session_meta: how.session_meta.clone(),
             skipped: true,
+            require: Some(how.requires),
         }
     }
 }

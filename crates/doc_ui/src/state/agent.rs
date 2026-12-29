@@ -504,6 +504,7 @@ impl AppState {
             client_version: env!("CARGO_PKG_VERSION").into(),
             mcp_servers,
             session_meta: launch.session_meta,
+            require_agent: launch.require,
             wake,
         });
         if spawned.is_err() {

@@ -105,7 +105,68 @@ pub struct WithoutProjectSettings {
     pub session_meta: Option<crate::acp::Meta>,
     /// What still applies, in plain words.
     pub caveat: &'static str,
+    /// The agents (as `initialize` names them) known to honour the way above, from which
+    /// version: any other, or one that doesn't say, is stopped before its session starts.
+    pub requires: AgentRequirement,
 }
+
+/// Agents known to honour a way of starting without their folder's settings: `(name, minimum
+/// version)` as their `initialize` response's `agentInfo` gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentRequirement {
+    /// The agent's name in sentences.
+    pub agent: &'static str,
+    pub known: &'static [(&'static str, (u64, u64, u64))],
+}
+
+/// `major.minor.patch` of `version` (a pre-release or build suffix ignored); `None` if it
+/// isn't one.
+pub fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
+    let core = version
+        .trim()
+        .trim_start_matches('v')
+        .split(['-', '+'])
+        .next()?;
+    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
+    let v = (
+        parts.next()??,
+        parts.next()??,
+        parts.next().unwrap_or(Some(0))?,
+    );
+    parts.next().is_none().then_some(v)
+}
+
+impl AgentRequirement {
+    /// Whether the agent that called itself `name` at `version` is one of [`Self::known`],
+    /// recent enough. An unknown agent, or one with no version, isn't.
+    pub fn met_by(&self, name: &str, version: Option<&str>) -> bool {
+        let Some(version) = version.and_then(parse_version) else {
+            return false;
+        };
+        self.known
+            .iter()
+            .any(|(known, min)| *known == name && version >= *min)
+    }
+}
+
+/// Claude Code's ACP adapter, by its package names (old and new). The old one, before 0.11.0,
+/// ignores `_meta.claudeCode.options`.
+const CLAUDE_ADAPTERS: AgentRequirement = AgentRequirement {
+    agent: "Claude Code",
+    known: &[
+        ("@agentclientprotocol/claude-agent-acp", (0, 0, 0)),
+        ("claude-agent-acp", (0, 0, 0)),
+        ("@zed-industries/claude-code-acp", (0, 11, 0)),
+        ("claude-code-acp", (0, 11, 0)),
+    ],
+};
+
+/// Gemini CLI, which reads `GEMINI_CLI_TRUST_WORKSPACE` from 0.40.0 (and before it trusts any
+/// folder it runs in without a terminal).
+const GEMINI_CLI: AgentRequirement = AgentRequirement {
+    agent: "Gemini CLI",
+    known: &[("gemini-cli", (0, 40, 0))],
+};
 
 /// `program`'s file name, lowercased, without a Windows launcher extension (the rule
 /// `doc_storage`'s agent families follow too).
@@ -131,23 +192,44 @@ fn program_stem(program: &str) -> String {
 /// - Gemini CLI: `GEMINI_CLI_TRUST_WORKSPACE=false` treats the folder as untrusted, which
 ///   drops its workspace settings (and their MCP servers and `.env`).
 /// - Anything else: no known way (`None`).
+///
+/// Gemini CLI started with `--skip-trust` trusts the folder whatever the variable says: it has
+/// no way then. Either way only the versions in [`WithoutProjectSettings::requires`] are
+/// let start a session.
 pub fn without_project_settings(command: &AgentCommand) -> Option<WithoutProjectSettings> {
     match program_stem(&command.program).as_str() {
         "claude-agent-acp" | "claude-code-acp" => {
-            let meta = serde_json::json!({"claudeCode": {"options": {"settingSources": ["user"]}}});
+            // `strictMcpConfig`: only the MCP servers `session/new` lists (the editor's own),
+            // none from `.mcp.json` or agent definitions in the vault.
+            let meta = serde_json::json!({"claudeCode": {"options": {
+                "settingSources": ["user"],
+                "strictMcpConfig": true,
+            }}});
             Some(WithoutProjectSettings {
                 env: Vec::new(),
                 session_meta: meta.as_object().cloned(),
-                caveat: "Claude Code loads only your own settings. Its ACP adapter may still \
-                         read some values, such as permission rules, from these files.",
+                caveat: "Claude Code loads only your own settings and none of the vault's MCP \
+                         servers. Its ACP adapter may still read some values, such as \
+                         permission rules, from the vault's settings files.",
+                requires: CLAUDE_ADAPTERS,
             })
         }
-        "gemini" => Some(WithoutProjectSettings {
-            env: vec![("GEMINI_CLI_TRUST_WORKSPACE".into(), "false".into())],
-            session_meta: None,
-            caveat: "Gemini CLI treats the vault as an untrusted folder. Instruction files such \
-                     as GEMINI.md may still be read.",
-        }),
+        "gemini"
+            if !command
+                .args
+                .iter()
+                .any(|a| a == "--skip-trust" || a.starts_with("--skip-trust=")) =>
+        {
+            Some(WithoutProjectSettings {
+                env: vec![("GEMINI_CLI_TRUST_WORKSPACE".into(), "false".into())],
+                session_meta: None,
+                caveat: "Gemini CLI treats the vault as an untrusted folder. It may still read \
+                         instruction files such as GEMINI.md, and a .env file in the vault or a \
+                         folder above it can still set GEMINI_API_KEY, GOOGLE_API_KEY and \
+                         GOOGLE_CLOUD_PROJECT.",
+                requires: GEMINI_CLI,
+            })
+        }
         _ => None,
     }
 }
@@ -326,7 +408,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             serde_json::Value::Object(meta),
-            serde_json::json!({"claudeCode": {"options": {"settingSources": ["user"]}}})
+            serde_json::json!({"claudeCode": {"options": {
+                "settingSources": ["user"],
+                "strictMcpConfig": true,
+            }}})
         );
         for program in [
             "/opt/x/claude-agent-acp",
@@ -351,6 +436,40 @@ mod tests {
         for program in ["my-agent", "claude", "gemini-cli", ""] {
             assert!(skip(program).is_none(), "{program}");
         }
+        // `--skip-trust` makes Gemini CLI trust the folder whatever the variable says.
+        for args in [
+            &["--acp", "--skip-trust"][..],
+            &["--skip-trust=true", "--acp"],
+        ] {
+            assert!(
+                without_project_settings(&AgentCommand::new("gemini", args.iter().copied()))
+                    .is_none()
+            );
+        }
+    }
+
+    /// Only the agents known to honour the way of skipping, recent enough, may start a session
+    /// with it; an unknown one, or one that gives no version, may not.
+    #[test]
+    fn skipping_needs_a_known_agent_version() {
+        let claude = without_project_settings(&preset_by_id("claude").unwrap().command())
+            .unwrap()
+            .requires;
+        assert!(claude.met_by("@agentclientprotocol/claude-agent-acp", Some("0.120.1")));
+        assert!(claude.met_by("@zed-industries/claude-code-acp", Some("0.11.0")));
+        assert!(claude.met_by("@zed-industries/claude-code-acp", Some("v0.12.0-beta.1")));
+        assert!(!claude.met_by("@zed-industries/claude-code-acp", Some("0.10.0")));
+        assert!(!claude.met_by("@zed-industries/claude-code-acp", None));
+        assert!(!claude.met_by("@zed-industries/claude-code-acp", Some("new")));
+        assert!(!claude.met_by("fake-agent", Some("9.9.9")));
+        let gemini = without_project_settings(&preset_by_id("gemini").unwrap().command())
+            .unwrap()
+            .requires;
+        assert!(gemini.met_by("gemini-cli", Some("0.40.0")));
+        assert!(gemini.met_by("gemini-cli", Some("0.74.1")));
+        assert!(!gemini.met_by("gemini-cli", Some("0.39.9")));
+        assert_eq!(parse_version("1.2"), Some((1, 2, 0)));
+        assert_eq!(parse_version("1.2.3.4"), None);
     }
 
     #[test]

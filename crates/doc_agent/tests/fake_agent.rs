@@ -19,6 +19,7 @@ fn spawn_with_mcp(cwd: &Path, env: Vec<(&str, &str)>, mcp: Vec<McpServerSpec>) -
         client_version: "0.0.0".into(),
         mcp_servers: mcp,
         session_meta: None,
+        require_agent: None,
         wake: None,
     })
     .expect("spawn fake agent")
@@ -275,6 +276,7 @@ fn missing_programs_fail_to_spawn_with_a_clear_error() {
         client_version: "0".into(),
         mcp_servers: Vec::new(),
         session_meta: None,
+        require_agent: None,
         wake: None,
     })
     .err()
@@ -478,6 +480,7 @@ fn the_fake_notes_its_starts_and_the_session_meta() {
             client_version: "0.0.0".into(),
             mcp_servers: Vec::new(),
             session_meta: meta,
+            require_agent: None,
             wake: None,
         })
         .unwrap();
@@ -495,8 +498,59 @@ fn the_fake_notes_its_starts_and_the_session_meta() {
     assert_eq!(
         seen,
         serde_json::json!({
-            "meta": {"claudeCode": {"options": {"settingSources": ["user"]}}},
+            "meta": {"claudeCode": {"options": {"settingSources": ["user"], "strictMcpConfig": true}}},
             "gemini_trust_workspace": "false",
         })
     );
+}
+
+/// Asked to start without its folder's settings, an agent that isn't known to honour that
+/// (an old adapter, or one that gives no version) is stopped before `session/new`.
+#[test]
+fn an_agent_too_old_to_skip_its_settings_gets_no_session() {
+    let skip = doc_agent::without_project_settings(&AgentCommand::new(
+        "claude-agent-acp",
+        Vec::<String>::new(),
+    ))
+    .unwrap();
+    for (info, starts) in [
+        ("@zed-industries/claude-code-acp@0.10.0", false),
+        ("fake-agent@1.0", false),
+        ("@zed-industries/claude-code-acp@0.11.0", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("servers.json");
+        let h = AgentHandle::spawn(SpawnOptions {
+            command: AgentCommand::new(env!("CARGO_BIN_EXE_doc-agent-fake"), Vec::<String>::new()),
+            cwd: dir.path().to_path_buf(),
+            path_env: None,
+            env: vec![
+                ("FAKE_AGENT_INFO".into(), info.into()),
+                ("FAKE_AGENT_RECORD".into(), record.clone().into()),
+            ],
+            client_name: "doc-editor-test".into(),
+            client_version: "0.0.0".into(),
+            mcp_servers: Vec::new(),
+            session_meta: skip.session_meta.clone(),
+            require_agent: Some(skip.requires),
+            wake: None,
+        })
+        .unwrap();
+        let mut ev = Events::new(&h);
+        let end =
+            ev.wait_for(|e| matches!(e, AgentEvent::SessionReady { .. } | AgentEvent::Failed(_)));
+        match (end, starts) {
+            (AgentEvent::SessionReady { .. }, true) => assert!(record.exists()),
+            (AgentEvent::Failed(msg), false) => {
+                assert!(
+                    msg.contains("can't be started without the vault's settings"),
+                    "{msg}"
+                );
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!record.exists(), "{info}: no session/new");
+            }
+            (other, _) => panic!("{info}: {other:?}"),
+        }
+        h.kill();
+    }
 }
