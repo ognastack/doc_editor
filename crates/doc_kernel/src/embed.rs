@@ -15,7 +15,7 @@ use doc_markdown::embed::{PartError, Subpath, names_a_note, note_part};
 use doc_markdown::fence::FenceTracker;
 use doc_markdown::{
     EmbedDep, EmbedRequest, EmbedResolution, EmbedSegment, EmbedStatus, PreparedDocument,
-    PreparedFootnote, PreviewSegment, SOURCE_URL_KEY, prepare_embedded_part,
+    PreparedFootnote, PreviewSegment, prepare_embedded_part,
 };
 use doc_storage::{normalize_slash_path, note_title};
 
@@ -234,20 +234,6 @@ fn fenced(block: &doc_markdown::FencedCodeBlock) -> String {
     )
 }
 
-/// The page a web clip came from: its `url:`, when its front matter marks it a clipping.
-fn clipped_from(source: &str) -> Option<String> {
-    let meta = doc_markdown::parse_note_metadata(source);
-    let fm = &meta.frontmatter;
-    if !fm.contains_key("clip") && !fm.contains_key("clipped") {
-        return None;
-    }
-    fm.get(SOURCE_URL_KEY)
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|u| doc_markdown::is_safe_external_url(u))
-        .map(str::to_owned)
-}
-
 impl WorkspaceKernel {
     /// The card for one embed in note `host` (whose text is `host_raw`), drawn inside the
     /// notes and parts of `stack`, spending from `budget`. `None` for an embed of a file
@@ -382,7 +368,12 @@ impl WorkspaceKernel {
             };
             return done(card, status, deps);
         }
-        card.clipped_from = clipped_from(source);
+        // The same test agents' reads get: clip properties, the sources folder, or the
+        // sources tag with a web address. The badge needs the page's address.
+        card.clipped_from = match self.note_provenance_of_text(&rel, source) {
+            crate::NoteProvenance::Web(origin) => origin.url,
+            crate::NoteProvenance::Vault => None,
+        };
 
         let text = cut_part(&source[part.clone()], MAX_EMBED_PART_BYTES);
         if !budget.take_bytes(text.len()) {
@@ -732,6 +723,31 @@ mod tests {
         );
         assert_eq!(c[1].footnotes.len(), 1);
         assert!(words(&c[1].body).contains("Quoted.¹"));
+    }
+
+    #[test]
+    fn embeds_of_web_notes_say_so_by_the_same_test_agents_get() {
+        let (d, k) = vault(&[
+            // In the sources folder, with no clip properties: web content all the same.
+            (
+                "Sources/Page.md",
+                "---\nurl: https://news.example/a\n---\nText.\n",
+            ),
+            // A url alone is no clipping.
+            ("Mine.md", "---\nurl: https://news.example/b\n---\nMine.\n"),
+            // Clip properties with an unsafe address: web content, but no address to show.
+            (
+                "Bad.md",
+                "---\nclipped: 2026-12-01\nurl: javascript:alert(1)\n---\nX.\n",
+            ),
+            ("Host.md", "![[Page]]\n![[Mine]]\n![[Bad]]\n"),
+        ]);
+        let raw = std::fs::read_to_string(d.path().join("Host.md")).unwrap();
+        let doc = k.prepare_markdown(Path::new("Host.md"), &raw);
+        let c = cards(&doc);
+        assert_eq!(c[0].clipped_from.as_deref(), Some("https://news.example/a"));
+        assert_eq!(c[1].clipped_from, None);
+        assert_eq!(c[2].clipped_from, None);
     }
 
     #[test]

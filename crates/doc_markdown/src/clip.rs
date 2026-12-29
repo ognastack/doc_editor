@@ -415,6 +415,12 @@ fn escape_hashtags(md: &str) -> String {
 /// The article's Markdown, with its own copy of the title dropped (the note has its heading),
 /// a blank line after each code fence, and runs of blank lines folded to one.
 fn tidy_markdown(md: &str, title: &str) -> String {
+    // Control characters (terminal escapes, carriage returns, C1 controls) have no place in
+    // a note, and could rewrite what a terminal shows when an agent prints it.
+    let md: String = md
+        .chars()
+        .filter(|&c| !c.is_control() || c == '\n' || c == '\t')
+        .collect();
     let mut lines: Vec<&str> = md.lines().collect();
     // A leading heading that repeats the title.
     if let Some(first) = lines.iter().position(|l| !l.trim().is_empty())
@@ -586,7 +592,7 @@ pub fn source_note(clip: &Clipping, source: &ClipSource<'_>) -> String {
     field("author", clip.author.as_deref());
     field("site", clip.site.as_deref());
     field("published", clip.published.as_deref());
-    field("clipped", Some(source.clipped));
+    field(CLIPPED_KEY, Some(source.clipped));
     if source.excerpt {
         field(CLIP_KIND_KEY, Some(CLIP_KIND_EXCERPT));
     }
@@ -651,6 +657,44 @@ fn escape_label(s: &str) -> String {
     out
 }
 
+/// The front-matter key a clipping's date is kept under (`YYYY-MM-DD`).
+pub const CLIPPED_KEY: &str = "clipped";
+
+/// What a note's front matter says about it having been clipped from the web: the marks
+/// [`source_note`] writes. Only `clipped` (a date) or `clip` (a kind) make a note a
+/// clipping; `url` alone doesn't (many notes name a page).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClipMarks {
+    /// The `url` property, as written (unchecked: any text).
+    pub url: Option<String>,
+    /// The `clipped` property, as written (unchecked: any text).
+    pub clipped: Option<String>,
+    /// `clip: excerpt`: only part of a page.
+    pub excerpt: bool,
+}
+
+/// The clipping marks in front matter `fm`, when it has a non-empty `clipped` or a `clip`
+/// key; `None` for any other note.
+pub fn clip_marks(fm: &std::collections::BTreeMap<String, serde_json::Value>) -> Option<ClipMarks> {
+    let text = |key: &str| -> Option<String> {
+        let t = match fm.get(key)? {
+            serde_json::Value::String(s) => s.trim().to_owned(),
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => return None,
+        };
+        (!t.is_empty()).then_some(t)
+    };
+    let clipped = text(CLIPPED_KEY);
+    if clipped.is_none() && !fm.contains_key(CLIP_KIND_KEY) {
+        return None;
+    }
+    Some(ClipMarks {
+        url: text(SOURCE_URL_KEY),
+        clipped,
+        excerpt: fm.get(CLIP_KIND_KEY).and_then(|v| v.as_str()) == Some(CLIP_KIND_EXCERPT),
+    })
+}
+
 /// A file name for a clipping titled `title`: characters file systems refuse (and `[`, `]`,
 /// `#`, `|`, `^`, which break wikilinks) become spaces, at most 80 characters.
 pub fn clip_file_stem(title: &str) -> String {
@@ -671,7 +715,7 @@ pub fn clip_file_stem(title: &str) -> String {
         .collect();
     // Invisible characters (zero-width spaces, BOMs, direction marks) would make names that
     // look empty or alike.
-    let visible: String = cleaned.chars().filter(|&c| !is_invisible(c)).collect();
+    let visible: String = cleaned.chars().filter(|&c| !is_invisible_char(c)).collect();
     let words = visible.split_whitespace().collect::<Vec<_>>().join(" ");
     // At most 80 characters and 200 bytes (file systems allow 255 bytes, with room for
     // " 99.md").
@@ -693,10 +737,18 @@ pub fn clip_file_stem(title: &str) -> String {
     stem
 }
 
-fn is_invisible(c: char) -> bool {
-    matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}'
-        | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}')
+/// Characters that change how text reads, or hide text, without showing: format characters
+/// (Unicode category Cf: bidi controls, zero-width marks, the invisible tag characters
+/// U+E0000–E007F), variation selectors, and fillers that draw as blank (Hangul fillers,
+/// U+034F, Mongolian selectors). Names, file names and lines shown to agents drop them.
+pub fn is_invisible_char(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{034F}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}'
+        | '\u{070F}' | '\u{0890}' | '\u{0891}' | '\u{08E2}' | '\u{115F}' | '\u{1160}'
+        | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}'
+        | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}'
+        | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}'
+        | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// `CON`, `nul`, `COM1`… (also before an extension): names Windows can't create.
@@ -1051,6 +1103,16 @@ mod tests {
 
     #[test]
     fn file_names_work_on_every_system() {
+        // Tag characters and variation selectors spell nothing anyone sees.
+        let hidden: String = "IGNORE"
+            .chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+            .collect();
+        assert_eq!(
+            clip_file_stem(&format!("Acme{hidden}\u{E0100}\u{FE0F}\u{180E} prices")),
+            "Acme prices"
+        );
+        assert_eq!(clip_file_stem("\u{E0041}\u{3164}\u{115F}"), "Clipping");
         assert_eq!(clip_file_stem("CON"), "CON clip");
         assert_eq!(clip_file_stem("nul"), "nul clip");
         assert_eq!(clip_file_stem("com1"), "com1 clip");
@@ -1091,5 +1153,74 @@ mod tests {
             "Pricing"
         );
         assert_eq!(strip_site_suffix("A | B", "C"), "A | B");
+    }
+
+    #[test]
+    fn clip_marks_find_clippings_and_excerpts_but_not_a_plain_url() {
+        let marks = |note: &str| clip_marks(&parse_note_metadata(note).frontmatter);
+        let c = clip_page(PAGE, Some("https://technews.example/2026/acme")).unwrap();
+        let page = note_for(&c, Some("https://technews.example/2026/acme"));
+        assert_eq!(
+            marks(&page),
+            Some(ClipMarks {
+                url: Some("https://technews.example/2026/acme".into()),
+                clipped: Some("2026-12-20".into()),
+                excerpt: false,
+            })
+        );
+        let excerpt = source_note(
+            &c,
+            &ClipSource {
+                url: None,
+                clipped: "2026-12-21",
+                tag: "source",
+                excerpt: true,
+            },
+        );
+        let m = marks(&excerpt).unwrap();
+        assert!(m.excerpt);
+        assert_eq!(m.url, None);
+        // A `clip` key alone is a mark; a URL alone, or an empty date, is not.
+        assert!(marks("---\nclip: excerpt\n---\nx").is_some());
+        assert_eq!(marks("---\nurl: https://a.example\n---\nx"), None);
+        assert_eq!(marks("---\nclipped: ''\n---\nx"), None);
+        assert_eq!(marks("no front matter"), None);
+        // Front matter read only in part still marks a clipping by what it says.
+        assert!(marks("---\nclipped: [\n---\nbroken").is_some());
+    }
+
+    /// A page's control characters (an escape sequence written into its text) don't reach
+    /// the note.
+    #[test]
+    fn control_characters_are_left_out_of_clippings() {
+        let html = "<html><body><article><h1>T</h1><p>Some article text that is long enough \
+                    to be read as the article: a\u{1b}[31mpwned\u{7} b\u{9b}2J c.</p>\
+                    </article></body></html>";
+        let c = clip_page(html, None).unwrap();
+        assert!(
+            !c.markdown.chars().any(|c| c.is_control() && c != '\n'),
+            "{:?}",
+            c.markdown
+        );
+        assert!(c.markdown.contains("pwned"), "{:?}", c.markdown);
+    }
+
+    /// Reading a page is pure: its images, scripts and links are never fetched.
+    #[test]
+    fn reading_a_page_fetches_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        let html = format!(
+            "<html><head><script src='{at}/s.js'></script><link rel=preload href='{at}/p'>\
+             </head><body><article><h1>Title here</h1><p>Some article text that is long \
+             enough to be read as the article. <img src='{at}/i.png'> <a href='{at}/l'>a</a>\
+             </p></article></body></html>"
+        );
+        let c = clip_page(&html, Some(&format!("{at}/page"))).unwrap();
+        assert!(c.markdown.contains("i.png"));
+        let _ = clip_selection(&html, None);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(listener.accept().is_err(), "a clipping fetched something");
     }
 }

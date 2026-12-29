@@ -48,6 +48,7 @@ use doc_storage::config::ApiAccess;
 use serde_json::{Value, json};
 
 use super::api::{api_error, refusal, refusal_reason};
+use super::web_exposure::ExposureKey;
 use super::{AppState, WakeKind};
 use crate::windows::WindowContent;
 
@@ -109,6 +110,19 @@ pub enum ProposalOrigin {
     },
 }
 
+/// The session an API call belongs to: the panel's agent's when made with a token the app
+/// made for it, else the terminal tools'.
+pub(crate) fn exposure_key(call: &doc_api::Call) -> ExposureKey {
+    if call.scope.is_some() {
+        ExposureKey::Panel
+    } else {
+        ExposureKey::Terminal
+    }
+}
+
+/// What a proposal's card says when it waits only because its agent read web content.
+pub const BECAUSE_WEB: &str = "Asked because the agent read web content";
+
 /// Who asked for a change, as the limits on waiting changes count them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Asker<'a> {
@@ -140,6 +154,9 @@ pub struct Proposal {
     pub items: Arc<Vec<DisplayItem>>,
     /// Why it no longer applies (only Reject is offered), if it doesn't.
     pub stale: Option<String>,
+    /// It waits only because its agent read web content in this session (the vault doesn't
+    /// ask before each change): the card says so.
+    pub because_web: bool,
     /// When it was asked for (dates in templates and captures are of this time).
     pub asked_at: NaiveDateTime,
     pub deadline: Instant,
@@ -420,10 +437,11 @@ impl AppState {
             .unwrap_or_else(|| chrono::Local::now().naive_local())
     }
 
-    /// Whether an API call should wait for the user: the vault asks, it is a write, and
-    /// the access settings would let it through.
+    /// Whether an API call should wait for the user: the vault asks (before each change, or
+    /// once the caller's session read web content), it is a write, and the access settings
+    /// would let it through.
     pub(crate) fn api_call_needs_approval(&self, call: &doc_api::Call) -> bool {
-        self.asks_before_changes()
+        self.session_asks(exposure_key(call))
             && method(&call.method).is_some_and(|m| m.kind == MethodKind::Write)
             && self.kernel.check_agent_op(AgentOp::Write).is_ok()
     }
@@ -511,7 +529,7 @@ impl AppState {
         path: &Path,
         content: &str,
     ) -> bool {
-        if !self.asks_before_changes() {
+        if !self.session_asks(ExposureKey::Panel) {
             return false;
         }
         let Ok(rel) = self.panel_write_target(path) else {
@@ -557,12 +575,16 @@ impl AppState {
         plan: PlannedChange,
         asked_at: NaiveDateTime,
     ) {
+        // Named as the log will name it: an agent's name is cleaned and cut there, so the
+        // card, the review window and the log entries all say the same.
+        let source = source.cleaned();
         self.proposals.next_id += 1;
         let id = self.proposals.next_id;
         let now = Instant::now();
         let deadline = now + self.proposals.timeout;
         let (diff, items) = plan_diff(&plan);
         let note = plan.note().to_path_buf();
+        let because_web = ExposureKey::of(&source).is_some_and(|k| self.asks_because_web(k));
         let mut proposal = Proposal {
             id,
             source: source.clone(),
@@ -574,6 +596,7 @@ impl AppState {
             diff,
             items,
             stale: None,
+            because_web,
             asked_at,
             deadline,
             checked_at: now,

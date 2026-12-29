@@ -1,10 +1,14 @@
 //! Scripted ACP agent for `doc_agent`'s integration tests.
 //!
 //! The first text block of each prompt selects a script:
-//! - `read <rel>`: `fs/read_text_file` on `<cwd>/<rel>`, then reply with what was read;
+//! - `read <rel>`: `fs/read_text_file` on `<cwd>/<rel>`, then reply with what was read
+//!   (`READ:<text>`, then `META:<json>` when the answer has `_meta`);
+//! - `own-read <rel>`: read `<cwd>/<rel>` with its own Read tool (a tool call with that
+//!   location, completed; the editor isn't asked), then reply `OWN-READ:<bytes>`;
 //! - `write <rel> <content…>`: announce a tool call, ask permission, then (if allowed)
 //!   `fs/write_text_file`;
 //! - `slow`: wait until `session/cancel` arrives, then end the turn as cancelled;
+//! - `blocks`: reply with every text block of the prompt, joined by `--` lines;
 //! - `crash`: exit mid-turn with status 3;
 //! - `hang`: close stdout and keep running for 30 s (a CLI stuck during exit);
 //! - `mcp`: reply with the `mcpServers` that `session/new` was given, as JSON (the host takes
@@ -112,9 +116,29 @@ impl Agent {
                     Ok(v) => {
                         let content = v.get("content").and_then(Value::as_str).unwrap_or("");
                         self.say(&format!("READ:{content}"));
+                        if let Some(meta) = v.get("_meta").filter(|m| !m.is_null()) {
+                            self.say(&format!("META:{meta}"));
+                        }
                     }
                     Err(e) => self.say(&format!("READ-ERROR:{e}")),
                 }
+            }
+            "own-read" => {
+                let rel = words.next().unwrap_or("");
+                let path = self.abs(rel);
+                self.update(acp::SessionUpdate::ToolCall(
+                    acp::ToolCall::new("r1", format!("Read {rel}"))
+                        .kind(acp::ToolKind::Read)
+                        .locations(vec![acp::ToolCallLocation::new(path.clone())]),
+                ));
+                let n = std::fs::read(&path).map_or(0, |b| b.len());
+                self.update(acp::SessionUpdate::ToolCallUpdate(
+                    acp::ToolCallUpdate::new(
+                        "r1",
+                        acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Completed),
+                    ),
+                ));
+                self.say(&format!("OWN-READ:{n}"));
             }
             "write" => {
                 let rel = words.next().unwrap_or("").to_string();
@@ -414,7 +438,21 @@ fn main() {
                 if resources > 0 {
                     agent.say(&format!("[{resources} embedded]"));
                 }
-                let stop = agent.prompt(&text);
+                // `blocks`: reply with every text block of the prompt (what the host added).
+                let stop = if text == "blocks" {
+                    let texts: Vec<String> = req
+                        .prompt
+                        .iter()
+                        .filter_map(|b| match b {
+                            acp::ContentBlock::Text(t) => Some(t.text.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    agent.say(&format!("BLOCKS:{}", texts.join("\n--\n")));
+                    acp::StopReason::EndTurn
+                } else {
+                    agent.prompt(&text)
+                };
                 respond(
                     &id,
                     serde_json::to_value(acp::PromptResponse::new(stop)).unwrap(),

@@ -523,6 +523,36 @@ mod tests {
         assert!(texts.iter().any(|t| t.contains("kanban")), "{texts:?}");
     }
 
+    /// Mermaid diagrams are drawn natively: an image label or a click link to an address
+    /// makes no network request (a remote image could carry note text off in its URL).
+    #[test]
+    fn mermaid_diagrams_never_reach_the_network() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let theme = crate::theme::EditorTheme::build(doc_storage::config::ThemeMode::Dark);
+        let style = theme.markdown_style(1.0, None);
+        let at = format!("http://127.0.0.1:{port}");
+        for src in [
+            format!(
+                "flowchart LR\n  A[\"<img src='{at}/a.png?secret=1'>\"] --> B\n  click A \"{at}/click\""
+            ),
+            format!(
+                "flowchart TD\n  A[\"![x]({at}/b.png)\"] --> B[<img src={at}/c.png>]\n  click B href \"{at}/d\""
+            ),
+            format!("sequenceDiagram\n  A->>B: <img src=\"{at}/e.png\">"),
+        ] {
+            let _ = rune_kit::mermaid::try_render(&src, &style);
+            let _ = rune_kit::mermaid::try_prepare(&src, &style, 600.0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            listener.accept().is_err(),
+            "drawing a diagram connected to its image or link"
+        );
+    }
+
     /// Every template draws, and still draws after each of its kind's items is added.
     #[test]
     fn every_template_and_item_draws() {

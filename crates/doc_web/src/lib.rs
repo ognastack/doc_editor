@@ -165,7 +165,7 @@ pub fn normalize_url(input: &str) -> Result<String, FetchError> {
 }
 
 /// `host` lowercased, each non-ASCII label in punycode; `None` when it isn't a host name.
-fn ascii_host(host: &str) -> Option<String> {
+pub fn ascii_host(host: &str) -> Option<String> {
     // As browsers map them: fullwidth letters and ideographic full stops are plain ones.
     let mapped: String = host
         .chars()
@@ -963,6 +963,55 @@ mod tests {
         let page = local(&format!("{base}/start")).unwrap();
         assert_eq!(page.url, format!("{base}/final"));
         assert_eq!(page.html, "<html><body><p>héllo</p></body></html>");
+    }
+
+    /// Clipping downloads the page alone: its images, preloads, scripts and styles (which
+    /// could carry what a page learned to another address) are never fetched.
+    #[test]
+    fn a_clipped_page_is_the_only_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let at = format!("http://{addr}");
+        let html = format!(
+            "<html><head><link rel=preload href='{at}/font.woff2' as=font>\
+             <link rel=stylesheet href='{at}/s.css'><script src='{at}/s.js'></script>\
+             <meta http-equiv=refresh content='0;url={at}/next'></head><body>\
+             <article><h1>T</h1><p>Text <img src='{at}/i.png'> <img srcset='{at}/j.png 2x'>\
+             <iframe src='{at}/f'></iframe></p></article></body></html>"
+        );
+        let page = ok("text/html", html.as_bytes());
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = requests.clone();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            // Listen a while after the page is served, for any request it would set off.
+            let mut until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < until {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let line = String::from_utf8_lossy(&buf[..n])
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .to_owned();
+                        seen.lock().unwrap().push(line);
+                        let _ = stream.write_all(&page);
+                        until = std::time::Instant::now() + std::time::Duration::from_millis(400);
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                }
+            }
+        });
+        let fetched = local(&format!("{at}/article")).unwrap();
+        assert!(fetched.html.contains("i.png"));
+        server.join().unwrap();
+        assert_eq!(
+            *requests.lock().unwrap(),
+            vec!["GET /article HTTP/1.1".to_owned()]
+        );
     }
 
     #[test]
