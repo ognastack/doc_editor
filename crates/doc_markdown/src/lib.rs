@@ -10,6 +10,7 @@ pub mod drawing;
 pub mod editor_ops;
 pub mod embed;
 pub mod fence;
+pub mod html_block;
 pub mod line_stats;
 pub mod links;
 pub mod metadata;
@@ -33,6 +34,7 @@ pub use clip::{
     MAX_CLIP_HTML, SOURCE_URL_KEY, clean_tag, clip_file_stem, clip_page, clip_selection,
     source_note, source_tag, text_to_html,
 };
+pub use html_block::{HtmlBlock, HtmlBlockKind, find_html_blocks};
 pub use line_stats::line_stats;
 pub use links::{ExternalLink, parse_external_links, url_site};
 pub use metadata::{NoteMetadata, frontmatter_end_offset, parse_note_metadata, parse_tags};

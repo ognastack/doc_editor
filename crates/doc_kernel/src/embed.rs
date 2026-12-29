@@ -583,6 +583,7 @@ mod tests {
                 PreviewSegment::Embed(e) => format!("[card {} {:?}]", e.title, e.status),
                 PreviewSegment::Callout { body, .. } => words(body),
                 PreviewSegment::CustomBlock { .. } => String::new(),
+                PreviewSegment::HtmlBlock { text, .. } => text.clone(),
             })
             .collect()
     }
