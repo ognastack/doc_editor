@@ -30,8 +30,16 @@ const MAX_LOG_LINES_SHOWN: usize = 80;
 
 pub fn agent_view(s: &AppState, theme: &EditorTheme) -> El {
     let running = s.agent.handle.is_some();
+    let trust = s
+        .agent
+        .config_trust
+        .prompt
+        .as_ref()
+        .filter(|_| s.has_vault());
     let body = if !s.has_vault() {
         message_body(theme, "Open a vault to use a coding agent.")
+    } else if let Some(p) = trust {
+        crate::views::agent_config_trust::trust_body(s, theme, p)
     } else if s.agent.settings_open {
         settings_body(s, theme)
     } else if !running && s.agent.transcript.items.is_empty() {
@@ -51,7 +59,10 @@ pub fn agent_view(s: &AppState, theme: &EditorTheme) -> El {
     if !s.agent.changes.is_empty() {
         pane = pane.child(changes_section(s, theme));
     }
-    if (running || !s.agent.transcript.items.is_empty()) && !s.agent.settings_open {
+    if (running || !s.agent.transcript.items.is_empty())
+        && !s.agent.settings_open
+        && trust.is_none()
+    {
         pane = pane.child(composer(s, theme));
     }
     pane
@@ -890,6 +901,31 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
                     .build(k)
                     .key("agent-vault-enable"),
             );
+    }
+
+    if enabled && s.agent_config_trusted_for_selected() {
+        content = content.child(
+            row()
+                .w_full()
+                .gap(theme.sp(Space::S4))
+                .center_y()
+                .justify_between()
+                .child(
+                    text("Agent settings in this vault: trusted")
+                        .font(k.ty.text_small)
+                        .color(c.text_muted)
+                        .truncate(),
+                )
+                .child(
+                    Button::new("Forget")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .help("Show this vault's agent settings again before the next start")
+                        .on_press(|s: &mut AppState| s.agent_forget_config_trust())
+                        .build(k)
+                        .key("agent-config-forget"),
+                ),
+        );
     }
 
     content = content.child(access_section(s, theme));

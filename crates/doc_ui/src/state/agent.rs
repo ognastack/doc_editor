@@ -116,6 +116,8 @@ pub struct AgentPanel {
     pub editor_tools_token: Option<doc_api::ScopedToken>,
     /// [`EDITOR_TOOLS_MISSING`] was shown already (it is said once per run).
     pub editor_tools_missing_noted: bool,
+    /// The trust step for the vault's own agent config (`agent_config_trust.rs`).
+    pub config_trust: super::agent_config_trust::ConfigTrustState,
     /// Write requests answered, for tests (there is no agent process to answer).
     #[cfg(test)]
     pub answered_writes: Vec<(acp::RequestId, Result<(), acp::Error>)>,
@@ -155,6 +157,7 @@ impl Default for AgentPanel {
             editor_tools: false,
             editor_tools_token: None,
             editor_tools_missing_noted: false,
+            config_trust: Default::default(),
             #[cfg(test)]
             answered_writes: Vec::new(),
             #[cfg(test)]
@@ -414,6 +417,8 @@ impl AppState {
     }
 
     pub fn agent_select_preset(&mut self, id: &str) {
+        // A prompt open for another agent's settings closes.
+        self.agent.config_trust.prompt = None;
         self.kernel.config.agent.preset = Some(id.to_string());
         if id == CUSTOM_PRESET {
             let prefs = &self.kernel.config.agent;
@@ -429,6 +434,7 @@ impl AppState {
 
     /// Store the custom command typed in the panel.
     pub fn agent_commit_custom_command(&mut self) {
+        self.agent.config_trust.prompt = None;
         let mut parts = split_command_line(&self.agent.custom_command.text);
         let program = if parts.is_empty() {
             String::new()
@@ -453,44 +459,56 @@ impl AppState {
         self.persist_config();
     }
 
-    /// Start the selected agent in the current vault.
+    /// Start the selected agent in the current vault. When the vault has agent config the
+    /// user hasn't trusted for this agent (or that changed since), the trust prompt opens
+    /// instead (`agent_config_trust.rs`).
     pub fn agent_start(&mut self) {
         if self.agent.handle.is_some() {
             return;
         }
-        let Some(root) = self.kernel.agent_vault_root() else {
-            self.set_status("Open a vault to use an agent");
+        let Some((root, command)) = self.agent_start_target() else {
             return;
         };
-        if !self.agent_enabled_for_vault() {
-            self.set_status("Enable the agent for this vault first");
+        // The agent's own tools may read files from disk: save pending edits first (they may
+        // be the vault's instruction files, checked next).
+        self.flush_all_dirty_keeping_windows();
+        let Some(launch) = self.agent_config_gate(&command) else {
+            return;
+        };
+        self.agent_spawn(root, command, launch);
+    }
+
+    /// Start `command` in `root` with what `launch` says of the vault's config.
+    pub(crate) fn agent_spawn(
+        &mut self,
+        root: PathBuf,
+        command: AgentCommand,
+        launch: super::agent_config_trust::ConfigLaunch,
+    ) {
+        if self.agent.handle.is_some() {
             return;
         }
-        let Some(command) = self.agent_command() else {
-            self.set_status("Choose an agent first");
-            return;
-        };
-        // The agent's own tools may read files from disk: save pending edits first.
-        self.flush_all_dirty_keeping_windows();
-
+        self.agent.config_trust.prompt = None;
         // A token from an earlier session never carries over, nor does what it read.
         self.end_agent_editor_tools();
         self.web_exposure.clear(ExposureKey::Panel);
         let mcp_servers = self.agent_editor_tools();
         let wake = self.waker.clone();
+        self.agent_config_note_start(&root, &command, &launch);
         let spawned = AgentHandle::spawn(SpawnOptions {
             command: command.clone(),
             cwd: root,
             path_env: self.agent_path_env(),
-            env: Vec::new(),
+            env: launch.env,
             client_name: "doc-editor".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
             mcp_servers,
-            session_meta: None,
+            session_meta: launch.session_meta,
             wake,
         });
         if spawned.is_err() {
             self.end_agent_editor_tools();
+            self.agent.config_trust.forget_start();
         }
         match spawned {
             Ok(handle) => {
@@ -514,8 +532,10 @@ impl AppState {
         // Its changes waiting for the user go with it, and so does its editor tools' token.
         self.withdraw_panel_proposals();
         self.end_agent_editor_tools();
+        self.agent.config_trust.prompt = None;
         if let Some(handle) = self.agent.handle.take() {
             handle.kill();
+            self.agent_config_check_after_run();
             for id in self.agent.transcript.pending_permissions() {
                 self.agent
                     .transcript
@@ -886,6 +906,7 @@ impl AppState {
                     handle.kill();
                 }
                 self.end_agent_editor_tools();
+                self.agent_config_check_after_run();
                 self.agent.status = AgentStatus::Failed(message);
             }
             AgentEvent::Exited { message } => {
@@ -901,6 +922,7 @@ impl AppState {
                     self.agent.status = AgentStatus::Exited(message);
                 }
                 self.agent.handle = None;
+                self.agent_config_check_after_run();
             }
         }
     }
