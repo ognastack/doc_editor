@@ -293,6 +293,8 @@ plugin-window dark main: 1949 84c0c4f37c6426d2
 plugin-window dark win-1: 138 6f341ab054073c69
 plugin-window light main: 1949 d798a8822cfcf411
 plugin-window light win-1: 138 9242f9b847a919c8
+preview-hidden-html dark main: 831 ab9ade2fbeda0496
+preview-hidden-html light main: 831 4328382f0ddba1e1
 preview-rich dark main: 1327 604f5f879d310d13
 preview-rich light main: 1327 5c0fd1fc4d6ee11c
 prism-agent dark main: 2122 a8fe2acfaf7fe62e
