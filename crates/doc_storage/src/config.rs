@@ -744,6 +744,14 @@ pub struct AppConfig {
     pub agent: AgentPreferences,
     #[serde(default)]
     pub notes: NotePreferences,
+    /// The vaults' own agent config the user trusted, by vault, then agent family (see
+    /// [`crate::agent_config`]). An entry that can't be read is dropped: that agent asks again.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "crate::agent_config::lenient_approvals"
+    )]
+    pub agent_config_trust: crate::agent_config::ConfigApprovals,
     /// Set when the config file exists but could not be read (a lock, a permission or mount
     /// problem): these are defaults, and saving them would wipe the real settings.
     #[serde(skip)]
@@ -763,6 +771,7 @@ impl Default for AppConfig {
             plugins: PluginPreferences::default(),
             agent: AgentPreferences::default(),
             notes: NotePreferences::default(),
+            agent_config_trust: HashMap::new(),
             save_blocked: false,
         }
     }
