@@ -20,7 +20,7 @@ pub use client::Client;
 pub use endpoint::{ENV_ENDPOINT, ENV_TOKEN, new_token};
 pub use methods::{METHODS, MethodKind, MethodSpec, ParamKind, ParamSpec, method};
 pub use protocol::{RpcError, codes};
-pub use server::{Call, Server};
+pub use server::{Call, ScopedToken, Server};
 
 #[cfg(test)]
 mod tests {
@@ -337,6 +337,160 @@ mod tests {
         );
         assert_eq!(server::client_name(&json!({ "client": "  " })), None);
         assert_eq!(server::client_name(&json!({ "client": 3 })), None);
+    }
+
+    /// A token made for one client works like the launch token, and its calls carry the name
+    /// the app gave it (whatever the client calls itself); the launch token's carry none.
+    #[test]
+    fn a_minted_token_connects_and_its_calls_carry_its_scope() {
+        let (server, _) = running_server();
+        let scoped = server
+            .mint_token("Agent panel (Gemini CLI) via MCP")
+            .unwrap();
+        assert!(!format!("{scoped:?}").contains(scoped.token()));
+        assert_ne!(scoped.token(), server.token());
+        let endpoint = server.endpoint().to_owned();
+        let (token, launch) = (scoped.token().to_owned(), server.token().to_owned());
+        let client = std::thread::spawn(move || {
+            let mut c = Client::connect_as(&endpoint, &token, Some("You")).unwrap();
+            c.call("one", json!({})).unwrap();
+            let mut plain = Client::connect(&endpoint, &launch).unwrap();
+            plain.call("two", json!({})).unwrap();
+        });
+        let one = next_call(&server);
+        assert_eq!(
+            (
+                one.method.as_str(),
+                one.client.as_deref(),
+                one.scope.as_deref()
+            ),
+            ("one", Some("You"), Some("Agent panel (Gemini CLI) via MCP"))
+        );
+        assert!(server.call_allowed(&one));
+        one.reply(Ok(json!({})));
+        let two = next_call(&server);
+        assert_eq!(two.scope, None);
+        two.reply(Ok(json!({})));
+        client.join().unwrap();
+    }
+
+    /// Token ids are the process's, not a server's: a call with a token of one server never
+    /// passes for a call of another server's token (as after a vault is closed and another
+    /// opened, each with its server), nor once its own server has taken it back.
+    #[test]
+    fn a_call_of_one_servers_token_is_not_another_servers() {
+        let (first, _) = running_server();
+        let (second, _) = running_server();
+        let old = first.mint_token("agent").unwrap();
+        let new = second.mint_token("agent").unwrap();
+        assert_ne!(old.id(), new.id());
+        let endpoint = first.endpoint().to_owned();
+        let token = old.token().to_owned();
+        let client = std::thread::spawn(move || {
+            let _ = Client::connect(&endpoint, &token)
+                .unwrap()
+                .call("one", json!({}));
+        });
+        let call = next_call(&first);
+        assert_eq!(call.scope_id(), Some(old.id()));
+        assert!(first.call_allowed(&call));
+        assert!(!second.call_allowed(&call), "another server's token");
+        first.revoke_token(old.id());
+        assert!(!first.call_allowed(&call));
+        call.reply(Ok(json!({})));
+        client.join().unwrap();
+    }
+
+    /// A revoked token is refused on `hello`, on the next request of a connection already
+    /// past hello (even a repeated hello), and a call of its in the queue may not run. The
+    /// launch token, and other minted tokens, go on working.
+    #[test]
+    fn a_revoked_token_is_refused_everywhere() {
+        use std::io::{BufRead, Write};
+        let (server, _) = running_server();
+        let scoped = server.mint_token("agent").unwrap();
+        let other = server.mint_token("other").unwrap();
+        let endpoint = server.endpoint().to_owned();
+        let token = scoped.token().to_owned();
+        let mut open = Client::connect(&endpoint, &token).unwrap();
+        // A raw connection past hello, to try a repeated hello after revoking.
+        let mut raw = std::io::BufReader::new(raw_connection(&server));
+        let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello",
+            "params": {"token": token}});
+        raw.get_mut()
+            .write_all(format!("{hello}\n").as_bytes())
+            .unwrap();
+        let mut line = String::new();
+        raw.read_line(&mut line).unwrap();
+        assert!(line.contains("doc-editor"), "{line}");
+        // A call queued before the token goes, picked up after.
+        let queued = std::thread::spawn({
+            let (endpoint, token) = (endpoint.clone(), token.clone());
+            move || {
+                let mut c = Client::connect(&endpoint, &token).unwrap();
+                c.call("queued", json!({}))
+            }
+        });
+        let call = next_call(&server);
+        server.revoke_token(scoped.id());
+        assert!(
+            !server.call_allowed(&call),
+            "a queued call of a revoked token"
+        );
+        call.reply(Err(RpcError::new(codes::UNAUTHORIZED, "revoked")));
+        let _ = queued.join().unwrap();
+
+        let err = Client::connect(&endpoint, &token).err().unwrap();
+        assert_eq!(err.code, codes::UNAUTHORIZED);
+        let err = open.call("vault.info", json!({})).unwrap_err();
+        assert_eq!(err.code, codes::UNAUTHORIZED);
+        assert!(server.try_recv().is_none(), "the app never saw it");
+        raw.get_mut()
+            .write_all(format!("{hello}\n").as_bytes())
+            .unwrap();
+        let mut line = String::new();
+        raw.read_line(&mut line).unwrap();
+        let (_, result) = protocol::parse_response(line.trim()).unwrap();
+        assert_eq!(result.unwrap_err().code, codes::UNAUTHORIZED);
+        // Revoking again is harmless; the others still work.
+        server.revoke_token(scoped.id());
+        for good in [server.token().to_owned(), other.token().to_owned()] {
+            let endpoint = endpoint.clone();
+            let c = std::thread::spawn(move || {
+                Client::connect(&endpoint, &good)
+                    .unwrap()
+                    .call("still", json!({}))
+                    .unwrap()
+            });
+            next_call(&server).reply(Ok(json!("ok")));
+            assert_eq!(c.join().unwrap(), json!("ok"));
+        }
+    }
+
+    /// A call held for the user is given up (and marked cancelled) when its token is taken
+    /// back, so a change the user approves later never runs.
+    #[test]
+    fn a_held_call_of_a_revoked_token_is_cancelled() {
+        let (server, woken) = running_server();
+        let scoped = server.mint_token("agent").unwrap();
+        let (endpoint, token) = (server.endpoint().to_owned(), scoped.token().to_owned());
+        let client = std::thread::spawn(move || {
+            Client::connect(&endpoint, &token)
+                .unwrap()
+                .call("note.append", json!({}))
+                .unwrap_err()
+        });
+        let call = next_call(&server);
+        call.hold();
+        let wakes = woken.load(Ordering::SeqCst);
+        server.revoke_token(scoped.id());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !call.is_cancelled() {
+            assert!(std::time::Instant::now() < deadline, "never cancelled");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(woken.load(Ordering::SeqCst) > wakes);
+        assert_eq!(client.join().unwrap().code, codes::UNAUTHORIZED);
     }
 
     #[test]

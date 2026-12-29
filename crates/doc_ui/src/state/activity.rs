@@ -182,6 +182,7 @@ pub struct ActivityRow {
 pub fn source_label(source: &ActivitySource) -> String {
     match source {
         ActivitySource::Panel { name } => clean_untrusted(name, MAX_NAME),
+        ActivitySource::PanelMcp { name } => panel_mcp_label(name),
         ActivitySource::Api { client } => {
             match client.as_deref().map(|c| clean_untrusted(c, MAX_NAME)) {
                 Some(c) if !c.is_empty() => format!("Terminal tool ({c})"),
@@ -193,10 +194,20 @@ pub fn source_label(source: &ActivitySource) -> String {
     }
 }
 
+/// The Agent panel's agent through the editor's tools: "Agent panel (Gemini CLI) via MCP".
+pub fn panel_mcp_label(name: &str) -> String {
+    let name = clean_untrusted(name, MAX_NAME);
+    if name.is_empty() {
+        "Agent panel via MCP".to_owned()
+    } else {
+        format!("Agent panel ({name}) via MCP")
+    }
+}
+
 /// The style a source is drawn in.
 pub fn source_kind(source: &ActivitySource) -> SourceKind {
     match source {
-        ActivitySource::Panel { .. } => SourceKind::Panel,
+        ActivitySource::Panel { .. } | ActivitySource::PanelMcp { .. } => SourceKind::Panel,
         ActivitySource::Api { .. } => SourceKind::Terminal,
         ActivitySource::User => SourceKind::You,
         ActivitySource::Unknown => SourceKind::Unknown,
@@ -634,6 +645,16 @@ mod tests {
         };
         assert_eq!(source_label(&panel), "Gemini CLI");
         assert_eq!(source_kind(&panel), SourceKind::Panel);
+        // Its calls through the editor's tools, named from their token: never "Terminal".
+        let tools = ActivitySource::PanelMcp {
+            name: "Gemini CLI".into(),
+        };
+        assert_eq!(source_label(&tools), "Agent panel (Gemini CLI) via MCP");
+        assert_eq!(source_kind(&tools), SourceKind::Panel);
+        assert_eq!(
+            source_label(&ActivitySource::PanelMcp { name: " ".into() }),
+            "Agent panel via MCP"
+        );
         assert_eq!(source_label(&ActivitySource::User), "You");
         assert_eq!(source_kind(&ActivitySource::User), SourceKind::You);
     }

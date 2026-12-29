@@ -64,9 +64,11 @@ pub const SETTLE: Duration = Duration::from_secs(1);
 pub const PRESS_GUARD: Duration = Duration::from_millis(500);
 /// Most of the Agent panel's agent's changes waiting at once.
 pub const MAX_WAITING_PANEL: usize = 20;
-/// Most changes waiting at once from one editor API client (by the name it gave).
+/// Most changes waiting at once from one editor API client: by the name it gave, or for a
+/// token the app made, by the token.
 pub const MAX_WAITING_PER_CLIENT: usize = 4;
-/// Most editor API changes waiting at once in all (each holds one of the API's connections).
+/// Most changes of the terminals' tools (the launch token's) waiting at once in all (each
+/// holds one of the API's connections).
 pub const MAX_WAITING_API: usize = 16;
 /// The largest text a proposed write may leave a note with: a larger one can't be shown
 /// for review, and isn't proposed.
@@ -92,6 +94,8 @@ pub enum ProposalOrigin {
         method: String,
         params: Value,
         client: Option<String>,
+        /// The id of the token the app made that asked with ([`doc_api::Call::scope_id`]).
+        scope: Option<u64>,
     },
     /// The Agent panel's agent's `fs/write_text_file`, not answered yet.
     Panel {
@@ -103,6 +107,18 @@ pub enum ProposalOrigin {
         /// The file's text when it asked (`None`: it didn't exist).
         base: Option<String>,
     },
+}
+
+/// Who asked for a change, as the limits on waiting changes count them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Asker<'a> {
+    /// The Agent panel's agent, through ACP.
+    Panel,
+    /// An editor API caller with a token the app made for it (the panel's agent's editor
+    /// tools): known by the token, never by the name it gives itself.
+    Token(u64),
+    /// An editor API caller with the launch token (a terminal's tool), by the name it gave.
+    Client(Option<&'a str>),
 }
 
 /// A change waiting for the user.
@@ -147,12 +163,14 @@ impl Proposal {
         matches!(self.origin, ProposalOrigin::Panel { .. })
     }
 
-    /// The editor API client that asked, by the name it gave (`None` for the panel's agent,
-    /// or a client that gave none).
-    fn client(&self) -> Option<&str> {
+    /// Who asked, as the limits on waiting changes count them.
+    fn asker(&self) -> Asker<'_> {
         match &self.origin {
-            ProposalOrigin::Api { client, .. } => client.as_deref(),
-            ProposalOrigin::Panel { .. } => None,
+            ProposalOrigin::Api {
+                scope: Some(id), ..
+            } => Asker::Token(*id),
+            ProposalOrigin::Api { client, .. } => Asker::Client(client.as_deref()),
+            ProposalOrigin::Panel { .. } => Asker::Panel,
         }
     }
 
@@ -412,12 +430,7 @@ impl AppState {
 
     /// Why a new change from `source` (an API `client`, or the panel's agent) can't wait for
     /// the user: too many are waiting from it already, or its text is too large to show.
-    fn proposal_limit(
-        &self,
-        panel: bool,
-        client: Option<&str>,
-        plan: &PlannedChange,
-    ) -> Option<&'static str> {
+    fn proposal_limit(&self, asker: Asker<'_>, plan: &PlannedChange) -> Option<&'static str> {
         if let PlannedChange::Write { before, after, .. } = plan
             && (after.len() > MAX_PROPOSED_BYTES
                 || before
@@ -427,12 +440,19 @@ impl AppState {
             return Some(TOO_LARGE_TO_REVIEW);
         }
         let items = &self.proposals.items;
-        let crowded = if panel {
-            items.iter().filter(|p| p.is_panel()).count() >= MAX_WAITING_PANEL
-        } else {
-            let api = items.iter().filter(|p| !p.is_panel());
-            api.clone().count() >= MAX_WAITING_API
-                || api.filter(|p| p.client() == client).count() >= MAX_WAITING_PER_CLIENT
+        let waiting = |asker: Asker<'_>| items.iter().filter(|p| p.asker() == asker).count();
+        let crowded = match asker {
+            Asker::Panel => waiting(Asker::Panel) >= MAX_WAITING_PANEL,
+            // A token the app made has its own few, whatever its caller calls itself, and
+            // takes none of the terminals' tools'.
+            Asker::Token(_) => waiting(asker) >= MAX_WAITING_PER_CLIENT,
+            Asker::Client(_) => {
+                let terminals = items
+                    .iter()
+                    .filter(|p| matches!(p.asker(), Asker::Client(_)))
+                    .count();
+                terminals >= MAX_WAITING_API || waiting(asker) >= MAX_WAITING_PER_CLIENT
+            }
         };
         crowded.then_some(TOO_MANY_WAITING)
     }
@@ -447,17 +467,22 @@ impl AppState {
             Ok(plan) if !plan.is_no_op() => plan,
             _ => return Some(call),
         };
-        if let Some(why) = self.proposal_limit(false, call.client.as_deref(), &plan) {
+        let asker = match call.scope_id() {
+            Some(id) => Asker::Token(id),
+            None => Asker::Client(call.client.as_deref()),
+        };
+        if let Some(why) = self.proposal_limit(asker, &plan) {
             call.reply(Err(not_approved_error(why)));
             return None;
         }
         call.hold();
-        let source = ActivitySource::api(call.client.as_deref());
+        let source = crate::state::api::api_source(&call);
         let request = call.method.clone();
         let origin = ProposalOrigin::Api {
             method: call.method.clone(),
             params: call.params.clone(),
             client: call.client.clone(),
+            scope: call.scope_id(),
             call: Some(call),
         };
         self.add_proposal(source, origin, request, plan, asked_at);
@@ -505,7 +530,7 @@ impl AppState {
             before: base.clone(),
             after: content.to_owned(),
         };
-        if let Some(why) = self.proposal_limit(true, None, &plan) {
+        if let Some(why) = self.proposal_limit(Asker::Panel, &plan) {
             let err = acp::Error::new(codes::NOT_APPROVED as i32, why);
             self.respond_agent_write(request_id.clone(), Err(err));
             return true;
@@ -889,6 +914,22 @@ impl AppState {
         }
     }
 
+    /// Withdraw the waiting changes whose token was taken back (the panel agent's editor
+    /// tools, when its session ended): nobody may answer them now.
+    pub(crate) fn withdraw_revoked_proposals(&mut self) {
+        let (revoked, rest): (Vec<Proposal>, Vec<Proposal>) =
+            std::mem::take(&mut self.proposals.items)
+                .into_iter()
+                .partition(|p| {
+                    matches!(&p.origin, ProposalOrigin::Api { call: Some(c), .. }
+                        if self.api_call_revoked(c))
+                });
+        self.proposals.items = rest;
+        for p in revoked {
+            self.finish_proposal(p, Outcome::Withdrawn(Withdrawal::AgentStopped));
+        }
+    }
+
     /// Withdraw every waiting change, answering each caller and logging each in the vault
     /// they were asked in: call before that vault closes (or the app quits).
     pub(crate) fn withdraw_all_proposals(&mut self, why: Withdrawal) {
@@ -937,6 +978,15 @@ impl AppState {
     /// Answer a proposal's request as `outcome` says, and log it. An applied change is
     /// logged as approved once it was made (after the agent's own entry for it).
     fn finish_proposal(&mut self, p: Proposal, outcome: Outcome) {
+        // Approved after its token was taken back: it isn't made, as if its caller had gone.
+        let outcome = match (&outcome, &p.origin) {
+            (Outcome::Applied, ProposalOrigin::Api { call: Some(c), .. })
+                if self.api_call_revoked(c) =>
+            {
+                Outcome::Withdrawn(Withdrawal::CallerGone)
+            }
+            _ => outcome,
+        };
         let id = p.id;
         let note = p.shown.note().to_path_buf();
         let user = ActivitySource::User;
@@ -965,12 +1015,13 @@ impl AppState {
                 call,
                 method,
                 params,
-                client,
+                client: _,
+                scope: _,
             } => {
                 let result = match &outcome {
                     Outcome::Applied => {
                         self.api_time = Some(asked_at);
-                        let result = self.api_call_as(client.as_deref(), &method, &params);
+                        let result = self.api_call_from(source.clone(), &method, &params);
                         self.api_time = None;
                         Some(result)
                     }
@@ -1607,6 +1658,47 @@ mod tests {
         assert_eq!(text_of(&s, "Plan.md"), "# Plan\n");
         assert_eq!(actions(&s), vec![ActivityAction::Withdrawn]);
         assert!(answer.try_recv().is_err(), "nobody to answer");
+    }
+
+    /// Changes asked with a token the app made are counted by the token, whatever names its
+    /// caller gives itself, and take none of the room the terminals' tools have.
+    #[test]
+    fn a_made_tokens_waiting_changes_are_counted_by_the_token() {
+        let (_dir, _logs, mut s) = asking_vault(&[("Plan.md", "# Plan\n")]);
+        let mut answers = Vec::new();
+        for n in 0..=MAX_WAITING_PER_CLIENT {
+            let (mut call, answer) = doc_api::Call::for_test_scoped(
+                "note.append",
+                json!({"note": "Plan", "text": format!("{n}")}),
+                "Agent panel via MCP",
+                7,
+            );
+            call.client = Some(format!("name {n}"));
+            assert!(s.propose_api_call(call).is_none());
+            answers.push(answer);
+        }
+        assert_eq!(s.proposals.len(), MAX_WAITING_PER_CLIENT);
+        let err = answers.pop().unwrap().try_recv().unwrap().unwrap_err();
+        assert_eq!(err.code, codes::NOT_APPROVED);
+        assert_eq!(err.message, TOO_MANY_WAITING);
+        assert!(
+            answers.iter().all(|a| a.try_recv().is_err()),
+            "the others wait"
+        );
+
+        // A terminal's tool still has its room, as does another token.
+        let (call, terminal) = api_call("note.append", json!({"note": "Plan", "text": "t"}));
+        assert!(s.propose_api_call(call).is_none());
+        assert!(terminal.try_recv().is_err(), "held");
+        let (call, other) = doc_api::Call::for_test_scoped(
+            "note.append",
+            json!({"note": "Plan", "text": "o"}),
+            "Agent panel via MCP",
+            8,
+        );
+        assert!(s.propose_api_call(call).is_none());
+        assert!(other.try_recv().is_err(), "held");
+        assert_eq!(s.proposals.len(), MAX_WAITING_PER_CLIENT + 2);
     }
 
     #[test]

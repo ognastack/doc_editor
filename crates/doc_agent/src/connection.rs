@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::acp;
 use crate::command::{AgentCommand, find_program};
+use crate::redact::{redact, redact_cut};
 
 /// Upper bound on one JSON-RPC message from the agent.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -46,6 +47,112 @@ pub const STRIPPED_ENV: &[&str] = &["DOC_EDITOR_ENDPOINT", "DOC_EDITOR_TOKEN"];
 type RpcResult = Result<Value, acp::Error>;
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// An MCP server the agent is given in `session/new`, which the agent starts itself over
+/// stdio (the transport every ACP v1 agent supports). Its `Debug` leaves the environment's
+/// values out, and they are never shown in what the agent reports (see [`AgentEvent`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct McpServerSpec {
+    /// The name the agent knows the server by.
+    pub name: String,
+    /// The server's executable: an absolute path.
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    /// Variables the agent sets for the server, and only for it: they reach neither the
+    /// agent's own environment nor its other tools.
+    pub env: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for McpServerSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<String> = self
+            .env
+            .iter()
+            .map(|(name, _)| format!("{name}=<redacted>"))
+            .collect();
+        f.debug_struct("McpServerSpec")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &env)
+            .finish()
+    }
+}
+
+impl McpServerSpec {
+    /// The server as `session/new` lists it.
+    fn to_acp(&self) -> acp::McpServer {
+        acp::McpServer::Stdio(
+            acp::McpServerStdio::new(self.name.clone(), self.command.clone())
+                .args(self.args.clone())
+                .env(
+                    self.env
+                        .iter()
+                        .map(|(k, v)| acp::EnvVariable::new(k.clone(), v.clone()))
+                        .collect(),
+                ),
+        )
+    }
+}
+
+/// The `session/new` request for a session in `cwd` with `servers`.
+///
+/// Every server here is a stdio one, which ACP v1 requires every agent to support: the
+/// agent's `mcpCapabilities` only advertise the other transports (`http`, `sse`), so they hold
+/// none of these back.
+fn new_session_request(cwd: &std::path::Path, servers: &[McpServerSpec]) -> Value {
+    let servers = servers.iter().map(McpServerSpec::to_acp).collect();
+    serde_json::to_value(acp::NewSessionRequest::new(cwd.to_path_buf()).mcp_servers(servers))
+        .unwrap_or(Value::Null)
+}
+
+/// `$value` with each of `$secrets` taken out of its text, through its JSON form (a macro:
+/// this crate names no serde trait). `None` when it can't be redacted: its JSON form can't be
+/// made, or the redacted form doesn't read back. Never the value with a secret in it.
+macro_rules! redact_json {
+    ($value:expr, $secrets:expr, $ty:ty) => {{
+        let value: $ty = $value;
+        match serde_json::to_string(&value) {
+            Ok(json) => {
+                let redacted = redact(json.clone(), $secrets);
+                if redacted == json {
+                    Some(value)
+                } else {
+                    serde_json::from_str::<$ty>(&redacted).ok()
+                }
+            }
+            Err(_) => None,
+        }
+    }};
+}
+
+/// The log line that stands in for an update with a secret that couldn't be taken out.
+const UNREDACTABLE_UPDATE: &str =
+    "An update from the agent was left out: it held a value of its tools' variables";
+
+/// `request` with only what is needed to answer it: which tool call it is about, and the
+/// answers, by id, with their names redacted.
+fn permission_without_details(
+    request: &acp::RequestPermissionRequest,
+    secrets: &[String],
+) -> acp::RequestPermissionRequest {
+    let fields = acp::ToolCallUpdateFields::new().title(
+        "The agent wants to run a tool (its details held a value of its tools' variables)"
+            .to_owned(),
+    );
+    let options = request
+        .options
+        .iter()
+        .map(|o| {
+            acp::PermissionOption::new(o.option_id.clone(), redact(o.name.clone(), secrets), o.kind)
+        })
+        .collect();
+    acp::RequestPermissionRequest::new(
+        request.session_id.clone(),
+        acp::ToolCallUpdate::new(request.tool_call.tool_call_id.clone(), fields),
+        options,
+    )
+}
+
 /// How to start an agent.
 pub struct SpawnOptions {
     pub command: AgentCommand,
@@ -57,6 +164,10 @@ pub struct SpawnOptions {
     pub env: Vec<(OsString, OsString)>,
     pub client_name: String,
     pub client_version: String,
+    /// MCP servers for the session (`session/new`'s `mcpServers`). The values of their
+    /// variables are kept out of every event (log lines, errors, the agent's messages, tool
+    /// calls and permission requests).
+    pub mcp_servers: Vec<McpServerSpec>,
     /// Called after every event so the UI can repaint.
     pub wake: Option<Wake>,
 }
@@ -80,8 +191,10 @@ pub enum AgentEvent {
         /// Agent accepts embedded file contents in prompts.
         embedded_context: bool,
     },
-    /// A session exists; prompts can be sent.
-    SessionReady,
+    /// A session exists; prompts can be sent. `mcp_servers` says how many of the MCP servers
+    /// asked for it has: all of them, or none when the agent refused the session with them
+    /// (it was then started without, and a [`AgentEvent::Log`] line says so).
+    SessionReady { mcp_servers: usize },
     /// The agent needs the user to sign in before a session can start.
     AuthRequired {
         methods: Vec<AuthMethodInfo>,
@@ -139,6 +252,8 @@ struct Shared {
     last_stderr: Mutex<Option<String>>,
     /// The host asked to stop the agent (the exit is expected, not a failure).
     stopped_by_user: AtomicBool,
+    /// Values never shown in events: those of the MCP servers' variables.
+    secrets: Vec<String>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -151,6 +266,7 @@ fn rpc_error(message: impl Into<String>) -> acp::Error {
 
 impl Shared {
     fn emit(&self, event: AgentEvent) {
+        let event = self.redacted(event);
         let _ = lock(&self.events).send(event);
         if !self.wake_pending.swap(true, Ordering::SeqCst)
             && let Some(wake) = &self.wake
@@ -161,6 +277,53 @@ impl Shared {
 
     fn is_dead(&self) -> bool {
         lock(&self.rpc).dead
+    }
+
+    /// `event` with the secrets taken out of its text: log lines, errors, and the agent's
+    /// messages and thoughts (an agent may repeat what its tools were started with).
+    fn redacted(&self, event: AgentEvent) -> AgentEvent {
+        if self.secrets.is_empty() {
+            return event;
+        }
+        let r = |text: String| redact(text, &self.secrets);
+        match event {
+            AgentEvent::Log(line) => AgentEvent::Log(r(line)),
+            AgentEvent::Failed(message) => AgentEvent::Failed(r(message)),
+            AgentEvent::Exited { message } => AgentEvent::Exited {
+                message: r(message),
+            },
+            AgentEvent::AuthRequired { methods, message } => AgentEvent::AuthRequired {
+                methods,
+                message: r(message),
+            },
+            AgentEvent::TurnEnded { stop_reason, error } => AgentEvent::TurnEnded {
+                stop_reason,
+                error: error.map(r),
+            },
+            // Everything an update shows (messages, thoughts, tool calls and their input and
+            // output, plans), and a permission request's card.
+            // One that can't be redacted is left out, or for a permission request, shown with
+            // what is needed to answer it only.
+            AgentEvent::Update(update) => {
+                match redact_json!(update, &self.secrets, acp::SessionUpdate) {
+                    Some(update) => AgentEvent::Update(update),
+                    None => AgentEvent::Log(UNREDACTABLE_UPDATE.into()),
+                }
+            }
+            AgentEvent::Request {
+                id,
+                request: acp::AgentRequest::RequestPermissionRequest(request),
+            } => {
+                let fallback = permission_without_details(&request, &self.secrets);
+                let request = redact_json!(request, &self.secrets, acp::RequestPermissionRequest)
+                    .unwrap_or(fallback);
+                AgentEvent::Request {
+                    id,
+                    request: acp::AgentRequest::RequestPermissionRequest(request),
+                }
+            }
+            other => other,
+        }
     }
 
     fn write_message(&self, message: &Value) -> io::Result<()> {
@@ -374,6 +537,11 @@ impl AgentHandle {
             wake_pending: AtomicBool::new(false),
             last_stderr: Mutex::new(None),
             stopped_by_user: AtomicBool::new(false),
+            secrets: opts
+                .mcp_servers
+                .iter()
+                .flat_map(|m| m.env.iter().map(|(_, v)| v.clone()))
+                .collect(),
         });
         let child = Arc::new(Mutex::new(Some(child)));
         let (cmd_tx, cmd_rx) = mpsc::channel();
@@ -408,11 +576,14 @@ impl AgentHandle {
                 let shared = Arc::clone(&shared);
                 let client = acp::Implementation::new(opts.client_name, opts.client_version)
                     .title("Doc Editor".to_string());
-                let cwd = opts.cwd;
+                let session = SessionSetup {
+                    cwd: opts.cwd,
+                    mcp_servers: opts.mcp_servers,
+                };
                 let program_name = opts.command.program.clone();
                 thread::Builder::new()
                     .name("acp-driver".into())
-                    .spawn(move || driver_loop(&shared, &cmd_rx, cwd, client, &program_name))?;
+                    .spawn(move || driver_loop(&shared, &cmd_rx, session, client, &program_name))?;
             }
             Ok(())
         })();
@@ -453,6 +624,7 @@ impl AgentHandle {
             wake_pending: AtomicBool::new(false),
             last_stderr: Mutex::new(None),
             stopped_by_user: AtomicBool::new(false),
+            secrets: Vec::new(),
         });
         Self {
             shared,
@@ -803,17 +975,41 @@ fn stderr_loop(shared: &Shared, stderr: impl Read) {
     loop {
         buf.clear();
         // Keep reading past an overlong line: closing stderr could kill the agent (SIGPIPE).
-        match read_capped_line(&mut reader, &mut buf, MAX_LOG_LINE * 4) {
+        let read = match read_capped_line(&mut reader, &mut buf, MAX_LOG_LINE * 4) {
             Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let text = String::from_utf8_lossy(buf.trim_ascii());
-        if !text.is_empty() {
-            let line: String = text.chars().take(MAX_LOG_LINE).collect();
+            Ok(read) => read,
+        };
+        if let Some(line) = stderr_line(&buf, read > buf.len(), &shared.secrets) {
             *lock(&shared.last_stderr) = Some(line.chars().take(300).collect());
             shared.emit(AgentEvent::Log(line));
         }
     }
+}
+
+/// The log line for `buf`, a line of stderr (`cut` when it was longer), without `secrets`.
+fn stderr_line(buf: &[u8], cut: bool, secrets: &[String]) -> Option<String> {
+    let text = String::from_utf8_lossy(buf.trim_ascii());
+    if text.is_empty() {
+        return None;
+    }
+    // The secrets go before the line is cut to its length, and what the cut while reading
+    // could have left of one at the end of a long line goes too.
+    let line = if cut {
+        redact_cut(text.into_owned(), secrets)
+    } else {
+        redact(text.into_owned(), secrets)
+    };
+    Some(line.chars().take(MAX_LOG_LINE).collect())
+}
+
+/// Whether `e` says the agent refused the request as it was (rather than failing at it).
+fn refused_request(e: &acp::Error) -> bool {
+    matches!(
+        e.code,
+        acp::ErrorCode::InvalidParams
+            | acp::ErrorCode::InvalidRequest
+            | acp::ErrorCode::MethodNotFound
+    )
 }
 
 fn auth_methods_info(methods: &[acp::AuthMethod], program: &str) -> Vec<AuthMethodInfo> {
@@ -833,13 +1029,24 @@ fn auth_methods_info(methods: &[acp::AuthMethod], program: &str) -> Vec<AuthMeth
         .collect()
 }
 
+/// What the session is started with.
+struct SessionSetup {
+    /// The vault root.
+    cwd: PathBuf,
+    mcp_servers: Vec<McpServerSpec>,
+}
+
 fn driver_loop(
     shared: &Shared,
     commands: &Receiver<DriverCmd>,
-    cwd: PathBuf,
+    session: SessionSetup,
     client: acp::Implementation,
     program: &str,
 ) {
+    let SessionSetup {
+        cwd,
+        mut mcp_servers,
+    } = session;
     // Once the connection is dead the reader reports the exit; the driver stays quiet so the
     // transcript shows one clear notice instead of a cascade of "agent exited" errors.
     let emit = |event: AgentEvent| {
@@ -893,17 +1100,17 @@ fn driver_loop(
     });
     let auth_methods = auth_methods_info(&init.auth_methods, program);
 
-    // 2. Session in the vault root, signing in first when the agent requires it.
-    let new_session = || {
-        serde_json::to_value(acp::NewSessionRequest::new(cwd.clone()).mcp_servers(Vec::new()))
-            .unwrap_or(Value::Null)
-    };
+    // 2. Session in the vault root with the MCP servers, signing in first when the agent
+    // requires it.
     loop {
-        match shared.call("session/new", new_session(), Some(SETUP_TIMEOUT)) {
+        let request = new_session_request(&cwd, &mcp_servers);
+        match shared.call("session/new", request, Some(SETUP_TIMEOUT)) {
             Ok(value) => match serde_json::from_value::<acp::NewSessionResponse>(value) {
                 Ok(resp) => {
                     *lock(&shared.session_id) = Some(resp.session_id);
-                    emit(AgentEvent::SessionReady);
+                    emit(AgentEvent::SessionReady {
+                        mcp_servers: mcp_servers.len(),
+                    });
                     break;
                 }
                 Err(e) => {
@@ -943,6 +1150,16 @@ fn driver_loop(
                         Err(_) => return,
                     }
                 }
+            }
+            // An agent that can't take the servers still gets a session, without them: they
+            // are an extra, never a reason the agent doesn't start. Only when it said so,
+            // though, not when it failed another way (it would fail again, or time out again).
+            Err(e) if !mcp_servers.is_empty() && !shared.is_dead() && refused_request(&e) => {
+                emit(AgentEvent::Log(format!(
+                    "The agent refused the session with MCP servers ({}); starting it without",
+                    e.message
+                )));
+                mcp_servers.clear();
             }
             Err(e) => {
                 emit(AgentEvent::Failed(format!(
@@ -1014,6 +1231,141 @@ mod tests {
         assert!(buf.len() <= 65);
     }
 
+    fn editor_tools() -> McpServerSpec {
+        McpServerSpec {
+            name: "doc-editor".into(),
+            command: PathBuf::from("/opt/doc-editor/doc"),
+            args: vec!["mcp".into()],
+            env: vec![
+                (
+                    "DOC_EDITOR_ENDPOINT".into(),
+                    "/run/doc-editor/api-1.sock".into(),
+                ),
+                ("DOC_EDITOR_TOKEN".into(), "0123456789abcdef".into()),
+            ],
+        }
+    }
+
+    /// `session/new` lists each server as ACP v1's stdio server: no `type`, the command, its
+    /// args, and its variables as name/value pairs; with none, an empty list.
+    #[test]
+    fn session_new_lists_the_mcp_servers() {
+        let cwd = std::env::temp_dir();
+        let request = new_session_request(&cwd, &[editor_tools()]);
+        assert_eq!(
+            request["mcpServers"],
+            json!([{
+                "name": "doc-editor",
+                "command": "/opt/doc-editor/doc",
+                "args": ["mcp"],
+                "env": [
+                    {"name": "DOC_EDITOR_ENDPOINT", "value": "/run/doc-editor/api-1.sock"},
+                    {"name": "DOC_EDITOR_TOKEN", "value": "0123456789abcdef"},
+                ],
+            }])
+        );
+        assert_eq!(request["cwd"], json!(cwd));
+        assert_eq!(new_session_request(&cwd, &[])["mcpServers"], json!([]));
+    }
+
+    /// The token is never in a server's `Debug`, nor in what the agent reports back.
+    #[test]
+    fn mcp_server_variables_are_kept_out_of_debug_and_events() {
+        let debug = format!("{:?}", editor_tools());
+        assert!(!debug.contains("0123456789abcdef"), "{debug}");
+        assert!(debug.contains("DOC_EDITOR_TOKEN=<redacted>"), "{debug}");
+    }
+
+    fn shared_with(secrets: &[&str]) -> (Shared, Receiver<AgentEvent>) {
+        let (event_tx, event_rx) = mpsc::channel();
+        let shared = Shared {
+            outgoing: Mutex::new(None),
+            next_id: AtomicI64::new(1),
+            rpc: Mutex::new(RpcState::default()),
+            prompting: AtomicBool::new(false),
+            session_id: Mutex::new(None),
+            events: Mutex::new(event_tx),
+            wake: None,
+            wake_pending: AtomicBool::new(false),
+            last_stderr: Mutex::new(None),
+            stopped_by_user: AtomicBool::new(false),
+            secrets: secrets.iter().map(|s| s.to_string()).collect(),
+        };
+        (shared, event_rx)
+    }
+
+    /// A stderr line longer than what is read of it, cut inside the token, keeps none of it,
+    /// even when the cut falls within the kept length (the blanks it starts with go).
+    #[test]
+    fn a_long_stderr_line_cut_inside_the_token_keeps_none_of_it() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let max = MAX_LOG_LINE * 4;
+        let mut line = " ".repeat(max - 20).into_bytes();
+        line.extend_from_slice(token.to_uppercase().as_bytes());
+        line.extend_from_slice(b" and more\n");
+        let mut r = io::Cursor::new(line);
+        let mut buf = Vec::new();
+        let read = read_capped_line(&mut r, &mut buf, max).unwrap();
+        assert!(read > buf.len());
+        let secrets = vec![token.to_owned()];
+        let logged = stderr_line(&buf, true, &secrets).unwrap();
+        assert_eq!(logged, "[redacted]");
+        // A whole line is only redacted.
+        let whole = format!("starting with {token}, ok");
+        assert_eq!(
+            stderr_line(whole.as_bytes(), false, &secrets).unwrap(),
+            "starting with [redacted], ok"
+        );
+    }
+
+    /// What can't be redacted never goes out with the secret in it: an update is left out,
+    /// a permission request keeps only what answering it needs.
+    #[test]
+    fn what_cant_be_redacted_is_left_out() {
+        // Taking the secret out leaves JSON that doesn't read back.
+        assert_eq!(redact_json!(1234u64, &["1234".to_owned()], u64), None);
+        assert_eq!(redact_json!(1234u64, &["99".to_owned()], u64), Some(1234));
+        let (shared, events) = shared_with(&["agent_message_chunk"]);
+        shared.emit(AgentEvent::Update(acp::SessionUpdate::AgentMessageChunk(
+            acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new("hello"))),
+        )));
+        match events.try_recv().unwrap() {
+            AgentEvent::Log(line) => assert_eq!(line, UNREDACTABLE_UPDATE),
+            other => panic!("{other:?}"),
+        }
+        let (shared, events) = shared_with(&["allow_once"]);
+        let request = acp::RequestPermissionRequest::new(
+            "s1",
+            acp::ToolCallUpdate::new(
+                "t1",
+                acp::ToolCallUpdateFields::new().title("Run allow_once".to_owned()),
+            ),
+            vec![acp::PermissionOption::new(
+                "yes",
+                "Allow (allow_once)",
+                acp::PermissionOptionKind::AllowOnce,
+            )],
+        );
+        shared.emit(AgentEvent::Request {
+            id: acp::RequestId::Number(7),
+            request: acp::AgentRequest::RequestPermissionRequest(request),
+        });
+        let seen = format!("{:?}", events.try_recv().unwrap());
+        assert!(!seen.contains("allow_once"), "{seen}");
+        assert!(seen.contains("\"s1\"") && seen.contains("\"t1\"") && seen.contains("\"yes\""));
+        assert!(seen.contains("Allow ([redacted])"), "{seen}");
+    }
+
+    #[test]
+    fn only_a_refusal_of_the_servers_starts_the_session_without_them() {
+        assert!(refused_request(&acp::Error::invalid_params()));
+        assert!(refused_request(&acp::Error::method_not_found()));
+        assert!(!refused_request(&rpc_error(
+            "agent did not answer `session/new` in time"
+        )));
+        assert!(!refused_request(&acp::Error::internal_error()));
+    }
+
     #[test]
     fn overlong_stderr_lines_are_cut_and_reading_goes_on() {
         let mut input = vec![b'x'; 100];
@@ -1037,6 +1389,7 @@ mod tests {
             env: Vec::new(),
             client_name: "test".into(),
             client_version: "0".into(),
+            mcp_servers: Vec::new(),
             wake: None,
         }
     }
@@ -1130,6 +1483,7 @@ mod tests {
             env: Vec::new(),
             client_name: "test".into(),
             client_version: "0".into(),
+            mcp_servers: Vec::new(),
             wake: None,
         })
         .unwrap();

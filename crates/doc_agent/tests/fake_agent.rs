@@ -3,9 +3,13 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use doc_agent::{AgentCommand, AgentEvent, AgentHandle, SpawnOptions, acp};
+use doc_agent::{AgentCommand, AgentEvent, AgentHandle, McpServerSpec, SpawnOptions, acp};
 
 fn spawn(cwd: &Path, env: Vec<(&str, &str)>) -> AgentHandle {
+    spawn_with_mcp(cwd, env, Vec::new())
+}
+
+fn spawn_with_mcp(cwd: &Path, env: Vec<(&str, &str)>, mcp: Vec<McpServerSpec>) -> AgentHandle {
     AgentHandle::spawn(SpawnOptions {
         command: AgentCommand::new(env!("CARGO_BIN_EXE_doc-agent-fake"), Vec::<String>::new()),
         cwd: cwd.to_path_buf(),
@@ -13,6 +17,7 @@ fn spawn(cwd: &Path, env: Vec<(&str, &str)>) -> AgentHandle {
         env: env.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
         client_name: "doc-editor-test".into(),
         client_version: "0.0.0".into(),
+        mcp_servers: mcp,
         wake: None,
     })
     .expect("spawn fake agent")
@@ -69,7 +74,7 @@ fn ready<'a>(h: &'a AgentHandle) -> Events<'a> {
         }
         _ => unreachable!(),
     }
-    ev.wait_for(|e| matches!(e, AgentEvent::SessionReady));
+    ev.wait_for(|e| matches!(e, AgentEvent::SessionReady { .. }));
     ev
 }
 
@@ -252,7 +257,7 @@ fn agents_requiring_sign_in_start_after_authenticate() {
     }
     assert!(!h.prompt(text("too early")));
     h.authenticate("fake-login");
-    ev.wait_for(|e| matches!(e, AgentEvent::SessionReady));
+    ev.wait_for(|e| matches!(e, AgentEvent::SessionReady { .. }));
     assert!(h.prompt(text("hi")));
     ev.wait_for(|e| is_chunk(e, "ECHO:hi"));
 }
@@ -267,9 +272,175 @@ fn missing_programs_fail_to_spawn_with_a_clear_error() {
         env: Vec::new(),
         client_name: "t".into(),
         client_version: "0".into(),
+        mcp_servers: Vec::new(),
         wake: None,
     })
     .err()
     .expect("spawn must fail");
     assert!(err.to_string().contains("was not found on PATH"));
+}
+
+/// The editor's own tools, as the Agent panel passes them (the token is made up).
+fn editor_tools() -> McpServerSpec {
+    McpServerSpec {
+        name: "doc-editor".into(),
+        command: "/opt/doc-editor/doc".into(),
+        args: vec!["mcp".into()],
+        env: vec![
+            (
+                "DOC_EDITOR_ENDPOINT".into(),
+                "/run/doc-editor/api-test.sock".into(),
+            ),
+            ("DOC_EDITOR_TOKEN".into(), "f00dfeedf00dfeedf00dfeed".into()),
+        ],
+    }
+}
+
+/// The text of the agent's next message chunk.
+fn next_chunk(ev: &mut Events<'_>) -> String {
+    match ev.wait_for(|e| {
+        matches!(
+            e,
+            AgentEvent::Update(acp::SessionUpdate::AgentMessageChunk(_))
+        )
+    }) {
+        AgentEvent::Update(acp::SessionUpdate::AgentMessageChunk(c)) => match c.content {
+            acp::ContentBlock::Text(t) => t.text,
+            other => panic!("not text: {other:?}"),
+        },
+        _ => unreachable!(),
+    }
+}
+
+/// `session/new` carries the MCP servers the host asked for, as the agent reads them: a stdio
+/// server with its command, `["mcp"]` and the variables; without any, an empty list.
+#[test]
+fn session_new_carries_the_mcp_servers() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let record = dir.path().join("servers.json");
+    let h = spawn_with_mcp(
+        dir.path(),
+        vec![("FAKE_AGENT_RECORD", record.to_str().unwrap())],
+        vec![editor_tools()],
+    );
+    let mut ev = Events::new(&h);
+    match ev.wait_for(|e| matches!(e, AgentEvent::SessionReady { .. })) {
+        AgentEvent::SessionReady { mcp_servers } => assert_eq!(mcp_servers, 1),
+        _ => unreachable!(),
+    }
+    let servers: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    assert_eq!(
+        servers,
+        serde_json::json!([{
+            "name": "doc-editor",
+            "command": "/opt/doc-editor/doc",
+            "args": ["mcp"],
+            "env": [
+                {"name": "DOC_EDITOR_ENDPOINT", "value": "/run/doc-editor/api-test.sock"},
+                {"name": "DOC_EDITOR_TOKEN", "value": "f00dfeedf00dfeedf00dfeed"},
+            ],
+        }])
+    );
+    // What the agent says of them back has the values taken out.
+    assert!(h.prompt(text("mcp")));
+    let said = next_chunk(&mut ev);
+    assert!(
+        said.contains(r#"{"name":"DOC_EDITOR_TOKEN","value":"[redacted]"}"#),
+        "{said}"
+    );
+
+    let h = spawn(dir.path(), vec![]);
+    let mut ev = Events::new(&h);
+    match ev.wait_for(|e| matches!(e, AgentEvent::SessionReady { .. })) {
+        AgentEvent::SessionReady { mcp_servers } => assert_eq!(mcp_servers, 0),
+        _ => unreachable!(),
+    }
+    assert!(h.prompt(text("mcp")));
+    assert_eq!(next_chunk(&mut ev), "MCP:[]");
+}
+
+/// An agent that refuses a session with MCP servers still starts, without them, and the log
+/// says so (without the token).
+#[test]
+fn an_agent_that_refuses_mcp_servers_starts_without_them() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let h = spawn_with_mcp(
+        dir.path(),
+        vec![("FAKE_AGENT_REJECT_MCP", "1")],
+        vec![editor_tools()],
+    );
+    let mut ev = Events::new(&h);
+    let note = ev.wait_for(|e| matches!(e, AgentEvent::Log(l) if l.contains("MCP servers")));
+    assert!(!format!("{note:?}").contains("f00dfeed"));
+    match ev.wait_for(|e| matches!(e, AgentEvent::SessionReady { .. })) {
+        AgentEvent::SessionReady { mcp_servers } => assert_eq!(mcp_servers, 0),
+        _ => unreachable!(),
+    }
+    assert!(h.prompt(text("mcp")));
+    assert_eq!(next_chunk(&mut ev), "MCP:[]");
+}
+
+/// An agent that fails a session with servers some other way than refusing them doesn't get
+/// one without: it would fail again (or keep the user waiting again, when it timed out).
+#[test]
+fn an_agent_that_fails_with_mcp_servers_is_not_retried_without_them() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let h = spawn_with_mcp(
+        dir.path(),
+        vec![("FAKE_AGENT_REJECT_MCP", "internal")],
+        vec![editor_tools()],
+    );
+    let mut ev = Events::new(&h);
+    match ev.wait_for(|e| matches!(e, AgentEvent::Failed(_) | AgentEvent::SessionReady { .. })) {
+        AgentEvent::Failed(message) => assert!(message.contains("session"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!ev.seen.join("\n").contains("starting it without"));
+}
+
+/// The token said over several chunks, in capitals, isn't in the transcript once they join.
+#[test]
+fn a_token_split_over_chunks_never_shows_in_the_transcript() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let h = spawn_with_mcp(dir.path(), vec![], vec![editor_tools()]);
+    let mut ev = ready(&h);
+    let mut transcript = doc_agent::Transcript::default();
+    for (_, value) in &editor_tools().env {
+        transcript.add_secret(value.clone());
+    }
+    assert!(h.prompt(text("mcp-leak-split")));
+    let mut chunks = 0;
+    loop {
+        match ev.wait_for(|_| true) {
+            AgentEvent::Update(update) => {
+                chunks += 1;
+                transcript.apply_update(update);
+            }
+            AgentEvent::TurnEnded { .. } => break,
+            _ => {}
+        }
+    }
+    assert!(chunks >= 4, "{chunks}");
+    let shown = format!("{:?}", transcript.items);
+    assert!(!shown.to_lowercase().contains("f00dfeed"), "{shown}");
+    assert!(shown.contains("TOKEN:[redacted]"), "{shown}");
+}
+
+/// What the agent repeats of its tools' variables (in a message, on stderr) reaches the host
+/// with the values taken out.
+#[test]
+fn the_token_never_reaches_the_host_in_what_the_agent_says() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let h = spawn_with_mcp(dir.path(), vec![], vec![editor_tools()]);
+    let mut ev = ready(&h);
+    assert!(h.prompt(text("mcp-leak")));
+    ev.wait_for(|e| matches!(e, AgentEvent::TurnEnded { .. }));
+    let seen = ev.seen.join("\n");
+    assert!(!seen.contains("f00dfeed"), "{seen}");
+    assert!(!seen.contains("api-test.sock"), "{seen}");
+    assert!(seen.contains("LEAK:[redacted] [redacted]"), "{seen}");
+    assert!(seen.contains("Run with [redacted] [redacted]"), "{seen}");
+    let log = AgentEvent::Log("starting tools with [redacted] [redacted]".into());
+    assert!(seen.contains(&format!("{log:?}")), "{seen}");
 }

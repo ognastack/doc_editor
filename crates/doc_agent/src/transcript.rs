@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::acp;
 use crate::changes::{LineStats, line_stats};
+use crate::redact::redact;
 
 /// Longest tool output kept in the transcript.
 const MAX_TOOL_TEXT: usize = 2000;
@@ -107,6 +108,44 @@ pub enum TranscriptItem {
 #[derive(Debug, Clone, Default)]
 pub struct Transcript {
     pub items: Vec<TranscriptItem>,
+    /// Values never shown: what the agent's tools were started with ([`Transcript::add_secret`]).
+    secrets: Vec<String>,
+}
+
+/// Most secrets a transcript keeps (the latest).
+const MAX_SECRETS: usize = 16;
+
+fn scrub_tool(t: &mut ToolEntry, secrets: &[String]) {
+    t.title = redact(std::mem::take(&mut t.title), secrets);
+    if let Some(output) = &mut t.output {
+        *output = redact(std::mem::take(output), secrets);
+    }
+}
+
+/// `item`'s text, all of it the agent sent, without `secrets`.
+fn scrub(item: &mut TranscriptItem, secrets: &[String]) {
+    let r = |text: &mut String| {
+        if !text.is_empty() {
+            *text = redact(std::mem::take(text), secrets);
+        }
+    };
+    match item {
+        // What the user typed is theirs.
+        TranscriptItem::User { .. } => {}
+        TranscriptItem::Agent { text } | TranscriptItem::Thought { text } => r(text),
+        TranscriptItem::Notice { text, .. } => r(text),
+        TranscriptItem::Tool(t) => scrub_tool(t, secrets),
+        TranscriptItem::Plan(items) => items.iter_mut().for_each(|i| r(&mut i.content)),
+        TranscriptItem::Permission(p) => {
+            r(&mut p.title);
+            p.raw_input.iter_mut().for_each(r);
+            for d in &mut p.diffs {
+                d.old.iter_mut().for_each(r);
+                d.new.iter_mut().for_each(r);
+            }
+            p.choices.iter_mut().for_each(|c| r(&mut c.name));
+        }
+    }
 }
 
 /// Render a content block as transcript text.
@@ -318,8 +357,49 @@ impl Transcript {
         })
     }
 
+    /// Never show `secret` (in any ASCII case), even split over the chunks of a message, from
+    /// now on: the transcript's text the agent sends is redacted once joined.
+    pub fn add_secret(&mut self, secret: impl Into<String>) {
+        let secret = secret.into();
+        if secret.is_empty() || self.secrets.contains(&secret) {
+            return;
+        }
+        if self.secrets.len() == MAX_SECRETS {
+            self.secrets.remove(0);
+        }
+        self.secrets.push(secret);
+    }
+
+    /// Redact the last item and the tool call `tool` (what an update changed).
+    fn scrub_changed(&mut self, tool: Option<&str>) {
+        if self.secrets.is_empty() {
+            return;
+        }
+        let secrets = std::mem::take(&mut self.secrets);
+        if let Some(last) = self.items.last_mut() {
+            scrub(last, &secrets);
+        }
+        if let Some(id) = tool
+            && let Some(entry) = self.tool_mut(id)
+        {
+            scrub_tool(entry, &secrets);
+        }
+        self.secrets = secrets;
+    }
+
     /// Fold one streamed session update into the transcript.
     pub fn apply_update(&mut self, update: acp::SessionUpdate) {
+        let tool = match &update {
+            acp::SessionUpdate::ToolCall(call) => Some(call.tool_call_id.to_string()),
+            acp::SessionUpdate::ToolCallUpdate(u) => Some(u.tool_call_id.to_string()),
+            _ => None,
+        };
+        self.apply(update);
+        self.scrub_changed(tool.as_deref());
+        self.trim();
+    }
+
+    fn apply(&mut self, update: acp::SessionUpdate) {
         match update {
             acp::SessionUpdate::AgentMessageChunk(chunk) => {
                 let text = block_text(&chunk.content);
@@ -421,7 +501,6 @@ impl Transcript {
             // Echoed user messages, mode/command/usage updates: not shown.
             _ => {}
         }
-        self.trim();
     }
 
     /// Keep the transcript bounded: drop the oldest entries, never an open permission prompt.
@@ -506,6 +585,7 @@ impl Transcript {
             choices,
             resolved: None,
         }));
+        self.scrub_changed(None);
         self.trim();
     }
 
@@ -589,6 +669,72 @@ mod tests {
 
     fn text_chunk(t: &str) -> acp::ContentChunk {
         acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new(t)))
+    }
+
+    /// A secret split over a message's chunks, in capitals, is taken out once they join; and
+    /// so in thoughts, tool calls and permission cards.
+    #[test]
+    fn a_secret_split_over_chunks_is_taken_out_once_joined() {
+        let token = "f00dfeedf00dfeedf00dfeedf00dfeed";
+        let mut tr = Transcript::default();
+        tr.add_secret(token);
+        tr.add_secret("");
+        let upper = token.to_uppercase();
+        let parts = [
+            "My token is ",
+            &upper[..5],
+            &upper[5..17],
+            &upper[17..30],
+            &upper[30..],
+            "!",
+        ];
+        for part in parts {
+            tr.apply_update(acp::SessionUpdate::AgentMessageChunk(text_chunk(part)));
+        }
+        assert_eq!(
+            tr.items[0],
+            TranscriptItem::Agent {
+                text: "My token is [redacted]!".into()
+            }
+        );
+        for part in [&token[..10], &token[10..]] {
+            tr.apply_update(acp::SessionUpdate::AgentThoughtChunk(text_chunk(part)));
+        }
+        assert_eq!(
+            tr.items[1],
+            TranscriptItem::Thought {
+                text: "[redacted]".into()
+            }
+        );
+        tr.apply_update(acp::SessionUpdate::ToolCall(acp::ToolCall::new(
+            "t1",
+            format!("Run with {upper}"),
+        )));
+        tr.apply_update(acp::SessionUpdate::AgentMessageChunk(text_chunk("ok")));
+        tr.apply_update(acp::SessionUpdate::ToolCallUpdate(
+            acp::ToolCallUpdate::new(
+                "t1",
+                acp::ToolCallUpdateFields::new()
+                    .content(vec![acp::ToolCallContent::from(format!("echo {token}"))]),
+            ),
+        ));
+        let tool = tr.tool_mut("t1").unwrap().clone();
+        assert_eq!(tool.title, "Run with [redacted]");
+        assert_eq!(tool.output.as_deref(), Some("echo [redacted]"));
+        let req = acp::RequestPermissionRequest::new(
+            "s",
+            acp::ToolCallUpdate::new(
+                "t2",
+                acp::ToolCallUpdateFields::new()
+                    .title(format!("Use {upper}"))
+                    .raw_input(serde_json::json!({ "token": upper })),
+            ),
+            vec![],
+        );
+        tr.push_permission(acp::RequestId::Number(1), &req);
+        let shown = format!("{:?}", tr.items);
+        assert!(!shown.to_lowercase().contains("f00dfeed"), "{shown}");
+        assert!(shown.contains("Use [redacted]"), "{shown}");
     }
 
     #[test]

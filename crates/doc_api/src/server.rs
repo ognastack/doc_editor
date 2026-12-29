@@ -3,11 +3,21 @@
 //! One thread accepts; each connection gets a thread that reads requests one at a time,
 //! passes them to the app through a channel (waking it), and writes the answer back. The app
 //! answers on its own thread, so requests see and change exactly what the user sees.
+//!
+//! Besides the token it made at launch (for the user's own shells), the server can make a
+//! token for one client ([`Server::mint_token`]), such as the Agent panel's agent, and take
+//! it back ([`Server::revoke_token`]): from then on `hello` with it is refused, and so is the
+//! next request on any connection that said hello with it. Calls made with such a token carry
+//! the name the app gave it ([`Call::scope`]), which, unlike the name a client gives itself
+//! in `hello`, the client can't choose.
 
+use std::collections::HashMap;
+use std::fmt;
 use std::io::{self, BufReader, Read, Write};
-use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::prelude::*;
@@ -47,6 +57,12 @@ pub struct Call {
     /// The name the connection gave in `hello`'s optional `client` (`doc`, `doc mcp`), if
     /// any. Self-declared, so only informational: any program with the token may say anything.
     pub client: Option<String>,
+    /// The name the app gave the token this call was made with, when it was one the app made
+    /// for a single client ([`Server::mint_token`]); `None` for the launch token. Set by the
+    /// app, so it can be trusted, unlike [`Call::client`].
+    pub scope: Option<String>,
+    /// The id of that token.
+    scope_id: Option<u64>,
     reply: SyncSender<Result<Value, RpcError>>,
     cancelled: Arc<AtomicBool>,
     held: Arc<AtomicBool>,
@@ -84,6 +100,8 @@ impl Call {
                 method: method.to_owned(),
                 params,
                 client: None,
+                scope: None,
+                scope_id: None,
                 reply,
                 cancelled: Arc::new(AtomicBool::new(false)),
                 held: Arc::new(AtomicBool::new(false)),
@@ -91,6 +109,89 @@ impl Call {
             rx,
         )
     }
+
+    /// [`Call::for_test`] for a call made with a token the app made for one client, named
+    /// `scope`, whose id is `scope_id`.
+    pub fn for_test_scoped(
+        method: &str,
+        params: Value,
+        scope: &str,
+        scope_id: u64,
+    ) -> (Call, Receiver<Result<Value, RpcError>>) {
+        let (mut call, rx) = Call::for_test(method, params);
+        call.scope = Some(scope.to_owned());
+        call.scope_id = Some(scope_id);
+        (call, rx)
+    }
+
+    /// The id of the token the app made that the call was made with ([`ScopedToken::id`]);
+    /// `None` for the launch token. Unique in the process, whichever server made it.
+    pub fn scope_id(&self) -> Option<u64> {
+        self.scope_id
+    }
+}
+
+/// The next [`ScopedToken`] id. Process-wide, so a call from one server never passes for a
+/// call with a token of another (a later one, once a vault is closed and another opened).
+static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
+
+/// A token the app made for one client ([`Server::mint_token`]). It is good until
+/// [`Server::revoke_token`] takes it back, or the server stops. Its `Debug` leaves the token
+/// out, so it never reaches a log by accident.
+pub struct ScopedToken {
+    id: u64,
+    token: String,
+}
+
+impl ScopedToken {
+    /// Its id, to take it back with.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The token itself, for the one client it is for.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+impl fmt::Debug for ScopedToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScopedToken")
+            .field("id", &self.id)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// A token made for one client: the token, and the name its calls carry.
+struct Scope {
+    token: String,
+    label: String,
+}
+
+/// The tokens made for one client each, by id.
+type Scopes = Arc<Mutex<HashMap<u64, Scope>>>;
+
+fn lock_scopes(scopes: &Scopes) -> std::sync::MutexGuard<'_, HashMap<u64, Scope>> {
+    scopes.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the token made for one client with id `id` is still good.
+fn scope_live(scopes: &Scopes, id: u64) -> bool {
+    lock_scopes(scopes).contains_key(&id)
+}
+
+/// The token made for one client that `given` is, if any: its id and name. Every token is
+/// compared (in constant time), so how long it takes says nothing about which matched.
+fn scope_for(scopes: &Scopes, given: &str) -> Option<(u64, String)> {
+    let mut found = None;
+    for (id, scope) in lock_scopes(scopes).iter() {
+        if tokens_match(given, &scope.token) {
+            found = Some((*id, scope.label.clone()));
+        }
+    }
+    found
 }
 
 /// The listening server. Dropping it stops accepting connections.
@@ -99,6 +200,7 @@ pub struct Server {
     token: String,
     calls: Receiver<Call>,
     stop: Arc<AtomicBool>,
+    scopes: Scopes,
 }
 
 impl Server {
@@ -116,9 +218,11 @@ impl Server {
         let (tx, calls) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let open = Arc::new(AtomicUsize::new(0));
+        let scopes: Scopes = Arc::default();
         {
             let token = token.clone();
             let stop = stop.clone();
+            let scopes = scopes.clone();
             std::thread::Builder::new()
                 .name("doc-api-accept".into())
                 .spawn(move || {
@@ -137,11 +241,16 @@ impl Server {
                         // Frees the slot when the connection ends, even by a panic.
                         let slot = Slot::take(&open);
                         let (tx, token, wake) = (tx.clone(), token.clone(), wake.clone());
+                        let scopes = scopes.clone();
                         let _ = std::thread::Builder::new()
                             .name("doc-api-conn".into())
                             .spawn(move || {
                                 let _slot = slot;
-                                let _ = serve(conn, &tx, &token, &wake);
+                                let auth = Auth {
+                                    token: &token,
+                                    scopes: &scopes,
+                                };
+                                let _ = serve(conn, &tx, &auth, &wake);
                             });
                     }
                 })?;
@@ -151,7 +260,38 @@ impl Server {
             token,
             calls,
             stop,
+            scopes,
         })
+    }
+
+    /// Make a token for one client, whose calls carry `label` ([`Call::scope`]). It works
+    /// alongside the launch token, until [`Server::revoke_token`] takes it back.
+    pub fn mint_token(&self, label: &str) -> io::Result<ScopedToken> {
+        let token = new_token()?;
+        let id = NEXT_SCOPE.fetch_add(1, Ordering::Relaxed);
+        lock_scopes(&self.scopes).insert(
+            id,
+            Scope {
+                token: token.clone(),
+                label: label.to_owned(),
+            },
+        );
+        Ok(ScopedToken { id, token })
+    }
+
+    /// Take back a token [`Server::mint_token`] made: `hello` with it is refused from now on,
+    /// and so is the next request on a connection that said hello with it; a call of its
+    /// still waiting for an answer is given up (and marked cancelled). Taking back one that
+    /// is gone already does nothing.
+    pub fn revoke_token(&self, id: u64) {
+        lock_scopes(&self.scopes).remove(&id);
+    }
+
+    /// Whether `call` may still run: it was made with the launch token, or with a token made
+    /// for one client that hasn't been taken back since. (A call can be waiting in the queue
+    /// when its token is taken back.)
+    pub fn call_allowed(&self, call: &Call) -> bool {
+        call.scope_id.is_none_or(|id| scope_live(&self.scopes, id))
     }
 
     /// Where clients connect (a socket path, or a pipe name on Windows).
@@ -234,8 +374,22 @@ impl Read for ConnReader<'_> {
     }
 }
 
+/// What a connection checks `hello`'s token against.
+struct Auth<'a> {
+    /// The launch token.
+    token: &'a str,
+    /// The tokens made for one client each.
+    scopes: &'a Scopes,
+}
+
+/// What a connection that said hello with a token made for one client keeps of it.
+struct ConnScope {
+    id: u64,
+    label: String,
+}
+
 /// Serve one connection until it closes.
-fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Result<()> {
+fn serve(conn: Stream, calls: &Sender<Call>, auth: &Auth<'_>, wake: &Wake) -> io::Result<()> {
     // Until `hello`, a connection gets a short line and (where possible) a few seconds.
     let mut reader = BufReader::new(ConnReader {
         conn: &conn,
@@ -246,6 +400,7 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
     let mut send = &conn;
     let mut authorized = false;
     let mut client: Option<String> = None;
+    let mut scope: Option<ConnScope> = None;
     loop {
         let line = if authorized {
             read_line(&mut reader)?
@@ -273,15 +428,29 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
         };
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
-        let answer = if method == "hello" {
+        // Its token was taken back: nothing more, not even a repeated hello.
+        let revoked = scope
+            .as_ref()
+            .is_some_and(|s| !scope_live(auth.scopes, s.id));
+        let answer = if revoked {
+            Err(RpcError::new(codes::UNAUTHORIZED, "this token was revoked"))
+        } else if method == "hello" {
             let given = params.get("token").and_then(Value::as_str).unwrap_or("");
-            if authorized || tokens_match(given, token) {
+            let matched = if authorized {
+                None
+            } else if tokens_match(given, auth.token) {
+                Some(None)
+            } else {
+                scope_for(auth.scopes, given).map(Some)
+            };
+            if authorized || matched.is_some() {
                 if !authorized {
                     reader.get_mut().deadline = None;
                     let _ = conn.set_recv_timeout(None);
                     // The name is the first hello's: a repeated hello answers the same but
                     // can't rename the connection mid-way.
                     client = client_name(&params);
+                    scope = matched.flatten().map(|(id, label)| ConnScope { id, label });
                 }
                 authorized = true;
                 Ok(json!({ "server": "doc-editor", "protocol": PROTOCOL_VERSION }))
@@ -296,7 +465,15 @@ fn serve(conn: Stream, calls: &Sender<Call>, token: &str, wake: &Wake) -> io::Re
         } else if method.is_empty() {
             Err(RpcError::new(codes::INVALID_REQUEST, "no method"))
         } else {
-            ask_app(calls, wake, method, params, client.clone(), &mut || {
+            let request = Request {
+                method,
+                params,
+                client: client.clone(),
+                scope: scope.as_ref().map(|s| (s.id, s.label.clone())),
+            };
+            let scope_id = scope.as_ref().map(|s| s.id);
+            let revoked = || scope_id.is_some_and(|id| !scope_live(auth.scopes, id));
+            ask_app(calls, wake, request, &revoked, &mut || {
                 client_connected(&mut reader)
             })
         };
@@ -363,16 +540,25 @@ fn client_connected(reader: &mut BufReader<ConnReader<'_>>) -> bool {
     connected
 }
 
+/// A request for the app, as a connection read it.
+struct Request<'a> {
+    method: &'a str,
+    params: Value,
+    /// The name the client gave in `hello`.
+    client: Option<String>,
+    /// The id and name of the token made for one client it said hello with, if it was one.
+    scope: Option<(u64, String)>,
+}
+
 /// Hand a request to the app and wait for its answer: up to [`ANSWER_TIMEOUT`], or
 /// [`HELD_ANSWER_TIMEOUT`] once the app holds it for the user, while `connected` says the
-/// client is still there. A call given up on is marked cancelled (and the app woken to see
-/// it), so the app never runs it late.
+/// client is still there and `revoked` says its token is still good. A call given up on is
+/// marked cancelled (and the app woken to see it), so the app never runs it late.
 fn ask_app(
     calls: &Sender<Call>,
     wake: &Wake,
-    method: &str,
-    params: Value,
-    client: Option<String>,
+    request: Request<'_>,
+    revoked: &dyn Fn() -> bool,
     connected: &mut dyn FnMut() -> bool,
 ) -> Result<Value, RpcError> {
     let unavailable = || RpcError::new(codes::UNAVAILABLE, "the editor is not answering");
@@ -381,9 +567,11 @@ fn ask_app(
     let held = Arc::new(AtomicBool::new(false));
     calls
         .send(Call {
-            method: method.to_owned(),
-            params,
-            client,
+            method: request.method.to_owned(),
+            params: request.params,
+            client: request.client,
+            scope_id: request.scope.as_ref().map(|(id, _)| *id),
+            scope: request.scope.map(|(_, label)| label),
             reply,
             cancelled: cancelled.clone(),
             held: held.clone(),
@@ -412,6 +600,11 @@ fn ask_app(
             Ok(result) => return result,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err(unavailable()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                if revoked() {
+                    // The app may still have it; it won't run it now.
+                    let _ = give_up();
+                    return Err(RpcError::new(codes::UNAUTHORIZED, "this token was revoked"));
+                }
                 if is_held && !connected() {
                     return Err(give_up());
                 }

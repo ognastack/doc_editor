@@ -219,6 +219,13 @@ impl AppState {
         // Their shells (and anything they left running) hold the API's token: stop that
         // server, so they can't reach the next vault. The next terminal starts a new one.
         self.api = None;
+        // A call taken from it and put off is its too: it may not run in the next vault.
+        if let Some(call) = self.api_deferred.take() {
+            call.reply(Err(doc_api::RpcError::new(
+                doc_api::codes::UNAVAILABLE,
+                "The vault was closed",
+            )));
+        }
         self.palette.mode = None;
         self.find.matches.clear();
         self.find.past_last = None;

@@ -7,10 +7,19 @@
 //! - `slow`: wait until `session/cancel` arrives, then end the turn as cancelled;
 //! - `crash`: exit mid-turn with status 3;
 //! - `hang`: close stdout and keep running for 30 s (a CLI stuck during exit);
+//! - `mcp`: reply with the `mcpServers` that `session/new` was given, as JSON (the host takes
+//!   the variables' values out of what it is told: `FAKE_AGENT_RECORD=<file>`, or the
+//!   arguments `--record <file>`, has them written to that file as well);
+//! - `mcp-call <tool> <json arguments>`: start the first MCP server as `session/new` said
+//!   (its command, args and variables), call the tool, and reply with its result as JSON;
+//! - `mcp-leak-split`: say the editor tools' token in capitals, over several chunks;
+//! - `mcp-leak`: say, show in a tool call, and print to stderr the values of the first MCP
+//!   server's variables (as a careless agent might);
 //! - anything else: echo it back.
 //!
 //! Set `FAKE_AGENT_REQUIRE_AUTH=1` to make `session/new` fail with `auth_required` until
-//! `authenticate` succeeds.
+//! `authenticate` succeeds, and `FAKE_AGENT_REJECT_MCP=1` to refuse a `session/new` that
+//! has MCP servers (`=internal` to fail it instead, as an agent whose servers didn't start).
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -25,6 +34,8 @@ struct Agent {
     session: Option<String>,
     authed: bool,
     cancelled: bool,
+    /// What `session/new` was given.
+    mcp_servers: Vec<acp::McpServer>,
 }
 
 fn send(message: &Value) {
@@ -193,6 +204,47 @@ impl Agent {
                 std::thread::sleep(std::time::Duration::from_secs(30));
                 std::process::exit(0);
             }
+            "mcp" => {
+                let servers = serde_json::to_string(&self.mcp_servers).unwrap();
+                self.say(&format!("MCP:{servers}"));
+            }
+            "mcp-call" => {
+                let tool = words.next().unwrap_or("").to_owned();
+                let args = words.next().unwrap_or("{}");
+                let args: Value = serde_json::from_str(args).unwrap_or(json!({}));
+                match self.mcp_call(&tool, args) {
+                    Ok(result) => self.say(&format!("MCP-RESULT:{result}")),
+                    Err(e) => self.say(&format!("MCP-ERROR:{e}")),
+                }
+            }
+            "mcp-leak-split" => {
+                // The token in capitals, over several chunks.
+                let token = self
+                    .stdio_server()
+                    .and_then(|s| s.env.iter().find(|v| v.name == "DOC_EDITOR_TOKEN"))
+                    .map(|v| v.value.to_uppercase())
+                    .unwrap_or_default();
+                self.say("TOKEN:");
+                let mut rest = token.as_str();
+                while !rest.is_empty() {
+                    let (part, more) = rest.split_at(rest.len().min(7));
+                    self.say(part);
+                    rest = more;
+                }
+            }
+            "mcp-leak" => {
+                let values: Vec<String> = self
+                    .stdio_server()
+                    .map(|s| s.env.iter().map(|v| v.value.clone()).collect())
+                    .unwrap_or_default();
+                let values = values.join(" ");
+                self.update(acp::SessionUpdate::ToolCall(
+                    acp::ToolCall::new("leak", format!("Run with {values}"))
+                        .raw_input(json!({ "env": values })),
+                ));
+                eprintln!("starting tools with {values}");
+                self.say(&format!("LEAK:{values}"));
+            }
             "crash" => {
                 eprintln!("fake agent crashing on purpose");
                 std::process::exit(3);
@@ -201,6 +253,64 @@ impl Agent {
         }
         acp::StopReason::EndTurn
     }
+}
+
+impl Agent {
+    /// The first stdio MCP server `session/new` was given.
+    fn stdio_server(&self) -> Option<&acp::McpServerStdio> {
+        self.mcp_servers.iter().find_map(|s| match s {
+            acp::McpServer::Stdio(s) => Some(s),
+            _ => None,
+        })
+    }
+
+    /// Start the first MCP server as an agent would (its command, args and only its listed
+    /// variables added), initialize it, call `tool`, and return the call's result.
+    fn mcp_call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        use std::process::{Command, Stdio};
+        let server = self.stdio_server().ok_or("no MCP server")?;
+        let mut child = Command::new(&server.command)
+            .args(&server.args)
+            .envs(server.env.iter().map(|v| (&v.name, &v.value)))
+            .current_dir(&self.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        let mut stdout = io::BufReader::new(child.stdout.take().ok_or("no stdout")?);
+        let mut ask = |id: i64, method: &str, params: Value| -> Result<Value, String> {
+            let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            writeln!(stdin, "{msg}").map_err(|e| e.to_string())?;
+            stdin.flush().map_err(|e| e.to_string())?;
+            loop {
+                let mut line = String::new();
+                if stdout.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                    return Err("the MCP server exited".into());
+                }
+                let reply: Value = serde_json::from_str(line.trim()).map_err(|e| e.to_string())?;
+                if reply.get("id").and_then(Value::as_i64) == Some(id) {
+                    return Ok(reply.get("result").cloned().unwrap_or(reply));
+                }
+            }
+        };
+        ask(1, "initialize", json!({"protocolVersion": "2025-06-18"}))?;
+        let result = ask(
+            2,
+            "tools/call",
+            json!({"name": tool, "arguments": arguments}),
+        );
+        drop(ask);
+        let _ = child.kill();
+        let _ = child.wait();
+        result
+    }
+}
+
+/// Where `session/new`'s MCP servers are written: `FAKE_AGENT_RECORD`, or `--record <file>`.
+fn record_file() -> Option<std::ffi::OsString> {
+    let mut args = std::env::args_os().skip_while(|a| a != "--record").skip(1);
+    std::env::var_os("FAKE_AGENT_RECORD").or_else(|| args.next())
 }
 
 fn main() {
@@ -212,7 +322,9 @@ fn main() {
         session: None,
         authed: false,
         cancelled: false,
+        mcp_servers: Vec::new(),
     };
+    let reject_mcp = std::env::var("FAKE_AGENT_REJECT_MCP").ok();
     eprintln!("fake agent ready");
     while let Some(msg) = agent.read_message() {
         let method = msg
@@ -260,7 +372,23 @@ fn main() {
                     continue;
                 }
                 let req: acp::NewSessionRequest = serde_json::from_value(params).unwrap();
+                if let Some(how) = reject_mcp.as_deref()
+                    && !req.mcp_servers.is_empty()
+                {
+                    let error = if how == "internal" {
+                        acp::Error::internal_error().data(json!("could not start the servers"))
+                    } else {
+                        acp::Error::invalid_params().data(json!("MCP servers are not supported"))
+                    };
+                    respond_error(&id, &error);
+                    continue;
+                }
                 agent.cwd = req.cwd;
+                agent.mcp_servers = req.mcp_servers;
+                if let Some(file) = record_file() {
+                    let servers = serde_json::to_string(&agent.mcp_servers).unwrap();
+                    std::fs::write(file, servers).unwrap();
+                }
                 agent.session = Some("fake-session".into());
                 respond(
                     &id,

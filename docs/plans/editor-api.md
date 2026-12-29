@@ -11,6 +11,20 @@ Decided while building (the plan's open questions):
 3. **Headless mode:** later.
 4. **Name:** `doc`. The .deb installs it in `/usr/lib/doc-editor/`, not `/usr/bin`, so the
    generic name only appears on the PATH of the editor's own terminal.
+5. **The Agent panel's agent** (2026-12-29, issue #61 step 1) gets `doc mcp` in ACP's
+   `session/new`, found beside the app, so it needs no `claude mcp add`. Its variables hold
+   the endpoint and a token the server made for that session alone (`Server::mint_token`),
+   never the launch token. The token is revoked when the session ends in any way, on vault
+   switch and on quit: `hello` with it is refused, so is the next request of a connection
+   that used it, and a call of its waiting for the user is given up. Calls made with it go
+   through the same access level, allowed folders and Ask before each change as any other,
+   and are logged as *Agent panel (agent) via MCP*, a name the app gives, not the client.
+   Under Off the server isn't passed; under Read only `doc mcp` lists only the reading tools.
+   Its waiting changes are counted by the token (four), apart from the terminals' tools'.
+   The token and endpoint are kept out of what the panel shows (the transcript, joined
+   across chunks and in any case, the log), not out of what the agent writes. The scoping
+   guards against a careless agent, not a hostile one: an agent with a shell can read the
+   launch token from a terminal shell's environment, as it can edit files through `fs/*`.
 
 The environment variables are `DOC_EDITOR_ENDPOINT` and `DOC_EDITOR_TOKEN`. There is no
 `DOC_EDITOR_VAULT`, because `doc info` answers that. `note.set_properties`, `query.table` and

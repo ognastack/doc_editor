@@ -5,7 +5,7 @@ use doc_agent::{AgentCommand, PRESETS, TranscriptItem, acp};
 use doc_storage::config::{ApiAccess, WriteScope};
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Markdown,
+    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Markdown,
     RadioGroup, RadioItem, TextArea, TextInput,
 };
 
@@ -150,19 +150,21 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
         ))
         .child(levels)
         .child(
-            Checkbox::new(s.asks_before_changes())
-                .label("Ask before each change")
-                .description(
-                    "Each change an agent asks the editor for waits for you to apply or reject \
-                     it (it expires after 10 minutes).",
-                )
-                .wrap()
-                .on_toggle(|s: &mut AppState| {
-                    let ask = !s.asks_before_changes();
-                    s.set_asks_before_changes(ask)
-                })
-                .build(k)
-                .key("agent-ask-before-changes"),
+            described_checkbox(
+                Checkbox::new(s.asks_before_changes())
+                    .label("Ask before each change")
+                    .description(
+                        "Each change an agent asks the editor for waits for you to apply or \
+                         reject it (it expires after 10 minutes).",
+                    )
+                    .wrap()
+                    .on_toggle(|s: &mut AppState| {
+                        let ask = !s.asks_before_changes();
+                        s.set_asks_before_changes(ask)
+                    }),
+                k,
+            )
+            .key("agent-ask-before-changes"),
         )
         .child(
             col()
@@ -527,9 +529,62 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
                     text(status.label().to_string())
                         .font(k.ty.small)
                         .color(c.text_faint),
-                ),
+                )
+                .children((running && s.agent.editor_tools).then(|| editor_tools_chip(theme))),
         )
         .child(actions)
+}
+
+/// The header's "Editor tools" chip: the agent's session has the editor's own tools.
+fn editor_tools_chip(theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let t = &theme.t;
+    row()
+        .key("agent-editor-tools")
+        .chip(&t.chip)
+        .fill(t.chip.fill)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .child(
+            text("Editor tools")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .truncate(),
+        )
+        .help(
+            "Editor tools: the agent can search notes, follow links and make edits through the \
+             editor's own tools (doc mcp). They follow the agent's access settings for this \
+             vault, like everything else it asks the editor for.",
+        )
+}
+
+/// "Editor tools for the agent": whether the agent gets the editor's own tools when it
+/// starts.
+fn editor_tools_setting(s: &AppState, theme: &EditorTheme) -> El {
+    let checkbox = Checkbox::new(s.agent_editor_tools_enabled())
+        .label("Editor tools for the agent")
+        .description(
+            "Lets the agent search notes, follow links and make edits through the editor's own \
+             tools. They follow the access settings below. On from the agent's next start; off \
+             at once.",
+        )
+        .wrap()
+        .on_toggle(|s: &mut AppState| {
+            let on = !s.agent_editor_tools_enabled();
+            s.agent_set_editor_tools(on)
+        });
+    described_checkbox(checkbox, &theme.kit).key("agent-editor-tools-setting")
+}
+
+/// A checkbox with a description below its label, its box beside the label's line rather
+/// than centred on all the text: the label's line is the box's height, at the top.
+fn described_checkbox(checkbox: Checkbox, k: &Kit) -> El {
+    let size = k.metrics.checkbox.map_or(16.0, |c| c.size);
+    checkbox
+        .line_height(size / k.text_scale())
+        .build(k)
+        .items_start()
 }
 
 fn selected_name(s: &AppState) -> Option<String> {
@@ -640,6 +695,8 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
         };
         content = content.child(text(hint).font(k.ty.text_small).color(c.warning.fg).wrap());
     }
+
+    content = content.child(editor_tools_setting(s, theme));
 
     let vault_name = s.kernel.vault_name();
     let enabled = s.agent_enabled_for_vault();
