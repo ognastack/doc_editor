@@ -33,7 +33,9 @@ fn state(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir, AppSt
     (dir, logs, s)
 }
 
-/// A binary the workspace builds, beside the test binary (`target/<profile>/<name>`).
+/// A binary the workspace builds, beside the test binary (`target/<profile>/<name>`):
+/// `cargo test --workspace` builds it from this checkout before any test runs. Missing, the
+/// test that needs it is skipped, except in CI (`CI` set), where that is a failure.
 fn built(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.parent()?;
@@ -42,7 +44,15 @@ fn built(name: &str) -> Option<PathBuf> {
     } else {
         name.to_owned()
     });
-    bin.is_file().then_some(bin)
+    if bin.is_file() {
+        return Some(bin);
+    }
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "{} is missing: CI runs `cargo test --workspace`, which builds it",
+        bin.display()
+    );
+    None
 }
 
 /// The editor's tools for a session starting now, as `agent_start` makes them: the server's
@@ -501,4 +511,100 @@ fn the_transcript_never_shows_the_token() {
     let shown = format!("{:?}", s.agent.transcript.items);
     assert!(!shown.to_lowercase().contains(&token), "{shown}");
     assert!(shown.contains("It is [redacted]"), "{shown}");
+}
+
+/// Plausible parameters for `m`: each required one filled in, and for the writes, what makes
+/// them a change that could be made (so that, asked first, it waits for the user).
+fn params_for(m: &doc_api::MethodSpec, hash: &str) -> Value {
+    let mut params = serde_json::Map::new();
+    for p in m.params.iter().filter(|p| p.required) {
+        let value = match p.kind {
+            doc_api::ParamKind::Integer => json!(1),
+            doc_api::ParamKind::Text => json!("x"),
+            doc_api::ParamKind::String => json!("Plan"),
+        };
+        params.insert(p.name.to_owned(), value);
+    }
+    let extra = match m.name {
+        "note.create" => json!({"name": "New"}),
+        "note.edit" => json!({"old": "Plan", "new": "P"}),
+        "note.write" => json!({"content": "x", "base_hash": hash}),
+        "note.rename" => json!({"to": "Plan 2"}),
+        _ => json!({}),
+    };
+    for (k, v) in extra.as_object().unwrap() {
+        params.insert(k.clone(), v.clone());
+    }
+    Value::Object(params)
+}
+
+/// Every method of the API, called with the session's token: Off refuses them all, read only
+/// every write (and no read), and with Ask before each change, only the writes wait for the
+/// user.
+#[test]
+fn every_method_with_the_tools_token_follows_the_access_setting() {
+    let (_dir, _logs, mut s) = state(&[("Plan.md", "# Plan\n")]);
+    let scoped = tools(&mut s);
+    let hash = with_scoped_client(&mut s, &scoped, |mut c| {
+        c.call("note.read", json!({"note": "Plan"})).unwrap()["hash"].clone()
+    });
+    let hash = hash.as_str().unwrap().to_owned();
+    let call = |s: &mut AppState, m: &doc_api::MethodSpec| {
+        let params = params_for(m, &hash);
+        let name = m.name;
+        with_scoped_client(s, &scoped, move |mut c| c.call(name, params))
+    };
+
+    s.set_api_access(ApiAccess::Off);
+    for m in doc_api::METHODS {
+        let err = call(&mut s, m).unwrap_err();
+        assert_eq!(err.code, codes::FORBIDDEN, "{}: {err:?}", m.name);
+    }
+
+    s.set_api_access(ApiAccess::ReadOnly);
+    for m in doc_api::METHODS {
+        let answer = call(&mut s, m);
+        if m.writes() {
+            assert_eq!(answer.unwrap_err().code, codes::FORBIDDEN, "{}", m.name);
+        } else {
+            assert!(
+                !matches!(&answer, Err(e) if e.code == codes::FORBIDDEN),
+                "{}: {answer:?}",
+                m.name
+            );
+        }
+    }
+
+    s.set_api_access(ApiAccess::ReadWrite);
+    s.set_asks_before_changes(true);
+    for m in doc_api::METHODS {
+        let params = params_for(m, &hash);
+        let (endpoint, token) = scoped.clone();
+        let name = m.name;
+        let client = std::thread::spawn(move || {
+            Client::connect_as(&endpoint, &token, Some("doc mcp"))
+                .unwrap()
+                .call(name, params)
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut proposed = false;
+        while !client.is_finished() {
+            s.poll_api();
+            if let Some(p) = s.proposals.items.first() {
+                assert_eq!(p.request, m.name);
+                let id = p.id;
+                s.reject_proposal(id);
+                proposed = true;
+            }
+            assert!(Instant::now() < deadline, "{}: never answered", m.name);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let answer = client.join().unwrap();
+        assert_eq!(proposed, m.writes(), "{}: {answer:?}", m.name);
+        if m.writes() {
+            let err = answer.unwrap_err();
+            assert_eq!(err.message, super::proposals::REJECTED, "{}", m.name);
+        }
+    }
+    assert_eq!(s.kernel.api_read(Path::new("Plan.md")).unwrap(), "# Plan\n");
 }
