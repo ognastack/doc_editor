@@ -353,6 +353,30 @@ impl WorkspaceKernel {
         Ok(text)
     }
 
+    /// The note and part a caller means: `Note`, `Note#Heading`, `Note#A#B`, `Note#^id`, or
+    /// any of them as a link (`[[Note#^id|alias]]`). A name with `#` in it is tried whole
+    /// first (a note may be called `C# tips`).
+    pub fn resolve_note_part_ref(&self, note: &str) -> Result<(PathBuf, Subpath), ApiError> {
+        let q = note.trim();
+        let linked = q.strip_prefix("[[").and_then(|s| s.strip_suffix("]]"));
+        let q = match linked {
+            Some(inner) => inner.split('|').next().unwrap_or("").trim(),
+            None => q,
+        };
+        if linked.is_none() || !q.contains('#') {
+            match self.resolve_note_ref(q) {
+                Err(ApiError::NotFound(_)) if q.contains('#') => {}
+                found => return found.map(|rel| (rel, Subpath::Whole)),
+            }
+        }
+        let (name, part) = q.split_once('#').unwrap_or((q, ""));
+        let subpath = doc_markdown::embed::parse_subpath(Some(part));
+        if name.trim().is_empty() {
+            return Err(ApiError::NotFound(note.trim().to_owned()));
+        }
+        Ok((self.resolve_note_ref(name)?, subpath))
+    }
+
     /// The part of note `rel` that `subpath` names, for the editor API: its text, its bytes
     /// in the note, and its first and last lines (from 1).
     pub fn read_note_part(
@@ -581,6 +605,29 @@ mod tests {
         assert!(cut.len() < 120);
         assert!(cut.contains("\n```\n"), "{cut}");
         assert!(cut.ends_with("open the note for the rest.*\n"));
+    }
+
+    #[test]
+    fn api_refs_name_a_note_and_a_part() {
+        let (_d, k) = vault(&[("N.md", "# N\n"), ("C# tips.md", "x\n")]);
+        let p = |r: &str| k.resolve_note_part_ref(r).unwrap();
+        assert_eq!(p("N"), (PathBuf::from("N.md"), Subpath::Whole));
+        assert_eq!(
+            p("N#^ab"),
+            (PathBuf::from("N.md"), Subpath::Block("ab".into()))
+        );
+        assert_eq!(
+            p("[[N#A#B|alias]]"),
+            (
+                PathBuf::from("N.md"),
+                Subpath::Heading(vec!["A".into(), "B".into()])
+            )
+        );
+        assert_eq!(p("C# tips"), (PathBuf::from("C# tips.md"), Subpath::Whole));
+        assert!(matches!(
+            k.resolve_note_part_ref("Nope#x"),
+            Err(ApiError::NotFound(_))
+        ));
     }
 
     #[test]
