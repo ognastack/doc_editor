@@ -15,6 +15,7 @@ pub mod note_edit;
 pub mod paste;
 pub mod pipeline;
 pub mod query;
+pub mod sections;
 pub mod table_edit;
 pub mod template;
 

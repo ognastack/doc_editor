@@ -5,8 +5,7 @@
 use std::fmt;
 
 use crate::bridge::{ParsedWikilink, parse_wikilinks};
-use crate::fence::{FenceLine, FenceTracker};
-use crate::metadata::frontmatter_end_offset;
+use crate::sections::heading_spans;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditError {
@@ -36,60 +35,6 @@ impl fmt::Display for EditError {
 
 impl std::error::Error for EditError {}
 
-/// A Markdown heading's level and text, if `line` is one (`## Sources` → `(2, "Sources")`).
-fn heading_of(line: &str) -> Option<(usize, &str)> {
-    let trimmed = line.trim_start_matches(' ');
-    if line.len() - trimmed.len() > 3 {
-        return None;
-    }
-    let level = trimmed.bytes().take_while(|&b| b == b'#').count();
-    if !(1..=6).contains(&level) {
-        return None;
-    }
-    let rest = &trimmed[level..];
-    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
-        return None;
-    }
-    // A closing run of `#` after a space is not part of the text (`## C#` keeps its `#`).
-    let text = rest.trim();
-    let open = text.trim_end_matches('#');
-    let text = if open.is_empty() {
-        ""
-    } else if open.ends_with([' ', '\t']) {
-        open.trim_end()
-    } else {
-        text
-    };
-    Some((level, text))
-}
-
-/// The level a setext underline (`===` or `---`) gives the line above it.
-fn setext_level(line: &str) -> Option<usize> {
-    let trimmed = line.trim_start_matches(' ');
-    if line.len() - trimmed.len() > 3 {
-        return None;
-    }
-    let t = trimmed.trim_end();
-    if !t.is_empty() && t.bytes().all(|b| b == b'=') {
-        Some(1)
-    } else if !t.is_empty() && t.bytes().all(|b| b == b'-') {
-        Some(2)
-    } else {
-        None
-    }
-}
-
-/// Whether `line` could be the text of a setext heading (a plain paragraph line).
-fn setext_text(line: &str) -> bool {
-    let t = line.trim();
-    !t.is_empty()
-        && line.len() - line.trim_start_matches(' ').len() <= 3
-        && !t.starts_with(['#', '>', '-', '*', '+', '|', '<', '`', '~'])
-        && !t.split_once(['.', ')']).is_some_and(|(n, rest)| {
-            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && rest.starts_with(' ')
-        })
-}
-
 /// Append `text` as lines to the note: at the end, or at the end of the section under the
 /// heading `under` (matched without its `#`s, ignoring case), before the next heading of the
 /// same or a higher level.
@@ -115,72 +60,27 @@ pub fn append_to_note(content: &str, text: &str, under: Option<&str>) -> Result<
         return Ok(out);
     };
     let wanted = under.trim().trim_start_matches('#').trim();
-
-    // Lines with their byte offsets, so the insertion point is exact.
-    let mut lines = Vec::new();
-    let mut offset = 0;
-    for raw in content.split_inclusive('\n') {
-        lines.push((offset, raw));
-        offset += raw.len();
-    }
-
-    // Front matter is not part of the text: `# comment` lines there aren't headings.
-    let body = frontmatter_end_offset(content);
-    let line_of = |raw: &str| raw.trim_end_matches(['\r', '\n']).to_owned();
-    let mut fences = FenceTracker::new();
-    // (heading level, index of the heading's last line: its underline for setext headings)
-    let mut section: Option<(usize, usize)> = None;
-    let mut end = lines.len();
-    let mut i = 0;
-    while i < lines.len() {
-        let (start, raw) = lines[i];
-        let line = line_of(raw);
-        if start < body || fences.classify(&line) != FenceLine::Outside {
-            i += 1;
-            continue;
-        }
-        let setext = lines
-            .get(i + 1)
-            .filter(|_| setext_text(&line))
-            .and_then(|(_, next)| setext_level(&line_of(next)));
-        let (level, text, last) = match (heading_of(&line), setext) {
-            (Some((level, text)), _) => (level, text.to_owned(), i),
-            (None, Some(level)) => (level, line.trim().to_owned(), i + 1),
-            (None, None) => {
-                i += 1;
-                continue;
-            }
-        };
-        match section {
-            None if text.eq_ignore_ascii_case(wanted) => section = Some((level, last)),
-            Some((open, _)) if level <= open => {
-                end = i;
-                break;
-            }
-            _ => {}
-        }
-        if last > i {
-            // The underline is not a fence line, but keep the tracker in step.
-            fences.classify(&line_of(lines[last].1));
-        }
-        i = last + 1;
-    }
-    let Some((_, heading)) = section else {
+    let Some(section) = heading_spans(content)
+        .into_iter()
+        .find(|h| h.text.eq_ignore_ascii_case(wanted))
+    else {
         return Err(EditError::HeadingNotFound(wanted.to_owned()));
     };
 
     // After the section's last line with text (blank lines before the next heading stay).
-    let mut last = heading;
-    for (i, (_, raw)) in lines.iter().enumerate().take(end).skip(heading + 1) {
+    let mut at = section.body_start;
+    let mut ends_line = content[..at].ends_with('\n');
+    let mut offset = section.body_start;
+    for raw in content[section.body_start..section.range.end].split_inclusive('\n') {
+        offset += raw.len();
         if !raw.trim().is_empty() {
-            last = i;
+            at = offset;
+            ends_line = raw.ends_with('\n');
         }
     }
-    let (start, raw) = lines[last];
-    let at = start + raw.len();
     let mut out = String::with_capacity(content.len() + block.len() + 1);
     out.push_str(&content[..at]);
-    if !raw.ends_with('\n') {
+    if !ends_line {
         out.push_str(eol);
     }
     out.push_str(&block);
