@@ -13,6 +13,15 @@ extends = "builtin:modern"
 page = "alpha(bg, 0)"
 chrome = "alpha(bg, 0)"
 statusbar = "alpha(bg, 0)"
+# Inverse parts (a view's main button) are the accent, with what sits on it: Classic's card
+# and text are translucent here, so they can't be.
+inverse = "accent.solid"
+
+[text]
+inverse = "accent.on_solid"
+
+[icon]
+inverse = "accent.on_solid"
 
 [panel]
 page = "alpha(bg, 0)"

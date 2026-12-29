@@ -472,6 +472,15 @@ mod tests {
                 println!("Prism dark {dark} {label}:\n{report}");
                 let on = crate::contrast(t.accent.on_solid, t.accent.solid);
                 assert!(on >= 4.5, "dark {dark}: on the accent {on}");
+                // A view's main button is drawn in the inverse colour, its label on it.
+                for (name, fg) in [
+                    ("accent.on_solid", t.accent.on_solid),
+                    ("text.inverse", t.text.inverse),
+                    ("icon.inverse", t.icon.inverse),
+                ] {
+                    let r = crate::contrast(fg, t.surface.inverse);
+                    assert!(r >= 4.5, "dark {dark} {label}: {name} on inverse {r}");
+                }
                 let link = crate::contrast_in(&t, t.text.accent, t.surface.preview);
                 assert!(link >= 4.5, "dark {dark} {label}: links {link}");
                 // The dashboard's large figures, set in the accent's gradient: 3:1 for large
