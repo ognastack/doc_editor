@@ -238,10 +238,21 @@ pub fn print_with(method: &str, v: &Value, opts: Options) {
             }
             let _ = out.flush();
             drop(out);
+            let part = match v["part"]["start_line"].as_u64() {
+                Some(a) => format!(
+                    "  lines {a}-{}",
+                    v["part"]["end_line"].as_u64().unwrap_or(a)
+                ),
+                None => String::new(),
+            };
+            // A part read has only the note's hash, which is no base to write the part with.
+            let hash = match v.get("hash") {
+                Some(h) => format!("hash {}", short_hash(h)),
+                None => format!("note hash {}", short_hash(&v["note_hash"])),
+            };
             eprintln!(
-                "({}  hash {}{})",
+                "({}{part}  {hash}{})",
                 s(&v["path"]),
-                short_hash(&v["hash"]),
                 if v["unsaved"].as_bool() == Some(true) {
                     "  with unsaved edits"
                 } else {

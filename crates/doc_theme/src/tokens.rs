@@ -817,6 +817,30 @@ group! {
 }
 
 group! {
+    /// Notes embedded in a note (`![[Note]]`, `![[Note#Heading]]`, `![[Note#^id]]`).
+    pub struct EmbedTokens {
+        /// The card the embedded part sits in.
+        group card: BoxStyle<C>,
+        /// The rule down its left edge, and how wide.
+        color rule,
+        value rule_width: f32,
+        /// The header: the source's name, the "Embedded from" label and the icon before them.
+        color title,
+        color label,
+        color icon_color,
+        value icon: f32,
+        dim header_gap: f32,
+        /// A web clip's badge.
+        group badge: BoxStyle<C>,
+        color badge_text,
+        /// A card that can't show its part says why, in this colour.
+        color status,
+        /// Above "Show all".
+        dim fold_gap: f32,
+    }
+}
+
+group! {
     /// The drawing window.
     pub struct DrawingTokens {
         /// The page drawings are made on, its corners, and its edge.
@@ -1225,6 +1249,7 @@ pub struct Tokens<C = crate::Rgba> {
     pub graph: GraphTokens<C>,
     pub diagram: DiagramTokens<C>,
     pub callout: CalloutTokens<C>,
+    pub embed: EmbedTokens<C>,
     pub drawing: DrawingTokens<C>,
     pub sidebar: SidebarTokens<C>,
     pub file_view: FileViewTokens<C>,
@@ -1292,6 +1317,7 @@ impl<C: Copy> Tokens<C> {
             graph: self.graph.densified(k),
             diagram: self.diagram.densified(k),
             callout: self.callout.densified(k),
+            embed: self.embed.densified(k),
             drawing: self.drawing.densified(k),
             sidebar: self.sidebar.densified(k),
             file_view: self.file_view.densified(k),
@@ -1353,6 +1379,7 @@ impl<C: Copy> Tokens<C> {
             graph: self.graph.map_colors(f),
             diagram: self.diagram.map_colors(f),
             callout: self.callout.map_colors(f),
+            embed: self.embed.map_colors(f),
             drawing: self.drawing.map_colors(f),
             sidebar: self.sidebar.map_colors(f),
             file_view: self.file_view.map_colors(f),

@@ -160,6 +160,10 @@ plain_items = true
 [callout]
 radius = "xl"
 
+[embed]
+card.radius = "xl"
+card.fill = "alpha(bg, 0.6)"
+
 [appearance]
 segment_width = 500
 controls_aligned = true

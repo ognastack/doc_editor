@@ -74,6 +74,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         PaletteMode::TemplatePicker => "New note from template…",
         PaletteMode::SourcePicker => "Cite a source…",
         PaletteMode::ThemePicker => "Choose a theme (Escape keeps the current one)…",
+        PaletteMode::EmbedPicker => "Embed a note (Tab for its headings, Note#^ for blocks)…",
     };
 
     let input = TextInput::new(&s.palette.query)
@@ -85,6 +86,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
             PaletteMode::TemplatePicker => &icons::FILE_PLUS,
             PaletteMode::SourcePicker => &icons::LINK,
             PaletteMode::ThemePicker => &icons::SUN,
+            PaletteMode::EmbedPicker => &icons::FILE_TEXT,
         })
         .clear_button()
         .on_edit(|s: &mut AppState| &mut s.palette.query)
@@ -253,6 +255,9 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         }
         PaletteMode::SourcePicker => {
             items_col = source_picker_rows(s, theme, items_col);
+        }
+        PaletteMode::EmbedPicker => {
+            items_col = embed_picker_rows(s, theme, items_col);
         }
         PaletteMode::ThemePicker => {
             items_col = theme_picker_rows(s, theme, items_col);
@@ -516,6 +521,68 @@ fn template_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) ->
     items_col
 }
 
+/// The embed picker's rows: notes, or a note's headings or blocks.
+fn embed_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El {
+    use crate::state::embed_picker::EmbedPickKind;
+    let k = &theme.kit;
+    let t = &theme.t;
+    let c = &k.c;
+    let picks = s.embed_picker_items();
+    if picks.is_empty() {
+        let hint = s.embed_picker_empty_text();
+        return items_col.child(
+            row()
+                .px(t.row.padding_x)
+                .py(t.row.padding_y)
+                .child(text(hint).font(k.ty.small).color(c.text_faint)),
+        );
+    }
+    for (idx, pick) in picks.into_iter().enumerate() {
+        let selected = idx == s.palette.selected;
+        let glyph = match pick.kind {
+            EmbedPickKind::Note => &icons::FILE_TEXT,
+            EmbedPickKind::Heading => &icons::HASH,
+            EmbedPickKind::Block => &icons::LINK,
+        };
+        let r = row()
+            .key(format!("embed-pick-{idx}"))
+            .w_full()
+            .list_row(t, selected)
+            .center_y()
+            .gap(t.row.gap)
+            .child(icon(glyph, t.row.icon).color(if selected {
+                theme.accent
+            } else {
+                c.icon_muted
+            }))
+            .child({
+                // The label (a note, #heading or ^id) gives way last: the detail first. A
+                // short one stays whole; a long one keeps a few words and an ellipsis.
+                let label = text(pick.label.clone())
+                    .font(k.ty.ui_medium)
+                    .color(c.text_base);
+                if pick.label.chars().count() > 28 {
+                    label.truncate().shrink().min_w(t.row.icon * 8.0)
+                } else {
+                    label
+                }
+            })
+            .child(col().grow(1.0))
+            .child(
+                text(pick.detail.clone())
+                    .font(k.ty.small)
+                    .color(c.text_faint)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            );
+        items_col = items_col.child(
+            k.interactive(r.on_press(move |s: &mut AppState, _tx: &mut Tx| s.pick_embed(&pick))),
+        );
+    }
+    items_col
+}
+
 /// "Cite Source…" rows: each source's title, with its site and clipped date.
 fn source_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El {
     let k = &theme.kit;
@@ -672,6 +739,7 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
             .min(18),
         PaletteMode::TemplatePicker => template_picker_row_count(s),
         PaletteMode::SourcePicker => s.source_picker_items().len(),
+        PaletteMode::EmbedPicker => s.embed_picker_items().len(),
         PaletteMode::ThemePicker => s.theme_picker_items().len(),
         // Recent vaults, then "New vault…" and "Open folder as vault…".
         PaletteMode::VaultSwitcher => {
@@ -687,6 +755,8 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
             s.close_palette();
             true
         }
+        // A note's row: on to its headings.
+        Key::Tab if mode == PaletteMode::EmbedPicker => s.complete_embed_pick(),
         Key::Down => {
             if total > 0 {
                 s.palette.selected = (s.palette.selected + 1) % total;
@@ -756,6 +826,12 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
                     if let Some(source) = s.source_picker_items().get(s.palette.selected) {
                         let source = source.clone();
                         s.cite_source(&source);
+                    }
+                }
+                PaletteMode::EmbedPicker => {
+                    if let Some(pick) = s.embed_picker_items().get(s.palette.selected) {
+                        let pick = pick.clone();
+                        s.pick_embed(&pick);
                     }
                 }
                 PaletteMode::VaultSwitcher => {

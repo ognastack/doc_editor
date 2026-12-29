@@ -238,8 +238,8 @@ impl AppState {
             self.open_external_link(url, tx);
             return;
         };
-        let target = match action {
-            VaultLinkAction::OpenNote { rel_path, .. } => rel_path,
+        let (target, heading) = match action {
+            VaultLinkAction::OpenNote { rel_path, heading } => (rel_path, heading),
             VaultLinkAction::CreateNote { target, .. } => {
                 let name = target.trim();
                 if name.is_empty() {
@@ -251,7 +251,7 @@ impl AppState {
                         self.rebuild_file_tree();
                         self.refresh_all_previews();
                         self.set_status(format!("Created {}", created.display()));
-                        created
+                        (created, None)
                     }
                     Err(e) => {
                         self.set_status(format!("Could not create note: {e}"));
@@ -261,9 +261,48 @@ impl AppState {
             }
         };
         if tx.mods().primary() {
-            self.open_note_window(&target);
+            let opened = self.open_note_window(&target);
+            if let (Some(key), Some(h)) = (opened, heading) {
+                self.jump_window_editor(&key, &h, tx);
+            }
         } else {
             self.show_note_in_window(key, &target, tx);
+            // `[[Note#Heading]]`, `[[Note#^id]]`: to that part, as in the main window.
+            let shown = self.windows.registry.get(key).is_some_and(
+                |e| matches!(&e.content, WindowContent::NoteViewer { note } if *note == target),
+            );
+            if let (true, Some(h)) = (shown, heading) {
+                self.jump_window_editor(key, &h, tx);
+            }
+        }
+    }
+
+    /// Put window `key`'s cursor on the line a link's `#…` names in its note, and scroll its
+    /// editor there.
+    pub(crate) fn jump_window_editor(&mut self, key: &str, heading: &str, tx: &mut Tx) {
+        self.sync_window_editors();
+        let Some((note, content)) = self
+            .windows
+            .editors
+            .get(key)
+            .map(|w| (w.note.clone(), w.view.edit.text.clone()))
+        else {
+            return;
+        };
+        let headings = self
+            .viewer_source(&note)
+            .map(|src| src.prepared.headings.clone())
+            .unwrap_or_default();
+        let line = super::scroll::heading_jump_line(&content, &headings, heading);
+        let byte = doc_markdown::editor_ops::line_to_byte_offset(&content, line);
+        if let Some(w) = self.windows.editors.get_mut(key) {
+            w.view.edit.anchor = byte.min(w.view.edit.text.len());
+            w.view.edit.focus = w.view.edit.anchor;
+            w.view.layout_handle.scroll_to_anchor(
+                tx,
+                &format!("window-editor-scroll-{key}"),
+                rune_kit::code_editor::SourceAnchor::at_line(line.saturating_sub(1)),
+            );
         }
     }
 
@@ -864,5 +903,33 @@ mod tests {
         std::fs::write(dir.path().join("Plan.md"), "# Plan v2").unwrap();
         disk_events(&mut s, vec![DiskEvent::Modified(PathBuf::from("Plan.md"))]);
         assert_eq!(s.windows.editors[&key].view.edit.text, "# Plan v2");
+    }
+
+    /// A link to a heading or block in a note window lands there, as in the main window.
+    #[test]
+    fn links_in_a_window_go_to_their_heading_or_block() {
+        let dir = vault(&[
+            ("Doc.md", "# Doc\n\nSee [[#Later]].\n\n## Later\n\nText\n"),
+            ("Pricing.md", "# Pricing\n\n## C# tips\n\nRose. ^q3\n"),
+        ]);
+        let mut s = state_in(&dir);
+        let key = s.open_note_window(Path::new("Doc.md")).unwrap();
+        let cursor_line = |s: &AppState, key: &str| {
+            let edit = &s.windows.editors.get(key).unwrap().view.edit;
+            edit.text[..edit.focus].matches('\n').count() + 1
+        };
+        in_window(&mut s, &key, |s, tx| {
+            s.handle_viewer_link(&key, "vault://note/Doc.md#Later", tx)
+        });
+        assert_eq!(cursor_line(&s, &key), 5);
+        in_window(&mut s, &key, |s, tx| {
+            s.handle_viewer_link(&key, "vault://note/Pricing.md#%5Eq3", tx)
+        });
+        assert_eq!(viewer_note(&s, &key), PathBuf::from("Pricing.md"));
+        assert_eq!(cursor_line(&s, &key), 5);
+        in_window(&mut s, &key, |s, tx| {
+            s.handle_viewer_link(&key, "vault://note/Pricing.md#C%23%20tips", tx)
+        });
+        assert_eq!(cursor_line(&s, &key), 3, "a heading with # in it");
     }
 }

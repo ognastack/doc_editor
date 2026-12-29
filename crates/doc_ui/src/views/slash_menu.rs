@@ -117,7 +117,12 @@ fn item_row(
                 }
                 None => s.pick_slash_item(it.command),
             }
-            tx.focus(&editor, false);
+            // A pick that opens a picker (Embed) hands it the keyboard.
+            if s.palette.mode.is_some() {
+                tx.focus("palette-input", false);
+            } else {
+                tx.focus(&editor, false);
+            }
         });
     if on {
         r = r.fill(theme.t.row.selected_fill);

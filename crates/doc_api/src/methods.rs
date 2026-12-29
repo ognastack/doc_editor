@@ -92,6 +92,8 @@ use ParamKind::{Integer, String as Str, Text};
 
 const NOTE: &str =
     "A note: its vault path (Research/Editors.md, .md optional) or its link name (Editors).";
+const NOTE_PART: &str = "A note (its vault path or link name), optionally with #Heading, \
+     #Heading#Subheading or #^block-id for only that part.";
 const BASE_HASH: &str = "The hash from when you read the note; the change is refused if the \
      note changed since (read it again then).";
 
@@ -129,9 +131,12 @@ pub const METHODS: &[MethodSpec] = &[
         name: "note.read",
         command: "read",
         summary: "A note's text (with the user's unsaved edits), its hash for later edits, tags \
-             and properties.",
+             and properties, and the notes it embeds (listed, not expanded). Note#Heading or \
+             Note#^block reads only that section or block, with its lines in `part`, and no \
+             `hash` (writing the part back as the note would cut the note down to it): \
+             `note_hash` is the whole note's, for appending under a heading.",
         kind: MethodKind::Read,
-        params: &[pos("note", Str, NOTE)],
+        params: &[pos("note", Str, NOTE_PART)],
     },
     MethodSpec {
         name: "note.create",

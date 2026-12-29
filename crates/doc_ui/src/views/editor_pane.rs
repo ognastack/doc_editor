@@ -239,6 +239,10 @@ pub(crate) fn with_full_gutter(theme: &EditorTheme, viewport: El, width: Option<
 
 fn handle_editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(handled) = s.slash_menu_key(ev) {
+        // A pick that opens a picker (Embed) hands it the keyboard.
+        if s.palette.mode.is_some() {
+            tx.focus("palette-input", false);
+        }
         return handled;
     }
     match &ev.key {

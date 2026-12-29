@@ -269,8 +269,9 @@ impl AppState {
         self.open_drawing_window(&file);
     }
 
-    /// The vault path of the note being edited.
-    fn editing_note(&self) -> Option<PathBuf> {
+    /// The vault path of the note being edited: a note window's while it runs an editing
+    /// helper, else the main window's active tab's.
+    pub(crate) fn editing_note(&self) -> Option<PathBuf> {
         match &self.windows.editing {
             Some(key) => self.windows.editors.get(key).map(|w| w.note.clone()),
             None => self.active_buffer().map(|b| b.rel_path.clone()),
