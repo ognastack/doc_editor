@@ -193,8 +193,8 @@ embed-long dark main: 1052 01f6b917342408a8
 embed-long light main: 1052 1c3283be5f2e7c4b
 embed-note dark main: 1431 cf1558f3506dfa6e
 embed-note light main: 1439 f8de665194850237
-embed-picker dark main: 2011 ddbe602b8351ea8f
-embed-picker light main: 2011 5789fd75ae5a8793
+embed-picker dark main: 2011 795f07908280fb4f
+embed-picker light main: 2011 57f4ae8a289e3a41
 file-code dark main: 893 2a881e4e0611d5b0
 file-code light main: 893 dea3d42123830673
 file-image dark main: 379 181c49bf03765b9c
