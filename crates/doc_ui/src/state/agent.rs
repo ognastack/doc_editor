@@ -32,6 +32,9 @@ use super::AppState;
 pub const CUSTOM_PRESET: &str = "custom";
 /// The name the agent knows the editor's tools (`doc mcp`) by.
 pub const EDITOR_TOOLS_SERVER: &str = "doc-editor";
+/// The panel's note when the setting is turned off while a session has the tools.
+pub const EDITOR_TOOLS_TURNED_OFF: &str =
+    "Editor tools turned off: the agent can no longer use them in this session";
 /// What the panel says, once, when the editor's tools can't be given to the agent.
 pub const EDITOR_TOOLS_MISSING: &str =
     "Editor tools unavailable: the doc tool wasn't found next to the app";
@@ -295,6 +298,11 @@ impl AppState {
     pub fn agent_set_editor_tools(&mut self, on: bool) {
         self.kernel.config.agent.editor_tools = on;
         self.persist_config();
+        // Off: the running session's tools end now, not when it does.
+        if !on && self.agent.editor_tools_token.is_some() {
+            self.end_agent_editor_tools();
+            self.agent.transcript.notice(EDITOR_TOOLS_TURNED_OFF, false);
+        }
     }
 
     /// The editor's tools for a session starting now: the `doc mcp` server, with the editor
@@ -321,6 +329,10 @@ impl AppState {
         let Some(server) = &self.api else {
             return Vec::new();
         };
+        // A token of an earlier session that is still live goes first: one session, one token.
+        if let Some(earlier) = self.agent.editor_tools_token.take() {
+            server.revoke_token(earlier.id());
+        }
         let token = match server.mint_token(&name) {
             Ok(token) => token,
             Err(e) => {
@@ -328,6 +340,9 @@ impl AppState {
                 return Vec::new();
             }
         };
+        // The transcript never shows them, even split over the chunks of a message.
+        self.agent.transcript.add_secret(token.token());
+        self.agent.transcript.add_secret(endpoint.clone());
         let spec = McpServerSpec {
             name: EDITOR_TOOLS_SERVER.to_owned(),
             command,

@@ -11,7 +11,7 @@ use doc_storage::config::{ApiAccess, AppConfig, WriteScope};
 use serde_json::{Value, json};
 
 use super::AppState;
-use super::agent::{AgentStatus, CUSTOM_PRESET, EDITOR_TOOLS_MISSING};
+use super::agent::{AgentStatus, CUSTOM_PRESET, EDITOR_TOOLS_MISSING, EDITOR_TOOLS_TURNED_OFF};
 
 /// A state with a vault of `files`, read and write for agents, logging to its own folder.
 fn state(files: &[(&str, &str)]) -> (tempfile::TempDir, tempfile::TempDir, AppState) {
@@ -435,4 +435,70 @@ fn the_token_goes_when_the_vault_closes() {
     s.open_vault_path(other.path().to_path_buf());
     assert!(s.agent.editor_tools_token.is_none());
     assert!(Client::connect(&endpoint, &token).is_err());
+}
+
+/// A session's tools made again (a session started twice) take back the earlier token: one
+/// session, one token.
+#[test]
+fn making_the_tools_again_takes_back_the_earlier_token() {
+    let (_dir, _logs, mut s) = state(&[("A.md", "a\n")]);
+    let (endpoint, first) = tools(&mut s);
+    let (_, second) = tools(&mut s);
+    assert_ne!(first, second);
+    let err = Client::connect(&endpoint, &first).err().unwrap();
+    assert_eq!(err.code, codes::UNAUTHORIZED);
+    let ok = with_scoped_client(&mut s, &(endpoint, second), |mut c| {
+        c.call("vault.info", json!({}))
+    });
+    assert!(ok.is_ok());
+}
+
+/// Turning the setting off while a session has the tools ends them at once: the token is
+/// taken back, the chip goes, and the panel says so.
+#[test]
+fn turning_the_tools_off_ends_them_for_the_running_session() {
+    let (_dir, _logs, mut s) = state(&[("A.md", "a\n")]);
+    let (endpoint, token) = tools(&mut s);
+    s.agent.editor_tools = true;
+    s.agent_set_editor_tools(false);
+    assert!(!s.agent.editor_tools, "the chip goes");
+    assert!(s.agent.editor_tools_token.is_none());
+    let err = Client::connect(&endpoint, &token).err().unwrap();
+    assert_eq!(err.code, codes::UNAUTHORIZED);
+    let said = |s: &AppState| {
+        s.agent
+            .transcript
+            .items
+            .iter()
+            .filter(|i| format!("{i:?}").contains(EDITOR_TOOLS_TURNED_OFF))
+            .count()
+    };
+    assert_eq!(said(&s), 1);
+    // Off again, or back on: nothing more to end.
+    s.agent_set_editor_tools(false);
+    s.agent_set_editor_tools(true);
+    assert_eq!(said(&s), 1);
+}
+
+/// The panel's transcript never shows the token, even said over several chunks and in
+/// capitals.
+#[test]
+fn the_transcript_never_shows_the_token() {
+    let (_dir, _logs, mut s) = state(&[("A.md", "a\n")]);
+    let (_, token) = tools(&mut s);
+    let upper = token.to_uppercase();
+    let (a, rest) = upper.split_at(10);
+    let (b, c) = rest.split_at(rest.len() / 2);
+    for part in ["It is ", a, b, c] {
+        s.agent
+            .transcript
+            .apply_update(doc_agent::acp::SessionUpdate::AgentMessageChunk(
+                doc_agent::acp::ContentChunk::new(doc_agent::acp::ContentBlock::Text(
+                    doc_agent::acp::TextContent::new(part),
+                )),
+            ));
+    }
+    let shown = format!("{:?}", s.agent.transcript.items);
+    assert!(!shown.to_lowercase().contains(&token), "{shown}");
+    assert!(shown.contains("It is [redacted]"), "{shown}");
 }
