@@ -159,8 +159,9 @@ struct ManagedPlugin {
     kv_scope: String,
     status: PluginStatus,
     backend: LoadedBackend,
-    /// The themes it ships, `(theme id, file text)`, offered while it is active.
-    themes: Vec<(String, String)>,
+    /// The themes it ships, `(theme id, file text)`, offered while it is active (the texts
+    /// shared with every registration snapshot, not copied).
+    themes: Vec<(String, std::sync::Arc<str>)>,
 }
 
 impl ManagedPlugin {
@@ -286,7 +287,7 @@ impl PluginManager {
         kernel: &mut WorkspaceKernel,
     ) {
         if let Some(idx) = self.plugin_index(plugin_id) {
-            self.plugins[idx].themes = themes;
+            self.plugins[idx].themes = themes.into_iter().map(|(id, t)| (id, t.into())).collect();
         }
         self.sync_registrations(kernel);
     }

@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use doc_storage::config::{AppearancePreferences, CornerChoice, DensityChoice, PaneChoice};
 use doc_storage::themes::{ThemeFile, list_theme_files, read_vault_theme, vault_has_theme};
@@ -35,26 +36,47 @@ pub enum ThemeSource {
 }
 
 impl ThemeSource {
-    /// How the source is shown beside a theme's name: a plugin's theme by the plugin's name.
+    /// How the source is shown beside a theme's name: a plugin's theme as "From <plugin>", so
+    /// a plugin's name never reads as a source of its own ("Built in").
     pub fn label(&self) -> String {
         match self {
             ThemeSource::BuiltIn => "Built in".into(),
             ThemeSource::User => "Yours".into(),
             ThemeSource::Vault => "This vault".into(),
-            ThemeSource::Plugin { name, .. } => name.clone(),
+            ThemeSource::Plugin { name, .. } => format!("From {name}"),
         }
+    }
+
+    fn is_plugin(&self) -> bool {
+        matches!(self, ThemeSource::Plugin { .. })
+    }
+
+    fn is_users(&self) -> bool {
+        matches!(self, ThemeSource::User | ThemeSource::Vault)
     }
 }
 
 /// The most themes one plugin can add.
 pub const MAX_PLUGIN_THEMES: usize = 16;
 
-/// One plugin's themes, as the plugin host hands them over: `(theme id, file text)`.
+/// One plugin's themes, as the plugin host hands them over: `(theme id, file text)`. The texts
+/// are shared, not copied, each time the host lists its plugins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginThemes {
     pub plugin_id: String,
     pub plugin_name: String,
-    pub themes: Vec<(String, String)>,
+    pub themes: Vec<(String, Arc<str>)>,
+}
+
+/// Whether a plugin that ships themes may have `id`: 1–64 letters, digits, `.`, `-` and `_`,
+/// so its themes' ids (`plugin:<id>/<theme>`) read as one name, without a `/` or a `:` of their
+/// own.
+pub fn is_theme_plugin_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
 /// What plugins and the app's look exchange, kept on the kernel: the themes of every enabled
@@ -303,11 +325,14 @@ impl ThemeRegistry {
         &mut self,
         plugin_id: &str,
         plugin_name: &str,
-        themes: &[(String, String)],
+        themes: &[(String, Arc<str>)],
     ) {
         let name = clean_name(plugin_name);
+        // The plugin host refuses such a plugin's themes; this holds for any other caller.
+        let ok = is_theme_plugin_id(plugin_id);
         let entries: Vec<ThemeEntry> = themes
             .iter()
+            .filter(|_| ok)
             .take(MAX_PLUGIN_THEMES)
             .map(|(theme, text)| {
                 let shown = format!("{}/{}", clean_name(plugin_id), clean_name(theme));
@@ -418,7 +443,7 @@ impl ThemeRegistry {
     ) -> ThemeProvenance {
         let leaf = self.get(id).unwrap_or(&self.themes[0]);
         let (docs, _) = chain(&leaf.doc, &leaf.id, classic_doc(), CLASSIC_ID, |p| {
-            self.parent(p)
+            self.parent(&leaf.source, p)
         });
         let snippets: Vec<_> = styles
             .iter()
@@ -459,15 +484,27 @@ impl ThemeRegistry {
         })
     }
 
-    /// The theme an `extends` names, or why it can't be built on. A vault's own theme can't:
-    /// it belongs to whichever vault is open, and only while the user allows it.
-    fn parent(&self, id: &str) -> Result<&ThemeDoc, String> {
+    /// The theme an `extends` in a theme from `from` names, or why it can't be built on. A
+    /// vault's own theme can't: it belongs to whichever vault is open, and only while the user
+    /// allows it. Nor can a theme from another kind of source: the user's themes don't build on
+    /// a plugin's (which goes when the plugin is switched off), and a plugin's don't build on
+    /// the user's (which a plugin can't know, and could read through).
+    fn parent(&self, from: &ThemeSource, id: &str) -> Result<&ThemeDoc, String> {
         if id == VAULT_THEME_ID {
             return Err("a vault's own theme, which other themes can't build on".into());
         }
-        self.get(id)
-            .map(|e| &e.doc)
-            .ok_or_else(|| "which isn't a theme here".into())
+        let e = self
+            .get(id)
+            .ok_or_else(|| "which isn't a theme here".to_owned())?;
+        if from.is_users() && e.source.is_plugin() {
+            return Err(
+                "a plugin's theme, which your themes can't build on (duplicate it instead)".into(),
+            );
+        }
+        if from.is_plugin() && e.source.is_users() {
+            return Err("one of your themes, which a plugin's theme can't build on".into());
+        }
+        Ok(&e.doc)
     }
 
     /// The open vault's own theme, once the user has allowed it (and it has been read).
@@ -486,8 +523,9 @@ impl ThemeRegistry {
         let mut all: Vec<Diagnostic> = Vec::new();
         for e in &self.themes {
             all.extend(e.problems.iter().cloned());
-            let (_, chain_problems) =
-                chain(&e.doc, &e.id, classic_doc(), CLASSIC_ID, |p| self.parent(p));
+            let (_, chain_problems) = chain(&e.doc, &e.id, classic_doc(), CLASSIC_ID, |p| {
+                self.parent(&e.source, p)
+            });
             all.extend(chain_problems);
         }
         all.extend(self.styles.iter().flat_map(|s| s.problems.iter().cloned()));
@@ -518,7 +556,7 @@ impl ThemeRegistry {
             }
         };
         let (docs, chain_problems) = chain(&leaf.doc, &leaf.id, classic_doc(), CLASSIC_ID, |p| {
-            self.parent(p)
+            self.parent(&leaf.source, p)
         });
         problems.extend(chain_problems);
         let snippets: Vec<&ThemeDoc> = styles
@@ -544,19 +582,22 @@ impl ThemeRegistry {
     }
 
     /// The text of a new theme file called `name`, built from theme `base_id`: one that builds
-    /// on it, with a commented template; or, for the open vault's own theme (which no theme
-    /// can build on), a copy of every value it has in both modes.
+    /// on it, with a commented template; or, for the open vault's own theme and a plugin's
+    /// (which no theme of the user's can build on), a copy of every value it has in both modes.
     pub fn duplicate_text(&self, name: &str, base_id: &str) -> String {
-        let base_name = self
-            .get(base_id)
-            .map(|e| e.name())
-            .unwrap_or_else(|| "Classic".into());
-        if base_id == VAULT_THEME_ID {
+        let base = self.get(base_id);
+        let base_name = base.map(|e| e.name()).unwrap_or_else(|| "Classic".into());
+        let whose = match base.map(|e| &e.source) {
+            _ if base_id == VAULT_THEME_ID => Some("a vault's theme".to_owned()),
+            Some(ThemeSource::Plugin { name, .. }) => Some(format!("a theme from {name}")),
+            _ => None,
+        };
+        if let Some(whose) = whose {
             let prefs = Prefs::default();
             let light = self.resolve(base_id, &[], false, &prefs).0;
             let dark = self.resolve(base_id, &[], true, &prefs).0;
             let header = format!(
-                "{}: a copy of a vault's theme, {}.\n\nEvery value it had, in both modes. \
+                "{}: a copy of {whose}, {}.\n\nEvery value it had, in both modes. \
                  Save the file and the app changes at once.",
                 clean_name(name),
                 clean_name(&base_name)
@@ -572,8 +613,21 @@ pub fn plugin_theme_id(plugin_id: &str, theme: &str) -> String {
     format!("plugin:{plugin_id}/{theme}")
 }
 
+/// What plugins are told the drawn theme is: a built-in or plugin theme by its id and name; the
+/// user's own themes and a vault's only as `user` / "Your theme" and `vault` / "Vault theme",
+/// so file names and names the user gave never reach a plugin.
+pub fn plugin_theme_identity(id: &str, name: &str) -> (String, String) {
+    if id.starts_with("builtin:") || is_plugin_theme_id(id) {
+        (id.to_owned(), name.to_owned())
+    } else if id == VAULT_THEME_ID {
+        ("vault".into(), "Vault theme".into())
+    } else {
+        ("user".into(), "Your theme".into())
+    }
+}
+
 /// The design values plugins read ([`doc_plugin_api::ThemeTokens`]) from the drawn theme `t`
-/// (worked out, density applied), listed as `id`, at `revision`.
+/// (worked out, density applied), listed as `id` ([`plugin_theme_identity`]), at `revision`.
 pub fn plugin_theme_tokens(t: &Tokens, id: &str, revision: u64) -> doc_plugin_api::ThemeTokens {
     use doc_plugin_api::{THEME_TOKENS_SCHEMA, ThemeColors, ThemeFonts, ThemeTokens};
     use doc_theme::visit::{RADIUS_NAMES, SPACE_NAMES};
@@ -612,11 +666,12 @@ pub fn plugin_theme_tokens(t: &Tokens, id: &str, revision: u64) -> doc_plugin_ap
     .map(|(n, v)| (n.to_owned(), v))
     .collect();
     let s = &t.surface;
+    let (theme_id, theme_name) = plugin_theme_identity(id, &t.name);
     ThemeTokens {
         schema: THEME_TOKENS_SCHEMA,
         revision,
-        theme_id: id.to_owned(),
-        theme_name: t.name.clone(),
+        theme_id,
+        theme_name,
         mode: if t.dark { "dark" } else { "light" }.into(),
         palette,
         colors: ThemeColors {
@@ -765,7 +820,9 @@ pub fn prefs_from(a: &AppearancePreferences) -> Prefs {
 }
 
 /// The theme to use: the open vault's own when it has one and the user allowed it, else the
-/// chosen one.
+/// chosen one. A plugin's theme whose plugin isn't running (switched off, its vault not
+/// trusted, or not loaded yet at launch) gives way to [`PLUGIN_THEME_FALLBACK`] while it is
+/// away; the choice itself stays saved, so the theme comes back with its plugin.
 pub fn active_theme_id(
     registry: &ThemeRegistry,
     appearance: &AppearancePreferences,
@@ -778,8 +835,20 @@ pub fn active_theme_id(
         {
             VAULT_THEME_ID.to_owned()
         }
+        _ if is_plugin_theme_id(&appearance.theme) && registry.get(&appearance.theme).is_none() => {
+            PLUGIN_THEME_FALLBACK.to_owned()
+        }
         _ => appearance.theme.clone(),
     }
+}
+
+/// What is drawn while a chosen plugin theme's plugin is away: the default theme. The same
+/// every time (at launch, before plugins load, too), whatever the theme built on.
+pub const PLUGIN_THEME_FALLBACK: &str = doc_theme::MODERN_ID;
+
+/// Whether `id` names a plugin's theme.
+pub fn is_plugin_theme_id(id: &str) -> bool {
+    id.starts_with("plugin:")
 }
 
 /// The text of a new theme file that builds on `base` (an id) and changes nothing yet, with
@@ -990,7 +1059,7 @@ mod tests {
             &[("neon".into(), "name = \"Neon\"\n".into())],
         );
         let e = reg.get("plugin:acme/neon").expect("listed at once");
-        assert_eq!(e.source.label(), "Acme Looks");
+        assert_eq!(e.source.label(), "From Acme Looks");
         // A reload keeps them: plugins hand them over themselves.
         reg.load(&ThemeSources::default());
         assert!(reg.get("plugin:acme/neon").is_some());
@@ -1007,7 +1076,8 @@ mod tests {
                        sidebar = \"#000000\"\nchrome = \"#000000\"\n\
                        [row]\nradius = 1e30\n[typography]\nui.size = 5000\n"
             .to_owned();
-        let many: Vec<(String, String)> = (0..40)
+        let hostile: Arc<str> = hostile.into();
+        let many: Vec<(String, Arc<str>)> = (0..40)
             .map(|i| (format!("t{i}"), hostile.clone()))
             .collect();
         let changed = reg.sync_plugin_themes(&[PluginThemes {
@@ -1270,6 +1340,140 @@ mod tests {
                 .iter()
                 .any(|p| p.message.contains("can't build on")),
             "{problems:?}"
+        );
+    }
+
+    fn plugin(id: &str, name: &str, themes: &[(&str, &str)]) -> PluginThemes {
+        PluginThemes {
+            plugin_id: id.into(),
+            plugin_name: name.into(),
+            themes: themes
+                .iter()
+                .map(|(t, text)| ((*t).to_owned(), Arc::from(*text)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn themes_dont_build_on_another_kind_of_source() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("themes/mine.toml"),
+            "name = \"Mine\"\nextends = \"plugin:looks/dusk\"\n",
+        );
+        write(
+            dir.path().join("themes/base.toml"),
+            "name = \"Base\"\n[row]\nradius = 3\n",
+        );
+        let mut reg = ThemeRegistry::new();
+        reg.load(&sources(dir.path()));
+        reg.sync_plugin_themes(&[plugin(
+            "looks",
+            "Looks",
+            &[
+                ("dusk", "name = \"Dusk\"\n[row]\nradius = 11\n"),
+                ("peek", "name = \"Peek\"\nextends = \"base\"\n"),
+                ("peek2", "name = \"Peek 2\"\nextends = \"user:base\"\n"),
+                ("on", "name = \"On\"\nextends = \"plugin:looks/dusk\"\n"),
+            ],
+        )]);
+        let prefs = Prefs::default();
+        // Yours on a plugin's: refused, Classic's value.
+        let (t, problems) = reg.resolve("user:mine", &[], true, &prefs);
+        assert_eq!(t.row.radius, 7.0);
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.message.contains("plugin's theme")),
+            "{problems:?}"
+        );
+        // A plugin's on yours: refused, by name or by id.
+        for id in ["plugin:looks/peek", "plugin:looks/peek2"] {
+            let (t, problems) = reg.resolve(id, &[], true, &prefs);
+            assert_eq!(t.row.radius, 7.0, "{id}");
+            assert!(
+                problems.iter().any(|p| p.message.contains("your themes")),
+                "{problems:?}"
+            );
+        }
+        // A plugin's on its own, and on a built-in one: fine.
+        let (t, _) = reg.resolve("plugin:looks/on", &[], true, &prefs);
+        assert_eq!(t.row.radius, 11.0);
+    }
+
+    #[test]
+    fn duplicating_a_plugins_theme_copies_its_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = ThemeRegistry::new();
+        reg.load(&sources(dir.path()));
+        reg.sync_plugin_themes(&[plugin(
+            "looks",
+            "Looks",
+            &[(
+                "dusk",
+                "name = \"Dusk\"\nextends = \"builtin:modern\"\n[row]\nradius = 11\n",
+            )],
+        )]);
+        let text = reg.duplicate_text("My Dusk", "plugin:looks/dusk");
+        assert!(!text.contains("plugin:"), "{text}");
+        assert!(text.contains("a theme from Looks"), "{text}");
+        write(dir.path().join("themes/copy.toml"), &text);
+        reg.load(&sources(dir.path()));
+        // The plugin goes: the copy keeps every value.
+        reg.sync_plugin_themes(&[]);
+        let (t, problems) = reg.resolve("user:copy", &[], true, &Prefs::default());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(t.row.radius, 11.0);
+        let modern = reg.resolve(MODERN_ID, &[], true, &Prefs::default()).0;
+        assert_eq!(t.surface.page, modern.surface.page, "Modern's values too");
+    }
+
+    #[test]
+    fn a_chosen_plugin_theme_away_draws_the_fallback_without_changing_the_choice() {
+        let mut reg = ThemeRegistry::new();
+        let mut a = AppearancePreferences {
+            theme: "plugin:looks/dusk".into(),
+            ..Default::default()
+        };
+        // At launch, before the plugin loads: the fallback, every time.
+        assert_eq!(active_theme_id(&reg, &a, None), PLUGIN_THEME_FALLBACK);
+        reg.sync_plugin_themes(&[plugin("looks", "Looks", &[("dusk", "name = \"Dusk\"\n")])]);
+        assert_eq!(active_theme_id(&reg, &a, None), "plugin:looks/dusk");
+        reg.sync_plugin_themes(&[]);
+        assert_eq!(active_theme_id(&reg, &a, None), PLUGIN_THEME_FALLBACK);
+        assert_eq!(a.theme, "plugin:looks/dusk");
+        // Any other missing theme is resolved (and reported) as before.
+        a.theme = "user:gone".into();
+        assert_eq!(active_theme_id(&reg, &a, None), "user:gone");
+    }
+
+    #[test]
+    fn plugins_with_odd_ids_ship_no_themes() {
+        let mut reg = ThemeRegistry::new();
+        for id in ["a/b", "a:b", "", "spaced id", &"x".repeat(65)] {
+            reg.sync_plugin_themes(&[plugin(id, "Odd", &[("t", "name = \"T\"\n")])]);
+            assert!(reg.themes().iter().all(|e| !e.source.is_plugin()), "{id:?}");
+        }
+        assert!(is_theme_plugin_id("reading-stats.v2_x"));
+    }
+
+    #[test]
+    fn plugins_learn_built_in_and_plugin_themes_by_name_but_not_yours() {
+        assert_eq!(
+            plugin_theme_identity(MODERN_ID, "Modern"),
+            (MODERN_ID.to_owned(), "Modern".to_owned())
+        );
+        assert_eq!(
+            plugin_theme_identity("plugin:looks/dusk", "Dusk").0,
+            "plugin:looks/dusk"
+        );
+        assert_eq!(
+            plugin_theme_identity("user:my-secret-project", "Secret Project"),
+            ("user".to_owned(), "Your theme".to_owned())
+        );
+        assert_eq!(
+            plugin_theme_identity(VAULT_THEME_ID, "Acme Corp"),
+            ("vault".to_owned(), "Vault theme".to_owned())
         );
     }
 

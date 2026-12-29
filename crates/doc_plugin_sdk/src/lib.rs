@@ -88,16 +88,27 @@ pub fn call_host(request: &HostRequest) -> HostResponse {
 /// The design values of the theme the app draws ([`ThemeTokens`], schema
 /// [`THEME_TOKENS_SCHEMA`]): colours as hex, radii, spacing, fonts and text sizes, for drawing
 /// SVG blocks and panels that match the app. Needs no capability, and may be called while
-/// rendering. `None` outside the app, or before it has drawn. Subscribe to the
-/// `theme_changed` event (or compare [`ThemeTokens::revision`]) to know when to draw again;
-/// the app draws a plugin's slots again on its own when the theme changes.
+/// rendering.
+///
+/// `None` outside the app, before it has drawn, or when the app gives another schema than this
+/// SDK reads (the host is asked for its own, and the SDK checks it, so a newer host never
+/// refuses an older plugin): draw with your own colours then.
+///
+/// To draw again when the theme changes, subscribe to the `theme_changed` event: the app then
+/// also draws your blocks again. Without it, blocks keep the look they were drawn with until
+/// their note changes; slots are drawn again whenever plugins are synced, so they read the new
+/// values then. Font names are text a theme file sets: escape them (as XML attribute text)
+/// before putting them in an SVG.
 pub fn theme_tokens() -> Option<ThemeTokens> {
-    match call_host(&HostRequest::GetThemeTokens {
-        schema: Some(THEME_TOKENS_SCHEMA),
-    }) {
-        HostResponse::ThemeTokens { tokens } => Some(tokens),
+    match call_host(&HostRequest::GetThemeTokens { schema: None }) {
+        HostResponse::ThemeTokens { tokens } => readable_tokens(tokens),
         _ => None,
     }
+}
+
+/// `tokens`, if this SDK reads their schema.
+fn readable_tokens(tokens: ThemeTokens) -> Option<ThemeTokens> {
+    (tokens.schema == THEME_TOKENS_SCHEMA).then_some(tokens)
 }
 
 /// Internal runtime entrypoint helper invoked by [`export_plugin!`].
@@ -151,4 +162,23 @@ macro_rules! export_plugin {
             unsafe { $crate::dispatch_request(req_ptr, req_len, $handler) }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_of_another_schema_are_not_read() {
+        let mine = ThemeTokens {
+            schema: THEME_TOKENS_SCHEMA,
+            ..Default::default()
+        };
+        assert!(readable_tokens(mine.clone()).is_some());
+        let newer = ThemeTokens {
+            schema: THEME_TOKENS_SCHEMA + 1,
+            ..mine
+        };
+        assert!(readable_tokens(newer).is_none());
+    }
 }

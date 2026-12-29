@@ -61,6 +61,10 @@ pub enum PluginEventKind {
     ActiveNoteChanged,
     /// The theme the app draws changed (another theme, the mode, a choice, an edited file).
     ThemeChanged,
+    /// An event this host doesn't know (a newer plugin's): read without error, and never sent.
+    /// Lets an older app load a plugin whose manifest lists an event added later.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,5 +206,18 @@ mod tests {
         let manifest: PluginManifest = serde_json::from_str(raw).unwrap();
         assert_eq!(manifest.contributes.events, [PluginEventKind::ThemeChanged]);
         assert_eq!(manifest.contributes.themes[0].path, "themes/dusk.toml");
+    }
+
+    #[test]
+    fn an_event_from_a_newer_app_is_read_as_unknown() {
+        let raw = r#"{
+            "id": "x", "name": "X", "version": "1.0.0",
+            "contributes": { "events": ["note_saved", "something_new"] }
+        }"#;
+        let manifest: PluginManifest = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            manifest.contributes.events,
+            [PluginEventKind::NoteSaved, PluginEventKind::Unknown]
+        );
     }
 }

@@ -6,13 +6,24 @@
 //!
 //! [`ThemeTokens::schema`] is [`THEME_TOKENS_SCHEMA`]. Within a schema, fields are only ever
 //! added (with `#[serde(default)]`, so an older plugin reads a newer host's value); a field
-//! that is removed or changes meaning bumps the schema. A plugin may ask for the schema it was
-//! written against; a host that can't give it says so with an error.
+//! that is removed or changes meaning bumps the schema. The SDK asks for the host's own schema
+//! (`schema: None`) and reads the tokens only if it knows that schema, so a newer host never
+//! refuses an older plugin; a request that names a schema the host can't give is answered
+//! with an error.
 //!
 //! [`ThemeTokens::revision`] changes whenever what the app draws changes (another theme, the
-//! mode, an appearance choice, an edited theme file). A plugin that subscribes to the
-//! `theme_changed` event is told the new revision, and its blocks and slots are drawn again;
-//! one that doesn't can compare revisions itself.
+//! mode, an appearance choice, an edited theme file) in a way plugins can see: a change that
+//! leaves every value here as it was (an edited comment, a value plugins don't read) keeps the
+//! revision. A plugin that subscribes to the `theme_changed` event is told the new revision,
+//! and its blocks are drawn again; slots are drawn again whenever plugins are synced. One that
+//! doesn't subscribe has its blocks drawn again only when their note changes.
+//!
+//! # Privacy
+//!
+//! A built-in or plugin theme is named by its id and name. The user's own themes are named
+//! only `user` / "Your theme", and a vault's `vault` / "Vault theme", so neither file names nor
+//! the names users give reach a plugin. Font names are text a theme file sets: escape them
+//! before putting them in markup.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -29,7 +40,8 @@ pub struct ThemeTokens {
     pub schema: u32,
     /// Changes whenever the drawn theme changes.
     pub revision: u64,
-    /// The theme's id (`builtin:modern`, `user:harbour`, `plugin:<plugin>/<theme>`) and name.
+    /// The theme's id (`builtin:modern`, `plugin:<plugin>/<theme>`, or only `user` or `vault`)
+    /// and name ("Your theme" and "Vault theme" for those two).
     pub theme_id: String,
     pub theme_name: String,
     /// `"dark"` or `"light"`.
@@ -96,7 +108,8 @@ pub struct ThemeColors {
     pub link: String,
 }
 
-/// The theme's fonts: a family name, or `None` for the platform's default.
+/// The theme's fonts: a family name, or `None` for the platform's default. A name is text a
+/// theme file sets (any characters): escape it before putting it in SVG or other markup.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThemeFonts {
     pub ui: Option<String>,

@@ -23,7 +23,7 @@ pub struct DiscoveredPlugin {
     pub wasm_bytes: Vec<u8>,
     /// The themes it ships, `(theme id, file text)`: read only with the module, and checked
     /// for trust with it.
-    pub themes: Vec<(String, String)>,
+    pub themes: Vec<(String, std::sync::Arc<str>)>,
 }
 
 /// Discover plugins from a list of `(source_label, directory)` search roots.
@@ -101,7 +101,7 @@ pub fn discover_plugins_with(
                                 plugin_dir,
                                 wasm_bytes: if ok { wasm_bytes } else { Vec::new() },
                                 themes: if ok {
-                                    themes.into_iter().map(|t| (t.id, t.text)).collect()
+                                    themes.into_iter().map(|t| (t.id, t.text.into())).collect()
                                 } else {
                                     Vec::new()
                                 },
@@ -170,7 +170,7 @@ pub fn load_plugin_dir(plugin_dir: &Path, source_label: &str) -> Result<Discover
     let (_, wasm_bytes) = read_wasm(plugin_dir, &manifest)?;
     let themes = read_themes(plugin_dir, &manifest)?
         .into_iter()
-        .map(|t| (t.id, t.text))
+        .map(|t| (t.id, t.text.into()))
         .collect();
     Ok(DiscoveredPlugin {
         manifest,
@@ -199,8 +199,13 @@ fn is_theme_id(id: &str) -> bool {
 }
 
 /// A path inside the plugin's folder, as its normal parts: never `..`, an absolute path, or
-/// through a folder that is a link (the trust fingerprint doesn't follow folder links).
+/// through a folder that is a link (the trust fingerprint doesn't follow folder links). A
+/// manifest names files with `/` only: a `\` or a `:` (a Windows drive, share or stream) is
+/// refused on every platform, so a manifest means the same everywhere.
 fn inside_plugin(plugin_dir: &Path, rel: &str) -> Option<(PathBuf, String)> {
+    if rel.contains(['\\', ':']) {
+        return None;
+    }
     let rel_path = Path::new(rel);
     let mut parts: Vec<String> = Vec::new();
     for comp in rel_path.components() {
@@ -235,6 +240,11 @@ fn read_themes(plugin_dir: &Path, manifest: &PluginManifest) -> Result<Vec<ReadT
             listed.len()
         )));
     }
+    if !listed.is_empty() && !doc_kernel::themes::is_theme_plugin_id(&manifest.id) {
+        return Err(bad(
+            "a plugin that ships themes needs an id of letters, digits, ., - and _ only".into(),
+        ));
+    }
     let mut out: Vec<ReadTheme> = Vec::new();
     for t in listed {
         if !is_theme_id(&t.id) || out.iter().any(|o| o.id == t.id) {
@@ -249,10 +259,10 @@ fn read_themes(plugin_dir: &Path, manifest: &PluginManifest) -> Result<Vec<ReadT
                 t.id
             ))
         })?;
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(bad(format!("theme \"{}\" is a link to another file", t.id)));
-        }
-        let bytes = read_regular_file(&path, MAX_THEME_BYTES)?;
+        // Opened without following a link and checked to be the file looked at, so nothing
+        // can be swapped in between the check and the read.
+        let bytes = doc_storage::themes::read_regular_file_bytes(&path, MAX_THEME_BYTES)
+            .map_err(|why| bad(format!("theme \"{}\" can't be read: {why}", t.id)))?;
         let text = String::from_utf8(bytes)
             .map_err(|_| bad(format!("theme \"{}\" isn't UTF-8 text", t.id)))?;
         out.push(ReadTheme {
@@ -543,7 +553,7 @@ mod tests {
         assert!(found[0].1.is_none(), "{:?}", found[0].1);
         assert_eq!(
             found[0].0.themes,
-            [("dusk".to_owned(), "name = \"Dusk\"\n".to_owned())]
+            [("dusk".to_owned(), "name = \"Dusk\"\n".into())]
         );
     }
 
@@ -555,6 +565,13 @@ mod tests {
             r#"[{"id":"du sk","path":"themes/dusk.toml"}]"#,
             r#"[{"id":"dusk","path":"themes/dusk.toml"},{"id":"dusk","path":"themes/dusk.toml"}]"#,
             r#"[{"id":"gone","path":"themes/gone.toml"}]"#,
+            // Windows forms: a drive, a share, backslashes climbing out, a stream.
+            r#"[{"id":"dusk","path":"C:\\x\\dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"C:dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"\\\\srv\\share\\dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"themes\\..\\..\\dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"themes\\dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"themes/dusk.toml:stream"}]"#,
         ] {
             let root = tempfile::TempDir::new().unwrap();
             write_theme_plugin(root.path(), themes);
@@ -582,6 +599,27 @@ mod tests {
         std::os::unix::fs::symlink(outside.path().join("x.toml"), d.join("themes/x.toml")).unwrap();
         let found = discover_plugins(&[("User".into(), root.path().to_path_buf())]);
         assert!(found[0].1.as_deref().unwrap().contains("link"));
+
+        // A folder of themes that is a link: refused too.
+        let root = tempfile::TempDir::new().unwrap();
+        let d = write_theme_plugin(root.path(), r#"[{"id":"x","path":"linked/x.toml"}]"#);
+        std::os::unix::fs::symlink(outside.path(), d.join("linked")).unwrap();
+        let found = discover_plugins(&[("User".into(), root.path().to_path_buf())]);
+        assert!(found[0].1.is_some() && found[0].0.themes.is_empty());
+    }
+
+    #[test]
+    fn a_plugin_with_an_odd_id_ships_no_themes() {
+        let root = tempfile::TempDir::new().unwrap();
+        let d = write_theme_plugin(root.path(), r#"[{"id":"dusk","path":"themes/dusk.toml"}]"#);
+        let manifest = fs::read_to_string(d.join("plugin.json"))
+            .unwrap()
+            .replace(r#""id":"looks""#, r#""id":"Built in: looks""#);
+        fs::write(d.join("plugin.json"), manifest).unwrap();
+        let found = discover_plugins(&[("User".into(), root.path().to_path_buf())]);
+        let err = found[0].1.as_deref().unwrap_or_default();
+        assert!(err.contains("ships themes"), "{err:?}");
+        assert!(found[0].0.themes.is_empty());
     }
 
     #[test]
