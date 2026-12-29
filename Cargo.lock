@@ -549,6 +549,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-properties",
+ "urlencoding",
 ]
 
 [[package]]

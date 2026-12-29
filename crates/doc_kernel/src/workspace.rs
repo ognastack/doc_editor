@@ -6,7 +6,7 @@ use crate::search::{FileSearchResult, QuickSwitchItem, fuzzy_match_notes};
 use crate::slots::SlotRegistry;
 use doc_markdown::editor_ops::snap_char_boundary;
 use doc_markdown::{
-    BlockReplacement, FencedCodeBlock, PreparedDocument, prepare_document_transformed,
+    BlockReplacement, FencedCodeBlock, PreparedDocument, prepare_document_with_embeds,
 };
 use doc_plugin_api::{NoteSnapshot, PluginEvent};
 use doc_storage::config::{AppConfig, VaultSession};
@@ -85,6 +85,8 @@ pub struct WorkspaceKernel {
     /// stay put.
     pub(crate) chart_cache:
         std::sync::Mutex<std::collections::HashMap<crate::chart::ChartCacheKey, String>>,
+    /// Notes' texts read for embeds (`embed.rs`), by content hash.
+    pub(crate) embed_texts: std::sync::Mutex<crate::embed::EmbedTextCache>,
     /// Bumped when a vault file that isn't a note changes, appears or goes (or another vault
     /// opens): charts that read a CSV file are drawn again.
     pub data_generation: u64,
@@ -112,6 +114,7 @@ impl WorkspaceKernel {
             buffers: BufferManager::default(),
             table_cache: Default::default(),
             chart_cache: Default::default(),
+            embed_texts: Default::default(),
             data_generation: 0,
             commands: CommandRegistry::with_core_commands(),
             events: EventBus::default(),
@@ -146,6 +149,9 @@ impl WorkspaceKernel {
         // Never discard edits that are not on disk (failed saves or unresolved conflicts).
         self.flush_all_dirty();
         self.data_generation += 1;
+        if let Ok(mut texts) = self.embed_texts.lock() {
+            texts.clear();
+        }
         let unsaved = self.unsaved_paths();
         if !unsaved.is_empty() {
             return Err(doc_storage::StorageError::UnsavedChanges(unsaved));
@@ -334,12 +340,15 @@ impl WorkspaceKernel {
     where
         B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
     {
-        prepare_document_transformed(
+        // Embeds start inside this note drawn whole: it can't embed itself whole.
+        let stack = [(rel_path.to_path_buf(), doc_markdown::embed::Subpath::Whole)];
+        prepare_document_with_embeds(
             raw,
             transformed,
             |target| self.index.resolve_wikilink(target),
             |raw| self.resolve_note_asset(rel_path, raw),
             |block| self.builtin_block(block).or_else(|| block_renderer(block)),
+            |req| Some(self.resolve_embed(rel_path, raw, req, &stack)),
         )
     }
 

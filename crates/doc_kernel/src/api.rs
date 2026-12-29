@@ -64,6 +64,16 @@ pub enum ApiError {
         notes: Vec<PathBuf>,
         folders: Vec<String>,
     },
+    /// The note has no such heading or block (`Note#Heading`, `Note#^id`).
+    PartNotFound {
+        path: PathBuf,
+        /// The part as asked for (`#Heading`, `#^id`).
+        part: String,
+        /// The note's headings, to pick from.
+        headings: Vec<String>,
+        /// What is missing, in words.
+        missing: String,
+    },
     /// The vault's access level doesn't allow it.
     Refused(crate::agent_access::AccessRefusal),
     Io(String),
@@ -105,6 +115,18 @@ impl fmt::Display for ApiError {
             }
             ApiError::LinksOutside { notes, folders } => {
                 f.write_str(&crate::agent_access::links_outside_message(notes, folders))
+            }
+            ApiError::PartNotFound {
+                path,
+                headings,
+                missing,
+                ..
+            } => {
+                write!(f, "{}: {missing}", normalize_slash_path(path))?;
+                if !headings.is_empty() {
+                    write!(f, "; its headings: {}", headings.join(", "))?;
+                }
+                Ok(())
             }
             ApiError::Refused(why) => why.fmt(f),
             ApiError::Io(e) => write!(f, "{e}"),

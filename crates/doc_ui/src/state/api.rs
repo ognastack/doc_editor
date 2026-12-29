@@ -817,6 +817,16 @@ fn api_error_of(e: ApiError) -> RpcError {
                 "notes": notes.iter().map(|n| normalize_slash_path(n)).collect::<Vec<_>>(),
                 "allowed_folders": folders,
             })),
+        ApiError::PartNotFound {
+            path,
+            part,
+            headings,
+            ..
+        } => RpcError::new(codes::NOT_FOUND, message).with_data(json!({
+            "path": normalize_slash_path(&path),
+            "part": part,
+            "headings": headings,
+        })),
         ApiError::Refused(_) => RpcError::new(codes::FORBIDDEN, message),
         ApiError::Io(_) => RpcError::new(codes::INTERNAL, message),
     }

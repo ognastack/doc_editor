@@ -322,16 +322,18 @@ pub fn parse_block_ids(source: &str) -> Vec<BlockId> {
     let blocks = blocks_of(&lines);
     let mut out = Vec::new();
     for b in &blocks {
-        // The line that carries an ID at its end: a list item's own line, a paragraph's or
-        // quote's last.
-        let carrier = match b.kind {
-            BlockKind::ListItem => b.first,
-            BlockKind::Paragraph | BlockKind::Quote | BlockKind::Callout => b.last,
+        // The lines that carry an ID at their end: a list item's own line, any of a
+        // paragraph's (usually its last) or a quote's.
+        let carriers = match b.kind {
+            BlockKind::ListItem => b.first..=b.first,
+            BlockKind::Paragraph | BlockKind::Quote | BlockKind::Callout => b.first..=b.last,
             _ => continue,
         };
-        let l = lines[carrier];
-        if let Some((at, id)) = trailing_marker(l.text) {
-            out.push(block_id(&lines, b, id, l.start + at..l.end, carrier));
+        for carrier in carriers {
+            let l = lines[carrier];
+            if let Some((at, id)) = trailing_marker(l.text) {
+                out.push(block_id(&lines, b, id, l.start + at..l.end, carrier));
+            }
         }
     }
     for (k, l) in lines.iter().enumerate() {

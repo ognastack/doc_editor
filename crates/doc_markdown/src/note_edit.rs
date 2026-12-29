@@ -329,6 +329,17 @@ mod tests {
     }
 
     #[test]
+    fn retargeting_keeps_block_and_section_subpaths_of_embeds() {
+        let note = "![[Old#^q3-price]]\n![[Old#A#B|x]]\n[[Old#^id|see]]\n";
+        let (out, n) = retarget_wikilinks(note, |_| Some("Folder/New".to_owned()));
+        assert_eq!(n, 3);
+        assert_eq!(
+            out,
+            "![[Folder/New#^q3-price]]\n![[Folder/New#A#B|x]]\n[[Folder/New#^id|see]]\n"
+        );
+    }
+
+    #[test]
     fn table_escaped_pipes_and_backslashes_in_wikilink_targets() {
         let links = parse_wikilinks("| [[Old\\|Alias]] | x |");
         assert_eq!(links[0].target, "Old");
