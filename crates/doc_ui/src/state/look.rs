@@ -105,6 +105,9 @@ pub struct LookState {
     /// What the design values plugins read were last worked out for, and how many times.
     pub tokens_published: Option<(ThemeKey, String)>,
     pub tokens_revision: u64,
+    /// The values plugins read changed and their blocks weren't drawn again yet: set where the
+    /// values are worked out, cleared only by `follow_theme_in_plugins`.
+    pub tokens_dirty: bool,
     pub drafts: AppearanceDrafts,
 }
 
@@ -257,6 +260,12 @@ impl AppState {
             .entry((id.to_owned(), dark))
             .or_insert_with(|| Rc::new(self.build_theme(id, dark, false).0))
             .clone()
+    }
+
+    /// Theme `id` in the `dark` or light mode exactly as it would be drawn (the user's accent
+    /// too), built now and not kept.
+    pub(crate) fn theme_preview_with_accent(&self, id: &str, dark: bool) -> Rc<EditorTheme> {
+        Rc::new(self.build_theme(id, dark, true).0)
     }
 
     /// The theme itself changed (not only the mode): the next frame builds it again, and
