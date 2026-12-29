@@ -186,7 +186,7 @@ pub fn new_vault_modal(s: &AppState, theme: &EditorTheme, window_h: f32) -> El {
         .child(body)
         .on_press(|_: &mut AppState| {});
 
-    let card = k.elevate(card, &k.elevation.overlay);
+    let card = theme.float(card);
 
     col()
         .key("new-vault-backdrop")

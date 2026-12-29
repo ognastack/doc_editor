@@ -358,7 +358,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         }
     }
 
-    let modal_card = k.elevate(
+    let modal_card = theme.float(
         col()
             .key("palette-card")
             .w(t.popover.palette_width)
@@ -396,7 +396,6 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
                     .child(items_col),
             )
             .on_press(|_: &mut AppState| {}),
-        &k.elevation.overlay,
     );
 
     col()
@@ -871,7 +870,7 @@ fn new_item_modal(s: &AppState, theme: &EditorTheme) -> El {
         )
         .on_press(|_: &mut AppState| {});
 
-    let card = k.elevate(card, &k.elevation.overlay);
+    let card = theme.float(card);
 
     col()
         .key("new-item-backdrop")
@@ -894,7 +893,7 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
     };
     let name = Path::new(target).display().to_string();
 
-    let card = k.elevate(
+    let card = theme.float(
         col()
             .key("delete-confirm-card")
             .w(t.dialog.confirm_width)
@@ -942,7 +941,6 @@ fn delete_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
                     ),
             )
             .on_press(|_: &mut AppState| {}),
-        &k.elevation.overlay,
     );
 
     col()
@@ -996,7 +994,7 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
         ),
     };
 
-    let card = k.elevate(
+    let card = theme.float(
         col()
             .key("vault-change-card")
             .w(t.dialog.width)
@@ -1033,7 +1031,6 @@ fn vault_change_confirm_modal(s: &AppState, theme: &EditorTheme) -> El {
                     ),
             )
             .on_press(|_: &mut AppState| {}),
-        &k.elevation.overlay,
     );
 
     col()
@@ -1292,7 +1289,7 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
         }
     }
 
-    let modal_card = k.elevate(
+    let modal_card = theme.float(
         col()
             .key("plugin-manager-card")
             .w(t.dialog.sheet_width)
@@ -1327,7 +1324,6 @@ fn plugin_manager_modal(s: &AppState, theme: &EditorTheme, window_w: f32, window
                     .child(list),
             )
             .on_press(|_: &mut AppState| {}),
-        &k.elevation.overlay,
     );
 
     col()

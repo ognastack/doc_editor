@@ -55,7 +55,7 @@ pub fn window_spec(entry: &WindowEntry, title: &str) -> SharedWindowSpec<AppStat
 /// Draws an extra window: its content, plus the app's overlays while it has focus.
 pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let theme = s.theme();
-    let theme: &EditorTheme = &theme;
+    let theme: &EditorTheme = theme.for_transparency(cx.system_reduced_transparency());
     theme.apply_to_window(cx);
     let key = cx.window_key().unwrap_or(MAIN_WINDOW).to_owned();
 
@@ -75,11 +75,15 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         (body, theme.chrome_bg)
     };
 
-    let mut root = col()
-        .key(format!("window-root-{key}"))
-        .w_full()
-        .h_full()
-        .fill(fill)
+    let mut root = theme
+        .page(
+            col()
+                .key(format!("window-root-{key}"))
+                .w_full()
+                .h_full()
+                .fill(fill),
+            cx.window_size(),
+        )
         .child(body);
     if let Some(menu) =
         crate::views::slash_menu::slash_menu_view(s, &theme, Some(&key), cx.window_size())

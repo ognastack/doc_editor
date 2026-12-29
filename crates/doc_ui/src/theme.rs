@@ -61,6 +61,9 @@ pub struct EditorTheme {
     pub sidebar_bg: Color,
     pub chrome_bg: Color,
     pub status_bg: Color,
+    /// The same theme with its glass made opaque, for windows where the system asks to reduce
+    /// transparency ([`Tokens::solidified`]); none for a theme without glass.
+    solid: Option<Box<EditorTheme>>,
 }
 
 impl EditorTheme {
@@ -72,6 +75,9 @@ impl EditorTheme {
     /// The theme `tokens` describe: mapped onto the toolkit's `Kit` (colours, radii, shadows,
     /// type, motion and control metrics) and onto the colours the views read.
     pub fn from_tokens(tokens: &Tokens) -> Self {
+        let solid = tokens
+            .has_glass()
+            .then(|| Box::new(Self::from_tokens(&tokens.solidified())));
         let t = Arc::new(resolve(tokens));
         let kit = kit_from(&t);
         Self {
@@ -89,6 +95,16 @@ impl EditorTheme {
             chrome_bg: t.surface.chrome,
             status_bg: t.surface.statusbar,
             t,
+            solid,
+        }
+    }
+
+    /// The theme a window draws in: this one, or its opaque form (no gradient page, no blur,
+    /// every glass surface opaque) when the system asks to reduce transparency, `reduced`.
+    pub fn for_transparency(&self, reduced: bool) -> &EditorTheme {
+        match &self.solid {
+            Some(solid) if reduced => solid,
+            _ => self,
         }
     }
 
@@ -586,5 +602,21 @@ mod tests {
             compact.kit.metrics.button.unwrap().regular.height
                 < regular.kit.metrics.button.unwrap().regular.height
         );
+    }
+
+    #[test]
+    fn glass_turns_opaque_when_the_system_reduces_transparency() {
+        for dark in [false, true] {
+            let prism = EditorTheme::from_tokens(&doc_theme::prism(dark));
+            assert!(std::ptr::eq(prism.for_transparency(false), &prism));
+            let solid = prism.for_transparency(true);
+            assert!(solid.t.glass.page.is_empty(), "no gradient page");
+            assert_eq!(solid.t.glass.overlay_blur, 0.0);
+            assert_eq!(solid.editor_bg.a, 1.0);
+            assert_eq!(solid.t.popover.palette.fill.a, 1.0);
+            assert_eq!(solid.t.panel.page.a, 1.0);
+            let classic = EditorTheme::build(mode(dark));
+            assert!(std::ptr::eq(classic.for_transparency(true), &classic));
+        }
     }
 }

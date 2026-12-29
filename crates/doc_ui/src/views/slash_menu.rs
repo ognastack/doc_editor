@@ -73,7 +73,7 @@ pub fn slash_menu_view(
             stick_bottom: false,
         })
         .child(list);
-    Some(k.elevate(card, &k.elevation.overlay).absolute(x, y))
+    Some(theme.float(card).absolute(x, y))
 }
 
 fn item_row(

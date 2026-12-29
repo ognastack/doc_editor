@@ -1113,6 +1113,8 @@ mod tests {
             "the built-ins come first"
         );
         down(&mut s);
+        assert_eq!(s.active_theme_id(), doc_theme::PRISM_ID);
+        down(&mut s);
         assert_eq!(s.active_theme_id(), "user:big");
         assert_eq!(s.theme().t.row.radius, 20.0, "previewed live");
         // Anything kept with the key (a preview's memo, the terminal's rows) is drawn again.
