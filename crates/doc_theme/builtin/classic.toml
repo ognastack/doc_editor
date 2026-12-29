@@ -1006,7 +1006,8 @@ statusbar = "statusbar"
 
 [light.fill]
 subtle = "control_track"
-strong = "card"
+# A switch that is off reads as a grey track, not white on white.
+strong = "control_off"
 
 [light.states]
 success.bg = "oklch(0.95 0.04 150)"
