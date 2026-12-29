@@ -1,11 +1,13 @@
+use crate::blocks::hide_block_markers;
 use crate::bridge::{
     CheckboxSpan, HeadingAnchor, ParsedWikilink, parse_checkboxes, parse_headings, parse_wikilinks,
     rewrite_chunk_for_preview, toggle_checkbox_in_source,
 };
 use crate::callout::{
     CalloutKind, Footnote, find_callouts, footnote_defs, number_footnotes, plain_text,
-    render_footnote_refs,
+    render_footnote_refs_as,
 };
+use crate::embed::{BlockEmbed, Subpath, find_block_embeds, parse_subpath};
 use crate::fence::{FenceLine, FenceTracker};
 use crate::metadata::{NoteMetadata, parse_note_metadata};
 use serde::{Deserialize, Serialize};
@@ -64,6 +66,81 @@ pub enum PreviewSegment {
         fold: Option<bool>,
         body: Vec<PreviewSegment>,
     },
+    /// `![[Note]]`, `![[Note#Heading]]` or `![[Note#^id]]` on a line of its own: the part of
+    /// the other note, drawn as a card.
+    Embed(Box<EmbedSegment>),
+}
+
+/// What an embed asks for: the link's target (empty for this note), its part and alias,
+/// and how many embeds came before it in the note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbedRequest {
+    pub target: String,
+    pub subpath: Subpath,
+    pub alias: Option<String>,
+    pub ordinal: usize,
+}
+
+/// A note a prepared document shows part of: the target as written, the note it resolved
+/// to, and that note's content hash then. The document is stale once either changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbedDep {
+    pub target: String,
+    pub resolved: Option<PathBuf>,
+    pub hash: Option<[u8; 32]>,
+}
+
+/// Whether an embed shows its part, and why not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmbedStatus {
+    Ok,
+    /// No note of that name.
+    MissingNote,
+    /// The note has no heading with this text.
+    MissingHeading(String),
+    /// The note has no block with this ID.
+    MissingBlock(String),
+    /// The part is already being drawn around it (a note embedding itself, or A in B in A).
+    Cycle,
+    /// Embeds inside embeds go only so deep.
+    TooDeep,
+    /// The note is too large to read for an embed.
+    TooLarge,
+    /// Not a note the vault shows (a hidden folder, a link out of the vault).
+    Hidden,
+    /// The note has more embeds than are drawn.
+    LimitReached,
+}
+
+/// An embed as the preview draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbedSegment {
+    /// Stable among the note's embeds (the link and how many same links came before it),
+    /// for remembering an embed shown in full.
+    pub key: String,
+    /// The source note's name (with the heading or block it shows).
+    pub title: String,
+    /// What the title links to: `vault://note/…#…`, or `vault://missing/…` for a note to
+    /// create.
+    pub url: String,
+    pub status: EmbedStatus,
+    /// The part, as segments; its tasks are never toggled from here (their maps are empty).
+    pub body: Vec<PreviewSegment>,
+    /// The rest of a long part, shown on "Show all".
+    pub rest: Vec<PreviewSegment>,
+    /// How many lines `rest` has.
+    pub hidden_lines: usize,
+    /// The footnotes the part refers to, listed in the card.
+    pub footnotes: Vec<PreparedFootnote>,
+    /// The page a web clip came from, when the source note is one.
+    pub clipped_from: Option<String>,
+}
+
+/// What the embed resolver gives for one embed: the card and the notes it read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbedResolution {
+    pub segment: EmbedSegment,
+    pub deps: Vec<EmbedDep>,
 }
 
 impl PreviewSegment {
@@ -74,6 +151,11 @@ impl PreviewSegment {
             PreviewSegment::Callout { body, .. } => {
                 body.iter_mut().for_each(|seg| seg.for_each_task_map(f))
             }
+            PreviewSegment::Embed(e) => e
+                .body
+                .iter_mut()
+                .chain(e.rest.iter_mut())
+                .for_each(|seg| seg.for_each_task_map(f)),
             PreviewSegment::CustomBlock { .. } => {}
         }
     }
@@ -156,6 +238,8 @@ pub struct PreparedDocument {
     pub metadata: NoteMetadata,
     /// The footnotes the note refers to, in number order, listed under it.
     pub footnotes: Vec<PreparedFootnote>,
+    /// The notes its embeds show (nested embeds' too), to tell when it must be prepared again.
+    pub embed_deps: Vec<EmbedDep>,
     /// Unique to this preparation: each prepared document gets a new one, and a clone keeps
     /// it. A view can cache what it draws from `segments` and `metadata` under it.
     pub revision: u64,
@@ -231,12 +315,68 @@ pub fn prepare_document<F, A, B>(
     raw_source: &str,
     resolve_link: F,
     resolve_asset: A,
-    mut block_renderer: B,
+    block_renderer: B,
 ) -> PreparedDocument
 where
     F: Fn(&str) -> Option<PathBuf>,
     A: Fn(&str) -> Option<PathBuf>,
     B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+{
+    prepare_with(
+        raw_source,
+        resolve_link,
+        resolve_asset,
+        block_renderer,
+        |_| None,
+        false,
+    )
+}
+
+/// Prepare the part of a note an embed shows, as [`prepare_document`] with `embeds` for the
+/// embeds inside it: its footnote references are plain numbers (its footnotes are listed in
+/// its card, not under the note it is drawn in).
+pub fn prepare_embedded_part<F, A, B, E>(
+    part: &str,
+    resolve_link: F,
+    resolve_asset: A,
+    block_renderer: B,
+    embeds: E,
+) -> PreparedDocument
+where
+    F: Fn(&str) -> Option<PathBuf>,
+    A: Fn(&str) -> Option<PathBuf>,
+    B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+    E: FnMut(&EmbedRequest) -> Option<EmbedResolution>,
+{
+    prepare_with(
+        part,
+        resolve_link,
+        resolve_asset,
+        block_renderer,
+        embeds,
+        true,
+    )
+}
+
+/// What [`prepare_with`] cuts the note at, in byte order.
+enum Cut<'a> {
+    Block(usize, &'a FencedCodeBlock),
+    Embed(BlockEmbed),
+}
+
+fn prepare_with<F, A, B, E>(
+    raw_source: &str,
+    resolve_link: F,
+    resolve_asset: A,
+    mut block_renderer: B,
+    mut embeds: E,
+    embedded: bool,
+) -> PreparedDocument
+where
+    F: Fn(&str) -> Option<PathBuf>,
+    A: Fn(&str) -> Option<PathBuf>,
+    B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+    E: FnMut(&EmbedRequest) -> Option<EmbedResolution>,
 {
     let metadata = parse_note_metadata(raw_source);
     let wikilinks = parse_wikilinks(raw_source);
@@ -295,7 +435,8 @@ where
                 }
             }
         }
-        let chunk_str = render_footnote_refs(&raw_chunk, &notes);
+        let raw_chunk = hide_block_markers(&raw_chunk);
+        let chunk_str = render_footnote_refs_as(&raw_chunk, &notes, !embedded);
         let chunk_links = parse_wikilinks(&chunk_str);
         let rewritten =
             rewrite_chunk_for_preview(&chunk_str, &chunk_links, &resolve_link, &resolve_asset);
@@ -312,7 +453,65 @@ where
         segments.extend(split_callouts(rewritten, task_map, 0));
     };
 
-    for (block_idx, block) in blocks.iter().enumerate() {
+    // Fenced blocks and embed lines, in order: embeds are never inside a fenced block.
+    let mut cuts: Vec<(usize, Cut)> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.byte_range.start, Cut::Block(i, b)))
+        .collect();
+    cuts.extend(
+        find_block_embeds(raw_source, cursor)
+            .into_iter()
+            .map(|e| (e.line_range.start, Cut::Embed(e))),
+    );
+    cuts.sort_by_key(|(at, _)| *at);
+    let mut embed_deps = Vec::new();
+    let mut embed_ordinal = 0usize;
+    let mut embed_keys: std::collections::HashMap<String, usize> = Default::default();
+
+    for (_, cut) in cuts {
+        let (block_idx, block) = match cut {
+            Cut::Block(i, b) => (i, b),
+            Cut::Embed(e) => {
+                if e.line_range.start < cursor {
+                    continue;
+                }
+                let request = EmbedRequest {
+                    target: e.link.target.clone(),
+                    subpath: parse_subpath(e.link.heading.as_deref()),
+                    alias: e.link.alias.clone(),
+                    ordinal: embed_ordinal,
+                };
+                embed_ordinal += 1;
+                // Not resolved: the line stays text, its embed a link.
+                let Some(mut resolution) = embeds(&request) else {
+                    continue;
+                };
+                let before = &raw_source[cursor..e.line_range.start];
+                push_raw(
+                    before,
+                    &mut pending_md,
+                    &mut pending_tasks,
+                    &mut seen_raw_checkboxes,
+                );
+                flush_pending(
+                    &mut pending_md,
+                    &mut pending_tasks,
+                    &mut segments,
+                    &mut full_rendered,
+                );
+                let nth = embed_keys.entry(e.link.raw.clone()).or_insert(0);
+                resolution.segment.key = format!("{}#{nth}", e.link.raw);
+                *nth += 1;
+                // An embed's tasks are toggled in its own note, never through this one.
+                let mut segment = PreviewSegment::Embed(Box::new(resolution.segment));
+                segment.for_each_task_map(&mut |m| m.iter_mut().for_each(|t| *t = None));
+                segments.push(segment);
+                embed_deps.extend(resolution.deps);
+                cursor = e.line_range.end;
+                continue;
+            }
+        };
         if block.byte_range.start < cursor || block.byte_range.end > raw_source.len() {
             continue;
         }
@@ -398,13 +597,18 @@ where
         .cloned()
         .map(|n| {
             // A footnote can point at another.
-            let text = render_footnote_refs(&n.text, &notes);
+            let text = render_footnote_refs_as(&n.text, &notes, !embedded);
             let n = Footnote { text, ..n };
             let links = parse_wikilinks(&n.text);
             PreparedFootnote {
                 number: n.number,
                 label: n.label,
-                markdown: rewrite_chunk_for_preview(&n.text, &links, &resolve_link, &resolve_asset),
+                markdown: hide_block_markers(&rewrite_chunk_for_preview(
+                    &n.text,
+                    &links,
+                    &resolve_link,
+                    &resolve_asset,
+                )),
             }
         })
         .collect();
@@ -417,6 +621,7 @@ where
         wikilinks,
         metadata,
         footnotes,
+        embed_deps,
         revision: next_revision(),
     }
 }
@@ -439,7 +644,41 @@ where
     A: Fn(&str) -> Option<PathBuf>,
     B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
 {
-    let mut doc = prepare_document(transformed, resolve_link, resolve_asset, block_renderer);
+    prepare_document_with_embeds(
+        raw_source,
+        transformed,
+        resolve_link,
+        resolve_asset,
+        block_renderer,
+        |_| None,
+    )
+}
+
+/// As [`prepare_document_transformed`], with embeds of notes on lines of their own drawn as
+/// cards: `embeds` resolves each, and an embed it gives `None` for stays a link (exactly as
+/// without it).
+pub fn prepare_document_with_embeds<F, A, B, E>(
+    raw_source: &str,
+    transformed: &str,
+    resolve_link: F,
+    resolve_asset: A,
+    block_renderer: B,
+    embeds: E,
+) -> PreparedDocument
+where
+    F: Fn(&str) -> Option<PathBuf>,
+    A: Fn(&str) -> Option<PathBuf>,
+    B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
+    E: FnMut(&EmbedRequest) -> Option<EmbedResolution>,
+{
+    let mut doc = prepare_with(
+        transformed,
+        resolve_link,
+        resolve_asset,
+        block_renderer,
+        embeds,
+        false,
+    );
     if transformed == raw_source {
         return doc;
     }
@@ -495,6 +734,125 @@ mod tests {
 
     fn prepare(src: &str) -> PreparedDocument {
         prepare_document(src, |_| None, |_| None, |_| None)
+    }
+
+    fn card(title: &str, body: &str) -> EmbedResolution {
+        EmbedResolution {
+            segment: EmbedSegment {
+                key: String::new(),
+                title: title.to_owned(),
+                url: format!("vault://note/{title}.md"),
+                status: EmbedStatus::Ok,
+                body: prepare(body).segments,
+                rest: Vec::new(),
+                hidden_lines: 0,
+                footnotes: Vec::new(),
+                clipped_from: None,
+            },
+            deps: vec![EmbedDep {
+                target: title.to_owned(),
+                resolved: Some(PathBuf::from(format!("{title}.md"))),
+                hash: Some([1; 32]),
+            }],
+        }
+    }
+
+    #[test]
+    fn embed_lines_become_cards_and_tasks_keep_their_places() {
+        let src = "- [ ] one\n![[Src#Part|Alias]]\n- [ ] two\n\n```\n![[Fenced]]\n```\n- [ ] three\n![[Src]]\n";
+        let mut asked = Vec::new();
+        let doc = prepare_document_with_embeds(
+            src,
+            src,
+            |_| None,
+            |_| None,
+            |_| None,
+            |req| {
+                asked.push(req.clone());
+                Some(card(&req.target, "- [ ] inside\n"))
+            },
+        );
+        assert_eq!(
+            asked
+                .iter()
+                .map(|r| (
+                    r.target.as_str(),
+                    r.subpath.clone(),
+                    r.alias.as_deref(),
+                    r.ordinal
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Src",
+                    Subpath::Heading(vec!["Part".into()]),
+                    Some("Alias"),
+                    0
+                ),
+                ("Src", Subpath::Whole, None, 1),
+            ]
+        );
+        let kinds: Vec<&str> = doc
+            .segments
+            .iter()
+            .map(|s| match s {
+                PreviewSegment::MarkdownChunk { .. } => "md",
+                PreviewSegment::Embed(_) => "embed",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["md", "embed", "md", "embed"]);
+        let maps: Vec<Vec<Option<usize>>> = doc
+            .segments
+            .iter()
+            .filter_map(|s| match s {
+                PreviewSegment::MarkdownChunk { task_map, .. } => Some(task_map.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(maps, [vec![Some(0)], vec![Some(1), Some(2)]]);
+        let PreviewSegment::Embed(e) = &doc.segments[1] else {
+            unreachable!()
+        };
+        assert_eq!(e.key, "![[Src#Part|Alias]]#0");
+        // The embed's own task is never toggled through this note.
+        let PreviewSegment::MarkdownChunk { task_map, .. } = &e.body[0] else {
+            panic!()
+        };
+        assert_eq!(task_map, &[None]);
+        assert_eq!(doc.embed_deps.len(), 2);
+        assert!(!doc.rendered_markdown.contains("Src"));
+    }
+
+    #[test]
+    fn unresolved_embeds_render_as_before() {
+        let src = "# T\n\n![[Other#^b]]\nText ^p1\n";
+        let plain = prepare(src);
+        let with = prepare_document_with_embeds(src, src, |_| None, |_| None, |_| None, |_| None);
+        assert_eq!(plain.segments, with.segments);
+        let PreviewSegment::MarkdownChunk { markdown, .. } = &with.segments[0] else {
+            panic!()
+        };
+        assert!(
+            markdown.contains("vault://missing/Other#%5Eb"),
+            "{markdown}"
+        );
+        assert!(markdown.ends_with("Text\n"), "markers hidden: {markdown:?}");
+    }
+
+    #[test]
+    fn embedded_parts_number_footnotes_without_links() {
+        let doc = prepare_embedded_part(
+            "A claim[^1].\n\n[^1]: The source\n",
+            |_| None,
+            |_| None,
+            |_| None,
+            |_| None,
+        );
+        let (md, _) = only_chunk(&doc);
+        assert!(md.contains("A claim¹."), "{md}");
+        assert!(!md.contains("doc-footnote:"), "{md}");
+        assert_eq!(doc.footnotes.len(), 1);
     }
 
     #[test]

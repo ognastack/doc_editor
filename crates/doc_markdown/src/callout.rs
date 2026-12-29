@@ -437,6 +437,12 @@ pub fn parse_footnote_url(url: &str) -> Option<usize> {
 /// `text` for the preview: definitions taken out (they're listed at the end) and each
 /// reference with a definition made a superscript number linking to it.
 pub fn render_footnote_refs(text: &str, notes: &[Footnote]) -> String {
+    render_footnote_refs_as(text, notes, true)
+}
+
+/// As [`render_footnote_refs`], with each reference a link to its footnote (`linked`) or
+/// only its number (in an embedded note, whose footnotes are listed in its card).
+pub fn render_footnote_refs_as(text: &str, notes: &[Footnote], linked: bool) -> String {
     if notes.is_empty() {
         return text.to_owned();
     }
@@ -455,10 +461,12 @@ pub fn render_footnote_refs(text: &str, notes: &[Footnote]) -> String {
             continue;
         }
         if let Some(n) = numbers.get(label) {
-            edits.push((
-                r,
-                format!("[{}]({FOOTNOTE_URL_PREFIX}{n})", superscript(*n)),
-            ));
+            let with = if linked {
+                format!("[{}]({FOOTNOTE_URL_PREFIX}{n})", superscript(*n))
+            } else {
+                superscript(*n)
+            };
+            edits.push((r, with));
         }
     }
     edits.sort_by_key(|(r, _)| r.start);

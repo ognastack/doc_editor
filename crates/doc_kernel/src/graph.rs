@@ -299,16 +299,6 @@ impl Builder {
     }
 }
 
-/// An embed target that can be a note: `![[Draft]]` or `![[Draft.md]]`, not
-/// `![[chart.png]]`.
-fn names_a_note(target: &str) -> bool {
-    let name = target.rsplit(['/', '\\']).next().unwrap_or(target);
-    match name.rsplit_once('.') {
-        Some((_, ext)) => ext.eq_ignore_ascii_case("md"),
-        None => true,
-    }
-}
-
 /// One id for every spelling of a link to the same missing note: `[[Foo]]`, `[[foo.md]]`,
 /// `[[Foo.MD]]`; `\` as `/`, as links resolve. (`[[Folder/Foo]]` stays apart from
 /// `[[Foo]]`: they would create different notes.)
@@ -406,7 +396,7 @@ impl WorkspaceKernel {
             let embeds = n.embeds.iter().map(|t| (t.as_str(), true));
             for (target, is_embed) in n.link_targets().map(|t| (t, false)).chain(embeds) {
                 // A picture or other file embedded is neither a note nor a missing one.
-                if is_embed && !names_a_note(target) {
+                if is_embed && !doc_markdown::embed::names_a_note(target) {
                     continue;
                 }
                 let found = resolved

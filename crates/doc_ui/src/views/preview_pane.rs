@@ -154,6 +154,8 @@ pub fn note_preview_view(
                         &notes,
                     ));
                 }
+                // Drawn as cards once the preview knows them.
+                PreviewSegment::Embed(_) => {}
                 PreviewSegment::CustomBlock {
                     block_id,
                     plugin_id,
@@ -746,7 +748,7 @@ fn callout_el(
                         notes,
                     ));
                 }
-                PreviewSegment::CustomBlock { .. } => {}
+                PreviewSegment::CustomBlock { .. } | PreviewSegment::Embed(_) => {}
             }
         }
     }
