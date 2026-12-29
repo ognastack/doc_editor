@@ -604,6 +604,16 @@ impl AppState {
         })
     }
 
+    /// Whether `call` was made with a token taken back since (it may have waited in the queue,
+    /// or for the user): then it must not run. A call made with a token for one client when
+    /// there is no server any more counts as taken back too.
+    pub(crate) fn api_call_revoked(&self, call: &doc_api::Call) -> bool {
+        match &self.api {
+            Some(server) => !server.call_allowed(call),
+            None => call.scope.is_some(),
+        }
+    }
+
     fn note_ref(&self, p: &Params, key: &str) -> Result<PathBuf, RpcError> {
         self.kernel.resolve_note_ref(p.str(key)?).map_err(api_error)
     }
@@ -668,18 +678,6 @@ impl AppState {
 
     fn after_api_rename(&mut self, from: &Path, to: &Path) {
         self.after_rename_in_ui(from, to);
-    }
-}
-
-impl AppState {
-    /// Whether `call` was made with a token taken back since (it may have waited in the queue,
-    /// or for the user): then it must not run. A call made with a token for one client when
-    /// there is no server any more counts as taken back too.
-    pub(crate) fn api_call_revoked(&self, call: &doc_api::Call) -> bool {
-        match &self.api {
-            Some(server) => !server.call_allowed(call),
-            None => call.scope.is_some(),
-        }
     }
 }
 
