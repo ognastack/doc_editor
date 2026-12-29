@@ -2,10 +2,22 @@
 //! file's text at once (so the app draws it at once), kept for undo, and written to disk once
 //! the edits pause ([`THEME_SAVE_DEBOUNCE`]), the way notes autosave. Comments and the order of
 //! the file stay as the user wrote them ([`doc_theme::set_value`]).
+//!
+//! The session reads and writes its file itself ([`ThemeEditSession::open`],
+//! [`ThemeEditSession::flush`]), only as a regular file and never through a link at its name
+//! (`doc_storage::themes::read_theme_file_checked`), and a vault's theme only inside the vault.
+//! Before each write it reads the file again: if another editor changed it while edits were
+//! waiting, nothing is written and the session holds a conflict until the user keeps their
+//! edits or takes the file's ([`ThemeEditSession::keep_mine`], [`ThemeEditSession::take_theirs`]),
+//! as a note does. A write that fails is reported once and tried again on the next edit, or
+//! after a pause that grows ([`SAVE_RETRY`]), never on every poll.
 
-use std::path::PathBuf;
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use doc_storage::themes::{MAX_THEME_FILE_BYTES, read_theme_file_checked, save_theme_file};
 use doc_theme::{Diagnostic, Scope, ThemeDoc, parse, parse_input, remove_value, set_value};
 
 /// How long edits must pause before the file is written.
@@ -13,6 +25,14 @@ pub const THEME_SAVE_DEBOUNCE: Duration = Duration::from_millis(600);
 
 /// The most edits kept for undo.
 pub const MAX_UNDO: usize = 200;
+
+/// The most text undo and redo keep between them: the oldest edits go past it.
+pub const MAX_HISTORY_BYTES: usize = 16 << 20;
+
+/// How long after a failed write it is tried again (unless an edit comes first); each failure
+/// in a row doubles it, up to [`SAVE_RETRY_MAX`].
+pub const SAVE_RETRY: Duration = Duration::from_secs(5);
+pub const SAVE_RETRY_MAX: Duration = Duration::from_secs(120);
 
 /// What is being edited.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +43,39 @@ pub enum EditTarget {
     Snippet(String),
 }
 
+/// What [`ThemeEditSession::flush`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Flushed {
+    /// Nothing waited to be written (or a conflict or a failure holds it back).
+    Nothing,
+    /// The file was written.
+    Saved,
+    /// The file changed on disk since it was read: not written; see
+    /// [`ThemeEditSession::conflict`].
+    Conflict,
+    /// The write failed, with why; `first` when this failure is new (report it then only).
+    Failed { message: String, first: bool },
+}
+
+/// What [`ThemeEditSession::disk_changed`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskChange {
+    /// The file is as last read or written (or can't be read now).
+    Same,
+    /// It changed, and with no edits waiting it was taken as it is.
+    Taken,
+    /// It changed while edits were waiting: a conflict.
+    Conflict,
+}
+
+/// A write that failed: why, when to try again, and how long the next wait is.
+#[derive(Debug, Clone)]
+struct SaveFailure {
+    message: String,
+    retry_at: Instant,
+    backoff: Duration,
+}
+
 /// One file's edits.
 #[derive(Debug, Clone)]
 pub struct ThemeEditSession {
@@ -30,6 +83,8 @@ pub struct ThemeEditSession {
     pub path: PathBuf,
     /// How the file is named in its problems.
     pub shown: String,
+    /// The vault a vault's theme must stay in (none for the user's own files).
+    pub vault_root: Option<PathBuf>,
     /// The file as edited.
     text: String,
     /// The file as it was when editing began, for "Revert all".
@@ -38,9 +93,19 @@ pub struct ThemeEditSession {
     saved: String,
     undo: Vec<String>,
     redo: Vec<String>,
+    /// The bytes `undo` and `redo` hold.
+    history_bytes: usize,
     /// The first edit not written yet; the file is written once edits pause.
     pending_since: Option<Instant>,
     last_edit: Option<Instant>,
+    /// Bumped on every change of `text`.
+    revision: u64,
+    /// `text` read as a theme, worked out once per revision.
+    parsed: OnceCell<Arc<(ThemeDoc, Vec<Diagnostic>)>>,
+    /// The file as another editor left it, while edits here wait: nothing is written until the
+    /// user chooses.
+    conflict: Option<String>,
+    failure: Option<SaveFailure>,
 }
 
 impl ThemeEditSession {
@@ -51,14 +116,35 @@ impl ThemeEditSession {
             target,
             path,
             shown,
+            vault_root: None,
             opened: text.clone(),
             saved: text.clone(),
             text,
             undo: Vec::new(),
             redo: Vec::new(),
+            history_bytes: 0,
             pending_since: None,
             last_edit: None,
+            revision: 0,
+            parsed: OnceCell::new(),
+            conflict: None,
+            failure: None,
         }
+    }
+
+    /// Reads the file at `path` and edits it. `vault_root` is the vault a vault's theme belongs
+    /// to: its file is then written only inside it. A link, a pipe or anything but a regular
+    /// file is refused, with why.
+    pub fn open(
+        target: EditTarget,
+        path: PathBuf,
+        shown: String,
+        vault_root: Option<&Path>,
+    ) -> Result<Self, String> {
+        let text = read_theme_file_checked(&path)?;
+        let mut s = Self::new(target, path, shown, text);
+        s.vault_root = vault_root.map(Path::to_path_buf);
+        Ok(s)
     }
 
     /// The file's text as edited.
@@ -66,27 +152,62 @@ impl ThemeEditSession {
         &self.text
     }
 
-    /// The file read as a theme, with its problems.
-    pub fn doc(&self) -> (ThemeDoc, Vec<Diagnostic>) {
-        parse(&self.text, &self.shown)
+    /// Changes every time the text does.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The file read as a theme, with its problems: worked out once per revision.
+    pub fn doc(&self) -> Arc<(ThemeDoc, Vec<Diagnostic>)> {
+        self.parsed
+            .get_or_init(|| Arc::new(parse(&self.text, &self.shown)))
+            .clone()
+    }
+
+    fn set_text(&mut self, next: String) {
+        self.text = next;
+        self.revision += 1;
+        self.parsed = OnceCell::new();
     }
 
     fn replace(&mut self, next: String) -> bool {
         if next == self.text {
             return false;
         }
-        self.undo.push(std::mem::replace(&mut self.text, next));
-        if self.undo.len() > MAX_UNDO {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        let prev = std::mem::take(&mut self.text);
+        self.set_text(next);
+        self.history_bytes += prev.len();
+        self.undo.push(prev);
+        self.history_bytes -= self.redo.drain(..).map(|r| r.len()).sum::<usize>();
+        self.trim_history();
         self.touched();
         true
+    }
+
+    /// Drops the oldest undo steps past [`MAX_UNDO`] or [`MAX_HISTORY_BYTES`].
+    fn trim_history(&mut self) {
+        while self.undo.len() > MAX_UNDO
+            || (self.history_bytes > MAX_HISTORY_BYTES && !self.undo.is_empty())
+        {
+            self.history_bytes -= self.undo.remove(0).len();
+        }
+        while self.history_bytes > MAX_HISTORY_BYTES && !self.redo.is_empty() {
+            self.history_bytes -= self.redo.remove(0).len();
+        }
+    }
+
+    /// The bytes undo and redo keep.
+    pub fn history_bytes(&self) -> usize {
+        self.history_bytes
     }
 
     fn touched(&mut self) {
         let now = Instant::now();
         self.last_edit = Some(now);
+        // A failed write is tried again with this edit, once edits pause.
+        if let Some(f) = &mut self.failure {
+            f.retry_at = now;
+        }
         if self.text == self.saved {
             self.pending_since = None;
         } else if self.pending_since.is_none() {
@@ -94,18 +215,30 @@ impl ThemeEditSession {
         }
     }
 
+    /// `next` as the new text, unless the file would be larger than a theme file may be.
+    fn checked(next: String) -> Result<String, String> {
+        if next.len() as u64 > MAX_THEME_FILE_BYTES {
+            return Err(format!(
+                "The file would be larger than {} KB, the most a theme file may be",
+                MAX_THEME_FILE_BYTES / 1024
+            ));
+        }
+        Ok(next)
+    }
+
     /// Sets `key` in `scope` to what was typed, `input`, checked first (a value that can't be
-    /// used, or a number out of its range, is refused with why). Returns whether it changed.
+    /// used, a number out of its range, or a file grown past [`MAX_THEME_FILE_BYTES`] is
+    /// refused with why). Returns whether it changed.
     pub fn set(&mut self, scope: Scope, key: &str, input: &str) -> Result<bool, String> {
         let value = parse_input(key, input)?;
-        let next = set_value(&self.text, scope, key, &value)?;
+        let next = Self::checked(set_value(&self.text, scope, key, &value)?)?;
         Ok(self.replace(next))
     }
 
     /// Takes `key` out of `scope`, so the value it builds on shows again. Returns whether the
     /// file set it there.
     pub fn reset(&mut self, scope: Scope, key: &str) -> Result<bool, String> {
-        let next = remove_value(&self.text, scope, key)?;
+        let next = Self::checked(remove_value(&self.text, scope, key)?)?;
         Ok(self.replace(next))
     }
 
@@ -114,7 +247,10 @@ impl ThemeEditSession {
         let Some(prev) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(std::mem::replace(&mut self.text, prev));
+        let cur = std::mem::take(&mut self.text);
+        self.set_text(prev);
+        self.redo.push(cur);
+        self.recount();
         self.touched();
         true
     }
@@ -124,9 +260,17 @@ impl ThemeEditSession {
         let Some(next) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(std::mem::replace(&mut self.text, next));
+        let cur = std::mem::take(&mut self.text);
+        self.set_text(next);
+        self.undo.push(cur);
+        self.recount();
         self.touched();
         true
+    }
+
+    fn recount(&mut self) {
+        self.history_bytes = self.undo.iter().chain(&self.redo).map(String::len).sum();
+        self.trim_history();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -153,53 +297,153 @@ impl ThemeEditSession {
         self.text != self.saved
     }
 
-    /// Whether the file should be written now: there are edits, and none for
-    /// [`THEME_SAVE_DEBOUNCE`].
+    /// Whether the file should be written now: there are edits, none for
+    /// [`THEME_SAVE_DEBOUNCE`], no conflict waits for the user, and a failed write's pause is
+    /// over.
     pub fn save_due(&self, now: Instant) -> bool {
-        self.unsaved()
-            && self
-                .last_edit
-                .is_some_and(|t| now.duration_since(t) >= THEME_SAVE_DEBOUNCE)
+        self.save_at().is_some_and(|at| now >= at)
     }
 
     /// When the next write is due, if one is waiting (to wake the app then).
     pub fn save_at(&self) -> Option<Instant> {
-        self.unsaved()
-            .then(|| self.last_edit.map(|t| t + THEME_SAVE_DEBOUNCE))
-            .flatten()
+        if !self.unsaved() || self.conflict.is_some() {
+            return None;
+        }
+        let at = self.last_edit? + THEME_SAVE_DEBOUNCE;
+        Some(match &self.failure {
+            Some(f) => at.max(f.retry_at),
+            None => at,
+        })
     }
 
     /// The text was written.
     pub fn saved(&mut self, text: &str) {
         self.saved = text.to_owned();
+        self.failure = None;
         if self.text == self.saved {
             self.pending_since = None;
         }
     }
 
-    /// The file changed on disk to `text`, not by this editor (another editor saved it): with
-    /// no edits waiting it is taken as is, and undo can't go back past it. Returns whether
-    /// it was taken.
-    pub fn file_changed(&mut self, text: &str) -> bool {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        if self.unsaved() || text == self.saved {
-            return false;
+    /// Why the last write failed, while it waits to be tried again.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_ref().map(|f| f.message.as_str())
+    }
+
+    /// The file as another editor saved it, while edits here wait for the user's choice.
+    pub fn conflict(&self) -> Option<&str> {
+        self.conflict.as_deref()
+    }
+
+    /// Writes the edits now, if any wait (debounce or not; a conflict or a failure's pause
+    /// still holds them). The file is read first: if it changed since it was read or written
+    /// here, it isn't written over, and the session holds a conflict instead.
+    pub fn flush(&mut self) -> Flushed {
+        self.flush_at(Instant::now())
+    }
+
+    fn flush_at(&mut self, now: Instant) -> Flushed {
+        if !self.unsaved() || self.conflict.is_some() {
+            return Flushed::Nothing;
         }
-        self.text = text.to_owned();
+        if self.failure.as_ref().is_some_and(|f| now < f.retry_at) {
+            return Flushed::Nothing;
+        }
+        match read_theme_file_checked(&self.path) {
+            Ok(disk) if disk != self.saved => {
+                self.conflict = Some(disk);
+                return Flushed::Conflict;
+            }
+            // As read, or gone (written again).
+            _ => {}
+        }
+        let text = self.text.clone();
+        match save_theme_file(&self.path, &text, self.vault_root.as_deref()) {
+            Ok(()) => {
+                self.saved(&text);
+                Flushed::Saved
+            }
+            Err(message) => {
+                let first = self.failure.as_ref().is_none_or(|f| f.message != message);
+                let backoff = match &self.failure {
+                    Some(f) => (f.backoff * 2).min(SAVE_RETRY_MAX),
+                    None => SAVE_RETRY,
+                };
+                self.failure = Some(SaveFailure {
+                    message: message.clone(),
+                    retry_at: now + backoff,
+                    backoff,
+                });
+                Flushed::Failed { message, first }
+            }
+        }
+    }
+
+    /// The file may have changed on disk, not by this editor (the watcher saw a change): it is
+    /// read again. With no edits waiting it is taken as is, and undo can't go back past it;
+    /// with edits waiting the session holds a conflict.
+    pub fn disk_changed(&mut self) -> DiskChange {
+        match read_theme_file_checked(&self.path) {
+            Ok(text) => self.file_changed(&text),
+            Err(_) => DiskChange::Same,
+        }
+    }
+
+    /// [`Self::disk_changed`] with the file's text, `text`.
+    pub fn file_changed(&mut self, text: &str) -> DiskChange {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        if text == self.saved {
+            // Back to what was written: an older conflict is gone.
+            self.conflict = None;
+            return DiskChange::Same;
+        }
+        if self.unsaved() {
+            if self.conflict.as_deref() == Some(text) {
+                return DiskChange::Same;
+            }
+            self.conflict = Some(text.to_owned());
+            return DiskChange::Conflict;
+        }
+        self.set_text(text.to_owned());
         self.saved = text.to_owned();
         self.opened = text.to_owned();
         self.undo.clear();
         self.redo.clear();
+        self.history_bytes = 0;
+        self.conflict = None;
+        DiskChange::Taken
+    }
+
+    /// Keep the edits made here over the file's: they are written at once over it.
+    pub fn keep_mine(&mut self) {
+        if let Some(theirs) = self.conflict.take() {
+            self.saved = theirs;
+            self.make_save_due();
+        }
+    }
+
+    /// Take the file as the other editor saved it, in place of the edits here (which undo can
+    /// bring back). Returns whether there was a conflict.
+    pub fn take_theirs(&mut self) -> bool {
+        let Some(theirs) = self.conflict.take() else {
+            return false;
+        };
+        self.saved = theirs.clone();
+        self.replace(theirs);
+        self.pending_since = None;
         true
     }
 
-    /// Makes the waiting write due now (tests and scenes, which can't wait).
+    /// Makes the waiting write due now (quitting, tests and scenes, which can't wait).
     pub fn make_save_due(&mut self) {
         if self.unsaved() {
             let past = Instant::now()
                 .checked_sub(THEME_SAVE_DEBOUNCE * 2)
                 .unwrap_or_else(Instant::now);
             self.last_edit = Some(past);
+            if let Some(f) = &mut self.failure {
+                f.retry_at = past;
+            }
         }
     }
 }
@@ -294,11 +538,152 @@ mod tests {
     #[test]
     fn a_change_made_elsewhere_is_taken_only_without_waiting_edits() {
         let mut s = session();
-        assert!(s.file_changed("name = \"Mine\"\n[row]\nradius = 3\n"));
+        assert_eq!(
+            s.file_changed("name = \"Mine\"\n[row]\nradius = 3\n"),
+            DiskChange::Taken
+        );
         assert_eq!(radius(&s).as_deref(), Some("3"));
         assert!(!s.can_undo());
         s.set(Scope::Shared, "row.radius", "4").unwrap();
-        assert!(!s.file_changed("name = \"Other\"\n"));
-        assert_eq!(radius(&s).as_deref(), Some("4"));
+        assert_eq!(s.file_changed("name = \"Other\"\n"), DiskChange::Conflict);
+        assert_eq!(radius(&s).as_deref(), Some("4"), "the edits stay");
+        assert_eq!(s.conflict(), Some("name = \"Other\"\n"));
+        assert!(
+            !s.save_due(Instant::now() + THEME_SAVE_DEBOUNCE * 4),
+            "held"
+        );
+    }
+
+    fn on_disk(dir: &tempfile::TempDir) -> ThemeEditSession {
+        let path = dir.path().join("mine.toml");
+        std::fs::write(&path, FILE).unwrap();
+        ThemeEditSession::open(
+            EditTarget::Theme("user:mine".into()),
+            path,
+            "themes/mine.toml".into(),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_change_on_disk_while_edits_wait_is_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = on_disk(&dir);
+        s.set(Scope::Shared, "row.radius", "4").unwrap();
+        let theirs = "name = \"Mine\"\n# theirs\n";
+        std::fs::write(&s.path, theirs).unwrap();
+        // The watcher hasn't said so yet: the write reads the file first.
+        assert_eq!(s.flush(), Flushed::Conflict);
+        assert_eq!(std::fs::read_to_string(&s.path).unwrap(), theirs);
+        assert_eq!(s.flush(), Flushed::Nothing, "held until the user chooses");
+
+        // Keep mine: written over theirs.
+        s.keep_mine();
+        assert!(s.save_due(Instant::now()));
+        assert_eq!(s.flush(), Flushed::Saved);
+        assert!(
+            std::fs::read_to_string(&s.path)
+                .unwrap()
+                .contains("radius = 4")
+        );
+
+        // Take theirs: their file, and undo brings mine back.
+        s.set(Scope::Shared, "row.radius", "5").unwrap();
+        std::fs::write(&s.path, theirs).unwrap();
+        assert_eq!(s.disk_changed(), DiskChange::Conflict);
+        assert!(s.take_theirs());
+        assert_eq!(s.text(), theirs);
+        assert!(!s.unsaved());
+        assert_eq!(s.flush(), Flushed::Nothing);
+        assert!(s.undo());
+        assert_eq!(radius(&s).as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn a_failed_write_is_reported_once_and_tried_again_later_or_on_an_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = on_disk(&dir);
+        // A folder where the file was: every write fails.
+        std::fs::remove_file(&s.path).unwrap();
+        std::fs::create_dir(&s.path).unwrap();
+        s.set(Scope::Shared, "row.radius", "4").unwrap();
+        let now = Instant::now() + THEME_SAVE_DEBOUNCE;
+        assert!(s.save_due(now));
+        let Flushed::Failed { first: true, .. } = s.flush_at(now) else {
+            panic!("fails");
+        };
+        assert!(s.failure().is_some());
+        // Not again on the next poll, only after the pause.
+        assert!(!s.save_due(now + Duration::from_millis(10)));
+        assert_eq!(s.flush_at(now), Flushed::Nothing);
+        let later = now + SAVE_RETRY;
+        assert!(s.save_due(later));
+        assert!(matches!(
+            s.flush_at(later),
+            Flushed::Failed { first: false, .. }
+        ));
+        assert!(!s.save_due(later + SAVE_RETRY), "the pause doubles");
+        // An edit tries again once edits pause.
+        s.set(Scope::Shared, "row.radius", "6").unwrap();
+        assert!(s.save_due(Instant::now() + THEME_SAVE_DEBOUNCE));
+        // Fixed: saved, and the failure is gone.
+        std::fs::remove_dir(&s.path).unwrap();
+        assert_eq!(
+            s.flush_at(Instant::now() + THEME_SAVE_DEBOUNCE),
+            Flushed::Saved
+        );
+        assert!(s.failure().is_none());
+    }
+
+    #[test]
+    fn edits_past_the_file_limit_are_refused_and_undo_keeps_at_most_its_bytes() {
+        let mut s = session();
+        let long = format!("\"{}\"", "x".repeat(MAX_THEME_FILE_BYTES as usize));
+        let err = s
+            .set(Scope::Shared, "typography.fonts.ui", &long)
+            .unwrap_err();
+        assert!(err.contains("larger than"), "{err}");
+        assert_eq!(s.text(), FILE);
+
+        // Edits of half a MiB each: undo keeps no more than its limit.
+        for i in 0..40 {
+            let name = format!("{i}{}", "y".repeat(512 * 1024));
+            s.set(Scope::Shared, "typography.fonts.ui", &name).unwrap();
+            assert!(s.history_bytes() <= MAX_HISTORY_BYTES);
+        }
+        assert!(s.can_undo());
+        while s.undo() {}
+        assert!(s.history_bytes() <= MAX_HISTORY_BYTES);
+        assert_ne!(s.text(), FILE, "the oldest edits went");
+    }
+
+    #[test]
+    fn the_parsed_file_is_worked_out_once_per_revision() {
+        let mut s = session();
+        let a = s.doc();
+        assert!(Arc::ptr_eq(&a, &s.doc()));
+        let rev = s.revision();
+        s.set(Scope::Shared, "row.radius", "3").unwrap();
+        assert!(s.revision() > rev);
+        assert!(!Arc::ptr_eq(&a, &s.doc()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_is_a_link_or_a_pipe_isnt_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.toml");
+        std::fs::write(&real, FILE).unwrap();
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let err = ThemeEditSession::open(
+            EditTarget::Theme("user:link".into()),
+            link,
+            "themes/link.toml".into(),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("link"), "{err}");
     }
 }

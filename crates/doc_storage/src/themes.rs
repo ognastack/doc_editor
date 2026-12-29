@@ -54,25 +54,120 @@ fn too_big(len: u64) -> String {
 
 /// Reads one theme file: UTF-8 text no larger than [`MAX_THEME_FILE_BYTES`], without a
 /// byte order mark. The size is checked again after reading, for a file that grew (or a
-/// special file that reports no size).
+/// special file that reports no size). Follows links: the theme folders' listing reads files
+/// a dotfile manager links in. The Customize editor reads with [`read_theme_file_checked`].
 pub fn read_theme_file(path: &Path) -> Result<String, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     if len > MAX_THEME_FILE_BYTES {
         return Err(too_big(len));
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_THEME_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_THEME_FILE_BYTES {
-        return Err(too_big(bytes.len() as u64));
-    }
+    theme_text(read_capped(file, MAX_THEME_FILE_BYTES)?)
+}
+
+/// What a theme file read as, checked: UTF-8, with any byte order mark taken off.
+fn theme_text(bytes: Vec<u8>) -> Result<String, String> {
     let text = String::from_utf8(bytes).map_err(|_| "it isn't UTF-8 text".to_owned())?;
     Ok(match text.strip_prefix('\u{feff}') {
         Some(rest) => rest.to_owned(),
         None => text,
     })
+}
+
+/// At most `max` bytes of `file`; more is an error (a file that grew, or reports no size).
+fn read_capped(file: fs::File, max: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > max {
+        return Err(too_big(bytes.len() as u64));
+    }
+    Ok(bytes)
+}
+
+/// `O_NONBLOCK`, so opening something that became a pipe doesn't wait for a writer.
+#[cfg(unix)]
+const OPEN_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+
+/// Opens the regular file at `path` for reading, and nothing else: not a link (the last part of
+/// the path; the folders it is in may be links), a pipe, a device or a folder. On Unix the open
+/// itself refuses a link (`O_NOFOLLOW`) and never waits on a pipe (`O_NONBLOCK`), and the file
+/// opened must be the one looked at (same device and inode); on Windows the link itself is
+/// opened, and refused.
+pub fn open_regular_file(path: &Path) -> Result<fs::File, String> {
+    let link = || "it is a link to another file".to_owned();
+    let not_file = || "it isn't a regular file".to_owned();
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() {
+        return Err(link());
+    }
+    if !meta.is_file() {
+        return Err(not_file());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(OPEN_FLAGS);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(path) {
+        Ok(f) => f,
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(link()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let opened = file.metadata().map_err(|e| e.to_string())?;
+    if opened.file_type().is_symlink() {
+        return Err(link());
+    }
+    if !opened.is_file() {
+        return Err(not_file());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+            return Err("it was replaced while being read".into());
+        }
+    }
+    Ok(file)
+}
+
+/// At most `max` bytes of the regular file at `path`, opened as [`open_regular_file`] does.
+pub fn read_regular_file_bytes(path: &Path, max: u64) -> Result<Vec<u8>, String> {
+    let file = open_regular_file(path)?;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len > max {
+        return Err(format!("it is larger than {max} bytes"));
+    }
+    let mut bytes = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > max {
+        return Err(format!("it is larger than {max} bytes"));
+    }
+    Ok(bytes)
+}
+
+/// Reads one theme file as [`read_theme_file`] does, but only a regular file, never through a
+/// link at its name, and never waiting on a pipe ([`open_regular_file`]): every read the
+/// Customize editor makes.
+pub fn read_theme_file_checked(path: &Path) -> Result<String, String> {
+    let file = open_regular_file(path)?;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len > MAX_THEME_FILE_BYTES {
+        return Err(too_big(len));
+    }
+    theme_text(read_capped(file, MAX_THEME_FILE_BYTES)?)
 }
 
 /// Every `*.toml` file directly in `dir`, by name; none when the folder doesn't exist.
@@ -204,15 +299,36 @@ pub fn create_theme_file(path: &Path, text: &str) -> crate::Result<()> {
 }
 
 /// Writes a theme file the Customize editor changed: atomically (an editor or the watcher never
-/// sees half of it), and never through a link, so a vault's theme can't make the app write
-/// outside the vault. A file larger than [`MAX_THEME_FILE_BYTES`] is refused.
-pub fn save_theme_file(path: &Path, text: &str) -> Result<(), String> {
+/// sees half of it), and never through a link at its name (the link would be replaced). A file
+/// larger than [`MAX_THEME_FILE_BYTES`] is refused.
+///
+/// A vault's theme (`vault_root` given) must also stay in the vault: its folder may not be a
+/// link, and must be under the vault's root once every link is followed, so a vault can't make
+/// the app write elsewhere. The user's own themes may sit in a linked folder (a dotfile manager
+/// links `~/.config/...` folders in), and are saved there.
+pub fn save_theme_file(path: &Path, text: &str, vault_root: Option<&Path>) -> Result<(), String> {
     if text.len() as u64 > MAX_THEME_FILE_BYTES {
         return Err(too_big(text.len() as u64));
     }
-    let link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
-    if link(path) || path.parent().is_some_and(link) {
-        return Err("it is a link to another file; it isn't written through".into());
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err("it is a link to another file; it isn't written through".into());
+        }
+        if !meta.is_file() {
+            return Err("it isn't a regular file".into());
+        }
+    }
+    if let Some(root) = vault_root {
+        let outside = || "it isn't inside the vault".to_owned();
+        let dir = path.parent().ok_or_else(outside)?;
+        if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err("its folder is a link to another folder; it isn't written through".into());
+        }
+        let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+        let dir = fs::canonicalize(dir).map_err(|e| e.to_string())?;
+        if !dir.starts_with(&root) {
+            return Err(outside());
+        }
     }
     crate::vault::atomic_write(path, text.as_bytes()).map_err(|e| e.to_string())
 }
@@ -465,7 +581,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mine.toml");
         fs::write(&path, "name = \"Mine\"\n").unwrap();
-        save_theme_file(&path, "name = \"Mine\"\n# edited\n").unwrap();
+        save_theme_file(&path, "name = \"Mine\"\n# edited\n", None).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "name = \"Mine\"\n# edited\n"
@@ -476,10 +592,95 @@ mod tests {
         fs::write(&secret, "x").unwrap();
         let link = dir.path().join("link.toml");
         std::os::unix::fs::symlink(&secret, &link).unwrap();
-        assert!(save_theme_file(&link, "y").unwrap_err().contains("link"));
+        assert!(
+            save_theme_file(&link, "y", None)
+                .unwrap_err()
+                .contains("link")
+        );
         assert_eq!(fs::read_to_string(&secret).unwrap(), "x");
         let big = "#".repeat(MAX_THEME_FILE_BYTES as usize + 1);
-        assert!(save_theme_file(&path, &big).is_err());
+        assert!(save_theme_file(&path, &big, None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_users_theme_in_a_linked_folder_is_saved_but_a_vaults_is_not() {
+        // A dotfile manager links the themes folder in: the user's theme is saved through it.
+        let real = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let themes = config.path().join("themes");
+        std::os::unix::fs::symlink(real.path(), &themes).unwrap();
+        fs::write(real.path().join("mine.toml"), "name = \"Mine\"\n").unwrap();
+        save_theme_file(&themes.join("mine.toml"), "name = \"Mine 2\"\n", None).unwrap();
+        assert_eq!(
+            fs::read_to_string(real.path().join("mine.toml")).unwrap(),
+            "name = \"Mine 2\"\n"
+        );
+        assert!(read_theme_file_checked(&themes.join("mine.toml")).is_ok());
+
+        // A vault whose `.doc-editor` links out: refused, and the file outside is untouched.
+        let vault = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("theme.toml"), "x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), vault.path().join(".doc-editor")).unwrap();
+        let path = vault_theme_path(vault.path());
+        let err = save_theme_file(&path, "y", Some(vault.path())).unwrap_err();
+        assert!(err.contains("link"), "{err}");
+        assert_eq!(
+            fs::read_to_string(outside.path().join("theme.toml")).unwrap(),
+            "x"
+        );
+
+        // A vault theme in the vault is saved; one outside the vault's root is refused.
+        let vault = tempfile::tempdir().unwrap();
+        let path = vault_theme_path(vault.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        save_theme_file(&path, "name = \"Work\"\n", Some(vault.path())).unwrap();
+        let elsewhere = outside.path().join("other.toml");
+        let err = save_theme_file(&elsewhere, "y", Some(vault.path())).unwrap_err();
+        assert!(err.contains("inside the vault"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_checked_reader_refuses_links_pipes_and_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.toml");
+        fs::write(&file, "\u{feff}name = \"A\"").unwrap();
+        assert_eq!(
+            read_theme_file_checked(&file).as_deref(),
+            Ok("name = \"A\"")
+        );
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(read_theme_file_checked(&link).unwrap_err().contains("link"));
+        assert!(
+            read_theme_file(&link).is_ok(),
+            "the listing still follows links"
+        );
+        assert!(
+            read_theme_file_checked(dir.path())
+                .unwrap_err()
+                .contains("regular file")
+        );
+        let fifo = dir.path().join("pipe.toml");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        // Returns at once instead of waiting for a writer.
+        assert!(
+            read_theme_file_checked(&fifo)
+                .unwrap_err()
+                .contains("regular file")
+        );
+        assert!(read_regular_file_bytes(&fifo, 10).is_err());
+        let big = dir.path().join("big.toml");
+        fs::write(&big, vec![b'#'; MAX_THEME_FILE_BYTES as usize + 1]).unwrap();
+        assert!(
+            read_theme_file_checked(&big)
+                .unwrap_err()
+                .contains("at most")
+        );
+        assert!(save_theme_file(dir.path(), "x", None).is_err(), "a folder");
     }
 
     #[test]
