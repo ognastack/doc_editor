@@ -316,6 +316,26 @@ window_padding = "s8"
 window_gap = "s6"
 capture_gap = "s5"
 
+# Frosted glass, off: the page is its flat colour, nothing is blurred and panes have no rim.
+# `page` lists gradient layers painted on the page under card panes, in order
+# ("linear(160deg, #0b0820, #3b1050 60%)", "radial(20% 15%, 60% 55%, violet, transparent)");
+# `blur`, `editor_blur` and `overlay_blur` blur what is behind card panes, the editor's pane
+# and popovers, the palette and dialogs (0 to 64 points), `saturate` deepens it; `edge` and
+# `edge_low` colour a rim `edge_width` wide (0 to 4) from the top down; `accent` is the
+# accent as a gradient; `solid` is the page under reduced transparency, which translucent
+# surfaces are made opaque over.
+[glass]
+page = "none"
+solid = "bg"
+blur = 0
+editor_blur = 0
+overlay_blur = 0
+saturate = 1
+edge = "alpha(white, 0)"
+edge_low = "alpha(white, 0)"
+edge_width = 0
+accent = "none"
+
 [popover]
 min_width = 200
 max_width = 320

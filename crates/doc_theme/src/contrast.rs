@@ -25,8 +25,18 @@ impl ContrastCheck {
 /// A pair that falls short of its floor.
 pub type Shortfall = ContrastCheck;
 
+/// The contrast of `fg` on `bg` where it is drawn: on a translucent surface over a gradient
+/// page (glass), the least it reaches over any part of the page ([`Tokens::reads_as`]).
+pub fn contrast_in(t: &Tokens, fg: Rgba, bg: Rgba) -> f32 {
+    t.reads_as(bg)
+        .into_iter()
+        .map(|bg| contrast(fg, bg))
+        .fold(f32::INFINITY, f32::min)
+}
+
 /// Every pair a theme must keep readable, with its ratio: primary text at least 4.5:1, and
-/// secondary text and the focus ring at least 3:1, on each surface they are drawn on.
+/// secondary text and the focus ring at least 3:1, on each surface they are drawn on (glass
+/// over the brightest and darkest parts of the page behind it).
 pub fn check_contrast(t: &Tokens) -> Vec<ContrastCheck> {
     let s = &t.surface;
     let surfaces: [(&'static str, Rgba); 10] = [
@@ -52,7 +62,7 @@ pub fn check_contrast(t: &Tokens) -> Vec<ContrastCheck> {
             out.push(ContrastCheck {
                 fg: fg_name,
                 bg: bg_name,
-                ratio: contrast(fg, bg),
+                ratio: contrast_in(t, fg, bg),
                 floor,
             });
         }
@@ -83,7 +93,7 @@ fn text_surfaces(t: &Tokens) -> [(&'static str, Rgba); 7] {
 fn worst_text_surface(t: &Tokens) -> Option<(&'static str, f32)> {
     text_surfaces(t)
         .into_iter()
-        .map(|(name, bg)| (name, contrast(t.text.base, bg)))
+        .map(|(name, bg)| (name, contrast_in(t, t.text.base, bg)))
         .filter(|(_, ratio)| *ratio < TEXT_FLOOR)
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
@@ -97,7 +107,7 @@ pub fn keep_text_readable(t: &mut Tokens) -> Option<String> {
     let score = |text: &crate::TextColors| {
         text_surfaces(t)
             .into_iter()
-            .map(|(_, bg)| contrast(text.base, bg))
+            .map(|(_, bg)| contrast_in(t, text.base, bg))
             .fold(f32::INFINITY, f32::min)
     };
     let light = crate::classic(false).text;

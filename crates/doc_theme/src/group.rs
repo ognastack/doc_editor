@@ -10,6 +10,7 @@
 //! - `colors name: [C; N]` — an array of colours;
 //! - `opt_color name` — a colour a theme may leave unset (`Option<C>`);
 //! - `group name: Type<C>` — a nested group, mapped in turn;
+//! - `gradients name: Vec<Gradient<C>>` — gradient layers, each mapped in turn;
 //! - `dim name: Type` — a spacing or a size ([`Dense`]): scaled by the theme's density;
 //! - `value name: Type` — any other `Clone` value (a stroke, a radius, an amount), copied as
 //!   is.
@@ -99,6 +100,9 @@ macro_rules! group {
     (@map colors $e:expr, $f:ident) => { $e.map(|c| $f(c)) };
     (@map opt_color $e:expr, $f:ident) => { $e.map(|c| $f(c)) };
     (@map group $e:expr, $f:ident) => { $e.map_colors(&mut *$f) };
+    (@map gradients $e:expr, $f:ident) => {
+        $e.iter().map(|g| g.map_colors(&mut *$f)).collect()
+    };
     (@map value $e:expr, $f:ident) => { $e.clone() };
     (@map dim $e:expr, $f:ident) => { $e.clone() };
 

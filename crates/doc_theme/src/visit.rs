@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::scale::{
-    Elevation, Fonts, IconScale, Motion, RadiusScale, Shadow, SpaceScale, Spring, TextStyle,
-    Typography,
+    Elevation, Fonts, Gradient, IconScale, Motion, RadiusScale, Shadow, SpaceScale, Spring,
+    TextStyle, Typography,
 };
 use crate::tokens::{ControlBox, PanelStyle, SwitchBox, Tokens};
 use crate::{Density, Rgba};
@@ -31,6 +31,8 @@ pub enum Kind {
     Pair,
     /// A list of shadow layers.
     Shadows,
+    /// A list of gradient layers.
+    Gradients,
 }
 
 /// One value, borrowed for reading or writing.
@@ -44,6 +46,7 @@ pub enum Slot<'a> {
     PanelStyle(&'a mut PanelStyle),
     Pair(&'a mut Option<[f32; 2]>),
     Shadows(&'a mut Vec<Shadow>),
+    Gradients(&'a mut Vec<Gradient>),
 }
 
 impl Slot<'_> {
@@ -58,6 +61,7 @@ impl Slot<'_> {
             Slot::PanelStyle(_) => Kind::PanelStyle,
             Slot::Pair(_) => Kind::Pair,
             Slot::Shadows(_) => Kind::Shadows,
+            Slot::Gradients(_) => Kind::Gradients,
         }
     }
 }
@@ -102,6 +106,7 @@ leaf!(Density, Density);
 leaf!(PanelStyle, PanelStyle);
 leaf!(Option<[f32; 2]>, Pair);
 leaf!(Vec<Shadow>, Shadows);
+leaf!(Vec<Gradient>, Gradients);
 
 /// The toolkit's five control sizes, smallest first.
 pub const SIZE_NAMES: [&str; 5] = ["mini", "small", "regular", "large", "xl"];
@@ -309,6 +314,7 @@ impl Visit for Tokens {
         field(path, "chip", &mut self.chip, f);
         field(path, "pill", &mut self.pill, f);
         field(path, "panel", &mut self.panel, f);
+        field(path, "glass", &mut self.glass, f);
         field(path, "popover", &mut self.popover, f);
         field(path, "dialog", &mut self.dialog, f);
         field(path, "toolbar", &mut self.toolbar, f);
@@ -393,6 +399,15 @@ mod tests {
                     inset: true,
                 }]
             }
+            Slot::Gradients(v) => {
+                *v = vec![Gradient {
+                    shape: crate::GradientShape::Radial {
+                        center: [12345.0, 12345.0],
+                        radius: [12345.0, 12345.0],
+                    },
+                    stops: vec![(12345.0, Rgba::srgb_u8(1, 2, 3))],
+                }]
+            }
         });
         let dump = format!("{t:?}");
         for default in ["0.0", "None", "false", "Regular", "Flat", "[]"] {
@@ -426,6 +441,10 @@ mod tests {
         assert_eq!(kind_of("selection.caret"), Some(Kind::OptColor));
         assert_eq!(kind_of("typography.fonts.ui"), Some(Kind::Font));
         assert_eq!(kind_of("controls.focus_ring"), Some(Kind::Pair));
+        assert_eq!(kind_of("glass.page"), Some(Kind::Gradients));
+        assert_eq!(kind_of("glass.accent"), Some(Kind::Gradients));
+        assert_eq!(kind_of("glass.blur"), Some(Kind::Number));
+        assert_eq!(kind_of("glass.edge"), Some(Kind::Color));
         assert_eq!(kind_of("row"), None);
         assert_eq!(kind_of("name"), None);
     }

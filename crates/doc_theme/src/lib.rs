@@ -12,7 +12,8 @@
 //!
 //! plus shape ([`RadiusScale`], [`SpaceScale`], [`Density`], [`Elevation`]), [`Typography`]
 //! and [`Motion`]. [`classic`] is the app's original look;
-//! [`modern`] builds on it with card panes, softer shapes and a dashboard.
+//! [`modern`] builds on it with card panes, softer shapes and a dashboard; [`prism`] builds on
+//! Modern with frosted glass ([`GlassTokens`]) over a gradient page.
 //!
 //! Themes are TOML files ([`parse`]) that build on one another and on Classic, worked out by
 //! [`resolve`] with the user's [`Prefs`] on top. Every value has a key ([`keys`]) taken from
@@ -23,6 +24,7 @@ mod color;
 mod contrast;
 mod expr;
 mod file;
+mod glass;
 mod group;
 pub use group::Dense;
 mod resolve;
@@ -33,10 +35,13 @@ pub mod visit;
 mod write;
 
 pub use builtin::{
-    CLASSIC_ID, CLASSIC_TOML, MODERN_ID, MODERN_TOML, classic, classic_doc, modern, modern_doc,
+    CLASSIC_ID, CLASSIC_TOML, MODERN_ID, MODERN_TOML, PRISM_ID, PRISM_TOML, classic, classic_doc,
+    modern, modern_doc, prism, prism_doc,
 };
 pub use color::{Rgba, Source, contrast, luminance, srgb_decode, srgb_encode};
-pub use contrast::{ContrastCheck, Shortfall, TEXT_FLOOR, check_contrast, keep_text_readable};
+pub use contrast::{
+    ContrastCheck, Shortfall, TEXT_FLOOR, check_contrast, contrast_in, keep_text_readable,
+};
 pub use expr::{ColorExpr, Expr, MAX_EXPR_DEPTH, parse_color, shown};
 pub use file::{
     Diagnostic, Entry, MAX_DIAGNOSTICS, MAX_ENTRIES, MAX_PALETTE, Severity, ThemeDoc, clean_name,
@@ -47,8 +52,9 @@ pub use resolve::{
 };
 pub use sanitize::number_range;
 pub use scale::{
-    Density, Elevation, Fonts, IconScale, IconSize, Motion, R, RadiusScale, Shadow, Space,
-    SpaceScale, Spring, TextStyle, Typography,
+    Density, Elevation, Fonts, Gradient, GradientShape, IconScale, IconSize, MAX_GRADIENT_LAYERS,
+    MAX_GRADIENT_STOPS, Motion, R, RadiusScale, Shadow, Space, SpaceScale, Spring, TextStyle,
+    Typography,
 };
 pub use tokens::*;
 pub use visit::{Kind, Slot, Visit, keys, kind_of};

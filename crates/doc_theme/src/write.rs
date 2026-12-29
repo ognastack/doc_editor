@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 
-use crate::scale::Shadow;
+use crate::scale::{Gradient, GradientShape, Shadow};
 use crate::tokens::{PanelStyle, Tokens};
 use crate::visit::{RADIUS_NAMES, SPACE_NAMES, Slot};
 use crate::{Density, Rgba, Source};
@@ -87,6 +87,35 @@ fn shadow(s: &Shadow, palette: &[(String, Rgba)]) -> String {
     if s.inset {
         out.push_str(" inset");
     }
+    out
+}
+
+/// A position or a size as a fraction of a box: as a percentage when that reads back exactly
+/// (`40%`), else as the fraction itself.
+fn fraction(v: f32) -> String {
+    let pct = v * 100.0;
+    if pct.is_finite() && pct / 100.0 == v && number(pct).len() <= 8 {
+        format!("{}%", number(pct))
+    } else {
+        number(v)
+    }
+}
+
+fn gradient(g: &Gradient, palette: &[(String, Rgba)]) -> String {
+    let mut out = match g.shape {
+        GradientShape::Linear { angle } => format!("linear({}deg", number(angle)),
+        GradientShape::Radial { center, radius } => format!(
+            "radial({} {}, {} {}",
+            fraction(center[0]),
+            fraction(center[1]),
+            fraction(radius[0]),
+            fraction(radius[1])
+        ),
+    };
+    for (t, c) in &g.stops {
+        let _ = write!(out, ", {} {}", color_in(*c, palette), fraction(*t));
+    }
+    out.push(')');
     out
 }
 
@@ -187,6 +216,14 @@ fn values(t: &Tokens) -> Vec<(String, String)> {
             Slot::Shadows(list) => {
                 let items: Vec<String> =
                     list.iter().map(|s| quoted(&shadow(s, &palette))).collect();
+                format!("[{}]", items.join(", "))
+            }
+            Slot::Gradients(list) if list.is_empty() => quoted("none"),
+            Slot::Gradients(list) => {
+                let items: Vec<String> = list
+                    .iter()
+                    .map(|g| quoted(&gradient(g, &palette)))
+                    .collect();
                 format!("[{}]", items.join(", "))
             }
         };
