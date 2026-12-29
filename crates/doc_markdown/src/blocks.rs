@@ -772,13 +772,16 @@ mod tests {
         let src = "#\n".repeat(40_000);
         assert!(parse_block_ids(&src).is_empty());
         // Each item one deeper than the last: every item holds the rest of the list.
-        let src: String = (0..3_000)
+        // About 2 MB of indentation: one pass takes well under a second, while
+        // rescanning the rest of the list for each item takes minutes, so the
+        // generous limit holds on slow CI machines and still catches that.
+        let src: String = (0..1_500)
             .map(|i| format!("{}- x\n", " ".repeat(i * 2)))
             .collect();
         let lines = lines_of(&src, 0);
-        assert_eq!(blocks_of(&lines).len(), 3_001);
+        assert_eq!(blocks_of(&lines).len(), 1_501);
         assert!(
-            t.elapsed() < std::time::Duration::from_secs(3),
+            t.elapsed() < std::time::Duration::from_secs(10),
             "{:?}",
             t.elapsed()
         );

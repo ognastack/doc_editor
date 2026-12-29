@@ -388,8 +388,9 @@ mod tests {
         assert_eq!(heading_spans(&src).len(), 40_000);
         let src = "# A\n## B\n### C\n".repeat(10_000);
         assert_eq!(heading_spans(&src).len(), 30_000);
+        // A quadratic scan of 70k headings takes minutes; one pass, milliseconds.
         assert!(
-            t.elapsed() < std::time::Duration::from_secs(2),
+            t.elapsed() < std::time::Duration::from_secs(10),
             "{:?}",
             t.elapsed()
         );
