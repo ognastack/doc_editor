@@ -585,7 +585,7 @@ pub struct AgentPreferences {
     #[serde(
         default,
         skip_serializing_if = "HashMap::is_empty",
-        deserialize_with = "deserialize_ask_map"
+        deserialize_with = "deserialize_ask_after_web"
     )]
     pub ask_after_web: HashMap<String, bool>,
     /// Per canonical vault root: when the user last looked at the vault's agent activity log
@@ -639,6 +639,22 @@ where
 {
     let raw: HashMap<String, serde_json::Value> = HashMap::deserialize(d)?;
     Ok(raw
+        .into_iter()
+        .map(|(k, v)| (k, v.as_bool().unwrap_or(true)))
+        .collect())
+}
+
+/// Read [`AgentPreferences::ask_after_web`]: anything but a map is no choices made (so every
+/// vault asks, the default), never a config that fails to load.
+fn deserialize_ask_after_web<'de, D>(d: D) -> std::result::Result<HashMap<String, bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(d)?;
+    let serde_json::Value::Object(map) = raw else {
+        return Ok(HashMap::new());
+    };
+    Ok(map
         .into_iter()
         .map(|(k, v)| (k, v.as_bool().unwrap_or(true)))
         .collect())
@@ -1762,6 +1778,9 @@ mod tests {
             Some(&true),
             "unreadable asks"
         );
+        let read: AgentPreferences =
+            serde_json::from_str(r#"{"ask_after_web": ["/v/c"]}"#).unwrap();
+        assert!(read.ask_after_web.is_empty(), "not a map: every vault asks");
     }
 
     #[test]
