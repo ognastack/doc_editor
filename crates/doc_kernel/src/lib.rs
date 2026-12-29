@@ -13,6 +13,7 @@ pub mod graph;
 pub mod index;
 pub mod notes;
 pub mod paste;
+pub mod provenance;
 pub mod query;
 pub mod runtime;
 pub mod search;
@@ -47,6 +48,7 @@ pub use index::{
     WebLinkRef,
 };
 pub use notes::{CaptureOutcome, CreatedFromTemplate};
+pub use provenance::{NoteProvenance, WebOrigin, WebReason};
 pub use query::TableRows;
 pub use runtime::{NoopPluginRuntime, PluginRuntime};
 pub use search::{

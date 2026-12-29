@@ -93,6 +93,8 @@ pub struct WorkspaceKernel {
     pub activity: crate::activity::ActivityLog,
     /// Plugins' themes (from the plugin host) and the drawn theme's values (for plugins).
     pub plugin_look: crate::themes::PluginLook,
+    /// The vault's web notes (`provenance.rs`), valid while their key stays put.
+    pub(crate) web_cache: crate::provenance::WebCache,
 }
 
 impl Default for WorkspaceKernel {
@@ -123,6 +125,7 @@ impl WorkspaceKernel {
             disk_stats: Default::default(),
             activity: Default::default(),
             plugin_look: Default::default(),
+            web_cache: Default::default(),
         }
     }
 

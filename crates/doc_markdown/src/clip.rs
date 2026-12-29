@@ -586,7 +586,7 @@ pub fn source_note(clip: &Clipping, source: &ClipSource<'_>) -> String {
     field("author", clip.author.as_deref());
     field("site", clip.site.as_deref());
     field("published", clip.published.as_deref());
-    field("clipped", Some(source.clipped));
+    field(CLIPPED_KEY, Some(source.clipped));
     if source.excerpt {
         field(CLIP_KIND_KEY, Some(CLIP_KIND_EXCERPT));
     }
@@ -649,6 +649,44 @@ fn escape_label(s: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+/// The front-matter key a clipping's date is kept under (`YYYY-MM-DD`).
+pub const CLIPPED_KEY: &str = "clipped";
+
+/// What a note's front matter says about it having been clipped from the web: the marks
+/// [`source_note`] writes. Only `clipped` (a date) or `clip` (a kind) make a note a
+/// clipping; `url` alone doesn't (many notes name a page).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClipMarks {
+    /// The `url` property, as written (unchecked: any text).
+    pub url: Option<String>,
+    /// The `clipped` property, as written (unchecked: any text).
+    pub clipped: Option<String>,
+    /// `clip: excerpt`: only part of a page.
+    pub excerpt: bool,
+}
+
+/// The clipping marks in front matter `fm`, when it has a non-empty `clipped` or a `clip`
+/// key; `None` for any other note.
+pub fn clip_marks(fm: &std::collections::BTreeMap<String, serde_json::Value>) -> Option<ClipMarks> {
+    let text = |key: &str| -> Option<String> {
+        let t = match fm.get(key)? {
+            serde_json::Value::String(s) => s.trim().to_owned(),
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => return None,
+        };
+        (!t.is_empty()).then_some(t)
+    };
+    let clipped = text(CLIPPED_KEY);
+    if clipped.is_none() && !fm.contains_key(CLIP_KIND_KEY) {
+        return None;
+    }
+    Some(ClipMarks {
+        url: text(SOURCE_URL_KEY),
+        clipped,
+        excerpt: fm.get(CLIP_KIND_KEY).and_then(|v| v.as_str()) == Some(CLIP_KIND_EXCERPT),
+    })
 }
 
 /// A file name for a clipping titled `title`: characters file systems refuse (and `[`, `]`,
@@ -1091,5 +1129,38 @@ mod tests {
             "Pricing"
         );
         assert_eq!(strip_site_suffix("A | B", "C"), "A | B");
+    }
+
+    #[test]
+    fn clip_marks_find_clippings_and_excerpts_but_not_a_plain_url() {
+        let marks = |note: &str| clip_marks(&parse_note_metadata(note).frontmatter);
+        let c = clip_page(PAGE, Some("https://technews.example/2026/acme")).unwrap();
+        let page = note_for(&c, Some("https://technews.example/2026/acme"));
+        assert_eq!(
+            marks(&page),
+            Some(ClipMarks {
+                url: Some("https://technews.example/2026/acme".into()),
+                clipped: Some("2026-12-20".into()),
+                excerpt: false,
+            })
+        );
+        let excerpt = source_note(
+            &c,
+            &ClipSource {
+                url: None,
+                clipped: "2026-12-21",
+                tag: "source",
+                excerpt: true,
+            },
+        );
+        let m = marks(&excerpt).unwrap();
+        assert!(m.excerpt);
+        assert_eq!(m.url, None);
+        // A `clip` key alone is a mark; a URL alone, or an empty date, is not.
+        assert!(marks("---\nclip: excerpt\n---\nx").is_some());
+        assert_eq!(marks("---\nurl: https://a.example\n---\nx"), None);
+        assert_eq!(marks("---\nclipped: ''\n---\nx"), None);
+        assert_eq!(marks("no front matter"), None);
+        assert_eq!(marks("---\nclipped: [\n---\nbroken"), None);
     }
 }

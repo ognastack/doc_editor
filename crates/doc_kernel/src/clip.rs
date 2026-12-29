@@ -146,14 +146,12 @@ impl WorkspaceKernel {
     /// Whether the note at `path` with `tags` is a source note: tagged with the sources tag
     /// (or one nested under it), or in the sources folder.
     pub(crate) fn is_source(&self, path: &Path, tags: &std::collections::HashSet<String>) -> bool {
-        let folder = normalize_slash_path(&self.config.notes.sources_folder)
-            .trim_matches('/')
-            .to_lowercase();
-        let in_folder = !folder.is_empty()
-            && normalize_slash_path(path)
-                .to_lowercase()
-                .starts_with(&format!("{folder}/"));
-        in_folder || has_tag(tags, &sources_tag(self))
+        self.in_sources_folder(path) || self.has_sources_tag(tags)
+    }
+
+    /// Whether `tags` include the sources tag (or one nested under it).
+    pub(crate) fn has_sources_tag(&self, tags: &std::collections::HashSet<String>) -> bool {
+        has_tag(tags, &sources_tag(self))
     }
 
     /// The source note already clipped from `url` (its `url:` property), if any. Only
@@ -300,7 +298,7 @@ impl WorkspaceKernel {
     }
 
     /// The sources folder setting as a folder inside the vault (`""` is the vault itself).
-    fn sources_folder(&self) -> Result<PathBuf> {
+    pub(crate) fn sources_folder(&self) -> Result<PathBuf> {
         let setting = &self.config.notes.sources_folder;
         let slashed = setting.to_string_lossy().replace('\\', "/");
         let trimmed = slashed.trim().trim_end_matches('/');
