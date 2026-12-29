@@ -178,6 +178,17 @@ fn slice_lines(content: &str, line: Option<u32>, limit: Option<u32>) -> String {
         .collect()
 }
 
+/// What [`WorkspaceKernel::agent_read_marked`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRead {
+    /// The lines asked for.
+    pub text: String,
+    pub rel_path: PathBuf,
+    /// The whole file's short hash (see [`crate::activity::short_hash`]).
+    pub whole_hash: String,
+    pub provenance: crate::NoteProvenance,
+}
+
 impl WorkspaceKernel {
     /// The vault root as agents should see it (session `cwd`).
     pub fn agent_vault_root(&self) -> Option<PathBuf> {
@@ -258,6 +269,17 @@ impl WorkspaceKernel {
         line: Option<u32>,
         limit: Option<u32>,
     ) -> Result<String, AgentFsError> {
+        self.agent_read_marked(abs, line, limit).map(|r| r.text)
+    }
+
+    /// [`Self::agent_read`], with the file's vault path and where its text came from (worked
+    /// out from the whole file, before the lines asked for are cut out).
+    pub fn agent_read_marked(
+        &self,
+        abs: &Path,
+        line: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<AgentRead, AgentFsError> {
         self.check_agent_op(AgentOp::Read)
             .map_err(AgentFsError::Refused)?;
         let rel = self.agent_rel_path(abs)?;
@@ -273,7 +295,13 @@ impl WorkspaceKernel {
                 }
             }
         };
-        Ok(slice_lines(&content, line, limit))
+        let provenance = self.note_provenance_of_text(&rel, &content);
+        Ok(AgentRead {
+            text: slice_lines(&content, line, limit),
+            whole_hash: crate::activity::short_hash(&content),
+            rel_path: rel,
+            provenance,
+        })
     }
 
     /// Serve `fs/write_text_file`. Open notes are edited in their buffer; other files are written

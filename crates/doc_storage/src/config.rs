@@ -578,6 +578,16 @@ pub struct AgentPreferences {
         deserialize_with = "deserialize_ask_map"
     )]
     pub ask_before_changes: HashMap<String, bool>,
+    /// Per canonical vault root: whether an agent session that read a note clipped from the
+    /// web has its later changes wait for the user (as with [`Self::ask_before_changes`]).
+    /// On unless turned off: only `false` is stored, and a value that isn't `true` or
+    /// `false` reads as on.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "deserialize_ask_map"
+    )]
+    pub ask_after_web: HashMap<String, bool>,
     /// Per canonical vault root: when the user last looked at the vault's agent activity log
     /// (milliseconds since 1970, UTC). The status bar counts refused writes newer than this.
     /// A value that isn't a number is dropped (the count starts again from all refusals).
@@ -605,6 +615,7 @@ impl Default for AgentPreferences {
             write_folders: HashMap::new(),
             write_scope: HashMap::new(),
             ask_before_changes: HashMap::new(),
+            ask_after_web: HashMap::new(),
             activity_seen: HashMap::new(),
             editor_tools: true,
         }
@@ -1084,6 +1095,22 @@ impl AppConfig {
         }
     }
 
+    /// Whether, in the vault at `vault_root`, an agent session that read web content has its
+    /// later changes wait for the user (on unless the user turned it off).
+    pub fn asks_after_web_for(&self, vault_root: &Path) -> bool {
+        let key = vault_root.to_string_lossy().to_string();
+        self.agent.ask_after_web.get(&key).copied().unwrap_or(true)
+    }
+
+    pub fn set_asks_after_web_for(&mut self, vault_root: &Path, ask: bool) {
+        let key = vault_root.to_string_lossy().to_string();
+        if ask {
+            self.agent.ask_after_web.remove(&key);
+        } else {
+            self.agent.ask_after_web.insert(key, false);
+        }
+    }
+
     /// When the user last looked at the agent activity log of the vault at `vault_root`
     /// (milliseconds since 1970, UTC), if ever.
     pub fn activity_seen_for(&self, vault_root: &Path) -> Option<i64> {
@@ -1168,6 +1195,11 @@ impl AppConfig {
             &self.agent.ask_before_changes,
             &mut other.agent.ask_before_changes,
         );
+        copy(
+            &key,
+            &self.agent.ask_after_web,
+            &mut other.agent.ask_after_web,
+        );
     }
 
     /// Save a change to one vault's agent access settings: the config file is read again and
@@ -1193,6 +1225,7 @@ impl AppConfig {
         merged.agent.write_folders = on_disk.agent.write_folders;
         merged.agent.write_scope = on_disk.agent.write_scope;
         merged.agent.ask_before_changes = on_disk.agent.ask_before_changes;
+        merged.agent.ask_after_web = on_disk.agent.ask_after_web;
         merged.save_to(path)
     }
 
@@ -1224,6 +1257,7 @@ impl AppConfig {
                 merged.agent.write_folders = on_disk.agent.write_folders;
                 merged.agent.write_scope = on_disk.agent.write_scope;
                 merged.agent.ask_before_changes = on_disk.agent.ask_before_changes;
+                merged.agent.ask_after_web = on_disk.agent.ask_after_web;
                 merged.save_to(path)
             }
             _ => self.save_to(path),
@@ -1245,6 +1279,7 @@ impl AppConfig {
         self.agent.write_folders = on_disk.agent.write_folders;
         self.agent.write_scope = on_disk.agent.write_scope;
         self.agent.ask_before_changes = on_disk.agent.ask_before_changes;
+        self.agent.ask_after_web = on_disk.agent.ask_after_web;
     }
 
     pub fn is_plugin_enabled(&self, plugin_id: &str) -> bool {
@@ -1692,6 +1727,41 @@ mod tests {
         let read: AgentPreferences =
             serde_json::from_str(r#"{"ask_before_changes": {"/v/c": "yes"}}"#).unwrap();
         assert_eq!(read.ask_before_changes.get("/v/c"), Some(&true));
+    }
+
+    #[test]
+    fn asking_after_web_reads_is_per_vault_on_by_default_and_saved_like_access() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let (a, b) = (Path::new("/v/a"), Path::new("/v/b"));
+        let mut cfg = AppConfig::default();
+        assert!(cfg.asks_after_web_for(a));
+        cfg.set_asks_after_web_for(a, false);
+        assert!(!cfg.asks_after_web_for(a));
+        assert!(cfg.asks_after_web_for(b));
+        cfg.save_agent_access_to(&path, a).unwrap();
+        let mut other = AppConfig::load_from(&path).unwrap();
+        assert!(!other.asks_after_web_for(a));
+        other.set_asks_after_web_for(b, false);
+        other.save_agent_access_to(&path, b).unwrap();
+        cfg.save_keeping_agent_access_to(&path).unwrap();
+        cfg.reload_agent_access_from(&path, &[]);
+        assert!(
+            !cfg.asks_after_web_for(b),
+            "the other process's choice is kept"
+        );
+        cfg.set_asks_after_web_for(a, true);
+        assert!(
+            !cfg.agent.ask_after_web.contains_key("/v/a"),
+            "only off is stored"
+        );
+        let read: AgentPreferences =
+            serde_json::from_str(r#"{"ask_after_web": {"/v/c": 0}}"#).unwrap();
+        assert_eq!(
+            read.ask_after_web.get("/v/c"),
+            Some(&true),
+            "unreadable asks"
+        );
     }
 
     #[test]

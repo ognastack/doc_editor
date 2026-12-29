@@ -233,6 +233,7 @@ pub fn action_label(action: ActivityAction) -> &'static str {
         ActivityAction::Rejected => "rejected a change to",
         ActivityAction::Expired => "got no answer in time to change",
         ActivityAction::Withdrawn => "withdrew a change to",
+        ActivityAction::ReadWeb => "read web source",
         ActivityAction::Other => "changed",
     }
 }
@@ -318,9 +319,16 @@ impl AppState {
     /// Add an entry to the open vault's log (written at the next [`Self::flush_activity`]),
     /// and to the window's list if it is loaded. An agent's write that changed nothing is
     /// left out.
-    pub(crate) fn log_activity(&mut self, entry: ActivityEntry) {
+    pub(crate) fn log_activity(&mut self, mut entry: ActivityEntry) {
         if entry.is_no_op() {
             return;
+        }
+        // A change from a session that read web content says so.
+        if entry.is_agent_change()
+            && super::web_exposure::ExposureKey::of(&entry.source)
+                .is_some_and(|key| !self.web_reads(key).is_empty())
+        {
+            entry.after_web = true;
         }
         self.kernel.activity.record(entry.clone());
         if self.activity.focused && self.activity_window_showing() {

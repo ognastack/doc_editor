@@ -23,6 +23,7 @@ use doc_storage::config::ApiAccess;
 use doc_storage::normalize_slash_path;
 use serde_json::{Value, json};
 
+use super::web_exposure::{ExposureKey, SearchHits};
 use super::{AppState, NoteJump};
 
 /// The most requests answered in one frame; the rest wait for the next.
@@ -65,6 +66,9 @@ impl AppState {
             else {
                 break;
             };
+            // What searches found in notes clipped from the web counts before this call is
+            // looked at (a search's worker sends it before answering).
+            self.drain_search_hits();
             // Its caller gave up waiting; running it now could apply a retried write twice.
             if call.is_cancelled() {
                 continue;
@@ -99,7 +103,7 @@ impl AppState {
             if call.method == "search.text" {
                 match self
                     .api_check(&call.method, &call.params)
-                    .and_then(|_| self.api_search_job(&call.params))
+                    .and_then(|_| self.api_search_job(&call.params, api_source(&call)))
                 {
                     Ok(job) => {
                         let spawned = std::thread::Builder::new()
@@ -149,6 +153,7 @@ impl AppState {
     fn api_search_job(
         &self,
         params: &Value,
+        source: ActivitySource,
     ) -> Result<impl FnOnce() -> Result<Value, RpcError> + Send + 'static, RpcError> {
         let p = Params(params);
         let limit = p.limit("limit", 20, 200)?;
@@ -170,6 +175,9 @@ impl AppState {
             .filter(|b| b.dirty || b.conflict_on_disk)
             .map(|b| (b.rel_path.clone(), b.content.clone()))
             .collect();
+        // Which notes are web content, taken here (the worker has no kernel).
+        let web = self.kernel.web_notes();
+        let hits_to = self.web_exposure.sender();
         Ok(move || {
             let cancel = Arc::new(AtomicBool::new(false));
             let mut results = doc_kernel::search_vault_fulltext_with(
@@ -183,10 +191,25 @@ impl AppState {
             )
             .unwrap_or_default();
             results.truncate(limit);
-            Ok(json!({ "results": results.iter().map(|r| json!({
-                "path": normalize_slash_path(&r.rel_path),
-                "matches": r.matches.iter().take(20).map(|m| json!({ "line": m.line, "text": m.text })).collect::<Vec<_>>(),
-            })).collect::<Vec<_>>() }))
+            let hits: Vec<(PathBuf, doc_kernel::WebOrigin)> = results
+                .iter()
+                .filter_map(|r| Some((r.rel_path.clone(), web.get(&r.rel_path)?.clone())))
+                .collect();
+            let answer = json!({ "results": results.iter().map(|r| {
+                let mut item = json!({
+                    "path": normalize_slash_path(&r.rel_path),
+                    "matches": r.matches.iter().take(20).map(|m| json!({ "line": m.line, "text": m.text })).collect::<Vec<_>>(),
+                });
+                if let Some(origin) = web.get(&r.rel_path) {
+                    item["provenance"] = doc_kernel::NoteProvenance::Web(origin.clone()).to_json();
+                }
+                item
+            }).collect::<Vec<_>>() });
+            // Before the answer: the caller's next call (a write) must see this read.
+            if !hits.is_empty() {
+                let _ = hits_to.send(SearchHits { source, hits });
+            }
+            Ok(answer)
         })
     }
 
@@ -245,6 +268,13 @@ impl AppState {
         params: &Value,
     ) -> Result<Value, RpcError> {
         let result = self.answer_api_call(&source, name, params);
+        // Notes clipped from the web it read count for its session.
+        self.drain_search_hits();
+        if let Ok(v) = &result
+            && method(name).is_some_and(|m| m.kind == MethodKind::Read)
+        {
+            self.record_web_answer(&source, name, v);
+        }
         if let Err(e) = &result
             && method(name).is_some_and(|m| m.kind == MethodKind::Write)
             && let Some(reason) = refusal_reason(e)
@@ -298,6 +328,7 @@ impl AppState {
         let k = &self.kernel;
         Ok(match name {
             "vault.info" => {
+                let key = ExposureKey::of(source);
                 let active = self.active_buffer().map(|b| b.rel_path.clone());
                 json!({
                     "name": k.vault_name(),
@@ -310,8 +341,12 @@ impl AppState {
                     "access": if k.api_access() == ApiAccess::ReadWrite { "read_write" } else { "read_only" },
                     // Where writes may go: null for anywhere, else the folders (maybe none).
                     "write_folders": k.agent_writes_limited().then(|| k.agent_write_folder_names()),
-                    // Each change waits for the user to apply or reject it.
-                    "ask_before_changes": k.asks_before_changes(),
+                    // Each change of this caller's waits for the user to apply or reject it
+                    // (the vault asks before each, or it asks once a session read web content
+                    // and this caller's has).
+                    "ask_before_changes": key.is_some_and(|key| self.session_asks(key)) || k.asks_before_changes(),
+                    "ask_after_web": self.asks_after_web(),
+                    "web_sources_read": key.map_or(0, |key| self.web_reads(key).len()),
                 })
             }
             "notes.list" => {
@@ -340,6 +375,7 @@ impl AppState {
                     "unsaved": k.buffers.position_by_path(&rel).is_some_and(|i| k.buffers.buffers[i].dirty),
                     "tags": k.index.tags_for(&rel),
                     "properties": k.index.frontmatter_for(&rel),
+                    "provenance": self.read_provenance(&rel, &content),
                     "content": content,
                 })
             }
@@ -458,7 +494,7 @@ impl AppState {
             "links.out" => {
                 let rel = self.note_ref(&p, "note")?;
                 let k = &self.kernel;
-                json!({ "path": normalize_slash_path(&rel), "links": k.index.outgoing_for(&rel).iter().map(|l| json!({
+                json!({ "path": normalize_slash_path(&rel), "provenance": k.note_provenance(&rel).to_json(), "links": k.index.outgoing_for(&rel).iter().map(|l| json!({
                     "target": l.raw_target,
                     "heading": l.heading,
                     "alias": l.alias,
@@ -469,12 +505,20 @@ impl AppState {
             "links.back" => {
                 let rel = self.note_ref(&p, "note")?;
                 let k = &self.kernel;
-                json!({ "path": normalize_slash_path(&rel), "backlinks": k.index.backlinks_for(&rel).iter().map(|b| json!({
-                    "path": normalize_slash_path(&b.source_path),
-                    "line": b.line,
-                    "text": b.snippet,
-                    "link": b.raw_link,
-                })).collect::<Vec<_>>() })
+                let web = k.web_notes();
+                json!({ "path": normalize_slash_path(&rel), "backlinks": k.index.backlinks_for(&rel).iter().map(|b| {
+                    let mut item = json!({
+                        "path": normalize_slash_path(&b.source_path),
+                        "line": b.line,
+                        "text": b.snippet,
+                        "link": b.raw_link,
+                    });
+                    // The snippet is the linking note's text.
+                    if let Some(origin) = web.get(&b.source_path) {
+                        item["provenance"] = doc_kernel::NoteProvenance::Web(origin.clone()).to_json();
+                    }
+                    item
+                }).collect::<Vec<_>>() })
             }
             "graph.around" => {
                 let rel = self.note_ref(&p, "note")?;
@@ -516,7 +560,7 @@ impl AppState {
                 json!({ "path": path.map(|p| p.iter().map(|n| normalize_slash_path(n)).collect::<Vec<_>>()) })
             }
             // (`poll_api` runs it on a worker; here it runs in place.)
-            "search.text" => self.api_search_job(params)?()?,
+            "search.text" => self.api_search_job(params, source.clone())?()?,
             "search.titles" => {
                 let limit = p.limit("limit", 10, 200)?;
                 let notes: Vec<PathBuf> = k
@@ -581,6 +625,7 @@ impl AppState {
                         "path": normalize_slash_path(&b.rel_path),
                         "line": line,
                         "selection": selection,
+                        "provenance": self.kernel.note_provenance_of_text(&b.rel_path, &b.content).to_json(),
                     })
                 }
                 None => json!({ "path": null }),
@@ -612,6 +657,11 @@ impl AppState {
             Some(server) => !server.call_allowed(call),
             None => call.scope.is_some(),
         }
+    }
+
+    /// Where `content`, read from `rel`, came from, as `note.read` answers it.
+    fn read_provenance(&self, rel: &Path, content: &str) -> Value {
+        self.kernel.note_provenance_of_text(rel, content).to_json()
     }
 
     fn note_ref(&self, p: &Params, key: &str) -> Result<PathBuf, RpcError> {

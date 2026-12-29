@@ -1,7 +1,8 @@
 //! Scripted ACP agent for `doc_agent`'s integration tests.
 //!
 //! The first text block of each prompt selects a script:
-//! - `read <rel>`: `fs/read_text_file` on `<cwd>/<rel>`, then reply with what was read;
+//! - `read <rel>`: `fs/read_text_file` on `<cwd>/<rel>`, then reply with what was read
+//!   (`READ:<text>`, then `META:<json>` when the answer has `_meta`);
 //! - `write <rel> <content…>`: announce a tool call, ask permission, then (if allowed)
 //!   `fs/write_text_file`;
 //! - `slow`: wait until `session/cancel` arrives, then end the turn as cancelled;
@@ -112,6 +113,9 @@ impl Agent {
                     Ok(v) => {
                         let content = v.get("content").and_then(Value::as_str).unwrap_or("");
                         self.say(&format!("READ:{content}"));
+                        if let Some(meta) = v.get("_meta").filter(|m| !m.is_null()) {
+                            self.say(&format!("META:{meta}"));
+                        }
                     }
                     Err(e) => self.say(&format!("READ-ERROR:{e}")),
                 }

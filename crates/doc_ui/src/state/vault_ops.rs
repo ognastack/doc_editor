@@ -210,8 +210,13 @@ impl AppState {
         self.dialogs.delete = None;
         self.vault_menu_open = false;
         self.dialogs.vault_change = None;
-        // Terminals run in the vault they were opened in.
+        // Terminals run in the vault they were opened in; what their tools read was this
+        // vault's.
         self.terminal.clear();
+        self.web_exposure
+            .clear(super::web_exposure::ExposureKey::Terminal);
+        self.web_exposure
+            .clear(super::web_exposure::ExposureKey::Panel);
         // Changes waiting for the user were asked for in the vault that is closing (they
         // were withdrawn, and logged there, before it closed; this is in case one was not).
         self.withdraw_all_proposals(super::proposals::Withdrawal::VaultClosed);
