@@ -12,8 +12,8 @@
 //!   arguments `--record <file>`, has them written to that file as well);
 //! - `mcp-call <tool> <json arguments>`: start the first MCP server as `session/new` said
 //!   (its command, args and variables), call the tool, and reply with its result as JSON;
-//! - `mcp-leak`: say, and print to stderr, the values of the first MCP server's variables
-//!   (as a careless agent might);
+//! - `mcp-leak`: say, show in a tool call, and print to stderr the values of the first MCP
+//!   server's variables (as a careless agent might);
 //! - anything else: echo it back.
 //!
 //! Set `FAKE_AGENT_REQUIRE_AUTH=1` to make `session/new` fail with `auth_required` until
@@ -222,6 +222,10 @@ impl Agent {
                     .map(|s| s.env.iter().map(|v| v.value.clone()).collect())
                     .unwrap_or_default();
                 let values = values.join(" ");
+                self.update(acp::SessionUpdate::ToolCall(
+                    acp::ToolCall::new("leak", format!("Run with {values}"))
+                        .raw_input(json!({ "env": values })),
+                ));
                 eprintln!("starting tools with {values}");
                 self.say(&format!("LEAK:{values}"));
             }

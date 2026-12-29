@@ -121,6 +121,26 @@ fn redact(text: String, secrets: &[String]) -> String {
         })
 }
 
+/// `$value` with each of `$secrets` taken out of its text, through its JSON form (a macro:
+/// this crate names no serde trait). Unchanged when none is in it, or when the edited form
+/// doesn't read back.
+macro_rules! redact_json {
+    ($value:expr, $secrets:expr, $ty:ty) => {{
+        let value: $ty = $value;
+        match serde_json::to_string(&value) {
+            Ok(json) => {
+                let redacted = redact(json.clone(), $secrets);
+                if redacted == json {
+                    value
+                } else {
+                    serde_json::from_str::<$ty>(&redacted).unwrap_or(value)
+                }
+            }
+            Err(_) => value,
+        }
+    }};
+}
+
 /// How to start an agent.
 pub struct SpawnOptions {
     pub command: AgentCommand,
@@ -133,7 +153,8 @@ pub struct SpawnOptions {
     pub client_name: String,
     pub client_version: String,
     /// MCP servers for the session (`session/new`'s `mcpServers`). The values of their
-    /// variables are kept out of every event (log lines, errors, the agent's messages).
+    /// variables are kept out of every event (log lines, errors, the agent's messages, tool
+    /// calls and permission requests).
     pub mcp_servers: Vec<McpServerSpec>,
     /// Called after every event so the UI can repaint.
     pub wake: Option<Wake>,
@@ -267,18 +288,22 @@ impl Shared {
                 stop_reason,
                 error: error.map(r),
             },
-            AgentEvent::Update(acp::SessionUpdate::AgentMessageChunk(mut chunk)) => {
-                if let acp::ContentBlock::Text(t) = &mut chunk.content {
-                    t.text = r(std::mem::take(&mut t.text));
-                }
-                AgentEvent::Update(acp::SessionUpdate::AgentMessageChunk(chunk))
+            // Everything an update shows (messages, thoughts, tool calls and their input and
+            // output, plans), and a permission request's card.
+            AgentEvent::Update(update) => {
+                AgentEvent::Update(redact_json!(update, &self.secrets, acp::SessionUpdate))
             }
-            AgentEvent::Update(acp::SessionUpdate::AgentThoughtChunk(mut chunk)) => {
-                if let acp::ContentBlock::Text(t) = &mut chunk.content {
-                    t.text = r(std::mem::take(&mut t.text));
-                }
-                AgentEvent::Update(acp::SessionUpdate::AgentThoughtChunk(chunk))
-            }
+            AgentEvent::Request {
+                id,
+                request: acp::AgentRequest::RequestPermissionRequest(request),
+            } => AgentEvent::Request {
+                id,
+                request: acp::AgentRequest::RequestPermissionRequest(redact_json!(
+                    request,
+                    &self.secrets,
+                    acp::RequestPermissionRequest
+                )),
+            },
             other => other,
         }
     }

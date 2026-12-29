@@ -394,6 +394,7 @@ fn the_token_never_reaches_the_host_in_what_the_agent_says() {
     assert!(!seen.contains("f00dfeed"), "{seen}");
     assert!(!seen.contains("api-test.sock"), "{seen}");
     assert!(seen.contains("LEAK:[redacted] [redacted]"), "{seen}");
+    assert!(seen.contains("Run with [redacted] [redacted]"), "{seen}");
     let log = AgentEvent::Log("starting tools with [redacted] [redacted]".into());
     assert!(seen.contains(&format!("{log:?}")), "{seen}");
 }
