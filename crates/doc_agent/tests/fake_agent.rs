@@ -381,6 +381,24 @@ fn an_agent_that_refuses_mcp_servers_starts_without_them() {
     assert_eq!(next_chunk(&mut ev), "MCP:[]");
 }
 
+/// An agent that fails a session with servers some other way than refusing them doesn't get
+/// one without: it would fail again (or keep the user waiting again, when it timed out).
+#[test]
+fn an_agent_that_fails_with_mcp_servers_is_not_retried_without_them() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let h = spawn_with_mcp(
+        dir.path(),
+        vec![("FAKE_AGENT_REJECT_MCP", "internal")],
+        vec![editor_tools()],
+    );
+    let mut ev = Events::new(&h);
+    match ev.wait_for(|e| matches!(e, AgentEvent::Failed(_) | AgentEvent::SessionReady { .. })) {
+        AgentEvent::Failed(message) => assert!(message.contains("session"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!ev.seen.join("\n").contains("starting it without"));
+}
+
 /// The token said over several chunks, in capitals, isn't in the transcript once they join.
 #[test]
 fn a_token_split_over_chunks_never_shows_in_the_transcript() {

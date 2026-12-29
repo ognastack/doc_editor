@@ -1002,6 +1002,16 @@ fn stderr_line(buf: &[u8], cut: bool, secrets: &[String]) -> Option<String> {
     Some(line.chars().take(MAX_LOG_LINE).collect())
 }
 
+/// Whether `e` says the agent refused the request as it was (rather than failing at it).
+fn refused_request(e: &acp::Error) -> bool {
+    matches!(
+        e.code,
+        acp::ErrorCode::InvalidParams
+            | acp::ErrorCode::InvalidRequest
+            | acp::ErrorCode::MethodNotFound
+    )
+}
+
 fn auth_methods_info(methods: &[acp::AuthMethod], program: &str) -> Vec<AuthMethodInfo> {
     methods
         .iter()
@@ -1142,8 +1152,9 @@ fn driver_loop(
                 }
             }
             // An agent that can't take the servers still gets a session, without them: they
-            // are an extra, never a reason the agent doesn't start.
-            Err(e) if !mcp_servers.is_empty() && !shared.is_dead() => {
+            // are an extra, never a reason the agent doesn't start. Only when it said so,
+            // though, not when it failed another way (it would fail again, or time out again).
+            Err(e) if !mcp_servers.is_empty() && !shared.is_dead() && refused_request(&e) => {
                 emit(AgentEvent::Log(format!(
                     "The agent refused the session with MCP servers ({}); starting it without",
                     e.message
@@ -1345,6 +1356,15 @@ mod tests {
         assert!(seen.contains("Allow ([redacted])"), "{seen}");
     }
 
+    #[test]
+    fn only_a_refusal_of_the_servers_starts_the_session_without_them() {
+        assert!(refused_request(&acp::Error::invalid_params()));
+        assert!(refused_request(&acp::Error::method_not_found()));
+        assert!(!refused_request(&rpc_error(
+            "agent did not answer `session/new` in time"
+        )));
+        assert!(!refused_request(&acp::Error::internal_error()));
+    }
 
     #[test]
     fn overlong_stderr_lines_are_cut_and_reading_goes_on() {

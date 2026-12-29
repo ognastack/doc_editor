@@ -19,7 +19,7 @@
 //!
 //! Set `FAKE_AGENT_REQUIRE_AUTH=1` to make `session/new` fail with `auth_required` until
 //! `authenticate` succeeds, and `FAKE_AGENT_REJECT_MCP=1` to refuse a `session/new` that
-//! has MCP servers.
+//! has MCP servers (`=internal` to fail it instead, as an agent whose servers didn't start).
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -324,7 +324,7 @@ fn main() {
         cancelled: false,
         mcp_servers: Vec::new(),
     };
-    let reject_mcp = std::env::var_os("FAKE_AGENT_REJECT_MCP").is_some();
+    let reject_mcp = std::env::var("FAKE_AGENT_REJECT_MCP").ok();
     eprintln!("fake agent ready");
     while let Some(msg) = agent.read_message() {
         let method = msg
@@ -372,11 +372,15 @@ fn main() {
                     continue;
                 }
                 let req: acp::NewSessionRequest = serde_json::from_value(params).unwrap();
-                if reject_mcp && !req.mcp_servers.is_empty() {
-                    respond_error(
-                        &id,
-                        &acp::Error::invalid_params().data(json!("MCP servers are not supported")),
-                    );
+                if let Some(how) = reject_mcp.as_deref()
+                    && !req.mcp_servers.is_empty()
+                {
+                    let error = if how == "internal" {
+                        acp::Error::internal_error().data(json!("could not start the servers"))
+                    } else {
+                        acp::Error::invalid_params().data(json!("MCP servers are not supported"))
+                    };
+                    respond_error(&id, &error);
                     continue;
                 }
                 agent.cwd = req.cwd;
