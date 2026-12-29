@@ -25,6 +25,7 @@ mod graph;
 mod modern;
 mod navigation;
 mod plugins;
+mod prism;
 mod research;
 mod states;
 mod tables;
@@ -64,6 +65,7 @@ const GROUPS: &[&[Scene]] = &[
     states::SCENES,
     appearance::SCENES,
     modern::SCENES,
+    prism::SCENES,
 ];
 
 /// Every scene, for the app's `--scene`.

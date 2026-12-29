@@ -14,7 +14,7 @@ fn in_modern(s: &mut AppState, setup: fn(&mut AppState)) {
 }
 
 /// The light mode when the app was started with `--light`.
-fn light_if_asked(s: &mut AppState) {
+pub(super) fn light_if_asked(s: &mut AppState) {
     if rune::extra_args().iter().any(|a| a == "--light") {
         s.kernel.config.appearance.mode = ThemeMode::Light.into();
     }
@@ -27,7 +27,7 @@ pub fn scene_modern_note(s: &mut AppState) {
 
 /// The demo vault with every tab closed, its notes' times pinned to a fixed clock (so "Last
 /// edited" and the activity chart read the same on every run).
-fn dashboard_base(s: &mut AppState) {
+pub(super) fn dashboard_base(s: &mut AppState) {
     load_demo_vault(s);
     dashboard_base_after_load(s);
 }
