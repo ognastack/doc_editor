@@ -1161,7 +1161,8 @@ mod tests {
         assert_eq!(marks("---\nurl: https://a.example\n---\nx"), None);
         assert_eq!(marks("---\nclipped: ''\n---\nx"), None);
         assert_eq!(marks("no front matter"), None);
-        assert_eq!(marks("---\nclipped: [\n---\nbroken"), None);
+        // Front matter read only in part still marks a clipping by what it says.
+        assert!(marks("---\nclipped: [\n---\nbroken").is_some());
     }
 
     /// Reading a page is pure: its images, scripts and links are never fetched.
