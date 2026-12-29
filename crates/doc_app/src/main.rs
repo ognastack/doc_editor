@@ -7,7 +7,7 @@ mod menus;
 mod pdf_helper;
 mod scenes;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use doc_kernel::core_commands;
 use doc_plugin_host::{PluginManager, ThreadedPluginRuntime};
@@ -57,18 +57,37 @@ fn init() -> AppState {
     s
 }
 
-/// The `doc` command (the editor API's CLI and MCP server) the app ships beside itself: in
-/// the same folder (the macOS bundle's `Contents/MacOS`, the Windows and Linux archives, a
-/// build's `target/<profile>`), or in `../lib/doc-editor` from it (the .deb, which keeps the
-/// generic name off `/usr/bin`). The Agent panel gives it to the agent as its editor tools.
+/// The `doc` command (the editor API's CLI and MCP server) the app ships beside itself
+/// ([`doc_command_for`]), found from the app's own file: a link to the app (one on `PATH`)
+/// is followed first, so the folder is the app's.
 fn doc_command() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "doc.exe" } else { "doc" };
     let exe = std::env::current_exe().ok()?;
+    doc_command_for(&real_path(exe), |p| p.is_file())
+}
+
+/// `path` with its links followed. Not on Windows, where that gives a `\\?\` path, which
+/// some programs can't start, and where the app isn't run through a link anyway.
+fn real_path(path: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        return path;
+    }
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+/// The `doc` command for the app at `exe`, if `is_file` says it is there: in the same folder
+/// (the macOS bundle's `Contents/MacOS`, the Windows and Linux archives, a build's
+/// `target/<profile>`), or, for an app in a `bin` folder, in `lib/doc-editor` beside that
+/// folder (the .deb, which keeps the generic name off `/usr/bin`).
+fn doc_command_for(exe: &Path, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "doc.exe" } else { "doc" };
     let dir = exe.parent()?;
-    [dir.join(name), dir.join("../lib/doc-editor").join(name)]
-        .into_iter()
-        .find(|p| p.is_file())
-        .map(|p| std::fs::canonicalize(&p).unwrap_or(p))
+    let mut candidates = vec![dir.join(name)];
+    if dir.file_name().is_some_and(|n| n == "bin")
+        && let Some(prefix) = dir.parent()
+    {
+        candidates.push(prefix.join("lib").join("doc-editor").join(name));
+    }
+    candidates.into_iter().find(|p| is_file(p))
 }
 
 fn setup(s: &mut AppState, wake: Waker) {
@@ -143,4 +162,70 @@ fn main() {
         .on_quit(on_quit)
         .on_close(main_window_close)
         .run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(dir: &str) -> PathBuf {
+        Path::new(dir).join(if cfg!(windows) { "doc.exe" } else { "doc" })
+    }
+
+    /// Beside the app first; in `lib/doc-editor` only for an app in a `bin` folder.
+    #[test]
+    fn the_doc_command_is_found_beside_the_app() {
+        let there = |files: Vec<PathBuf>| move |p: &Path| files.iter().any(|f| f == p);
+        let bundle = Path::new("/Applications/Doc Editor.app/Contents/MacOS/doc-editor");
+        let macos = doc("/Applications/Doc Editor.app/Contents/MacOS");
+        assert_eq!(
+            doc_command_for(bundle, there(vec![macos.clone()])),
+            Some(macos)
+        );
+
+        let deb = Path::new("/usr/bin/doc-editor");
+        let lib = doc("/usr/lib/doc-editor");
+        assert_eq!(
+            doc_command_for(deb, there(vec![lib.clone()])),
+            Some(lib.clone())
+        );
+        // Beside it wins.
+        let bin = doc("/usr/bin");
+        assert_eq!(
+            doc_command_for(deb, there(vec![bin.clone(), lib])),
+            Some(bin)
+        );
+
+        // Not in a `bin` folder: only beside it, never `../lib/doc-editor`.
+        let archive = Path::new("/opt/doc-editor/doc-editor");
+        assert_eq!(
+            doc_command_for(archive, there(vec![doc("/opt/lib/doc-editor")])),
+            None
+        );
+        assert_eq!(doc_command_for(archive, there(vec![])), None);
+        assert_eq!(
+            doc_command_for(Path::new("doc-editor"), there(vec![])),
+            None
+        );
+    }
+
+    /// A link to the app (one on `PATH`) is followed to the app's own folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_app_is_followed_to_its_folder() {
+        let root = std::env::temp_dir().join(format!("doc-command-{}", std::process::id()));
+        let app = root.join("app");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(app.join("doc-editor"), "").unwrap();
+        std::fs::write(app.join("doc"), "").unwrap();
+        let link = bin.join("doc-editor");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(app.join("doc-editor"), &link).unwrap();
+        let found = doc_command_for(&real_path(link), |p| p.is_file());
+        let expected = std::fs::canonicalize(app.join("doc")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, Some(expected));
+    }
 }
