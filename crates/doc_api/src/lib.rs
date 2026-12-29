@@ -374,6 +374,33 @@ mod tests {
         client.join().unwrap();
     }
 
+    /// Token ids are the process's, not a server's: a call with a token of one server never
+    /// passes for a call of another server's token (as after a vault is closed and another
+    /// opened, each with its server), nor once its own server has taken it back.
+    #[test]
+    fn a_call_of_one_servers_token_is_not_another_servers() {
+        let (first, _) = running_server();
+        let (second, _) = running_server();
+        let old = first.mint_token("agent").unwrap();
+        let new = second.mint_token("agent").unwrap();
+        assert_ne!(old.id(), new.id());
+        let endpoint = first.endpoint().to_owned();
+        let token = old.token().to_owned();
+        let client = std::thread::spawn(move || {
+            let _ = Client::connect(&endpoint, &token)
+                .unwrap()
+                .call("one", json!({}));
+        });
+        let call = next_call(&first);
+        assert_eq!(call.scope_id(), Some(old.id()));
+        assert!(first.call_allowed(&call));
+        assert!(!second.call_allowed(&call), "another server's token");
+        first.revoke_token(old.id());
+        assert!(!first.call_allowed(&call));
+        call.reply(Ok(json!({})));
+        client.join().unwrap();
+    }
+
     /// A revoked token is refused on `hello`, on the next request of a connection already
     /// past hello (even a repeated hello), and a call of its in the queue may not run. The
     /// launch token, and other minted tokens, go on working.

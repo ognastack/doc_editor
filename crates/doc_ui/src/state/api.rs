@@ -1597,6 +1597,19 @@ mod tests {
         assert_eq!(s.active_buffer().unwrap().rel_path, Path::new("B.md"));
     }
 
+    /// A call put off to the next frame is the closed vault's: it is answered, never run in
+    /// the next vault.
+    #[test]
+    fn a_put_off_call_goes_with_its_vault() {
+        let (_dir, mut s) = state_with_vault(&[("A.md", "# A\n")]);
+        let (call, answer) = doc_api::Call::for_test("editor.open", json!({"note": "A"}));
+        s.api_deferred = Some(call);
+        s.close_vault();
+        assert!(s.api_deferred.is_none());
+        let err = answer.try_recv().unwrap().unwrap_err();
+        assert_eq!(err.code, doc_api::codes::UNAVAILABLE);
+    }
+
     #[test]
     fn only_one_editor_open_is_answered_a_frame() {
         let (_dir, mut s) = state_with_vault(&[("A.md", "# A\n"), ("B.md", "# B\n")]);

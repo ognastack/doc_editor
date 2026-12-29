@@ -111,17 +111,29 @@ impl Call {
     }
 
     /// [`Call::for_test`] for a call made with a token the app made for one client, named
-    /// `scope`.
+    /// `scope`, whose id is `scope_id`.
     pub fn for_test_scoped(
         method: &str,
         params: Value,
         scope: &str,
+        scope_id: u64,
     ) -> (Call, Receiver<Result<Value, RpcError>>) {
         let (mut call, rx) = Call::for_test(method, params);
         call.scope = Some(scope.to_owned());
+        call.scope_id = Some(scope_id);
         (call, rx)
     }
+
+    /// The id of the token the app made that the call was made with ([`ScopedToken::id`]);
+    /// `None` for the launch token. Unique in the process, whichever server made it.
+    pub fn scope_id(&self) -> Option<u64> {
+        self.scope_id
+    }
 }
+
+/// The next [`ScopedToken`] id. Process-wide, so a call from one server never passes for a
+/// call with a token of another (a later one, once a vault is closed and another opened).
+static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
 
 /// A token the app made for one client ([`Server::mint_token`]). It is good until
 /// [`Server::revoke_token`] takes it back, or the server stops. Its `Debug` leaves the token
@@ -189,7 +201,6 @@ pub struct Server {
     calls: Receiver<Call>,
     stop: Arc<AtomicBool>,
     scopes: Scopes,
-    next_scope: AtomicU64,
 }
 
 impl Server {
@@ -250,7 +261,6 @@ impl Server {
             calls,
             stop,
             scopes,
-            next_scope: AtomicU64::new(1),
         })
     }
 
@@ -258,7 +268,7 @@ impl Server {
     /// alongside the launch token, until [`Server::revoke_token`] takes it back.
     pub fn mint_token(&self, label: &str) -> io::Result<ScopedToken> {
         let token = new_token()?;
-        let id = self.next_scope.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_SCOPE.fetch_add(1, Ordering::Relaxed);
         lock_scopes(&self.scopes).insert(
             id,
             Scope {
