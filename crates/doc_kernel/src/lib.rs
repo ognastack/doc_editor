@@ -7,6 +7,7 @@ pub mod chart;
 pub mod clip;
 pub mod commands;
 pub mod drawing;
+pub mod embed;
 pub mod events;
 pub mod files;
 pub mod graph;

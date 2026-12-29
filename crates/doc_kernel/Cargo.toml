@@ -16,6 +16,7 @@ serde_json = "1"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 pdf-extract = "0.12"
 encoding_rs = "0.8"
+urlencoding = "2"
 
 [dev-dependencies]
 tempfile = "3"

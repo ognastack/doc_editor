@@ -10,6 +10,8 @@ pub mod dashboard;
 pub mod diagrams;
 pub mod dialogs;
 pub mod drawing;
+pub mod embed_picker;
+mod embeds;
 pub mod files;
 mod find;
 pub mod formatting;
@@ -106,6 +108,8 @@ pub enum PaletteMode {
     SourcePicker,
     /// The themes, previewed live as they are highlighted; Escape goes back.
     ThemePicker,
+    /// Notes, then their headings (`Note#`) or blocks (`Note#^`), for "Insert Embed…".
+    EmbedPicker,
 }
 
 /// A vault change waiting for the user to confirm stopping the running agent.
@@ -258,6 +262,9 @@ pub struct AppState {
     /// The index's `(properties_generation, modified_generation)` that open property tables
     /// were last drawn from.
     pub tables_generation: (u64, u64, u64),
+    /// The index's `generation` that open notes' embeds were last checked at
+    /// (`state::embeds`).
+    pub embeds_generation: u64,
     /// Notes shown in viewer windows that have no open tab, read from disk (`state::viewer`).
     pub viewer_docs: viewer::ViewerDocs,
     /// The slash menu, while open, and the `/query` a pick replaces.
@@ -343,6 +350,7 @@ impl AppState {
             clock_override: None,
             api_time: None,
             tables_generation: (0, 0, 0),
+            embeds_generation: 0,
             viewer_docs: HashMap::new(),
             slash: Default::default(),
             status_message: None,
@@ -679,6 +687,9 @@ impl AppState {
             changed = true;
         }
         if self.refresh_property_tables() {
+            changed = true;
+        }
+        if self.refresh_embeds() {
             changed = true;
         }
         if self.layout.sidebar_open

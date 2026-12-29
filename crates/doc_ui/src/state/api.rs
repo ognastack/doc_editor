@@ -330,18 +330,70 @@ impl AppState {
                 json!({ "notes": notes.iter().map(|n| self.note_summary(n)).collect::<Vec<_>>(), "total": total })
             }
             "note.read" => {
-                let rel = self.note_ref(&p, "note")?;
-                let content = self.kernel.api_read(&rel).map_err(api_error)?;
+                // `Note#Heading`, `Note#^id`: that part's text; the hash stays the note's.
+                let (rel, subpath) = self
+                    .kernel
+                    .resolve_note_part_ref(p.str("note")?)
+                    .map_err(api_error)?;
+                // One read: the part and the hash come from the same text.
+                let whole = self.kernel.api_read(&rel).map_err(api_error)?;
                 let k = &self.kernel;
-                json!({
+                let (content, part) = match &subpath {
+                    doc_markdown::embed::Subpath::Whole => (whole.clone(), Value::Null),
+                    sub => {
+                        let (text, _, start, end) =
+                            k.note_part_of(&rel, &whole, sub).map_err(api_error)?;
+                        let kind = match sub {
+                            doc_markdown::embed::Subpath::Block(_) => "block",
+                            _ => "heading",
+                        };
+                        (
+                            text,
+                            json!({"kind": kind, "start_line": start, "end_line": end}),
+                        )
+                    }
+                };
+                // Embeds are listed, not expanded: read each for its text.
+                let embeds: Vec<Value> = doc_markdown::parse_wikilinks(&content)
+                    .into_iter()
+                    .filter(|l| {
+                        l.is_embed
+                            && (doc_markdown::embed::names_a_note(&l.target)
+                                || k.index.resolve_wikilink(&l.target).is_some())
+                    })
+                    .map(|l| {
+                        let path = if l.target.trim().is_empty() {
+                            Some(rel.clone())
+                        } else {
+                            k.index.resolve_wikilink(&l.target)
+                        };
+                        json!({
+                            "target": l.target,
+                            "subpath": l.heading,
+                            "path": path.map(|p| normalize_slash_path(&p)),
+                        })
+                    })
+                    .collect();
+                let mut out = json!({
                     "path": normalize_slash_path(&rel),
                     "link": k.note_link(&rel, None, None).ok(),
-                    "hash": text_hash(&content),
+                    "hash": text_hash(&whole),
+                    "note_hash": text_hash(&whole),
                     "unsaved": k.buffers.position_by_path(&rel).is_some_and(|i| k.buffers.buffers[i].dirty),
                     "tags": k.index.tags_for(&rel),
                     "properties": k.index.frontmatter_for(&rel),
                     "content": content,
-                })
+                    "embeds": embeds,
+                });
+                if !part.is_null() {
+                    out["part"] = part;
+                    // `hash` is a base for writing `content` back as the whole note, which
+                    // would cut the note down to this part: a part read has none.
+                    if let Some(o) = out.as_object_mut() {
+                        o.remove("hash");
+                    }
+                }
+                out
             }
             "note.create" => {
                 let w = self
@@ -817,6 +869,16 @@ fn api_error_of(e: ApiError) -> RpcError {
                 "notes": notes.iter().map(|n| normalize_slash_path(n)).collect::<Vec<_>>(),
                 "allowed_folders": folders,
             })),
+        ApiError::PartNotFound {
+            path,
+            part,
+            headings,
+            ..
+        } => RpcError::new(codes::NOT_FOUND, message).with_data(json!({
+            "path": normalize_slash_path(&path),
+            "part": part,
+            "headings": headings,
+        })),
         ApiError::Refused(_) => RpcError::new(codes::FORBIDDEN, message),
         ApiError::Io(_) => RpcError::new(codes::INTERNAL, message),
     }
@@ -1152,14 +1214,22 @@ mod tests {
     /// The built `doc` command in the profile folder above the test binary
     /// (`target/<profile>/doc`), if there is one. The test binary sits in `<profile>/deps/`, or
     /// deeper under `<profile>/build/<crate>/<hash>/` with newer cargo.
+    /// Missing, the tests that need it are skipped, except in CI (`CI` set), where that
+    /// is a failure.
     fn doc_binary() -> Option<PathBuf> {
         let file = if cfg!(windows) { "doc.exe" } else { "doc" };
         let exe = std::env::current_exe().ok()?;
-        exe.ancestors()
+        let found = exe
+            .ancestors()
             .skip(1)
             .take_while(|d| d.file_name().is_some_and(|n| n != "target"))
             .map(|d| d.join(file))
-            .find(|b| b.is_file())
+            .find(|b| b.is_file());
+        assert!(
+            found.is_some() || std::env::var_os("CI").is_none(),
+            "{file} is missing: CI runs `cargo test --workspace`, which builds it"
+        );
+        found
     }
 
     /// Run `doc` with `args` (and `stdin`) against the state's server; its output and status.
@@ -1194,6 +1264,87 @@ mod tests {
             String::from_utf8_lossy(&out.stderr).into_owned(),
             out.status.code().unwrap_or(-1),
         )
+    }
+
+    const PRICING: &str = "---\ntags: [pricing]\n---\n# Pricing\n\n## Q3\n\nPrices rose 20%. ^q3-price\n\n## Q4\n\nFlat.\n\n![[Brief#Summary]]\n";
+
+    #[test]
+    fn note_read_reads_a_heading_section_or_a_block() {
+        let (_dir, mut s) = state_with_vault(&[
+            ("Pricing.md", PRICING),
+            ("Brief.md", "# Brief\n## Summary\nShort.\n"),
+        ]);
+        let (whole, q3, block, linked, missing) = with_client(&mut s, |mut c| {
+            (
+                c.call("note.read", json!({"note": "Pricing"})).unwrap(),
+                c.call("note.read", json!({"note": "Pricing#q3"})).unwrap(),
+                c.call("note.read", json!({"note": "Pricing#^q3-price"}))
+                    .unwrap(),
+                c.call(
+                    "note.read",
+                    json!({"note": "[[Pricing#^q3-price|the rise]]"}),
+                )
+                .unwrap(),
+                c.call("note.read", json!({"note": "Pricing#Q9"}))
+                    .unwrap_err(),
+            )
+        });
+        assert!(whole.get("part").is_none());
+        assert_eq!(
+            whole["embeds"],
+            json!([{"target": "Brief", "subpath": "Summary", "path": "Brief.md"}])
+        );
+        assert_eq!(q3["content"], "## Q3\n\nPrices rose 20%. ^q3-price\n\n");
+        assert_eq!(
+            q3["part"],
+            json!({"kind": "heading", "start_line": 6, "end_line": 8})
+        );
+        assert!(
+            q3.get("hash").is_none(),
+            "no base to write the part back as the note"
+        );
+        assert_eq!(
+            q3["note_hash"], whole["hash"],
+            "the note's hash, from the same read"
+        );
+        assert_eq!(block["content"], "Prices rose 20%. ^q3-price");
+        assert_eq!(
+            block["part"],
+            json!({"kind": "block", "start_line": 8, "end_line": 8})
+        );
+        assert_eq!(linked["content"], block["content"]);
+        assert_eq!(missing.code, doc_api::codes::NOT_FOUND);
+        assert!(
+            missing.message.contains("no heading \"Q9\""),
+            "{}",
+            missing.message
+        );
+        assert_eq!(
+            missing.data.unwrap()["headings"],
+            json!(["Pricing", "Q3", "Q4"])
+        );
+    }
+
+    /// The real `doc` command reads a block from the running editor.
+    #[test]
+    fn doc_read_reads_a_block_from_the_running_editor() {
+        let Some(bin) = doc_binary() else {
+            eprintln!("skipped: build the doc command first (cargo build -p doc_cli)");
+            return;
+        };
+        let (_dir, mut s) = state_with_vault(&[("Pricing.md", PRICING)]);
+        let (out, err, code) = run_doc(&mut s, &bin, &["read", "Pricing#^q3-price"], "");
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out, "Prices rose 20%. ^q3-price\n");
+        assert!(err.contains("Pricing.md  lines 8-8  note hash "), "{err}");
+        let (out, _, code) = run_doc(&mut s, &bin, &["read", "[[Pricing#Q4]]"], "");
+        assert_eq!(
+            (out.as_str(), code),
+            ("## Q4\n\nFlat.\n\n![[Brief#Summary]]\n", 0)
+        );
+        let (_, err, code) = run_doc(&mut s, &bin, &["read", "Pricing#^nope"], "");
+        assert_eq!(code, 1);
+        assert!(err.contains("no block ^nope"), "{err}");
     }
 
     #[test]

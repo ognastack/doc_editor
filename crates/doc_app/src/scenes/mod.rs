@@ -21,6 +21,7 @@ mod customize;
 mod diagrams;
 mod drawing;
 mod editor;
+mod embeds;
 mod files;
 mod graph;
 mod modern;
@@ -68,6 +69,7 @@ const GROUPS: &[&[Scene]] = &[
     appearance::SCENES,
     modern::SCENES,
     prism::SCENES,
+    embeds::SCENES,
 ];
 
 /// Every scene, for the app's `--scene`.

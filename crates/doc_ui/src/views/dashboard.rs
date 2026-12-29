@@ -266,7 +266,7 @@ fn tile_header(theme: &EditorTheme, title: &str, action: Option<El>) -> El {
 
 /// `el` as a button the keyboard reaches too: focusable, named `label`, and run by Enter or
 /// Space as by a click.
-fn button_like(el: El, label: String) -> El {
+pub(crate) fn button_like(el: El, label: String) -> El {
     el.role("button")
         .label(label)
         .focusable(true)

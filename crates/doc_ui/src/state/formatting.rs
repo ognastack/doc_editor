@@ -192,6 +192,13 @@ impl AppState {
         }
     }
 
+    /// Show a long embed in full, or its start again ("Show all" / "Show less").
+    pub fn toggle_embed_expanded(&mut self, key: &str) {
+        if !self.preview.expanded_embeds.remove(key) {
+            self.preview.expanded_embeds.insert(key.to_owned());
+        }
+    }
+
     pub(crate) fn apply_block_edit(&mut self, f: impl FnOnce(&str, Selection) -> EditResult) {
         let removal = self.slash.pending_removal.take();
         let Some(edit) = self.active_edit_mut() else {

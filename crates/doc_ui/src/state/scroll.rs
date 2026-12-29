@@ -10,6 +10,21 @@ use rune_kit::code_editor::SourceAnchor;
 
 use super::{AppState, NoteJump, SCROLL_SYNC_LOCKOUT, ScrollDriver};
 
+/// The line a link's `#…` jumps to: a heading (as the preview finds it), a block (`^id`) or
+/// a heading inside another (`A#B`); the top when there is none.
+pub(crate) fn heading_jump_line(
+    content: &str,
+    headings: &[doc_markdown::HeadingAnchor],
+    h: &str,
+) -> usize {
+    let plain = !h.starts_with('^') && !h.contains('#');
+    plain
+        .then(|| find_heading_line(headings, h))
+        .flatten()
+        .or_else(|| doc_markdown::embed::subpath_line(content, h))
+        .unwrap_or(1)
+}
+
 impl AppState {
     pub(super) fn apply_note_jump(&mut self, tab_id: &str, jump: Option<NoteJump>) {
         let Some(jump) = jump else { return };
@@ -19,8 +34,8 @@ impl AppState {
         let line_1 = match jump {
             NoteJump::Line(l) => l.max(1),
             NoteJump::Heading(h) => {
-                find_heading_line(&self.kernel.buffers.buffers[buf_idx].prepared.headings, &h)
-                    .unwrap_or(1)
+                let buf = &self.kernel.buffers.buffers[buf_idx];
+                heading_jump_line(&buf.content, &buf.prepared.headings, &h)
             }
         };
         let byte = line_to_byte_offset(&self.kernel.buffers.buffers[buf_idx].content, line_1);
@@ -37,10 +52,9 @@ impl AppState {
         if let Some(j) = jump {
             let line_1 = match j {
                 NoteJump::Line(l) => l.max(1),
-                NoteJump::Heading(h) => self
-                    .active_buffer()
-                    .and_then(|b| find_heading_line(&b.prepared.headings, &h))
-                    .unwrap_or(1),
+                NoteJump::Heading(h) => self.active_buffer().map_or(1, |b| {
+                    heading_jump_line(&b.content, &b.prepared.headings, &h)
+                }),
             };
             self.scroll_active_to_line(line_1, tx);
         }

@@ -355,6 +355,36 @@ mod tests {
         }
     }
 
+    /// An embed's header reads at AA in both built-in themes and both modes: its label,
+    /// source name, status line and web-clip badge, on the card over the preview.
+    #[test]
+    fn embed_headers_meet_wcag_aa() {
+        let flat = |top: crate::Rgba, under: crate::Rgba| {
+            let [r, g, b] = top.over(under);
+            crate::Rgba::linear(r, g, b, 1.0)
+        };
+        for (name, theme) in [
+            ("classic", classic as fn(bool) -> Tokens),
+            ("modern", modern),
+        ] {
+            for dark in [false, true] {
+                let t = theme(dark);
+                let e = &t.embed;
+                let card = flat(e.card.fill, t.surface.preview);
+                let badge = flat(e.badge.fill, card);
+                for (what, fg, bg) in [
+                    ("label", e.label, card),
+                    ("title", e.title, card),
+                    ("status", e.status, card),
+                    ("badge", e.badge_text, badge),
+                ] {
+                    let ratio = crate::contrast(fg, bg);
+                    assert!(ratio >= 4.5, "{name} dark {dark}: {what} {ratio}");
+                }
+            }
+        }
+    }
+
     /// A switch that is off shows its track in the light mode: it stands off the card it is on.
     #[test]
     fn switches_show_when_off() {

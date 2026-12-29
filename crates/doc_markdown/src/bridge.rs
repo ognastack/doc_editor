@@ -321,17 +321,37 @@ where
                     path_to_md_url(&resolved)
                 ));
             } else {
-                let display = wl
-                    .alias
+                let name = || {
+                    if !wl.target.is_empty() {
+                        wl.target.rsplit('/').next().unwrap_or(&wl.target)
+                    } else {
+                        wl.heading.as_deref().unwrap_or(&wl.target)
+                    }
+                };
+                // An embed drawn as a link (in a quote, a list, among text) says which part
+                // it shows: `Tasks › Inbox`.
+                let part = wl
+                    .heading
                     .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| {
-                        if !wl.target.is_empty() {
-                            wl.target.rsplit('/').next().unwrap_or(&wl.target)
-                        } else {
-                            wl.heading.as_deref().unwrap_or(&wl.target)
+                    .map(str::trim)
+                    .filter(|h| wl.is_embed && !wl.target.is_empty() && !h.is_empty())
+                    .filter(|h| !h.starts_with('^'));
+                let with_part;
+                let display = match wl.alias.as_deref().filter(|s| !s.is_empty()) {
+                    Some(alias) => alias,
+                    None => match part {
+                        Some(h) => {
+                            let path: Vec<&str> = h
+                                .split('#')
+                                .map(str::trim)
+                                .filter(|p| !p.is_empty())
+                                .collect();
+                            with_part = format!("{} › {}", name(), path.join(" › "));
+                            &with_part
                         }
-                    });
+                        None => name(),
+                    },
+                };
                 let heading_suffix = wl
                     .heading
                     .as_deref()

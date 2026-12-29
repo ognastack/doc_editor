@@ -429,6 +429,7 @@ macro_rules! token_fields {
             graph: "",
             diagram: "",
             callout: "",
+            embed: "",
             drawing: "",
             sidebar: "",
             file_view: "",
