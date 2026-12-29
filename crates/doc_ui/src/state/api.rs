@@ -4,7 +4,9 @@
 //! the agent's changes for review and revert).
 //!
 //! The server starts with the first terminal: shells in the terminal panel get its endpoint
-//! and token in their environment, and nothing else can find it.
+//! and token in their environment, and nothing else can find it. The Agent panel's agent
+//! gets the endpoint and a token made for its session alone, for the editor's tools (see
+//! `state::agent`); its calls are logged as the panel agent's.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -67,6 +69,14 @@ impl AppState {
             if call.is_cancelled() {
                 continue;
             }
+            // Its token was taken back (the panel agent's session ended) while it waited.
+            if self.api_call_revoked(&call) {
+                call.reply(Err(RpcError::new(
+                    codes::UNAUTHORIZED,
+                    "this token was revoked",
+                )));
+                continue;
+            }
             // What was typed reaches the index (links, tags, search) before a call reads it,
             // and before a rename retargets links from it. Once per poll: nothing is typed
             // between the calls of one poll.
@@ -116,7 +126,7 @@ impl AppState {
                 }
                 opened = true;
             }
-            let result = self.api_call_as(call.client.as_deref(), &call.method, &call.params);
+            let result = self.api_call_from(api_source(&call), &call.method, &call.params);
             let writes = method(&call.method).is_some_and(|m| m.kind != MethodKind::Read);
             if result.is_ok() && writes {
                 changed = true;
@@ -223,7 +233,17 @@ impl AppState {
         name: &str,
         params: &Value,
     ) -> Result<Value, RpcError> {
-        let source = ActivitySource::api(client);
+        self.api_call_from(ActivitySource::api(client), name, params)
+    }
+
+    /// Answer one request from `source` (see [`api_source`]), logging as
+    /// [`Self::api_call_as`] does. Every caller goes through the same checks.
+    pub fn api_call_from(
+        &mut self,
+        source: ActivitySource,
+        name: &str,
+        params: &Value,
+    ) -> Result<Value, RpcError> {
         let result = self.answer_api_call(&source, name, params);
         if let Err(e) = &result
             && method(name).is_some_and(|m| m.kind == MethodKind::Write)
@@ -584,6 +604,16 @@ impl AppState {
         })
     }
 
+    /// Whether `call` was made with a token taken back since (it may have waited in the queue,
+    /// or for the user): then it must not run. A call made with a token for one client when
+    /// there is no server any more counts as taken back too.
+    pub(crate) fn api_call_revoked(&self, call: &doc_api::Call) -> bool {
+        match &self.api {
+            Some(server) => !server.call_allowed(call),
+            None => call.scope.is_some(),
+        }
+    }
+
     fn note_ref(&self, p: &Params, key: &str) -> Result<PathBuf, RpcError> {
         self.kernel.resolve_note_ref(p.str(key)?).map_err(api_error)
     }
@@ -648,6 +678,16 @@ impl AppState {
 
     fn after_api_rename(&mut self, from: &Path, to: &Path) {
         self.after_rename_in_ui(from, to);
+    }
+}
+
+/// Who made `call`, for the activity log: the Agent panel's agent through the editor's tools
+/// when its token is the one made for that session (the app named it, so the name is the
+/// panel's), else a terminal tool by the name it gave itself.
+pub(crate) fn api_source(call: &doc_api::Call) -> ActivitySource {
+    match &call.scope {
+        Some(name) => ActivitySource::PanelMcp { name: name.clone() },
+        None => ActivitySource::api(call.client.as_deref()),
     }
 }
 
@@ -1109,12 +1149,17 @@ mod tests {
         assert_eq!(err.code, codes::NO_VAULT);
     }
 
-    /// The built `doc` command beside the test binary (`target/<profile>/doc`), if there is one.
+    /// The built `doc` command in the profile folder above the test binary
+    /// (`target/<profile>/doc`), if there is one. The test binary sits in `<profile>/deps/`, or
+    /// deeper under `<profile>/build/<crate>/<hash>/` with newer cargo.
     fn doc_binary() -> Option<PathBuf> {
+        let file = if cfg!(windows) { "doc.exe" } else { "doc" };
         let exe = std::env::current_exe().ok()?;
-        let dir = exe.parent()?.parent()?;
-        let bin = dir.join(if cfg!(windows) { "doc.exe" } else { "doc" });
-        bin.is_file().then_some(bin)
+        exe.ancestors()
+            .skip(1)
+            .take_while(|d| d.file_name().is_some_and(|n| n != "target"))
+            .map(|d| d.join(file))
+            .find(|b| b.is_file())
     }
 
     /// Run `doc` with `args` (and `stdin`) against the state's server; its output and status.
@@ -1555,6 +1600,19 @@ mod tests {
         let shown = s.api_call("editor.open", &json!({"note": "B"})).unwrap();
         assert_eq!(shown["shown"], true);
         assert_eq!(s.active_buffer().unwrap().rel_path, Path::new("B.md"));
+    }
+
+    /// A call put off to the next frame is the closed vault's: it is answered, never run in
+    /// the next vault.
+    #[test]
+    fn a_put_off_call_goes_with_its_vault() {
+        let (_dir, mut s) = state_with_vault(&[("A.md", "# A\n")]);
+        let (call, answer) = doc_api::Call::for_test("editor.open", json!({"note": "A"}));
+        s.api_deferred = Some(call);
+        s.close_vault();
+        assert!(s.api_deferred.is_none());
+        let err = answer.try_recv().unwrap().unwrap_err();
+        assert_eq!(err.code, doc_api::codes::UNAVAILABLE);
     }
 
     #[test]

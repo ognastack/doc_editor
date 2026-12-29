@@ -530,7 +530,7 @@ pub enum WriteScope {
 /// files, so opening a vault can never choose what program runs. For the same reason the
 /// access settings below live here, out of the vault: writing notes can't change them (a
 /// program with full access to the user's computer could still edit this file).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentPreferences {
     /// Built-in preset id (`antigravity`, `gemini`, `claude`) or `custom`.
     #[serde(default)]
@@ -587,6 +587,38 @@ pub struct AgentPreferences {
         deserialize_with = "deserialize_seen_map"
     )]
     pub activity_seen: HashMap<String, i64>,
+    /// Whether the Agent panel's agent is given the editor's own tools (the `doc mcp` server)
+    /// when its session starts. They follow the vault's access settings like any other agent
+    /// request. On unless turned off; a value that isn't `true` or `false` reads as on.
+    #[serde(default = "default_true", deserialize_with = "lenient_on")]
+    pub editor_tools: bool,
+}
+
+impl Default for AgentPreferences {
+    fn default() -> Self {
+        Self {
+            preset: None,
+            custom_program: String::new(),
+            custom_args: Vec::new(),
+            enabled_vaults: HashSet::new(),
+            api_access: HashMap::new(),
+            write_folders: HashMap::new(),
+            write_scope: HashMap::new(),
+            ask_before_changes: HashMap::new(),
+            activity_seen: HashMap::new(),
+            editor_tools: true,
+        }
+    }
+}
+
+/// Read a setting that is on by default: anything but `false` (a value this version doesn't
+/// understand, `null`) reads as on.
+fn lenient_on<'de, D>(d: D) -> std::result::Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(d)?;
+    Ok(raw.as_bool().unwrap_or(true))
 }
 
 /// Read [`AgentPreferences::ask_before_changes`]: a value that isn't a boolean asks.
@@ -1609,6 +1641,29 @@ mod tests {
         cfg.clear_last_vault();
         assert_eq!(cfg.last_vault, None);
         assert_eq!(cfg.recent_vaults[0], a);
+    }
+
+    /// The editor's tools for the panel's agent are on by default, in a config from before
+    /// the setting too; only `false` turns them off, and that is saved.
+    #[test]
+    fn editor_tools_are_on_unless_turned_off() {
+        assert!(AppConfig::default().agent.editor_tools);
+        let read = |agent: &str| -> bool {
+            let cfg: AppConfig = serde_json::from_str(&format!(r#"{{"agent": {agent}}}"#)).unwrap();
+            cfg.agent.editor_tools
+        };
+        assert!(read("{}"));
+        assert!(read(r#"{"editor_tools": true}"#));
+        assert!(!read(r#"{"editor_tools": false}"#));
+        for odd in [r#""no""#, "0", "null", "[]"] {
+            assert!(read(&format!(r#"{{"editor_tools": {odd}}}"#)), "{odd}");
+        }
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let mut cfg = AppConfig::default();
+        cfg.agent.editor_tools = false;
+        cfg.save_to(&path).unwrap();
+        assert!(!AppConfig::load_from(&path).unwrap().agent.editor_tools);
     }
 
     #[test]

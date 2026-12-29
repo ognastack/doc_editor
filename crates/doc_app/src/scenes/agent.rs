@@ -432,6 +432,37 @@ pub fn scene_agent_header_working(s: &mut AppState) {
     s.agent.status = doc_ui::AgentStatus::Working;
 }
 
+/// A running agent whose session has the editor's own tools: the header's "Editor tools"
+/// chip, beside its name and status. (A handle with no process behind it, so the scene never
+/// depends on an agent being installed.)
+pub fn scene_agent_editor_tools(s: &mut AppState) {
+    use doc_agent::acp;
+    agent_scene_base(s);
+    s.agent.handle = Some(doc_agent::AgentHandle::idle("gemini"));
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.agent.status = doc_ui::AgentStatus::Ready;
+    s.agent.editor_tools = true;
+    let tr = &mut s.agent.transcript;
+    tr.notice("Gemini CLI is ready", false);
+    tr.push_user("Which notes link to Welcome?", Vec::new());
+    tr.apply_update(acp::SessionUpdate::ToolCall(
+        acp::ToolCall::new("t1", "links_back (doc-editor)")
+            .kind(acp::ToolKind::Search)
+            .status(acp::ToolCallStatus::Completed),
+    ));
+    tr.apply_update(acp::SessionUpdate::AgentMessageChunk(
+        acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new(
+            "Two notes link to [[Welcome]]: Ideas/Roadmap and Tasks.",
+        ))),
+    ));
+}
+
+/// [`scene_agent_editor_tools`] in the light theme (agent scenes draw dark by default).
+pub fn scene_agent_editor_tools_light(s: &mut AppState) {
+    scene_agent_editor_tools(s);
+    s.kernel.config.appearance.mode = ThemeMode::Light.into();
+}
+
 /// The demo vault with an agent's changes to three notes, each open (so the scene's
 /// read-only vault keeps them in memory): Welcome.md in three parts, Tasks.md in one, and a
 /// new note.
@@ -875,4 +906,6 @@ pub(super) const SCENES: &[Scene] = &[
     ("agent-activity-status", scene_agent_activity_status),
     ("agent-activity-narrow", scene_agent_activity_narrow),
     ("agent-header-working", scene_agent_header_working),
+    ("agent-editor-tools", scene_agent_editor_tools),
+    ("agent-editor-tools-light", scene_agent_editor_tools_light),
 ];
