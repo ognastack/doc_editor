@@ -4,7 +4,7 @@
 //! A key can be written several ways (`[row] radius = 4`, `"row.radius" = 4`,
 //! `row.radius = 4`, or under `[dark]`); an edit finds it however it is written. A value new
 //! to the file goes in the table already holding its group when there is one, else in a new
-//! table at the end.
+//! table at the end. A file's line endings (`\r\n`) and byte order mark stay as they were.
 //!
 //! Also what an editor needs to show a value: [`expr_text`] writes a value as a theme file
 //! does, [`parse_input`] reads what was typed for a key, checked as a theme file's value is
@@ -258,7 +258,22 @@ fn edit_error(e: rune_toml::TomlError) -> String {
 /// `src` with `key` set to `value` in `scope`: where the file sets it already (every place,
 /// if it sets it more than once), else in a new line. Comments and everything else stay.
 pub fn set_value(src: &str, scope: Scope, key: &str, value: &Value) -> Result<String, String> {
-    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    keeping_bom(src, |src| set_value_in(src, scope, key, value))
+}
+
+/// `edit` of `src` without its byte order mark, with the mark put back if it had one. (Line
+/// endings need no help: the document keeps a file's `\r\n`.)
+fn keeping_bom(
+    src: &str,
+    edit: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    match src.strip_prefix('\u{feff}') {
+        Some(rest) => edit(rest).map(|out| format!("\u{feff}{out}")),
+        None => edit(src),
+    }
+}
+
+fn set_value_in(src: &str, scope: Scope, key: &str, value: &Value) -> Result<String, String> {
     let mut doc = DocumentMut::parse(src)
         .map_err(|e| format!("The file isn't valid TOML ({}); fix it first", e.kind))?;
     let found = places(&doc, scope, key);
@@ -278,7 +293,10 @@ pub fn set_value(src: &str, scope: Scope, key: &str, value: &Value) -> Result<St
 /// `src` without `key` in `scope`, wherever and however often it is written, so the value it
 /// builds on shows again. Comments and everything else stay. Unchanged if it isn't set there.
 pub fn remove_value(src: &str, scope: Scope, key: &str) -> Result<String, String> {
-    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    keeping_bom(src, |src| remove_value_in(src, scope, key))
+}
+
+fn remove_value_in(src: &str, scope: Scope, key: &str) -> Result<String, String> {
     let mut doc = DocumentMut::parse(src)
         .map_err(|e| format!("The file isn't valid TOML ({}); fix it first", e.kind))?;
     for p in places(&doc, scope, key).iter().rev() {
@@ -463,5 +481,108 @@ page = "#f3f4f7"
         assert_eq!(scale_of("row.padding_y"), Some(Scale::Space));
         assert_eq!(scale_of("radius.md"), None);
         assert_eq!(scale_of("surface.page"), None);
+    }
+
+    #[test]
+    fn crlf_files_keep_their_line_endings() {
+        let src = FILE.replace('\n', "\r\n");
+        let v = parse_input("row.radius", "lg").unwrap();
+        let out = set_value(&src, Scope::Shared, "row.radius", &v).unwrap();
+        assert_eq!(out, src.replace("radius = \"md\"", "radius = \"lg\""));
+        let v = parse_input("statusbar.group_gap", "s3").unwrap();
+        let out = set_value(&src, Scope::Shared, "statusbar.group_gap", &v).unwrap();
+        assert!(!out.replace("\r\n", "").contains('\n'), "{out:?}");
+        assert_eq!(
+            value_of(&out, true, "statusbar.group_gap").as_deref(),
+            Some("s3")
+        );
+        let out = remove_value(&src, Scope::Shared, "row.radius").unwrap();
+        assert!(!out.replace("\r\n", "").contains('\n'), "{out:?}");
+        assert_eq!(value_of(&out, true, "row.radius"), None);
+    }
+
+    #[test]
+    fn a_byte_order_mark_stays() {
+        let src = format!("\u{feff}{FILE}");
+        let v = parse_input("row.radius", "lg").unwrap();
+        let out = set_value(&src, Scope::Shared, "row.radius", &v).unwrap();
+        assert!(out.starts_with("\u{feff}# My theme"), "{out:?}");
+        assert_eq!(
+            value_of(&out[3..], true, "row.radius").as_deref(),
+            Some("lg")
+        );
+        let out = remove_value(&src, Scope::Shared, "row.radius").unwrap();
+        assert!(out.starts_with('\u{feff}'));
+        assert!(is_set(&src, Scope::Shared, "chip.radius"));
+    }
+
+    #[test]
+    fn inline_tables_and_quoted_dotted_keys_are_edited_where_they_are() {
+        let src = "name = \"T\"\nrow = { radius = 4, padding_y = \"s2\" } # inline\n\"chip.radius\" = 1\n";
+        let v = parse_input("row.radius", "9").unwrap();
+        let out = set_value(src, Scope::Shared, "row.radius", &v).unwrap();
+        assert!(
+            out.contains("radius = 9") && out.contains("# inline"),
+            "{out}"
+        );
+        assert_eq!(value_of(&out, true, "row.radius").as_deref(), Some("9"));
+        assert_eq!(value_of(&out, true, "row.padding_y").as_deref(), Some("s2"));
+        let out = remove_value(src, Scope::Shared, "row.radius").unwrap();
+        assert_eq!(value_of(&out, true, "row.radius"), None);
+        assert_eq!(value_of(&out, true, "row.padding_y").as_deref(), Some("s2"));
+        let v = parse_input("chip.radius", "6").unwrap();
+        let out = set_value(src, Scope::Shared, "chip.radius", &v).unwrap();
+        assert!(out.contains("\"chip.radius\" = 6"), "{out}");
+        assert_eq!(
+            out.matches("radius").count(),
+            2,
+            "not added a second time: {out}"
+        );
+        let out = remove_value(src, Scope::Shared, "chip.radius").unwrap();
+        assert!(!out.contains("chip"), "{out}");
+    }
+
+    #[test]
+    fn a_mode_tables_sub_table_is_found() {
+        let src = "name = \"T\"\n\n[dark.row]\n# dark rows\nradius = 3\n";
+        let v = parse_input("row.radius", "5").unwrap();
+        let out = set_value(src, Scope::Dark, "row.radius", &v).unwrap();
+        assert_eq!(out, src.replace("radius = 3", "radius = 5"));
+        assert_eq!(value_of(&out, true, "row.radius").as_deref(), Some("5"));
+        assert_eq!(value_of(&out, false, "row.radius"), None);
+        assert!(is_set(src, Scope::Dark, "row.radius"));
+        assert!(!is_set(src, Scope::Shared, "row.radius"));
+        let out = remove_value(src, Scope::Dark, "row.radius").unwrap();
+        assert!(
+            out.contains("# dark rows") && !out.contains("radius"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_key_set_both_shared_and_for_a_mode_is_edited_only_in_the_scope_asked() {
+        let src = "[row]\nradius = 4\n\n[dark]\nrow.radius = 8\n";
+        let v = parse_input("row.radius", "6").unwrap();
+        let out = set_value(src, Scope::Dark, "row.radius", &v).unwrap();
+        assert!(
+            out.contains("radius = 4") && out.contains("row.radius = 6"),
+            "{out}"
+        );
+        let out = set_value(src, Scope::Shared, "row.radius", &v).unwrap();
+        assert!(
+            out.contains("radius = 6") && out.contains("row.radius = 8"),
+            "{out}"
+        );
+        assert_eq!(
+            value_of(&out, true, "row.radius").as_deref(),
+            Some("8"),
+            "the mode's wins"
+        );
+        assert_eq!(value_of(&out, false, "row.radius").as_deref(), Some("6"));
+        let out = remove_value(src, Scope::Dark, "row.radius").unwrap();
+        assert_eq!(value_of(&out, true, "row.radius").as_deref(), Some("4"));
+        let out = remove_value(src, Scope::Shared, "row.radius").unwrap();
+        assert_eq!(value_of(&out, false, "row.radius"), None);
+        assert_eq!(value_of(&out, true, "row.radius").as_deref(), Some("8"));
     }
 }
