@@ -1,7 +1,18 @@
 //! Answers as text for people and agents reading a terminal.
 
-use doc_api::{MethodSpec, RpcError, codes};
+use std::io::Write;
+
+use doc_api::{MethodSpec, RpcError, codes, untrusted};
 use serde_json::Value;
+
+/// `[web] ` for a list item from a note clipped from the web, else nothing.
+fn web_mark(item: &Value) -> &'static str {
+    if item["provenance"]["kind"].as_str() == Some("web") {
+        "[web] "
+    } else {
+        ""
+    }
+}
 
 fn s(v: &Value) -> &str {
     v.as_str().unwrap_or("")
@@ -147,6 +158,12 @@ pub fn print(method: &str, v: &Value) {
             if v["ask_before_changes"].as_bool() == Some(true) {
                 println!("asks:   the user approves each change");
             }
+            if let Some(n) = v["web_sources_read"].as_u64().filter(|n| *n > 0) {
+                println!(
+                    "web:    {n} note{} clipped from the web read in this session",
+                    if n == 1 { "" } else { "s" }
+                );
+            }
         }
         "notes.list" => {
             note_lines(v, "notes");
@@ -158,9 +175,21 @@ pub fn print(method: &str, v: &Value) {
         }
         "search.titles" | "tags.notes" => note_lines(v, "notes"),
         "note.read" => {
+            // A web note's text goes to stdout as it is (so it can be written back); the
+            // fence around it goes to stderr.
+            let sources = untrusted::web_sources(v);
+            let fence =
+                (!sources.is_empty()).then(|| untrusted::fence_lines(&sources, s(&v["content"])));
+            if let Some((header, begin, _)) = &fence {
+                eprintln!("{header}\n{begin}");
+            }
             print!("{}", s(&v["content"]));
             if !s(&v["content"]).ends_with('\n') && !s(&v["content"]).is_empty() {
                 println!();
+            }
+            if let Some((_, _, end)) = &fence {
+                let _ = std::io::stdout().flush();
+                eprintln!("{end}");
             }
             eprintln!(
                 "({}  hash {}{})",
@@ -232,7 +261,13 @@ pub fn print(method: &str, v: &Value) {
         }
         "links.back" => {
             for b in list(v, "backlinks") {
-                println!("{}:{}  {}", s(&b["path"]), b["line"], s(&b["text"]).trim());
+                println!(
+                    "{}:{}  {}{}",
+                    s(&b["path"]),
+                    b["line"],
+                    web_mark(b),
+                    s(&b["text"]).trim()
+                );
             }
         }
         "graph.around" => {
@@ -257,7 +292,13 @@ pub fn print(method: &str, v: &Value) {
         "search.text" => {
             for r in list(v, "results") {
                 for m in list(r, "matches") {
-                    println!("{}:{}  {}", s(&r["path"]), m["line"], s(&m["text"]).trim());
+                    println!(
+                        "{}:{}  {}{}",
+                        s(&r["path"]),
+                        m["line"],
+                        web_mark(r),
+                        s(&m["text"]).trim()
+                    );
                 }
             }
         }
@@ -276,8 +317,16 @@ pub fn print(method: &str, v: &Value) {
             Some(p) => {
                 println!("{p}:{}", v["line"]);
                 let sel = s(&v["selection"]);
-                if !sel.is_empty() {
-                    println!("selected:\n{sel}");
+                let sources = untrusted::web_sources(v);
+                if sources.is_empty() {
+                    if !sel.is_empty() {
+                        println!("selected:\n{sel}");
+                    }
+                } else if sel.is_empty() {
+                    let (header, _, _) = untrusted::fence_lines(&sources, "");
+                    println!("{}", header.split(". Everything").next().unwrap_or(&header));
+                } else {
+                    println!("selected:\n{}", untrusted::fenced(&sources, sel));
                 }
             }
             None => println!("(no note open)"),
@@ -320,6 +369,19 @@ mod tests {
         );
     }
     use serde_json::json;
+
+    #[test]
+    fn web_list_items_are_marked() {
+        assert_eq!(web_mark(&json!({"path": "A.md"})), "");
+        assert_eq!(
+            web_mark(&json!({"path": "A.md", "provenance": {"kind": "vault"}})),
+            ""
+        );
+        assert_eq!(
+            web_mark(&json!({"path": "S/A.md", "provenance": {"kind": "web"}})),
+            "[web] "
+        );
+    }
 
     #[test]
     fn hashes_are_shortened_by_character() {
