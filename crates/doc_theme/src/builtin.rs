@@ -401,14 +401,33 @@ mod tests {
             for dark in [false, true] {
                 let t = theme(dark);
                 let p = &t.preview;
-                let block = flat(p.raw_html.fill, t.surface.preview);
-                let chip = flat(p.raw_html_chip.fill, block);
-                for (what, fg, bg) in [
-                    ("text", p.raw_html_text, block),
-                    ("chip", p.raw_html_chip_text, chip),
+                // On the preview, in an embed card, and in each kind of callout.
+                let co = &t.callout;
+                let mut grounds = vec![
+                    ("preview", t.surface.preview),
+                    ("embed", flat(t.embed.card.fill, t.surface.preview)),
+                ];
+                for (kind, tone) in [
+                    ("note", co.colors.note),
+                    ("tip", co.colors.tip),
+                    ("important", co.colors.important),
+                    ("warning", co.colors.warning),
+                    ("danger", co.colors.danger),
+                    ("quote", co.colors.quote),
                 ] {
-                    let ratio = crate::contrast(fg, bg);
-                    assert!(ratio >= 4.5, "{name} dark {dark}: {what} {ratio}");
+                    let tint = tone.alpha(co.fill_alpha);
+                    grounds.push((kind, flat(tint, t.surface.preview)));
+                }
+                for (ground, under) in grounds {
+                    let block = flat(p.raw_html.fill, under);
+                    let chip = flat(p.raw_html_chip.fill, block);
+                    for (what, fg, bg) in [
+                        ("text", p.raw_html_text, block),
+                        ("chip", p.raw_html_chip_text, chip),
+                    ] {
+                        let ratio = crate::contrast(fg, bg);
+                        assert!(ratio >= 4.5, "{name} dark {dark} {ground}: {what} {ratio}");
+                    }
                 }
             }
         }
