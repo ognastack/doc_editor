@@ -65,7 +65,10 @@ my-plugin/
 }
 ```
 
-`events` may list `note_opened`, `note_changed`, `note_saved` and `theme_changed`.
+`events` may list `note_opened`, `note_changed`, `note_saved` and `theme_changed`. A
+manifest is read by apps older and newer than it: an event name the app doesn't know is read
+as unknown and never sent (in the SDK, `PluginEventKind::Unknown`), so listing an event a
+newer app added doesn't stop the plugin loading in an older one.
 
 ### Capabilities
 
@@ -122,18 +125,26 @@ needed, and a plugin may ship only themes (with or without a module of its own).
 }
 ```
 
-- A theme's `id` is 1–64 letters, digits, `-` or `_`, unique in the plugin. The app lists it as
-  `plugin:<plugin id>/<theme id>`, in the theme picker and on Appearance, labelled with the
-  plugin's name.
+- A plugin that ships themes needs an id of 1–64 letters, digits, `.`, `-` or `_` (its themes'
+  ids are built from it). A theme's `id` is 1–64 letters, digits, `-` or `_`, unique in the
+  plugin. The app lists it as `plugin:<plugin id>/<theme id>`, in the theme picker and on
+  Appearance, labelled "From <plugin name>".
 - At most 16 themes, each a UTF-8 file of at most 1 MiB, inside the plugin's folder: a path
-  that is absolute, climbs out with `..`, goes through a linked folder or is itself a link is
-  refused, and so is the plugin's whole manifest.
+  that is absolute (`/x`, `C:\x`, `\\server\share`), names a drive (`C:x`) or a stream
+  (`x:stream`), uses `\`, climbs out with `..`, goes through a linked folder or is itself a link
+  is refused, and so is the plugin's whole manifest. Theme files are opened without following
+  links, and only regular files are read.
+- A plugin's theme builds on a built-in theme or another plugin theme (`extends`), never on
+  one of the user's themes; the user's themes can't build on a plugin's either (duplicate it
+  instead).
 - The theme files are part of what you trust when you trust a vault's plugins: they count
   towards its fingerprint, so changing one asks for trust again. A plugin that isn't trusted,
   is disabled or failed to load gives no themes.
 - When the plugin goes away (disabled, removed, untrusted) while its theme is in use, the app
-  falls back to Modern if the theme extends Modern, else Classic, and says so in the status bar.
-- A plugin's themes can't be edited in place; Customize offers to duplicate one to edit.
+  draws Modern until it is back, and says so in the status bar; the choice itself is kept, so
+  the theme comes back with the plugin (also after a restart).
+- A plugin's themes can't be edited in place; Customize offers to duplicate one to edit, and
+  the copy holds all of its values (it doesn't depend on the plugin).
 
 ### Theme tokens (`get_theme_tokens`)
 
@@ -178,16 +189,27 @@ answers (the values here are only examples)
 - **Versioning.** `schema` is `1` (`THEME_TOKENS_SCHEMA` in the SDK). Fields are only ever
   added within a schema; a change that removes or changes the meaning of a field gets a new
   schema number. Asking for a schema the host doesn't give is an error naming the one it gives;
-  leave `schema` out to take the host's own.
-- **Changes.** `revision` changes whenever the drawn theme does (another theme, the mode, an
-  accent, a snippet, an edit in Customize). The app draws slots and blocks again on its own;
-  a plugin that keeps state (a cached SVG) can subscribe to the `theme_changed` event,
-  `{ "event": "theme_changed", "revision": 8, "dark": false }`, which comes at most once per
-  change and never for the first theme.
+  leave `schema` out to take the host's own, and check the `schema` of the answer before
+  reading it. The SDK does that: it asks for the host's own and reads only schema 1, so a
+  plugin built against it keeps working (without tokens) in an app that moved on.
+- **Changes.** `revision` changes when something a plugin can see changes (another theme, the
+  mode, an accent, a snippet, an edit in Customize to a value in `tokens`); an edit to a value
+  that isn't in `tokens` changes nothing, and several changes between two frames are one.
+  Plugins that subscribe to `theme_changed`,
+  `{ "event": "theme_changed", "revision": 8, "dark": false }`, get it once per change (never
+  for the first theme), and their Markdown blocks are drawn again with the new tokens. UI
+  slots are drawn again at every plugin sync. A plugin that doesn't subscribe keeps the blocks
+  it drew until their note changes: subscribe if your blocks use the tokens.
+- **Privacy.** A built-in theme and a plugin's theme are named (`builtin:modern`,
+  `plugin:<plugin>/<theme>`); the user's own themes and a vault's are not: their `theme_id` is
+  `user` or `vault` and their `theme_name` is "Your theme" or "Vault theme", so a theme's file
+  name never reaches a plugin.
+- **Fonts.** A font is a family name as the user typed it. Escape it before putting it in SVG,
+  HTML or CSS (quote it, and escape `"`, `<`, `>`, `&`): a name can hold any character.
 - In the Rust SDK: `doc_plugin_sdk::theme_tokens() -> Option<ThemeTokens>` (`None` outside the
-  app or before it has drawn). The reading stats example draws its sparkline in
-  `colors.accent`, `colors.accent_solid`, `colors.raised` and the border colours, falling back
-  to fixed colours without tokens.
+  app, before it has drawn, or for a schema the SDK doesn't read). The reading stats example
+  draws its sparkline in `colors.accent`, `colors.accent_solid`, `colors.raised` and the border
+  colours, falling back to fixed colours without tokens.
 
 ## Quickstart in Rust (`doc_plugin_sdk`)
 
