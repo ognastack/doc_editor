@@ -6,6 +6,7 @@
 //! - `write <rel> <content…>`: announce a tool call, ask permission, then (if allowed)
 //!   `fs/write_text_file`;
 //! - `slow`: wait until `session/cancel` arrives, then end the turn as cancelled;
+//! - `blocks`: reply with every text block of the prompt, joined by `--` lines;
 //! - `crash`: exit mid-turn with status 3;
 //! - `hang`: close stdout and keep running for 30 s (a CLI stuck during exit);
 //! - `mcp`: reply with the `mcpServers` that `session/new` was given, as JSON (the host takes
@@ -418,7 +419,21 @@ fn main() {
                 if resources > 0 {
                     agent.say(&format!("[{resources} embedded]"));
                 }
-                let stop = agent.prompt(&text);
+                // `blocks`: reply with every text block of the prompt (what the host added).
+                let stop = if text == "blocks" {
+                    let texts: Vec<String> = req
+                        .prompt
+                        .iter()
+                        .filter_map(|b| match b {
+                            acp::ContentBlock::Text(t) => Some(t.text.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    agent.say(&format!("BLOCKS:{}", texts.join("\n--\n")));
+                    acp::StopReason::EndTurn
+                } else {
+                    agent.prompt(&text)
+                };
                 respond(
                     &id,
                     serde_json::to_value(acp::PromptResponse::new(stop)).unwrap(),
