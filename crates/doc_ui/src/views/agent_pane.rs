@@ -527,9 +527,52 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
                     text(status.label().to_string())
                         .font(k.ty.small)
                         .color(c.text_faint),
-                ),
+                )
+                .children((running && s.agent.editor_tools).then(|| editor_tools_chip(theme))),
         )
         .child(actions)
+}
+
+/// The header's "Editor tools" chip: the agent's session has the editor's own tools.
+fn editor_tools_chip(theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let t = &theme.t;
+    row()
+        .key("agent-editor-tools")
+        .chip(&t.chip)
+        .fill(t.chip.fill)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .child(
+            text("Editor tools")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .truncate(),
+        )
+        .help(
+            "Editor tools: the agent can search notes, follow links and make edits through the \
+             editor's own tools (doc mcp). They follow the agent's access settings for this \
+             vault, like everything else it asks the editor for.",
+        )
+}
+
+/// "Editor tools for the agent": whether the agent gets the editor's own tools when it
+/// starts.
+fn editor_tools_setting(s: &AppState, theme: &EditorTheme) -> El {
+    Checkbox::new(s.agent_editor_tools_enabled())
+        .label("Editor tools for the agent")
+        .description(
+            "Lets the agent search notes, follow links and make edits through the editor's own \
+             tools. They follow the access settings below. From the next start.",
+        )
+        .wrap()
+        .on_toggle(|s: &mut AppState| {
+            let on = !s.agent_editor_tools_enabled();
+            s.agent_set_editor_tools(on)
+        })
+        .build(&theme.kit)
+        .key("agent-editor-tools-setting")
 }
 
 fn selected_name(s: &AppState) -> Option<String> {
@@ -640,6 +683,8 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
         };
         content = content.child(text(hint).font(k.ty.text_small).color(c.warning.fg).wrap());
     }
+
+    content = content.child(editor_tools_setting(s, theme));
 
     let vault_name = s.kernel.vault_name();
     let enabled = s.agent_enabled_for_vault();
