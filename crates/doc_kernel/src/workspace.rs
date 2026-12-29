@@ -91,6 +91,8 @@ pub struct WorkspaceKernel {
     /// The open vault's agent activity log (`activity.rs`): kept in memory until the app
     /// gives it a folder with [`crate::ActivityLog::set_dir`].
     pub activity: crate::activity::ActivityLog,
+    /// Plugins' themes (from the plugin host) and the drawn theme's values (for plugins).
+    pub plugin_look: crate::themes::PluginLook,
 }
 
 impl Default for WorkspaceKernel {
@@ -120,6 +122,7 @@ impl WorkspaceKernel {
             unsaved_copies: Default::default(),
             disk_stats: Default::default(),
             activity: Default::default(),
+            plugin_look: Default::default(),
         }
     }
 

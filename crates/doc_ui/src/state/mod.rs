@@ -5,6 +5,7 @@ mod callouts;
 mod capture;
 pub mod clip;
 mod commands;
+pub mod customize;
 pub mod dashboard;
 pub mod diagrams;
 pub mod dialogs;
@@ -18,6 +19,7 @@ pub mod layout;
 pub mod look;
 pub mod proposals;
 pub mod review;
+mod theme_plugins;
 pub use agent::{AgentPanel, AgentStatus, CUSTOM_PRESET, split_command_line};
 pub mod api;
 mod new_vault;
@@ -273,6 +275,8 @@ pub struct AppState {
     pub unsaved_access_roots: Vec<PathBuf>,
     /// The theme, built once per mode and theme change (`AppState::theme`).
     pub look: look::LookState,
+    /// The Customize editor (theme and snippet values).
+    pub customize: customize::CustomizeState,
     /// The dashboard's figures, kept until the index changes (`AppState::dashboard_data`).
     pub dashboard_cache: dashboard::DashboardCache,
 }
@@ -345,6 +349,7 @@ impl AppState {
             config_path: AppConfig::default_config_path(),
             unsaved_access_roots: Vec::new(),
             look: Default::default(),
+            customize: Default::default(),
             dashboard_cache: Default::default(),
         };
         {
@@ -589,6 +594,12 @@ impl AppState {
             self.sync_plugin_windows();
             changed = true;
         }
+        if self.sync_plugin_themes() {
+            changed = true;
+        }
+        if self.follow_theme_in_plugins() {
+            changed = true;
+        }
         if self.poll_agent() {
             changed = true;
         }
@@ -798,6 +809,8 @@ pub enum WakeKind {
     Diagram,
     /// The first change waiting for the user to expire.
     Proposal,
+    /// The Customize editor's edits to a theme file being written.
+    Theme,
 }
 
 impl AppState {
@@ -816,11 +829,12 @@ impl AppState {
 /// (a diagram's shorter delay) never replaces a later one still to come, or that note would
 /// wait for the next key.
 fn run_wake_timer(rx: mpsc::Receiver<(WakeKind, Instant)>, wake: impl Fn()) {
-    let mut deadlines: [Option<Instant>; 3] = [None, None, None];
+    let mut deadlines: [Option<Instant>; 4] = [None; 4];
     let slot = |kind: WakeKind| match kind {
         WakeKind::Note => 0,
         WakeKind::Diagram => 1,
         WakeKind::Proposal => 2,
+        WakeKind::Theme => 3,
     };
     loop {
         let next = deadlines.iter().flatten().min().copied();

@@ -1,6 +1,7 @@
 //! The app's look: design values ([`doc_theme::Tokens`]) mapped onto the UI toolkit's `Kit`
 //! and the few colours the views read directly.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use doc_storage::config::ThemeMode;
@@ -50,6 +51,9 @@ pub struct EditorTheme {
     pub editor_style: TextStyle,
     /// Every design value, with toolkit colours.
     pub t: Arc<AppTokens>,
+    /// The same values as worked out (at their density), with their own colours: what
+    /// plugins read and the Customize editor shows.
+    pub tokens: Arc<Tokens>,
     pub accent: Color,
     pub wikilink_resolved: Color,
     pub wikilink_missing: Color,
@@ -63,7 +67,7 @@ pub struct EditorTheme {
     pub status_bg: Color,
     /// The same theme with its glass made opaque, for windows where the system asks to reduce
     /// transparency ([`Tokens::solidified`]); none for a theme without glass.
-    solid: Option<Box<EditorTheme>>,
+    solid: Option<Rc<EditorTheme>>,
 }
 
 impl EditorTheme {
@@ -77,10 +81,12 @@ impl EditorTheme {
     pub fn from_tokens(tokens: &Tokens) -> Self {
         let solid = tokens
             .has_glass()
-            .then(|| Box::new(Self::from_tokens(&tokens.solidified())));
-        let t = Arc::new(resolve(tokens));
+            .then(|| Rc::new(Self::from_tokens(&tokens.solidified())));
+        let dense = tokens.densified();
+        let t = Arc::new(dense.map_colors(color));
         let kit = kit_from(&t);
         Self {
+            tokens: Arc::new(dense),
             kit,
             editor_style: text_style(&t.typography.editor, &t.typography.fonts),
             accent: t.accent.base,
@@ -106,6 +112,13 @@ impl EditorTheme {
             Some(solid) if reduced => solid,
             _ => self,
         }
+    }
+
+    /// `theme` drawn opaque: its form without glass ([`Self::for_transparency`]), or `theme`
+    /// itself when it has none. For windows whose own content must stay readable whatever is
+    /// behind it, like Customize.
+    pub fn opaque(theme: &Rc<EditorTheme>) -> Rc<EditorTheme> {
+        theme.solid.clone().unwrap_or_else(|| theme.clone())
     }
 
     /// Applies what the theme sets for a whole window to `cx`: its UI zoom
@@ -519,6 +532,10 @@ mod tests {
         kit.c.text_accent = accent;
         kit.c.icon_accent = accent;
         kit.c.border_focus = accent;
+        if !dark {
+            // The one change on purpose: an off switch's track is grey, not white on white.
+            kit.c.layer_04 = kit.c.layer_03;
+        }
         kit
     }
 

@@ -57,6 +57,9 @@ pub enum WindowContent {
     /// The Appearance settings: themes, mode, density, corners, accent, fonts, style
     /// snippets and what's wrong with the theme files. It belongs to the app.
     Appearance,
+    /// The Customize editor: every value of the theme in use (or a style snippet), with where
+    /// it comes from, edited in place. It belongs to the app.
+    Customize,
     /// A live editor for the `index`th Mermaid block of `note`: its source beside the drawn
     /// diagram, written back into the note. It follows renames, and closes when the note goes
     /// to the Trash.
@@ -127,6 +130,7 @@ impl WindowContent {
             WindowContent::AgentActivity => "Agent Activity".to_owned(),
             WindowContent::AgentReview => "Review Agent Changes".to_owned(),
             WindowContent::Appearance => "Appearance".to_owned(),
+            WindowContent::Customize => "Customize Theme".to_owned(),
             WindowContent::Diagram { note, .. } => {
                 format!("Diagram in {}", doc_storage::note_title(note))
             }
@@ -157,7 +161,8 @@ impl WindowContent {
             | WindowContent::VaultGraph
             | WindowContent::AgentActivity
             | WindowContent::AgentReview
-            | WindowContent::Appearance => None,
+            | WindowContent::Appearance
+            | WindowContent::Customize => None,
         }
     }
 
@@ -173,7 +178,9 @@ impl WindowContent {
             | WindowContent::VaultGraph
             | WindowContent::AgentActivity
             | WindowContent::AgentReview => WindowScope::Vault,
-            WindowContent::QuickCapture | WindowContent::Appearance => WindowScope::App,
+            WindowContent::QuickCapture | WindowContent::Appearance | WindowContent::Customize => {
+                WindowScope::App
+            }
         }
     }
 
@@ -190,6 +197,7 @@ impl WindowContent {
             WindowContent::AgentActivity => (760.0, 640.0),
             WindowContent::AgentReview => (1040.0, 720.0),
             WindowContent::Appearance => (920.0, 780.0),
+            WindowContent::Customize => (1320.0, 840.0),
             WindowContent::Diagram { .. } => (1100.0, 720.0),
             WindowContent::Drawing { .. } => (1080.0, 780.0),
         }
@@ -236,7 +244,8 @@ impl WindowContent {
             | WindowContent::VaultGraph
             | WindowContent::AgentActivity
             | WindowContent::AgentReview
-            | WindowContent::Appearance => self.clone(),
+            | WindowContent::Appearance
+            | WindowContent::Customize => self.clone(),
         }
     }
 }

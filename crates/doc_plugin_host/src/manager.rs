@@ -25,6 +25,8 @@ pub(crate) struct KernelSnapshot {
     pub active_note: Option<NoteSnapshot>,
     pub note_count: usize,
     pub config: AppConfig,
+    /// The drawn theme's values, for `get_theme_tokens`.
+    pub theme_tokens: Option<Arc<doc_plugin_api::ThemeTokens>>,
 }
 
 impl KernelSnapshot {
@@ -36,6 +38,7 @@ impl KernelSnapshot {
             active_note: kernel.active_note_snapshot(),
             note_count: kernel.index.note_count(),
             config: kernel.config.clone(),
+            theme_tokens: kernel.plugin_look.tokens.clone(),
         }
     }
 }
@@ -47,10 +50,13 @@ pub(crate) struct RegistrationSnapshot {
     pub slots: Vec<(String, PluginSlotContribution)>,
     pub block_langs: HashSet<String>,
     pub has_markdown_transformers: bool,
+    /// The themes of every active plugin.
+    pub themes: Vec<doc_kernel::themes::PluginThemes>,
 }
 
 impl RegistrationSnapshot {
     pub(crate) fn apply_to_kernel(&self, kernel: &mut WorkspaceKernel) {
+        kernel.plugin_look.set_themes(self.themes.clone());
         kernel.commands.clear_plugin_commands();
         kernel.slots.clear();
         for (pid, cmd) in &self.commands {
@@ -153,6 +159,9 @@ struct ManagedPlugin {
     kv_scope: String,
     status: PluginStatus,
     backend: LoadedBackend,
+    /// The themes it ships, `(theme id, file text)`, offered while it is active (the texts
+    /// shared with every registration snapshot, not copied).
+    themes: Vec<(String, std::sync::Arc<str>)>,
 }
 
 impl ManagedPlugin {
@@ -264,7 +273,22 @@ impl PluginManager {
             source_label,
             status,
             backend,
+            themes: Vec::new(),
         });
+        self.sync_registrations(kernel);
+    }
+
+    /// Gives an in-memory plugin (see [`Self::load_wasm_in_memory`]) the themes its manifest
+    /// would ship, `(theme id, file text)` (tests and scenes).
+    pub fn set_plugin_themes_in_memory(
+        &mut self,
+        plugin_id: &str,
+        themes: Vec<(String, String)>,
+        kernel: &mut WorkspaceKernel,
+    ) {
+        if let Some(idx) = self.plugin_index(plugin_id) {
+            self.plugins[idx].themes = themes.into_iter().map(|(id, t)| (id, t.into())).collect();
+        }
         self.sync_registrations(kernel);
     }
 
@@ -341,6 +365,14 @@ impl PluginManager {
                 .has_capability(Capability::MarkdownTransform)
             {
                 snap.has_markdown_transformers = true;
+            }
+
+            if !plugin.themes.is_empty() {
+                snap.themes.push(doc_kernel::themes::PluginThemes {
+                    plugin_id: pid.clone(),
+                    plugin_name: plugin.manifest.name.clone(),
+                    themes: plugin.themes.clone(),
+                });
             }
         }
 
@@ -429,7 +461,7 @@ impl PluginManager {
         if plugin.status != PluginStatus::Active {
             return None;
         }
-        let bridge = HostCallBridge::new_with_kv_scope(
+        let mut bridge = HostCallBridge::new_with_kv_scope(
             &plugin.manifest.id,
             &plugin.kv_scope,
             plugin.manifest.capability_set(),
@@ -437,6 +469,7 @@ impl PluginManager {
             kernel.active_note_snapshot(),
             &kernel.config,
         );
+        bridge.theme_tokens = kernel.plugin_look.tokens.clone();
         self.invoke_with_bridge(idx, req, bridge)
     }
 
@@ -450,7 +483,7 @@ impl PluginManager {
         if plugin.status != PluginStatus::Active {
             return None;
         }
-        let bridge = HostCallBridge::new_with_kv_scope(
+        let mut bridge = HostCallBridge::new_with_kv_scope(
             &plugin.manifest.id,
             &plugin.kv_scope,
             plugin.manifest.capability_set(),
@@ -458,6 +491,7 @@ impl PluginManager {
             snap.active_note.clone(),
             &snap.config,
         );
+        bridge.theme_tokens = snap.theme_tokens.clone();
         self.invoke_with_bridge(idx, req, bridge)
     }
 
@@ -488,6 +522,7 @@ impl PluginManager {
                     PluginStatus::Disabled
                 },
                 backend: LoadedBackend::Native(native),
+                themes: Vec::new(),
             });
         }
 
@@ -563,12 +598,19 @@ impl PluginManager {
                     Err(e) => (PluginStatus::Faulted(e.to_string()), LoadedBackend::Broken),
                 }
             };
+            // Only a plugin whose module may load offers its themes.
+            let themes = if matches!(backend, LoadedBackend::Wasm(_)) {
+                pkg.themes
+            } else {
+                Vec::new()
+            };
             self.plugins.push(ManagedPlugin {
                 kv_scope: kv_scope_for(&id, &pkg.source_label, snap.vault_root.as_deref()),
                 manifest: pkg.manifest,
                 source_label: pkg.source_label,
                 status,
                 backend,
+                themes,
             });
         }
 
@@ -1022,6 +1064,7 @@ impl PluginRuntime for PluginManager {
 
 /// Remove `plugin_ids`' commands and slots from the kernel.
 pub(crate) fn drop_registrations_of(kernel: &mut WorkspaceKernel, plugin_ids: &[String]) {
+    kernel.plugin_look.drop_themes_of(plugin_ids);
     for pid in plugin_ids {
         kernel.commands.unregister_plugin_commands(pid);
         kernel.slots.unregister_plugin(pid);
@@ -1168,6 +1211,7 @@ fn event_kind(ev: &PluginEvent) -> PluginEventKind {
         PluginEvent::NoteSaved { .. } => PluginEventKind::NoteSaved,
         PluginEvent::NoteDeleted { .. } => PluginEventKind::NoteDeleted,
         PluginEvent::ActiveNoteChanged { .. } => PluginEventKind::ActiveNoteChanged,
+        PluginEvent::ThemeChanged { .. } => PluginEventKind::ThemeChanged,
     }
 }
 
@@ -1215,6 +1259,7 @@ pub(crate) mod tests {
                         title: "Stats".into(),
                     }],
                     events: vec![PluginEventKind::NoteOpened],
+                    ..Default::default()
                 },
             }
         }
@@ -1760,5 +1805,86 @@ pub(crate) mod tests {
             "{inserted}"
         );
         assert_eq!(notices, MAX_TOASTS_PER_CALL);
+    }
+
+    fn write_theme_files(dir: &Path) {
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        std::fs::write(dir.join("themes/dusk.toml"), "name = \"Dusk\"\n").unwrap();
+    }
+
+    #[test]
+    fn a_plugins_themes_come_and_go_with_it() {
+        let module = crate::wasm_runtime::tests::wasm_host_call_once_module(
+            br#"{"call":"get_theme_tokens"}"#,
+            false,
+            None,
+        );
+        let vault = tempfile::tempdir().unwrap();
+        let dir = write_vault_plugin(
+            vault.path(),
+            "looks",
+            "",
+            r#""themes":[{"id":"dusk","path":"themes/dusk.toml"}]"#,
+            &module,
+        );
+        write_theme_files(&dir);
+        let mut kernel = trusted_vault_kernel(vault.path());
+        let mut mgr = PluginManager::new();
+        mgr.reload_plugins(&mut kernel);
+        let themes = kernel.plugin_look.themes();
+        assert_eq!(themes.len(), 1, "{:?}", mgr.list_plugins());
+        assert_eq!(themes[0].plugin_id, "looks");
+        assert_eq!(themes[0].themes[0].0, "dusk");
+        let rev = kernel.plugin_look.themes_revision;
+
+        // Disabled: its themes go.
+        mgr.set_plugin_enabled("looks", false, &mut kernel);
+        assert!(kernel.plugin_look.themes().is_empty());
+        assert!(kernel.plugin_look.themes_revision > rev);
+        mgr.set_plugin_enabled("looks", true, &mut kernel);
+        assert_eq!(kernel.plugin_look.themes().len(), 1);
+
+        // The vault no longer trusted: they go at the next reload.
+        let root = kernel.vault_root().unwrap().to_path_buf();
+        kernel.config.set_vault_trusted(&root, false);
+        mgr.reload_plugins(&mut kernel);
+        assert!(kernel.plugin_look.themes().is_empty());
+    }
+
+    #[test]
+    fn theme_tokens_are_given_in_any_scope_and_their_schema_is_checked() {
+        use doc_plugin_api::{THEME_TOKENS_SCHEMA, ThemeTokens};
+        let config = AppConfig::default();
+        let mut bridge = HostCallBridge::new("p", HashSet::new(), None, None, &config);
+        bridge.scope = crate::capability::CallScope::Render;
+        assert!(matches!(
+            bridge.handle(HostRequest::GetThemeTokens { schema: None }),
+            HostResponse::Error { .. }
+        ));
+        let tokens = ThemeTokens {
+            schema: THEME_TOKENS_SCHEMA,
+            revision: 3,
+            theme_name: "Classic".into(),
+            ..Default::default()
+        };
+        bridge.theme_tokens = Some(Arc::new(tokens.clone()));
+        let HostResponse::ThemeTokens { tokens: got } =
+            bridge.handle(HostRequest::GetThemeTokens { schema: None })
+        else {
+            panic!("no tokens");
+        };
+        assert_eq!(got, tokens);
+        assert!(matches!(
+            bridge.handle(HostRequest::GetThemeTokens {
+                schema: Some(THEME_TOKENS_SCHEMA)
+            }),
+            HostResponse::ThemeTokens { .. }
+        ));
+        let HostResponse::Error { message } = bridge.handle(HostRequest::GetThemeTokens {
+            schema: Some(THEME_TOKENS_SCHEMA + 1),
+        }) else {
+            panic!("a schema from the future");
+        };
+        assert!(message.contains("schema"), "{message}");
     }
 }

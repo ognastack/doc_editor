@@ -711,6 +711,19 @@ segment_width = 0
 segment_indicator = "surface.base"
 controls_aligned = false
 
+[customize]
+nav_width = 184
+row_height = 40
+heading_height = 34
+key_width = 240
+value_width = 500
+number_width = 96
+field_width = 260
+steps_width = 456
+swatch = 20
+preview_width = 172
+preview_height = 96
+
 [review]
 notice_padding_x = "s5"
 notice_padding_y = 7
@@ -1026,7 +1039,8 @@ statusbar = "statusbar"
 
 [light.fill]
 subtle = "control_track"
-strong = "card"
+# A switch that is off reads as a grey track, not white on white.
+strong = "control_off"
 
 [light.states]
 success.bg = "oklch(0.95 0.04 150)"

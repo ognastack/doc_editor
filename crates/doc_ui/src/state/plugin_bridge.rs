@@ -12,9 +12,11 @@ use crate::windows::MAIN_WINDOW;
 
 impl AppState {
     pub fn sync_plugins_after_change(&mut self) {
+        self.publish_theme_tokens();
         self.plugins.dispatch_events(&mut self.kernel);
         self.plugins.refresh_slots(&mut self.kernel);
         self.sync_plugin_windows();
+        self.sync_plugin_themes();
     }
 
     /// Debounced, non-blocking plugin sync used on the hot typing path.
@@ -28,6 +30,7 @@ impl AppState {
     /// `content`'s preview: plugins' markdown transforms, then the kernel's pipeline with
     /// plugins' block renderers after the built-in blocks.
     pub fn prepare_document_for(&mut self, rel_path: &Path, content: &str) -> PreparedDocument {
+        self.publish_theme_tokens();
         let slash = normalize_slash_path(rel_path);
         let transformed = self
             .plugins
@@ -41,6 +44,7 @@ impl AppState {
 
     /// Re-run the preview of the open note at `idx` (see [`Self::prepare_document_for`]).
     pub fn prepare_buffer_at(&mut self, idx: usize) {
+        self.publish_theme_tokens();
         let Some(prepared) = ({
             let kernel_ref = &self.kernel;
             let plugins_mut = &mut *self.plugins;

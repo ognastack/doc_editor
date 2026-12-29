@@ -1,0 +1,12 @@
+# A theme a plugin ships, for the scenes: Modern at dusk, with a violet accent.
+name = "Dusk"
+extends = "builtin:modern"
+
+[dark.palette]
+accent = "#a78bfa"
+editor = "#17141f"
+sidebar = "#13111a"
+chrome = "#100e16"
+
+[light.palette]
+accent = "#6d28d9"

@@ -143,6 +143,37 @@ title: Velocity
             caption: Some(ref cap),
         } if svg.contains("<svg") && svg.contains("<polyline") && cap.contains("Velocity")
     ));
+    let BlockRenderOutput::Svg { svg, .. } = parsed_svg else {
+        unreachable!()
+    };
+    assert!(
+        svg.contains("#a78bfa"),
+        "no theme yet: the plugin's own colours"
+    );
+
+    // With the app's theme published, the sparkline takes its colours (`get_theme_tokens`).
+    let mut tokens = doc_plugin_api::ThemeTokens {
+        schema: doc_plugin_api::THEME_TOKENS_SCHEMA,
+        mode: "light".into(),
+        ..Default::default()
+    };
+    tokens.colors.accent = "#123456".into();
+    tokens.colors.accent_solid = "#234567".into();
+    tokens.colors.raised = "not a colour\"/><script/>".into();
+    kernel.plugin_look.tokens = Some(std::sync::Arc::new(tokens));
+    let Some(BlockReplacement::Custom { payload, .. }) =
+        mgr.render_block(&blocks[2], "Welcome.md", &kernel)
+    else {
+        panic!("expected custom SVG block");
+    };
+    let Ok(BlockRenderOutput::Svg { svg, .. }) = serde_json::from_value(payload) else {
+        panic!("expected SVG");
+    };
+    assert!(
+        svg.contains("stroke=\"#123456\"") && svg.contains("#234567"),
+        "{svg}"
+    );
+    assert!(!svg.contains("script"), "only hex colours go into the SVG");
 
     // Also verify NoteSnapshot exposes parsed YAML frontmatter & inline #tags to plugins
     kernel.update_active_content_with(sample_md.to_string(), 0, 0, |_| None);

@@ -22,6 +22,7 @@
 mod builtin;
 mod color;
 mod contrast;
+mod edit;
 mod expr;
 mod file;
 mod glass;
@@ -42,13 +43,18 @@ pub use color::{Rgba, Source, contrast, luminance, srgb_decode, srgb_encode};
 pub use contrast::{
     ContrastCheck, Shortfall, TEXT_FLOOR, check_contrast, contrast_in, keep_text_readable,
 };
+pub use edit::{
+    Scale, Scope, density_name, expr_text, is_set, panel_style_name, parse_input, remove_value,
+    scale_of, set_value,
+};
 pub use expr::{ColorExpr, Expr, MAX_EXPR_DEPTH, parse_color, shown};
 pub use file::{
     Diagnostic, Entry, MAX_DIAGNOSTICS, MAX_ENTRIES, MAX_PALETTE, Severity, ThemeDoc, clean_name,
     parse, suggest,
 };
 pub use resolve::{
-    Corners, MAX_DEPTH, MAX_REF_DEPTH, PREFS_FILE, Prefs, chain, resolve, sort_problems,
+    Corners, MAX_DEPTH, MAX_REF_DEPTH, Origin, PREFS_FILE, Prefs, Provenance, chain, provenance,
+    resolve, sort_problems,
 };
 pub use sanitize::number_range;
 pub use scale::{
@@ -57,5 +63,5 @@ pub use scale::{
     Typography,
 };
 pub use tokens::*;
-pub use visit::{Kind, Slot, Visit, keys, kind_of};
+pub use visit::{Kind, Slot, Visit, doc_of, docs, keys, kind_of};
 pub use write::{color_literal, toml_string, write_theme};

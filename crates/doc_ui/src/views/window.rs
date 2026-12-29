@@ -54,10 +54,21 @@ pub fn window_spec(entry: &WindowEntry, title: &str) -> SharedWindowSpec<AppStat
 
 /// Draws an extra window: its content, plus the app's overlays while it has focus.
 pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let theme = s.theme();
+    let key = cx.window_key().unwrap_or(MAIN_WINDOW).to_owned();
+    // Customize keeps the look it opened with while the theme is edited (its own controls
+    // stay readable whatever is typed); every other window follows the theme.
+    let customizing = s
+        .windows
+        .registry
+        .get(&key)
+        .is_some_and(|e| e.content == WindowContent::Customize);
+    let theme = if customizing {
+        s.customize_chrome_theme()
+    } else {
+        s.theme()
+    };
     let theme: &EditorTheme = theme.for_transparency(cx.system_reduced_transparency());
     theme.apply_to_window(cx);
-    let key = cx.window_key().unwrap_or(MAIN_WINDOW).to_owned();
 
     let (body, card) = match s.windows.registry.get(&key) {
         Some(entry) => (
@@ -102,7 +113,7 @@ pub fn secondary_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 /// Whether a window's content is panes, drawn as a card under card panes (settings and small
-/// tool windows stay as they are).
+/// tool windows stay as they are; Customize lays out cards of its own).
 fn is_card_window(content: &WindowContent) -> bool {
     matches!(
         content,
@@ -225,6 +236,16 @@ pub(crate) fn appearance_content(
     theme: &EditorTheme,
 ) -> El {
     crate::views::appearance::appearance_view(s, theme)
+}
+
+pub(crate) fn customize_content(
+    s: &AppState,
+    _cx: &mut Cx<AppState>,
+    _key: &str,
+    _content: &WindowContent,
+    theme: &EditorTheme,
+) -> El {
+    crate::views::customize::customize_view(s, theme)
 }
 
 pub(crate) fn graph_content(

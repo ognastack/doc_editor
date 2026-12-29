@@ -108,6 +108,30 @@ impl Val {
 struct Setting {
     entry: Entry,
     file: String,
+    /// Which file: its place in the chain, then the snippets after it, or [`PREFS_SRC`].
+    src: usize,
+}
+
+/// The [`Setting::src`] of the user's preferences.
+const PREFS_SRC: usize = usize::MAX;
+
+/// Where the value a key ends up with is set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// By a theme of the chain, by its place in it (the chosen theme last).
+    Theme(usize),
+    /// By a style snippet, by its place in the snippets.
+    Snippet(usize),
+    /// By the user's appearance preferences (accent, density, corners, fonts…).
+    Prefs,
+}
+
+/// Where a key's value is set, and as what.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Provenance {
+    pub origin: Origin,
+    /// The value as that file writes it.
+    pub expr: Expr,
 }
 
 struct Ctx {
@@ -131,13 +155,14 @@ impl Ctx {
         }
     }
 
-    fn push(&mut self, entry: &Entry, file: &str) {
+    fn push(&mut self, entry: &Entry, file: &str, src: usize) {
         self.stacks
             .entry(entry.key.clone())
             .or_default()
             .push(Setting {
                 entry: entry.clone(),
                 file: file.to_owned(),
+                src,
             });
     }
 
@@ -295,11 +320,7 @@ pub fn resolve(
     prefs: &Prefs,
 ) -> (Tokens, Vec<Diagnostic>) {
     let mut ctx = Ctx::new();
-    for doc in chain.iter().chain(styles) {
-        for entry in doc.entries(dark) {
-            ctx.push(entry, &doc.file);
-        }
-    }
+    push_all(&mut ctx, chain, styles, dark);
     apply_prefs(&mut ctx, prefs);
 
     let mut t = Tokens {
@@ -347,6 +368,46 @@ pub fn resolve(
     (t.densified(), diags)
 }
 
+fn push_all(ctx: &mut Ctx, chain: &[&ThemeDoc], styles: &[&ThemeDoc], dark: bool) {
+    for (src, doc) in chain.iter().chain(styles).enumerate() {
+        for entry in doc.entries(dark) {
+            ctx.push(entry, &doc.file, src);
+        }
+    }
+}
+
+/// For every key some file (or a preference) sets, where the value it ends up with is set,
+/// with the same files as [`resolve`]: the last one that sets the key. Cheap: nothing is
+/// worked out but what the preferences scale.
+pub fn provenance(
+    chain: &[&ThemeDoc],
+    styles: &[&ThemeDoc],
+    dark: bool,
+    prefs: &Prefs,
+) -> HashMap<String, Provenance> {
+    let mut ctx = Ctx::new();
+    push_all(&mut ctx, chain, styles, dark);
+    apply_prefs(&mut ctx, prefs);
+    ctx.stacks
+        .into_iter()
+        .filter_map(|(key, stack)| {
+            let last = stack.last()?;
+            let origin = match last.src {
+                PREFS_SRC => Origin::Prefs,
+                i if i < chain.len() => Origin::Theme(i),
+                i => Origin::Snippet(i - chain.len()),
+            };
+            Some((
+                key,
+                Provenance {
+                    origin,
+                    expr: last.entry.expr.clone(),
+                },
+            ))
+        })
+        .collect()
+}
+
 /// Sorts problems the way they are listed: by file, then where in it, then by message, with
 /// repeats dropped.
 pub fn sort_problems(diags: &mut Vec<Diagnostic>) {
@@ -392,6 +453,7 @@ fn apply_prefs(ctx: &mut Ctx, prefs: &Prefs) {
                 at: (0, 0),
             },
             PREFS_FILE,
+            PREFS_SRC,
         )
     };
     if let Some(accent) = prefs.accent.as_deref().filter(|a| !a.trim().is_empty()) {
@@ -564,6 +626,25 @@ mod tests {
         want.row.radius = 20.0;
         want.name = "T".into();
         assert_eq!(t, want);
+    }
+
+    #[test]
+    fn provenance_names_the_last_file_that_sets_each_value() {
+        let mine = doc("[row]\nradius = \"lg\"\n[dark]\nsurface.page = \"#111111\"\n");
+        let snippet = doc("[chip]\nradius = 0\n");
+        let prefs = Prefs {
+            density: Some(Density::Compact),
+            ..Prefs::default()
+        };
+        let p = provenance(&[classic_doc(), &mine], &[&snippet], true, &prefs);
+        assert_eq!(p["row.radius"].origin, Origin::Theme(1));
+        assert_eq!(p["row.radius"].expr, Expr::Ref("radius.lg".into()));
+        assert_eq!(p["surface.page"].origin, Origin::Theme(1));
+        assert_eq!(p["text.base"].origin, Origin::Theme(0));
+        assert_eq!(p["chip.radius"].origin, Origin::Snippet(0));
+        assert_eq!(p["density"].origin, Origin::Prefs);
+        let light = provenance(&[classic_doc(), &mine], &[], false, &Prefs::default());
+        assert_eq!(light["surface.page"].origin, Origin::Theme(0));
     }
 
     #[test]

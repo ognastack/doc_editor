@@ -61,6 +61,16 @@ pub fn scene_prism_appearance(s: &mut AppState) {
     s.status_message = None;
 }
 
+/// The Customize window (`--window win-1`) on Prism, its Glass group open: the gradients
+/// as text, and the window itself drawn opaque so its long lists stay readable.
+pub fn scene_prism_customize(s: &mut AppState) {
+    customize::customize_base(s, ThemeMode::Dark);
+    s.select_theme(PRISM);
+    s.open_customize();
+    s.customize.group = Some("glass".into());
+    s.status_message = None;
+}
+
 /// The note with the system asking to reduce transparency: the page flat, the panes and the
 /// palette over them opaque. Snap it with `--prefer reduce-transparency`; the parity test
 /// sets it for this scene (`REDUCED_TRANSPARENCY`).
@@ -80,5 +90,6 @@ pub(super) const SCENES: &[Scene] = &[
     ("prism-palette", scene_prism_palette),
     ("prism-note-window", scene_prism_note_window),
     ("prism-appearance", scene_prism_appearance),
+    ("prism-customize", scene_prism_customize),
     ("prism-reduced", scene_prism_reduced),
 ];

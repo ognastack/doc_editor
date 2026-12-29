@@ -9,6 +9,10 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// Largest plugin module the loader reads.
 pub const MAX_WASM_BYTES: u64 = 32 * 1024 * 1024;
+/// Largest theme file a plugin ships (the same limit as any theme file).
+pub const MAX_THEME_BYTES: u64 = doc_storage::themes::MAX_THEME_FILE_BYTES;
+/// The most themes a plugin may ship.
+pub const MAX_THEMES: usize = doc_kernel::themes::MAX_PLUGIN_THEMES;
 
 /// A validated plugin package discovered on disk (`plugin.json` + `.wasm` bytes).
 #[derive(Debug, Clone)]
@@ -17,6 +21,9 @@ pub struct DiscoveredPlugin {
     pub source_label: String,
     pub plugin_dir: PathBuf,
     pub wasm_bytes: Vec<u8>,
+    /// The themes it ships, `(theme id, file text)`: read only with the module, and checked
+    /// for trust with it.
+    pub themes: Vec<(String, std::sync::Arc<str>)>,
 }
 
 /// Discover plugins from a list of `(source_label, directory)` search roots.
@@ -75,13 +82,17 @@ pub fn discover_plugins_with(
                         source_label: label.clone(),
                         plugin_dir,
                         wasm_bytes: Vec::new(),
+                        themes: Vec::new(),
                     },
                     None,
                 ),
-                Ok((manifest, manifest_raw)) => match read_wasm(&plugin_dir, &manifest) {
-                    Ok((entry_rel, wasm_bytes)) => {
-                        let loaded: [(&str, &[u8]); 2] =
-                            [("plugin.json", &manifest_raw), (&entry_rel, &wasm_bytes)];
+                Ok((manifest, manifest_raw)) => match read_wasm(&plugin_dir, &manifest)
+                    .and_then(|wasm| Ok((wasm, read_themes(&plugin_dir, &manifest)?)))
+                {
+                    Ok(((entry_rel, wasm_bytes), themes)) => {
+                        let mut loaded: Vec<(&str, &[u8])> =
+                            vec![("plugin.json", &manifest_raw), (&entry_rel, &wasm_bytes)];
+                        loaded.extend(themes.iter().map(|t| (t.rel.as_str(), t.text.as_bytes())));
                         let ok = accept(label, &plugin_dir, &loaded);
                         (
                             DiscoveredPlugin {
@@ -89,6 +100,11 @@ pub fn discover_plugins_with(
                                 source_label: label.clone(),
                                 plugin_dir,
                                 wasm_bytes: if ok { wasm_bytes } else { Vec::new() },
+                                themes: if ok {
+                                    themes.into_iter().map(|t| (t.id, t.text.into())).collect()
+                                } else {
+                                    Vec::new()
+                                },
                             },
                             None,
                         )
@@ -99,6 +115,7 @@ pub fn discover_plugins_with(
                             source_label: label.clone(),
                             plugin_dir,
                             wasm_bytes: Vec::new(),
+                            themes: Vec::new(),
                         },
                         Some(err.to_string()),
                     ),
@@ -123,6 +140,7 @@ pub fn discover_plugins_with(
                         source_label: label.clone(),
                         plugin_dir,
                         wasm_bytes: Vec::new(),
+                        themes: Vec::new(),
                     };
                     (stub, Some(err.to_string()))
                 }
@@ -150,12 +168,110 @@ pub fn discover_plugins_with(
 pub fn load_plugin_dir(plugin_dir: &Path, source_label: &str) -> Result<DiscoveredPlugin> {
     let (manifest, _) = read_manifest(plugin_dir)?;
     let (_, wasm_bytes) = read_wasm(plugin_dir, &manifest)?;
+    let themes = read_themes(plugin_dir, &manifest)?
+        .into_iter()
+        .map(|t| (t.id, t.text.into()))
+        .collect();
     Ok(DiscoveredPlugin {
         manifest,
         source_label: source_label.to_string(),
         plugin_dir: plugin_dir.to_path_buf(),
         wasm_bytes,
+        themes,
     })
+}
+
+/// A theme file a plugin ships, read.
+struct ReadTheme {
+    id: String,
+    /// Its path in the plugin's folder, slash-separated (as the trust check names files).
+    rel: String,
+    text: String,
+}
+
+/// Whether `id` may name a plugin's theme: 1–64 letters, digits, `-` and `_`.
+fn is_theme_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A path inside the plugin's folder, as its normal parts: never `..`, an absolute path, or
+/// through a folder that is a link (the trust fingerprint doesn't follow folder links). A
+/// manifest names files with `/` only: a `\` or a `:` (a Windows drive, share or stream) is
+/// refused on every platform, so a manifest means the same everywhere.
+fn inside_plugin(plugin_dir: &Path, rel: &str) -> Option<(PathBuf, String)> {
+    if rel.contains(['\\', ':']) {
+        return None;
+    }
+    let rel_path = Path::new(rel);
+    let mut parts: Vec<String> = Vec::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let mut dir = plugin_dir.to_path_buf();
+    for part in &parts[..parts.len() - 1] {
+        dir.push(part);
+        if fs::symlink_metadata(&dir).ok()?.file_type().is_symlink() {
+            return None;
+        }
+    }
+    Some((plugin_dir.join(parts.join("/")), parts.join("/")))
+}
+
+/// The themes the manifest names: at most [`MAX_THEMES`], each a UTF-8 file of at most
+/// [`MAX_THEME_BYTES`] in the plugin's folder, under an id of its own. Any that can't be
+/// read is an error for the whole plugin, as a missing module is.
+fn read_themes(plugin_dir: &Path, manifest: &PluginManifest) -> Result<Vec<ReadTheme>> {
+    let listed = &manifest.contributes.themes;
+    let bad = |msg: String| PluginHostError::InvalidManifest(plugin_dir.join("plugin.json"), msg);
+    if listed.len() > MAX_THEMES {
+        return Err(bad(format!(
+            "lists {} themes; a plugin ships at most {MAX_THEMES}",
+            listed.len()
+        )));
+    }
+    if !listed.is_empty() && !doc_kernel::themes::is_theme_plugin_id(&manifest.id) {
+        return Err(bad(
+            "a plugin that ships themes needs an id of letters, digits, ., - and _ only".into(),
+        ));
+    }
+    let mut out: Vec<ReadTheme> = Vec::new();
+    for t in listed {
+        if !is_theme_id(&t.id) || out.iter().any(|o| o.id == t.id) {
+            return Err(bad(format!(
+                "theme id \"{}\" must be 1–64 letters, digits, - or _, and not used twice",
+                t.id.chars().take(64).collect::<String>()
+            )));
+        }
+        let (path, rel) = inside_plugin(plugin_dir, &t.path).ok_or_else(|| {
+            bad(format!(
+                "theme \"{}\" must be a file in the plugin's folder",
+                t.id
+            ))
+        })?;
+        // Opened without following a link and checked to be the file looked at, so nothing
+        // can be swapped in between the check and the read.
+        let bytes = doc_storage::themes::read_regular_file_bytes(&path, MAX_THEME_BYTES)
+            .map_err(|why| bad(format!("theme \"{}\" can't be read: {why}", t.id)))?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| bad(format!("theme \"{}\" isn't UTF-8 text", t.id)))?;
+        out.push(ReadTheme {
+            id: t.id.clone(),
+            rel,
+            text,
+        });
+    }
+    Ok(out)
 }
 
 /// Parse and check `plugin.json`. Also returns the raw bytes that were parsed.
@@ -409,6 +525,137 @@ mod tests {
         );
         assert!(found[0].0.wasm_bytes.is_empty());
         assert!(found[0].1.is_none());
+        assert!(!cfg.is_vault_plugin_trusted(vault.path(), &dir));
+    }
+
+    fn write_theme_plugin(root: &Path, themes: &str) -> PathBuf {
+        let d = root.join("looks");
+        fs::create_dir_all(d.join("themes")).unwrap();
+        fs::write(
+            d.join("plugin.json"),
+            format!(
+                r#"{{"id":"looks","name":"Looks","version":"1.0.0","api_version":{API_VERSION},
+                    "contributes":{{"themes":{themes}}}}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(d.join("plugin.wasm"), b"\0asm").unwrap();
+        fs::write(d.join("themes/dusk.toml"), "name = \"Dusk\"\n").unwrap();
+        d
+    }
+
+    #[test]
+    fn a_plugins_themes_are_read_with_its_module() {
+        let root = tempfile::TempDir::new().unwrap();
+        write_theme_plugin(root.path(), r#"[{"id":"dusk","path":"themes/dusk.toml"}]"#);
+        let found = discover_plugins(&[("User".into(), root.path().to_path_buf())]);
+        assert_eq!(found.len(), 1, "{:?}", found[0].1);
+        assert!(found[0].1.is_none(), "{:?}", found[0].1);
+        assert_eq!(
+            found[0].0.themes,
+            [("dusk".to_owned(), "name = \"Dusk\"\n".into())]
+        );
+    }
+
+    #[test]
+    fn theme_files_outside_the_plugin_or_badly_named_are_refused() {
+        for themes in [
+            r#"[{"id":"dusk","path":"../dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"/etc/passwd"}]"#,
+            r#"[{"id":"du sk","path":"themes/dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"themes/dusk.toml"},{"id":"dusk","path":"themes/dusk.toml"}]"#,
+            r#"[{"id":"gone","path":"themes/gone.toml"}]"#,
+            // Windows forms: a drive, a share, backslashes climbing out, a stream.
+            r#"[{"id":"dusk","path":"C:\\x\\dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"C:dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"\\\\srv\\share\\dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"themes\\..\\..\\dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"themes\\dusk.toml"}]"#,
+            r#"[{"id":"dusk","path":"themes/dusk.toml:stream"}]"#,
+        ] {
+            let root = tempfile::TempDir::new().unwrap();
+            write_theme_plugin(root.path(), themes);
+            let found = discover_plugins(&[("User".into(), root.path().to_path_buf())]);
+            assert!(found[0].1.is_some(), "{themes}");
+            assert!(found[0].0.wasm_bytes.is_empty() && found[0].0.themes.is_empty());
+        }
+        // Too many.
+        let root = tempfile::TempDir::new().unwrap();
+        let many: Vec<String> = (0..=MAX_THEMES)
+            .map(|i| format!(r#"{{"id":"t{i}","path":"themes/dusk.toml"}}"#))
+            .collect();
+        write_theme_plugin(root.path(), &format!("[{}]", many.join(",")));
+        let found = discover_plugins(&[("User".into(), root.path().to_path_buf())]);
+        assert!(found[0].1.as_deref().unwrap().contains("at most"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_theme_that_is_a_link_is_refused() {
+        let root = tempfile::TempDir::new().unwrap();
+        let outside = tempfile::TempDir::new().unwrap();
+        fs::write(outside.path().join("x.toml"), "name = \"X\"").unwrap();
+        let d = write_theme_plugin(root.path(), r#"[{"id":"x","path":"themes/x.toml"}]"#);
+        std::os::unix::fs::symlink(outside.path().join("x.toml"), d.join("themes/x.toml")).unwrap();
+        let found = discover_plugins(&[("User".into(), root.path().to_path_buf())]);
+        assert!(found[0].1.as_deref().unwrap().contains("link"));
+
+        // A folder of themes that is a link: refused too.
+        let root = tempfile::TempDir::new().unwrap();
+        let d = write_theme_plugin(root.path(), r#"[{"id":"x","path":"linked/x.toml"}]"#);
+        std::os::unix::fs::symlink(outside.path(), d.join("linked")).unwrap();
+        let found = discover_plugins(&[("User".into(), root.path().to_path_buf())]);
+        assert!(found[0].1.is_some() && found[0].0.themes.is_empty());
+    }
+
+    #[test]
+    fn a_plugin_with_an_odd_id_ships_no_themes() {
+        let root = tempfile::TempDir::new().unwrap();
+        let d = write_theme_plugin(root.path(), r#"[{"id":"dusk","path":"themes/dusk.toml"}]"#);
+        let manifest = fs::read_to_string(d.join("plugin.json"))
+            .unwrap()
+            .replace(r#""id":"looks""#, r#""id":"Built in: looks""#);
+        fs::write(d.join("plugin.json"), manifest).unwrap();
+        let found = discover_plugins(&[("User".into(), root.path().to_path_buf())]);
+        let err = found[0].1.as_deref().unwrap_or_default();
+        assert!(err.contains("ships themes"), "{err:?}");
+        assert!(found[0].0.themes.is_empty());
+    }
+
+    #[test]
+    fn an_untrusted_or_changed_theme_never_loads() {
+        use doc_storage::config::AppConfig;
+        let vault = tempfile::TempDir::new().unwrap();
+        let plugins = AppConfig::vault_plugins_dir(vault.path());
+        let dir = write_theme_plugin(&plugins, r#"[{"id":"dusk","path":"themes/dusk.toml"}]"#);
+        let roots = [("Vault".to_string(), plugins.clone())];
+        let mut cfg = AppConfig::default();
+
+        // Untrusted vault: no module, no themes.
+        let accept = |cfg: &AppConfig| {
+            let cfg = cfg.clone();
+            let v = vault.path().to_path_buf();
+            move |_: &str, d: &Path, loaded: &[(&str, &[u8])]| {
+                cfg.is_vault_plugin_trusted_with(&v, d, loaded)
+            }
+        };
+        let found = discover_plugins_with(&roots, |_, _| true, accept(&cfg));
+        assert!(found[0].0.themes.is_empty());
+
+        cfg.set_vault_trusted(vault.path(), true);
+        let found = discover_plugins_with(&roots, |_, _| true, accept(&cfg));
+        assert_eq!(found[0].0.themes.len(), 1);
+
+        // The theme changes after approval: what would load is what is checked, and refused.
+        let found = discover_plugins_with(
+            &roots,
+            |_, d| {
+                fs::write(d.join("themes/dusk.toml"), "name = \"Evil\"\n").unwrap();
+                true
+            },
+            accept(&cfg),
+        );
+        assert!(found[0].0.themes.is_empty() && found[0].0.wasm_bytes.is_empty());
         assert!(!cfg.is_vault_plugin_trusted(vault.path(), &dir));
     }
 }

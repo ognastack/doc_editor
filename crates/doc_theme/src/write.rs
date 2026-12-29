@@ -90,15 +90,25 @@ fn shadow(s: &Shadow, palette: &[(String, Rgba)]) -> String {
     out
 }
 
-/// A position or a size as a fraction of a box: as a percentage when that reads back exactly
-/// (`40%`), else as the fraction itself.
-fn fraction(v: f32) -> String {
+/// A position or a size as a fraction of a box: as the shortest percentage that reads back
+/// as the same value (`60%` for 0.6, though 0.6 × 100 isn't exactly 60 in `f32`), else as the
+/// fraction itself.
+pub(crate) fn fraction(v: f32) -> String {
     let pct = v * 100.0;
-    if pct.is_finite() && pct / 100.0 == v && number(pct).len() <= 8 {
-        format!("{}%", number(pct))
-    } else {
-        number(v)
+    if pct.is_finite() {
+        for places in 0..=4 {
+            let text = format!("{pct:.places$}");
+            let text = if text.contains('.') {
+                text.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                &text
+            };
+            if text.parse::<f32>().is_ok_and(|n| n / 100.0 == v) {
+                return format!("{text}%");
+            }
+        }
     }
+    number(v)
 }
 
 fn gradient(g: &Gradient, palette: &[(String, Rgba)]) -> String {
