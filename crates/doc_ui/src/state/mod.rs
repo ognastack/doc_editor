@@ -10,6 +10,7 @@ pub mod dashboard;
 pub mod diagrams;
 pub mod dialogs;
 pub mod drawing;
+pub mod embed_picker;
 mod embeds;
 pub mod files;
 mod find;
@@ -107,6 +108,8 @@ pub enum PaletteMode {
     SourcePicker,
     /// The themes, previewed live as they are highlighted; Escape goes back.
     ThemePicker,
+    /// Notes, then their headings (`Note#`) or blocks (`Note#^`), for "Insert Embed…".
+    EmbedPicker,
 }
 
 /// A vault change waiting for the user to confirm stopping the running agent.

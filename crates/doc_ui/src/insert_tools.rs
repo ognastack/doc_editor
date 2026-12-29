@@ -191,6 +191,19 @@ pub static INSERT_TOOLS: &[InsertTool] = &[
             clears_query_first: true,
         }),
     },
+    InsertTool {
+        command: core_commands::INSERT_EMBED,
+        run: AppState::open_embed_picker_here,
+        // It opens a picker; what is picked goes in then (refused in Preview there).
+        edits_in_place: false,
+        toolbar: None,
+        slash: Some(SlashEntry {
+            name: "Embed",
+            hint: "![[note#heading]]",
+            aliases: &["transclude", "include", "block", "section", "embed note"],
+            clears_query_first: true,
+        }),
+    },
 ];
 
 /// The insert tool command `id` runs, if it's one.
@@ -269,8 +282,11 @@ mod tests {
             if tool.edits_in_place {
                 assert_ne!(text, "Hello\n", "{} inserted", tool.command);
             } else {
-                let opened = s.windows.registry.entries().len() > windows;
+                // A window, or a picker (Insert Embed…).
+                let opened =
+                    s.windows.registry.entries().len() > windows || s.palette.mode.is_some();
                 assert!(opened, "{} opened its window", tool.command);
+                s.close_palette();
             }
 
             s.kernel.config.view_mode = ViewMode::Preview;

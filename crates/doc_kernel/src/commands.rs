@@ -67,6 +67,8 @@ pub mod core_commands {
     pub const INSERT_IMAGE: &str = "core.edit.insert_image";
     pub const EDIT_DIAGRAM: &str = "core.edit.diagram";
     pub const EDIT_DRAWING: &str = "core.edit.drawing";
+    pub const INSERT_EMBED: &str = "core.edit.insert_embed";
+    pub const COPY_BLOCK_LINK: &str = "core.edit.copy_block_link";
     /// The commands that insert something into a note at the cursor: the UI describes each as
     /// an insert tool (its button, slash entry and handler), and a test there checks it does.
     pub const INSERTS: &[&str] = &[
@@ -80,6 +82,7 @@ pub mod core_commands {
         EDIT_DRAWING,
         INSERT_PROPERTY_TABLE,
         INSERT_CHART,
+        INSERT_EMBED,
     ];
     pub const TABLE_ROW_ABOVE: &str = "core.table.row_above";
     pub const TABLE_ROW_BELOW: &str = "core.table.row_below";
@@ -573,6 +576,13 @@ impl CommandRegistry {
                 "",
             ),
             (core_commands::INSERT_CHART, "Insert Chart", "Edit", ""),
+            (core_commands::INSERT_EMBED, "Insert Embed…", "Edit", ""),
+            (
+                core_commands::COPY_BLOCK_LINK,
+                "Copy Block Link",
+                "Edit",
+                "",
+            ),
             (
                 core_commands::TABLE_ROW_ABOVE,
                 "Table: Add Row Above",

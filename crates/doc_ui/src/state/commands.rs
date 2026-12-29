@@ -73,6 +73,7 @@ impl AppState {
                 | core_commands::VIEW_PREVIEW
                 | core_commands::CITE_SOURCE
                 | core_commands::CITE_SOURCE_FOOTNOTE
+                | core_commands::COPY_BLOCK_LINK
                 | core_commands::PASTE_AS_CLIPPING
                 | core_commands::PASTE_PLAIN_TEXT
                 | core_commands::RELOAD_ACTIVE_FROM_DISK
@@ -258,6 +259,8 @@ impl AppState {
             core_commands::TOGGLE_THEME => {
                 self.cycle_appearance_mode();
             }
+            core_commands::INSERT_EMBED => self.open_embed_picker(tx),
+            core_commands::COPY_BLOCK_LINK => self.copy_block_link(tx),
             id if super::formatting::is_format_command(id) => {
                 self.run_format_command(id);
             }
