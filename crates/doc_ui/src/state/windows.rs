@@ -414,7 +414,7 @@ impl AppState {
 
     /// Run a command issued in the extra window `key`. Returns whether the window handled
     /// it; otherwise it runs as an app command (see [`command_target`]).
-    pub(crate) fn window_command(&mut self, key: &str, command_id: &str, _tx: &mut Tx) -> bool {
+    pub(crate) fn window_command(&mut self, key: &str, command_id: &str, tx: &mut Tx) -> bool {
         let Some(entry) = self.windows.registry.get(key) else {
             return false;
         };
@@ -422,6 +422,21 @@ impl AppState {
         if command_id == core_commands::CLOSE_ACTIVE_TAB {
             self.close_window(key);
             return true;
+        }
+        // In a note window, these act on its note, with the window's own `tx` (the picker
+        // opens over it, the link goes to the clipboard).
+        if self.windows.editors.contains_key(key) {
+            match command_id {
+                core_commands::INSERT_EMBED => {
+                    self.in_window_editor(key, |s| s.open_embed_picker(tx));
+                    return true;
+                }
+                core_commands::COPY_BLOCK_LINK => {
+                    self.in_window_editor(key, |s| s.copy_block_link(tx));
+                    return true;
+                }
+                _ => {}
+            }
         }
         let _ = entry;
         self.window_kind_command(key, command_id)

@@ -18,6 +18,8 @@ impl AppState {
 
     pub fn close_palette(&mut self) {
         self.palette.mode = None;
+        self.palette.embed_target = None;
+        self.palette.embed_outline.replace(None);
         self.look.picker_highlight = None;
         self.dialogs.sources.replace(None);
         self.palette.selected = 0;
@@ -294,6 +296,10 @@ pub struct PaletteState {
     pub mode: Option<PaletteMode>,
     pub query: TextEdit,
     pub selected: usize,
+    /// The embed picker's note window, when it inserts into one (`None`: the main window).
+    pub embed_target: Option<String>,
+    /// The headings and blocks the embed picker last listed (see `state::embed_picker`).
+    pub embed_outline: std::cell::RefCell<Option<super::embed_picker::EmbedOutline>>,
 }
 
 impl Default for PaletteState {
@@ -302,6 +308,8 @@ impl Default for PaletteState {
             mode: None,
             query: TextEdit::new(""),
             selected: 0,
+            embed_target: None,
+            embed_outline: Default::default(),
         }
     }
 }

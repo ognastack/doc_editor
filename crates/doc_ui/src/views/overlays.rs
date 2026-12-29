@@ -74,7 +74,7 @@ fn palette_overlay(s: &AppState, mode: PaletteMode, theme: &EditorTheme, window_
         PaletteMode::TemplatePicker => "New note from template…",
         PaletteMode::SourcePicker => "Cite a source…",
         PaletteMode::ThemePicker => "Choose a theme (Escape keeps the current one)…",
-        PaletteMode::EmbedPicker => "Embed a note (Note#heading, Note#^block)…",
+        PaletteMode::EmbedPicker => "Embed a note (Tab for its headings, Note#^ for blocks)…",
     };
 
     let input = TextInput::new(&s.palette.query)
@@ -521,7 +521,6 @@ fn template_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) ->
     items_col
 }
 
-/// "Cite Source…" rows: each source's title, with its site and clipped date.
 /// The embed picker's rows: notes, or a note's headings or blocks.
 fn embed_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El {
     use crate::state::embed_picker::EmbedPickKind;
@@ -530,11 +529,7 @@ fn embed_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El
     let c = &k.c;
     let picks = s.embed_picker_items();
     if picks.is_empty() {
-        let hint = if s.palette.query.text.contains('#') {
-            "No heading or block matches (Note#heading, Note#^block)"
-        } else {
-            "No note matches"
-        };
+        let hint = s.embed_picker_empty_text();
         return items_col.child(
             row()
                 .px(t.row.padding_x)
@@ -561,10 +556,13 @@ fn embed_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El
                 c.icon_muted
             }))
             .child(
-                // The label (a note, #heading or ^id) stays whole; the detail gives way.
+                // The label (a note, #heading or ^id) gives way last: the detail first.
                 text(pick.label.clone())
                     .font(k.ty.ui_medium)
-                    .color(c.text_base),
+                    .color(c.text_base)
+                    .truncate()
+                    .shrink()
+                    .min_w(t.row.icon * 4.0),
             )
             .child(col().grow(1.0))
             .child(
@@ -582,6 +580,7 @@ fn embed_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El
     items_col
 }
 
+/// "Cite Source…" rows: each source's title, with its site and clipped date.
 fn source_picker_rows(s: &AppState, theme: &EditorTheme, mut items_col: El) -> El {
     let k = &theme.kit;
     let t = &theme.t;
@@ -753,6 +752,8 @@ fn handle_palette_key(s: &mut AppState, mode: PaletteMode, ev: &KeyEvent, tx: &m
             s.close_palette();
             true
         }
+        // A note's row: on to its headings.
+        Key::Tab if mode == PaletteMode::EmbedPicker => s.complete_embed_pick(),
         Key::Down => {
             if total > 0 {
                 s.palette.selected = (s.palette.selected + 1) % total;

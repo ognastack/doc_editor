@@ -252,6 +252,40 @@ pub fn section_range(source: &str, path: &[String]) -> Result<Range<usize>, Subp
     ))
 }
 
+/// How a link names heading `i` of `spans` (after `Note#`): its text, the characters a link
+/// can't hold as spaces; with the headings it is under (`Pricing#Q3`) when another heading
+/// has the same text, so the link finds this one.
+pub fn heading_link(spans: &[HeadingSpan], i: usize) -> String {
+    let safe = |t: &str| {
+        t.replace(['[', ']', '|', '#', '^'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let Some(h) = spans.get(i) else {
+        return String::new();
+    };
+    let norm = normalize_heading(&h.text);
+    let repeated = spans
+        .iter()
+        .enumerate()
+        .any(|(j, o)| j != i && normalize_heading(&o.text) == norm);
+    if !repeated {
+        return safe(&h.text);
+    }
+    // The headings it is under, nearest last.
+    let mut path = vec![safe(&h.text)];
+    let mut level = h.level;
+    for o in spans[..i].iter().rev() {
+        if o.level < level && o.range.end >= h.range.end {
+            path.push(safe(&o.text));
+            level = o.level;
+        }
+    }
+    path.reverse();
+    path.join("#")
+}
+
 /// The headings of `spans` inside the section `within` (all of them for `None`).
 fn inside_of(spans: &[HeadingSpan], within: Option<&Range<usize>>) -> Vec<HeadingSpan> {
     spans
@@ -380,5 +414,15 @@ mod tests {
     fn an_embed_over_a_rule_is_no_heading() {
         assert!(heading_spans("![[X]]\n---\nafter\n").is_empty());
         assert_eq!(heading_spans("Plain\n---\n").len(), 1);
+    }
+
+    #[test]
+    fn links_to_a_repeated_heading_name_the_headings_above_it() {
+        let src = "# 2025\n## Q3\nold\n# 2026\n## Q3\nnew\n## Q4 [draft]\n";
+        let spans = heading_spans(src);
+        let links: Vec<String> = (0..spans.len()).map(|i| heading_link(&spans, i)).collect();
+        assert_eq!(links, ["2025", "2025#Q3", "2026", "2026#Q3", "Q4 draft"]);
+        let path: Vec<String> = links[3].split('#').map(str::to_owned).collect();
+        assert_eq!(&src[section_range(src, &path).unwrap()], "## Q3\nnew\n");
     }
 }
