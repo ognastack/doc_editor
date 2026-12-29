@@ -5,7 +5,7 @@ use doc_agent::{AgentCommand, PRESETS, TranscriptItem, acp};
 use doc_storage::config::{ApiAccess, WriteScope};
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Markdown,
+    Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Markdown,
     RadioGroup, RadioItem, TextArea, TextInput,
 };
 
@@ -150,19 +150,21 @@ fn access_section(s: &AppState, theme: &EditorTheme) -> El {
         ))
         .child(levels)
         .child(
-            Checkbox::new(s.asks_before_changes())
-                .label("Ask before each change")
-                .description(
-                    "Each change an agent asks the editor for waits for you to apply or reject \
-                     it (it expires after 10 minutes).",
-                )
-                .wrap()
-                .on_toggle(|s: &mut AppState| {
-                    let ask = !s.asks_before_changes();
-                    s.set_asks_before_changes(ask)
-                })
-                .build(k)
-                .key("agent-ask-before-changes"),
+            described_checkbox(
+                Checkbox::new(s.asks_before_changes())
+                    .label("Ask before each change")
+                    .description(
+                        "Each change an agent asks the editor for waits for you to apply or \
+                         reject it (it expires after 10 minutes).",
+                    )
+                    .wrap()
+                    .on_toggle(|s: &mut AppState| {
+                        let ask = !s.asks_before_changes();
+                        s.set_asks_before_changes(ask)
+                    }),
+                k,
+            )
+            .key("agent-ask-before-changes"),
         )
         .child(
             col()
@@ -560,19 +562,29 @@ fn editor_tools_chip(theme: &EditorTheme) -> El {
 /// "Editor tools for the agent": whether the agent gets the editor's own tools when it
 /// starts.
 fn editor_tools_setting(s: &AppState, theme: &EditorTheme) -> El {
-    Checkbox::new(s.agent_editor_tools_enabled())
+    let checkbox = Checkbox::new(s.agent_editor_tools_enabled())
         .label("Editor tools for the agent")
         .description(
             "Lets the agent search notes, follow links and make edits through the editor's own \
-             tools. They follow the access settings below. From the next start.",
+             tools. They follow the access settings below. On from the agent's next start; off \
+             at once.",
         )
         .wrap()
         .on_toggle(|s: &mut AppState| {
             let on = !s.agent_editor_tools_enabled();
             s.agent_set_editor_tools(on)
-        })
-        .build(&theme.kit)
-        .key("agent-editor-tools-setting")
+        });
+    described_checkbox(checkbox, &theme.kit).key("agent-editor-tools-setting")
+}
+
+/// A checkbox with a description below its label, its box beside the label's line rather
+/// than centred on all the text: the label's line is the box's height, at the top.
+fn described_checkbox(checkbox: Checkbox, k: &Kit) -> El {
+    let size = k.metrics.checkbox.map_or(16.0, |c| c.size);
+    checkbox
+        .line_height(size / k.text_scale())
+        .build(k)
+        .items_start()
 }
 
 fn selected_name(s: &AppState) -> Option<String> {

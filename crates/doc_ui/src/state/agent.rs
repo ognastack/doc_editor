@@ -294,7 +294,7 @@ impl AppState {
         self.kernel.config.agent.editor_tools
     }
 
-    /// Turn the editor's tools for the agent on or off (from the next start).
+    /// Turn the editor's tools for the agent on (from its next start) or off (at once).
     pub fn agent_set_editor_tools(&mut self, on: bool) {
         self.kernel.config.agent.editor_tools = on;
         self.persist_config();
