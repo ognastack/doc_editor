@@ -327,14 +327,11 @@ mod tests {
 
     /// A switch that is off shows its track in the light mode: it stands off the card it is on.
     #[test]
-    fn modern_switches_show_when_off() {
-        let t = modern(false);
-        let track = t.fill.strong;
-        assert!(track.alpha >= 0.15, "{track:?}");
-        assert_eq!(
-            classic(false).fill.strong,
-            classic(false).palette.card,
-            "Classic as it was"
-        );
+    fn switches_show_when_off() {
+        for (name, t) in [("modern", modern(false)), ("classic", classic(false))] {
+            let track = t.fill.strong;
+            assert!(track.alpha >= 0.15, "{name}: {track:?}");
+            assert_ne!(track, t.palette.card, "{name}: white on white");
+        }
     }
 }

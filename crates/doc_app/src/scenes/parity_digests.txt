@@ -88,7 +88,7 @@ appearance light win-1: 652 f0de8f559f8aa209
 appearance-banner dark main: 1896 ba66f965b4e6705b
 appearance-banner dark win-1: 678 c9c56cbfca00ed06
 appearance-banner light main: 1896 d7d9917f6548eb8b
-appearance-banner light win-1: 678 1113a96a57cc6248
+appearance-banner light win-1: 678 d5045e5eb16aed0c
 appearance-diagnostics dark main: 1960 e76045504b64803a
 appearance-diagnostics dark win-1: 908 bdf72934bf639509
 appearance-diagnostics light main: 1960 77604561bd65d3a1

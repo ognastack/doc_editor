@@ -508,6 +508,10 @@ mod tests {
         kit.c.text_accent = accent;
         kit.c.icon_accent = accent;
         kit.c.border_focus = accent;
+        if !dark {
+            // The one change on purpose: an off switch's track is grey, not white on white.
+            kit.c.layer_04 = kit.c.layer_03;
+        }
         kit
     }
 
