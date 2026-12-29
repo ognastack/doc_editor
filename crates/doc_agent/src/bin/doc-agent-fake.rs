@@ -12,6 +12,7 @@
 //!   arguments `--record <file>`, has them written to that file as well);
 //! - `mcp-call <tool> <json arguments>`: start the first MCP server as `session/new` said
 //!   (its command, args and variables), call the tool, and reply with its result as JSON;
+//! - `mcp-leak-split`: say the editor tools' token in capitals, over several chunks;
 //! - `mcp-leak`: say, show in a tool call, and print to stderr the values of the first MCP
 //!   server's variables (as a careless agent might);
 //! - anything else: echo it back.
@@ -214,6 +215,21 @@ impl Agent {
                 match self.mcp_call(&tool, args) {
                     Ok(result) => self.say(&format!("MCP-RESULT:{result}")),
                     Err(e) => self.say(&format!("MCP-ERROR:{e}")),
+                }
+            }
+            "mcp-leak-split" => {
+                // The token in capitals, over several chunks.
+                let token = self
+                    .stdio_server()
+                    .and_then(|s| s.env.iter().find(|v| v.name == "DOC_EDITOR_TOKEN"))
+                    .map(|v| v.value.to_uppercase())
+                    .unwrap_or_default();
+                self.say("TOKEN:");
+                let mut rest = token.as_str();
+                while !rest.is_empty() {
+                    let (part, more) = rest.split_at(rest.len().min(7));
+                    self.say(part);
+                    rest = more;
                 }
             }
             "mcp-leak" => {

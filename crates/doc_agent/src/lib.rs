@@ -17,6 +17,7 @@
 pub mod changes;
 pub mod command;
 mod connection;
+mod redact;
 pub mod transcript;
 
 /// The ACP v1 protocol types, re-exported so hosts need no direct schema dependency.
@@ -29,4 +30,5 @@ pub use command::{
 pub use connection::{
     AgentEvent, AgentHandle, AuthMethodInfo, McpServerSpec, STRIPPED_ENV, SpawnOptions,
 };
+pub use redact::REDACTED;
 pub use transcript::{PermissionChoice, PlanItem, ToolDiff, Transcript, TranscriptItem, file_uri};

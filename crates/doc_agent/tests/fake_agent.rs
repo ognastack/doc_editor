@@ -381,6 +381,34 @@ fn an_agent_that_refuses_mcp_servers_starts_without_them() {
     assert_eq!(next_chunk(&mut ev), "MCP:[]");
 }
 
+/// The token said over several chunks, in capitals, isn't in the transcript once they join.
+#[test]
+fn a_token_split_over_chunks_never_shows_in_the_transcript() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let h = spawn_with_mcp(dir.path(), vec![], vec![editor_tools()]);
+    let mut ev = ready(&h);
+    let mut transcript = doc_agent::Transcript::default();
+    for (_, value) in &editor_tools().env {
+        transcript.add_secret(value.clone());
+    }
+    assert!(h.prompt(text("mcp-leak-split")));
+    let mut chunks = 0;
+    loop {
+        match ev.wait_for(|_| true) {
+            AgentEvent::Update(update) => {
+                chunks += 1;
+                transcript.apply_update(update);
+            }
+            AgentEvent::TurnEnded { .. } => break,
+            _ => {}
+        }
+    }
+    assert!(chunks >= 4, "{chunks}");
+    let shown = format!("{:?}", transcript.items);
+    assert!(!shown.to_lowercase().contains("f00dfeed"), "{shown}");
+    assert!(shown.contains("TOKEN:[redacted]"), "{shown}");
+}
+
 /// What the agent repeats of its tools' variables (in a message, on stderr) reaches the host
 /// with the values taken out.
 #[test]
