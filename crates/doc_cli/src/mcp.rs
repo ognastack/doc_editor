@@ -1,8 +1,11 @@
 //! `doc mcp`: the API as MCP tools, over stdin/stdout (one JSON-RPC message per line).
 //!
-//! An agent registers it once (`claude mcp add doc-editor -- doc mcp`); each tool forwards to
-//! the editor the agent's terminal belongs to, several at once, each on its own connection. Tools are made from [`METHODS`], so the CLI and
-//! MCP never drift apart.
+//! The Agent panel gives it to its agent itself (in ACP's `session/new`, with a token made
+//! for that session); an agent run in the editor's terminal registers it once (`claude mcp
+//! add doc-editor -- doc mcp`). Each tool forwards to that editor, several at once, each on
+//! its own connection. Tools are made from [`METHODS`], so the CLI and MCP never drift apart.
+//! Where the vault is read only, the tools that change notes aren't listed (they would only
+//! be refused; the editor checks every call anyway).
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -188,7 +191,15 @@ fn handle(line: &str, client: &mut Option<Client>) -> Option<Value> {
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": METHODS.iter().map(tool).collect::<Vec<_>>() }),
+        "tools/list" => {
+            let writes = lists_writes(client);
+            let tools: Vec<Value> = METHODS
+                .iter()
+                .filter(|m| writes || !m.writes())
+                .map(tool)
+                .collect();
+            json!({ "tools": tools })
+        }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             if !METHODS.iter().any(|m| m.tool_name() == name) {
@@ -209,6 +220,25 @@ fn handle(line: &str, client: &mut Option<Client>) -> Option<Value> {
         }
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+/// Whether `tools/list` lists the tools that change notes: not when the editor says agents
+/// may only read this vault. Without an editor to ask, or when it doesn't say, they are
+/// listed: the editor checks each call whatever is listed.
+fn lists_writes(client: &mut Option<Client>) -> bool {
+    if client.is_none() {
+        *client = Client::from_env_as(Some("doc mcp")).ok();
+    }
+    let Some(c) = client.as_mut() else {
+        return true;
+    };
+    match c.call("vault.info", json!({})) {
+        Ok(info) => info.get("access").and_then(Value::as_str) != Some("read_only"),
+        Err(_) => {
+            *client = None;
+            true
+        }
+    }
 }
 
 fn error_reply(id: Value, code: i64, message: &str) -> Value {

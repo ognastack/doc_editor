@@ -73,3 +73,71 @@ fn a_held_call_doesnt_block_others_and_cancelling_it_withdraws_it() {
     drop(send);
     let _ = mcp.wait();
 }
+
+/// `doc mcp` as the Agent panel starts it: with a token made for the session (not the launch
+/// token). Its calls reach the editor named by that token; where the vault is read only, the
+/// tools that change notes aren't listed; once the token is taken back, its calls are refused.
+#[test]
+fn with_a_session_token_it_lists_what_the_vault_allows_and_stops_when_revoked() {
+    let server = Server::start(Arc::new(|| {})).unwrap();
+    let scoped = server.mint_token("Gemini CLI").unwrap();
+    let mut mcp = Command::new(env!("CARGO_BIN_EXE_doc"))
+        .arg("mcp")
+        .env(ENV_ENDPOINT, server.endpoint())
+        .env(ENV_TOKEN, scoped.token())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = mcp.stdin.take().unwrap();
+    let mut stdout = BufReader::new(mcp.stdout.take().unwrap());
+    let mut ask = move |msg: Value| -> Value {
+        stdin.write_all(format!("{msg}\n").as_bytes()).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let list = |id: i64| json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"});
+    let names = |reply: &Value| -> Vec<String> {
+        reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // tools/list asks the editor what the vault allows: read only.
+    let lister = std::thread::scope(|scope| {
+        let handle = scope.spawn(|| ask(list(1)));
+        let info = next_call(&server);
+        assert_eq!(info.method, "vault.info");
+        assert_eq!(info.scope.as_deref(), Some("Gemini CLI"));
+        assert_eq!(info.client.as_deref(), Some("doc mcp"));
+        info.reply(Ok(json!({"access": "read_only"})));
+        handle.join().unwrap()
+    });
+    let read_only = names(&lister);
+    assert!(read_only.contains(&"note_read".to_owned()));
+    assert!(
+        read_only.contains(&"editor_open".to_owned()),
+        "showing a note changes no file"
+    );
+    for write in doc_api::METHODS.iter().filter(|m| m.writes()) {
+        assert!(!read_only.contains(&write.tool_name()), "{}", write.name);
+    }
+    let all = std::thread::scope(|scope| {
+        let handle = scope.spawn(|| ask(list(2)));
+        next_call(&server).reply(Ok(json!({"access": "read_write"})));
+        handle.join().unwrap()
+    });
+    assert_eq!(names(&all).len(), doc_api::METHODS.len());
+
+    server.revoke_token(scoped.id());
+    let refused = ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "vault_info", "arguments": {}}}));
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(server.try_recv().is_none(), "the editor never saw it");
+    drop(ask);
+    let _ = mcp.wait();
+}
