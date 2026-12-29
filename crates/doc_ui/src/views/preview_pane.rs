@@ -124,7 +124,7 @@ pub fn note_preview_view(
             scale,
             notes: &notes,
             seen: &seen,
-            read_only: false,
+            read_only: None,
         };
         for el in segments_el(&seg_cx, "", "", &prepared.segments, col_width) {
             content_col = content_col.child(el);
@@ -451,8 +451,8 @@ struct SegCx<'a> {
     scale: f32,
     notes: &'a PreviewNotes,
     seen: &'a std::cell::RefCell<std::collections::HashMap<String, usize>>,
-    /// Inside an embed: its tasks are toggled in its own note, not here.
-    read_only: bool,
+    /// Inside an embed, the source note's name: its tasks are toggled there, not here.
+    read_only: Option<&'a str>,
 }
 
 /// The elements of `segments`, at key path `path` (empty at the top of the note) inside the
@@ -475,18 +475,27 @@ fn segments_el(
             format!("{path}.{i}")
         };
         match seg {
-            PreviewSegment::MarkdownChunk { markdown, task_map } => out.push(chunk_el(
-                cx.s,
-                cx.theme,
-                cx.host,
-                format!("preview-md-{}-{sub}", cx.id),
-                markdown,
-                task_map,
-                cx.scale,
-                col_width,
-                cx.notes,
-                cx.read_only,
-            )),
+            PreviewSegment::MarkdownChunk { markdown, task_map } => {
+                let el = chunk_el(
+                    cx.s,
+                    cx.theme,
+                    cx.host,
+                    format!("preview-md-{}-{sub}", cx.id),
+                    markdown,
+                    task_map,
+                    cx.scale,
+                    col_width,
+                    cx.notes,
+                    cx.read_only.is_some(),
+                );
+                // An embed's tasks look like any, but are toggled in their own note.
+                out.push(match cx.read_only {
+                    Some(note) if !task_map.is_empty() => {
+                        el.help(format!("Toggle these tasks in \u{201c}{note}\u{201d}"))
+                    }
+                    _ => el,
+                });
+            }
             PreviewSegment::Callout {
                 kind,
                 title,
@@ -735,9 +744,13 @@ fn callout_el(
         } else {
             chevron.rotate(-std::f32::consts::FRAC_PI_2)
         });
-        header = k.interactive(header.on_press(move |s: &mut AppState, _tx: &mut Tx| {
-            s.toggle_callout_fold(&fold_key);
-        }));
+        let label = format!("{} {title}", if open { "Fold" } else { "Unfold" });
+        header = super::dashboard::button_like(
+            k.interactive(header.on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                s.toggle_callout_fold(&fold_key);
+            })),
+            label,
+        );
     }
     // The body's width: the column's, less the card's padding and border on both sides.
     let inner_width = col_width
@@ -764,29 +777,45 @@ fn callout_el(
 
 /// Why an embed shows no part, in words (`None` when it shows one).
 pub fn embed_status_text(e: &EmbedSegment) -> Option<String> {
-    let name = &e.title;
+    let note = note_name(e);
     Some(match &e.status {
         EmbedStatus::Ok => return None,
-        EmbedStatus::MissingNote => format!("No note \u{201c}{name}\u{201d}: click to create it"),
-        EmbedStatus::MissingHeading(h) => format!(
-            "\u{201c}{}\u{201d} has no heading \u{201c}{h}\u{201d}",
-            note_name(e)
-        ),
-        EmbedStatus::MissingBlock(id) => {
-            format!("No block ^{id} in \u{201c}{}\u{201d}", note_name(e))
+        EmbedStatus::MissingNote => {
+            format!("No note \u{201c}{note}\u{201d}: click to create it")
         }
-        EmbedStatus::Cycle => "A note can\u{2019}t embed itself".to_owned(),
+        EmbedStatus::MissingHeading(h) => {
+            format!("\u{201c}{note}\u{201d} has no heading \u{201c}{h}\u{201d}")
+        }
+        EmbedStatus::MissingBlock(id) => format!("No block ^{id} in \u{201c}{note}\u{201d}"),
+        EmbedStatus::SelfEmbed => "A note can\u{2019}t embed itself".to_owned(),
+        EmbedStatus::Cycle => format!(
+            "\u{201c}{}\u{201d} is already shown above: embeds can\u{2019}t loop",
+            e.title
+        ),
         EmbedStatus::TooDeep => format!(
             "Embeds stop after {} levels",
             doc_kernel::embed::MAX_EMBED_DEPTH
         ),
-        EmbedStatus::TooLarge => "Too large to embed: open the note".to_owned(),
-        EmbedStatus::Hidden => "Not a note the vault shows".to_owned(),
-        EmbedStatus::LimitReached => format!(
-            "Only {} embeds are shown in a note",
-            doc_kernel::embed::MAX_EMBEDS_PER_NOTE
-        ),
+        EmbedStatus::TooLarge => {
+            format!("\u{201c}{note}\u{201d} is too large to embed: open it")
+        }
+        EmbedStatus::Hidden => {
+            format!("\u{201c}{note}\u{201d} is in a hidden folder or outside the vault")
+        }
+        EmbedStatus::LimitReached => "More embeds than a note shows: open the note".to_owned(),
     })
+}
+
+/// What pressing a card that can't show its part does, if anything: make the missing note,
+/// or open the note to find the heading or block, or to read a note too large to embed.
+fn embed_status_action(e: &EmbedSegment) -> Option<String> {
+    match e.status {
+        EmbedStatus::MissingNote => Some(format!("Create \u{201c}{}\u{201d}", note_name(e))),
+        EmbedStatus::MissingHeading(_) | EmbedStatus::MissingBlock(_) | EmbedStatus::TooLarge => {
+            Some(format!("Open \u{201c}{}\u{201d}", note_name(e)))
+        }
+        _ => None,
+    }
 }
 
 /// The source note's name, from the card's link.
@@ -828,64 +857,139 @@ fn embed_el(cx: &SegCx, path: &str, parent: &str, e: &EmbedSegment, col_width: O
         .rule(edges::LEFT, em.rule_width, em.rule);
 
     if let Some(why) = embed_status_text(e) {
+        let glyph = match e.status {
+            EmbedStatus::MissingNote => &icons::FILE_PLUS,
+            EmbedStatus::TooDeep | EmbedStatus::LimitReached => &icons::CALLOUT_INFO,
+            _ => &icons::CALLOUT_WARNING,
+        };
         let line = row()
             .key(format!("embed-status-{id}-{path}"))
             .w_full()
             .gap(em.header_gap)
             .center_y()
-            .child(icon(&icons::LINK, em.icon).color(em.status))
+            .child(icon(glyph, em.icon).color(em.status))
             .child(text(why).font(k.ty.small).color(em.status).wrap().grow(1.0));
-        let line = if matches!(e.status, EmbedStatus::MissingNote) || !e.url.is_empty() {
-            k.interactive(line.on_press(follow_url(cx.host, e.url.clone())))
-        } else {
-            line
+        let line = match embed_status_action(e) {
+            Some(label) if !e.url.is_empty() => super::dashboard::button_like(
+                k.interactive(line.on_press(follow_url(cx.host, e.url.clone()))),
+                label,
+            ),
+            _ => line,
         };
         return card.child(line);
     }
 
+    // A column much narrower than prose drops the header's "Embedded from".
+    let narrow = col_width.is_some_and(|w| w < t.preview.prose_width * 0.6);
+    let fold_key = embed_fold_key(id, parent, &e.key);
+    let expanded = cx.s.preview.expanded_embeds.contains(&fold_key);
     let mut header = row()
         .key(format!("embed-header-{id}-{path}"))
         .w_full()
         .gap(em.header_gap)
         .center_y()
-        .child(icon(&icons::FILE_TEXT, em.icon).color(em.icon_color))
-        .child(text("Embedded from").font(k.ty.small).color(em.label))
-        .child(
-            k.interactive(
-                text(e.title.clone())
-                    .key(format!("embed-title-{id}-{path}"))
-                    .font(k.ty.small_medium)
-                    .color(em.title)
-                    .truncate()
-                    .shrink()
-                    .on_press(follow_url(cx.host, e.url.clone())),
-            ),
+        .child(icon(&icons::FILE_TEXT, em.icon).color(em.icon_color));
+    // An alias names the card; the source still says where it is from.
+    if let Some(alias) = &e.alias {
+        header = header.child(
+            text(alias.clone())
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .truncate()
+                .shrink()
+                .min_w(0.0),
         );
+    }
+    if !narrow {
+        let label = if e.alias.is_some() {
+            "from"
+        } else {
+            "Embedded from"
+        };
+        header = header.child(text(label).font(k.ty.small).color(em.label));
+    }
+    let title = k.interactive(
+        text(e.title.clone())
+            .key(format!("embed-title-{id}-{path}"))
+            .font(k.ty.small_medium)
+            .color(em.title)
+            .truncate()
+            .shrink()
+            .min_w(em.icon * 4.0)
+            .on_press(follow_url(cx.host, e.url.clone())),
+    );
+    header = header.child(super::dashboard::button_like(
+        title,
+        format!("Open {}", e.title),
+    ));
     if let Some(url) = &e.clipped_from {
         let site = doc_markdown::url_site(url).unwrap_or_else(|| url.clone());
+        let label = if narrow {
+            site
+        } else {
+            format!("Web clip \u{b7} {site}")
+        };
         header = header.child(
             row()
                 .key(format!("embed-clip-{id}-{path}"))
                 .surface(&em.badge)
                 .center_y()
+                .shrink()
+                .min_w(0.0)
                 .child(
-                    text(format!("Web clip \u{b7} {site}"))
+                    text(label)
                         .font(k.ty.small)
-                        .color(em.badge_text),
+                        .color(em.badge_text)
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0),
                 ),
         );
+    }
+    let fold_label = |expanded: bool| {
+        if expanded {
+            ("Show less".to_owned(), format!("Show less of {}", e.title))
+        } else {
+            let n = e.hidden_lines;
+            let lines = format!("{n} more line{}", if n == 1 { "" } else { "s" });
+            (
+                format!("Show all \u{b7} {lines}"),
+                format!("Show all {lines} of {}", e.title),
+            )
+        }
+    };
+    let fold_toggle = |key: String| {
+        let (shown, label) = fold_label(expanded);
+        let fold_key = fold_key.clone();
+        super::dashboard::button_like(
+            k.interactive(
+                text(shown)
+                    .key(key)
+                    .font(k.ty.small_medium)
+                    .color(theme.accent)
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.toggle_embed_expanded(&fold_key)
+                    }),
+            ),
+            label,
+        )
+    };
+    // Expanded, a long part folds again from its top too, not only from its end.
+    if expanded && !e.rest.is_empty() {
+        header = header
+            .child(col().grow(1.0))
+            .child(fold_toggle(format!("embed-fold-top-{id}-{path}")));
     }
     let inner_width = col_width.map(|w| {
         (w - 2.0 * (em.card.padding_x + em.card.border_width) - em.rule_width)
             .max(t.preview.min_text_width)
     });
+    let source = note_name(e);
     let inner = SegCx {
-        read_only: true,
+        read_only: Some(&source),
         ..*cx
     };
-    let fold_key = embed_fold_key(id, parent, &e.key);
     let child_parent = format!("{parent}/{}", e.key);
-    let expanded = cx.s.preview.expanded_embeds.contains(&fold_key);
     let mut card = card.child(header);
     for el in segments_el(&inner, path, &child_parent, &e.body, inner_width) {
         card = card.child(el);
@@ -896,12 +1000,25 @@ fn embed_el(cx: &SegCx, path: &str, parent: &str, e: &EmbedSegment, col_width: O
             card = card.child(el);
         }
     }
-    if !e.footnotes.is_empty() {
+    if !e.rest.is_empty() {
+        card = card.child(
+            col()
+                .pt(em.fold_gap)
+                .child(fold_toggle(format!("embed-fold-{id}-{path}"))),
+        );
+    }
+    // The footnotes of what is shown: the rest's once it is.
+    let shown_notes: Vec<_> = e
+        .footnotes
+        .iter()
+        .chain(e.rest_footnotes.iter().filter(|_| expanded))
+        .collect();
+    if !shown_notes.is_empty() {
         let mut notes = col()
             .key(format!("embed-footnotes-{id}-{path}"))
             .w_full()
             .gap(t.preview.footnote_spacing);
-        for f in &e.footnotes {
+        for f in shown_notes {
             notes = notes.child(
                 text(format!("{}. {}", f.number, plain_text(&f.markdown)))
                     .font(k.ty.small)
@@ -910,24 +1027,6 @@ fn embed_el(cx: &SegCx, path: &str, parent: &str, e: &EmbedSegment, col_width: O
             );
         }
         card = card.child(notes);
-    }
-    if !e.rest.is_empty() {
-        let label = if expanded {
-            "Show less".to_owned()
-        } else {
-            let n = e.hidden_lines;
-            format!(
-                "Show all \u{b7} {n} more line{}",
-                if n == 1 { "" } else { "s" }
-            )
-        };
-        let toggle = text(label)
-            .key(format!("embed-fold-{id}-{path}"))
-            .font(k.ty.small_medium)
-            .color(theme.accent)
-            .pt(em.fold_gap)
-            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.toggle_embed_expanded(&fold_key));
-        card = card.child(k.interactive(toggle));
     }
     card
 }

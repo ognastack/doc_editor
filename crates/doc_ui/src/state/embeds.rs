@@ -308,6 +308,71 @@ mod tests {
             assert!(!preview_shows(&rt, "^q3"));
         }
 
+        /// The card's title, its fold and an actionable status line are buttons the keyboard
+        /// reaches; a status that has nothing to do is not one.
+        #[test]
+        fn cards_work_from_the_keyboard() {
+            let long: String = (1..=40).map(|i| format!("Point {i}.\n\n")).collect();
+            let mut t = 0.0;
+            let (_dir, mut rt) = app(
+                &[
+                    ("Long.md", &long),
+                    (
+                        "Brief.md",
+                        "# Brief\n\n![[Long]]\n\n![[Brief]]\n\n![[Gone]]\n",
+                    ),
+                ],
+                "Brief.md",
+                &mut t,
+            );
+            let button = |rt: &Runtime<AppState>, prefix: &str| {
+                rt.elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+                    .map(|e| (e.role.to_string(), e.focusable, e.label.clone()))
+            };
+            let (role, focusable, label) = button(&rt, "embed-title-Brief.md-").unwrap();
+            assert_eq!((role.as_str(), focusable), ("button", true));
+            assert_eq!(label.as_deref(), Some("Open Long"));
+            let (_, _, label) = button(&rt, "embed-fold-Brief.md-").unwrap();
+            let label = label.unwrap();
+            assert!(
+                label.starts_with("Show all ") && label.ends_with(" of Long"),
+                "{label}"
+            );
+            // "Gone" can be made; a note embedding itself has nothing to press.
+            let statuses: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| {
+                    e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("embed-status-"))
+                })
+                .map(|e| (e.role.to_string(), e.label.clone()))
+                .collect();
+            assert_eq!(statuses.len(), 2, "{statuses:?}");
+            assert!(
+                statuses
+                    .iter()
+                    .any(|(r, l)| r == "button"
+                        && l.as_deref() == Some("Create \u{201c}Gone\u{201d}"))
+            );
+            assert!(statuses.iter().any(|(r, _)| r != "button"));
+
+            rt.focus_by_role("button", &label);
+            rt.frame(t + 0.1);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Enter,
+                mods: rune::Mods::default(),
+            });
+            t += 0.2;
+            frames(&mut rt, &mut t);
+            assert!(preview_shows(&rt, "Point 39."), "Return shows it all");
+            // Shown in full, it folds from its top as well.
+            assert!(key_starting(&rt, "embed-fold-top-Brief.md-").is_some());
+        }
+
         #[test]
         fn a_same_note_heading_link_jumps_within_the_note() {
             let mut t = 0.0;

@@ -57,7 +57,10 @@ pub(crate) fn setext_level(line: &str) -> Option<usize> {
 /// Whether `line` could be the text of a setext heading (a plain paragraph line).
 pub(crate) fn setext_text(line: &str) -> bool {
     let t = line.trim();
+    // An embed on a line of its own is a card, and `---` under it a rule.
+    let embed = t.starts_with("![[") && t.ends_with("]]") && !t[3..].contains("[[");
     !t.is_empty()
+        && !embed
         && line.len() - line.trim_start_matches(' ').len() <= 3
         && !t.starts_with(['#', '>', '-', '*', '+', '|', '<', '`', '~'])
         && !t.split_once(['.', ')']).is_some_and(|(n, rest)| {
@@ -95,6 +98,8 @@ pub fn heading_spans(source: &str) -> Vec<HeadingSpan> {
     let line_of = |raw: &str| raw.trim_end_matches(['\r', '\n']).to_owned();
     let mut fences = FenceTracker::new();
     let mut out: Vec<HeadingSpan> = Vec::new();
+    // The sections still open, by index into `out`: their levels rise from bottom to top.
+    let mut open: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let (start, raw) = lines[i];
@@ -116,10 +121,12 @@ pub fn heading_spans(source: &str) -> Vec<HeadingSpan> {
             }
         };
         // This heading ends every open section at its level or deeper.
-        for open in out.iter_mut().rev() {
-            if open.range.end == usize::MAX && open.level >= level {
-                open.range.end = start;
+        while let Some(&top) = open.last() {
+            if out[top].level < level {
+                break;
             }
+            out[top].range.end = start;
+            open.pop();
         }
         if last > i {
             // The underline is not a fence line, but keep the tracker in step.
@@ -133,6 +140,7 @@ pub fn heading_spans(source: &str) -> Vec<HeadingSpan> {
             range: start..usize::MAX,
             body_start: last_start + last_raw.len(),
         });
+        open.push(out.len() - 1);
         i = last + 1;
     }
     for span in &mut out {
@@ -180,49 +188,97 @@ pub fn normalize_heading(text: &str) -> String {
 /// The first of `spans` whose heading is `query`: the same text in any case, else the same
 /// once both are normalised ([`normalize_heading`]), else the same slug.
 pub fn find_heading<'a>(spans: &'a [HeadingSpan], query: &str) -> Option<&'a HeadingSpan> {
+    matching_headings(spans, query).into_iter().next()
+}
+
+/// Every one of `spans` whose heading is `query`, by the first of [`find_heading`]'s rules
+/// that matches any.
+fn matching_headings<'a>(spans: &'a [HeadingSpan], query: &str) -> Vec<&'a HeadingSpan> {
     let query = query.trim().trim_start_matches('#').trim();
     if query.is_empty() {
-        return None;
+        return Vec::new();
     }
-    if let Some(h) = spans.iter().find(|h| h.text.eq_ignore_ascii_case(query)) {
-        return Some(h);
+    let exact: Vec<_> = spans
+        .iter()
+        .filter(|h| h.text.eq_ignore_ascii_case(query))
+        .collect();
+    if !exact.is_empty() {
+        return exact;
     }
     let norm = normalize_heading(query);
-    if let Some(h) = spans
+    let normalised: Vec<_> = spans
         .iter()
-        .find(|h| !norm.is_empty() && normalize_heading(&h.text) == norm)
-    {
-        return Some(h);
+        .filter(|h| !norm.is_empty() && normalize_heading(&h.text) == norm)
+        .collect();
+    if !normalised.is_empty() {
+        return normalised;
     }
     let slug = slugify_heading(query);
     spans
         .iter()
-        .find(|h| !slug.is_empty() && slugify_heading(&h.text) == slug)
+        .filter(|h| !slug.is_empty() && slugify_heading(&h.text) == slug)
+        .collect()
 }
 
 /// The bytes of the section a heading path names: `["Q3"]` is the section under heading
-/// "Q3", `["Pricing", "Q3"]` the "Q3" inside "Pricing"'s section. The first heading that
-/// matches wins ([`find_heading`]). The range starts at the heading's line.
+/// "Q3", `["Pricing", "Q3"]` the "Q3" inside "Pricing"'s section (any "Pricing" that has
+/// one, when two share the name). A path is first tried as one heading with `#` in it
+/// (`C# tips`). The first heading that matches wins ([`find_heading`]). The range starts at
+/// the heading's line.
 pub fn section_range(source: &str, path: &[String]) -> Result<Range<usize>, SubpathError> {
     let spans = heading_spans(source);
-    let mut within: Option<&HeadingSpan> = None;
-    for part in path {
-        let candidates: Vec<HeadingSpan> = spans
-            .iter()
-            .filter(|h| match within {
-                None => true,
-                Some(w) => h.range.start > w.range.start && h.range.start < w.range.end,
-            })
-            .cloned()
-            .collect();
-        let found = find_heading(&candidates, part)
-            .and_then(|f| spans.iter().find(|h| h.range.start == f.range.start))
-            .ok_or_else(|| SubpathError::HeadingNotFound(part.trim().to_owned()))?;
-        within = Some(found);
+    if path.len() > 1
+        && let Some(h) = find_heading(&spans, &path.join("#"))
+    {
+        return Ok(h.range.clone());
     }
-    within
-        .map(|h| h.range.clone())
-        .ok_or_else(|| SubpathError::HeadingNotFound(String::new()))
+    if path.is_empty() {
+        return Err(SubpathError::HeadingNotFound(String::new()));
+    }
+    if let Some(h) = find_path(&spans, None, path) {
+        return Ok(h.range.clone());
+    }
+    // Say which heading is missing: the first part no heading inside the ones before has.
+    let mut within: Option<Range<usize>> = None;
+    for part in path {
+        let inside = inside_of(&spans, within.as_ref());
+        match find_heading(&inside, part) {
+            Some(h) => within = Some(h.range.clone()),
+            None => return Err(SubpathError::HeadingNotFound(part.trim().to_owned())),
+        }
+    }
+    Err(SubpathError::HeadingNotFound(
+        path.last().map(|p| p.trim().to_owned()).unwrap_or_default(),
+    ))
+}
+
+/// The headings of `spans` inside the section `within` (all of them for `None`).
+fn inside_of(spans: &[HeadingSpan], within: Option<&Range<usize>>) -> Vec<HeadingSpan> {
+    spans
+        .iter()
+        .filter(|h| within.is_none_or(|w| h.range.start > w.start && h.range.start < w.end))
+        .cloned()
+        .collect()
+}
+
+/// The heading `path` names inside `within`, trying every heading the first part matches.
+fn find_path<'a>(
+    spans: &'a [HeadingSpan],
+    within: Option<&Range<usize>>,
+    path: &[String],
+) -> Option<&'a HeadingSpan> {
+    let (first, rest) = path.split_first()?;
+    let inside = inside_of(spans, within);
+    for m in matching_headings(&inside, first) {
+        let found = spans.iter().find(|h| h.range.start == m.range.start)?;
+        if rest.is_empty() {
+            return Some(found);
+        }
+        if let Some(h) = find_path(spans, Some(&found.range), rest) {
+            return Some(h);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -289,5 +345,40 @@ mod tests {
         assert_eq!(&src[r], "## A\r\nx\r\n");
         let r = section_range(src, &path(&["B"])).unwrap();
         assert_eq!(&src[r], "## B\r\ny");
+    }
+
+    #[test]
+    fn many_headings_take_one_pass() {
+        let src = "#\n".repeat(40_000);
+        let t = std::time::Instant::now();
+        assert_eq!(heading_spans(&src).len(), 40_000);
+        let src = "# A\n## B\n### C\n".repeat(10_000);
+        assert_eq!(heading_spans(&src).len(), 30_000);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_heading_with_a_hash_and_paths_through_repeated_headings() {
+        let src = "# Top\n\n## C# tips\nbody\n";
+        let range = section_range(src, &path(&["C", " tips"])).unwrap();
+        assert_eq!(&src[range], "## C# tips\nbody\n");
+        // The second "A" has the "Y".
+        let src = "# A\n## X\n1\n# A\n## Y\n2\n";
+        let range = section_range(src, &path(&["A", "Y"])).unwrap();
+        assert_eq!(&src[range], "## Y\n2\n");
+        assert_eq!(
+            section_range(src, &path(&["A", "Z"])),
+            Err(SubpathError::HeadingNotFound("Z".into()))
+        );
+    }
+
+    #[test]
+    fn an_embed_over_a_rule_is_no_heading() {
+        assert!(heading_spans("![[X]]\n---\nafter\n").is_empty());
+        assert_eq!(heading_spans("Plain\n---\n").len(), 1);
     }
 }

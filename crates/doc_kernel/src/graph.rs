@@ -395,13 +395,14 @@ impl WorkspaceKernel {
             };
             let embeds = n.embeds.iter().map(|t| (t.as_str(), true));
             for (target, is_embed) in n.link_targets().map(|t| (t, false)).chain(embeds) {
-                // A picture or other file embedded is neither a note nor a missing one.
-                if is_embed && !doc_markdown::embed::names_a_note(target) {
-                    continue;
-                }
                 let found = resolved
                     .entry(target.to_owned())
                     .or_insert_with(|| self.index.resolve_wikilink(target));
+                // A picture or other file embedded is neither a note nor a missing one; a
+                // dotted name (`Release 1.0`) is a note when the vault has one.
+                if is_embed && found.is_none() && !doc_markdown::embed::names_a_note(target) {
+                    continue;
+                }
                 match found.clone() {
                     Some(path) => {
                         // A note hidden by the filter (a source) takes its links with it.

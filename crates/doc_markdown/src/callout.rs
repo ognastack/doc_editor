@@ -375,6 +375,17 @@ fn in_defs(defs: &[FootnoteDef], p: usize) -> bool {
     defs.get(i).is_some_and(|d| d.range.contains(&p))
 }
 
+/// The labels `text` refers to as footnotes (`[^label]` outside code and definitions), in
+/// one pass.
+pub fn footnote_ref_labels(text: &str) -> std::collections::HashSet<String> {
+    let defs = footnote_defs(text);
+    footnote_refs(text)
+        .into_iter()
+        .filter(|(r, _)| !in_defs(&defs, r.start))
+        .map(|(_, label)| label.to_owned())
+        .collect()
+}
+
 /// One footnote as the preview lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Footnote {

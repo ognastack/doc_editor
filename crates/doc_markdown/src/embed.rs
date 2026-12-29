@@ -101,9 +101,45 @@ pub fn subpath_line(source: &str, heading: &str) -> Option<usize> {
     Some(source[..range.start].matches('\n').count() + 1)
 }
 
-/// An embed target that can be a note: `![[Draft]]`, `![[Draft.md]]`, `![[v1.2 plan]]`
-/// (a dot in a name), or none (`![[#Heading]]`, this note); not `![[chart.png]]` or
-/// `![[report.pdf]]`.
+/// Extensions of files a vault holds beside its notes, which an embed shows as themselves
+/// (a picture, a PDF, a recording), never as a note.
+const ATTACHMENT_EXTENSIONS: &[&str] = &[
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "svg",
+    "bmp",
+    "avif",
+    "tif",
+    "tiff",
+    "ico",
+    "heic",
+    "pdf",
+    "mp3",
+    "wav",
+    "ogg",
+    "m4a",
+    "flac",
+    "aac",
+    "webm",
+    "mp4",
+    "mov",
+    "mkv",
+    "avi",
+    "canvas",
+    "base",
+    "excalidraw",
+    "txt",
+    "csv",
+    "json",
+    "zip",
+];
+
+/// An embed target that is a note by its name alone: `![[Draft]]`, `![[Draft.md]]`, or
+/// none (`![[#Heading]]`, this note). A name with some other dot in it (`![[Release 1.0]]`,
+/// `![[notes.txt]]`) may be a note or a file: see [`may_name_a_note`].
 pub fn names_a_note(target: &str) -> bool {
     let name = target.rsplit(['/', '\\']).next().unwrap_or(target);
     match name.rsplit_once('.') {
@@ -118,6 +154,19 @@ pub fn names_a_note(target: &str) -> bool {
     }
 }
 
+/// An embed target that can be a note: anything but a file of a kind notes never are
+/// (`![[chart.png]]`, `![[report.pdf]]`). Whether `![[Release 1.0]]` is one depends on the
+/// vault: a note of that name is, else it is a file's name.
+pub fn may_name_a_note(target: &str) -> bool {
+    let name = target.rsplit(['/', '\\']).next().unwrap_or(target);
+    names_a_note(target)
+        || name.rsplit_once('.').is_none_or(|(_, ext)| {
+            !ATTACHMENT_EXTENSIONS
+                .iter()
+                .any(|a| ext.eq_ignore_ascii_case(a))
+        })
+}
+
 /// An embed of a note on a line of its own, which the preview draws as a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockEmbed {
@@ -126,9 +175,10 @@ pub struct BlockEmbed {
     pub line_range: Range<usize>,
 }
 
-/// The lines of `source` (from `body_start`) that hold nothing but one `![[…]]` of a note,
-/// with at most three spaces before it. Embeds in a list, quote or table, in code, or among
-/// other text stay links.
+/// The lines of `source` (from `body_start`) that hold nothing but one `![[…]]` of what may
+/// be a note ([`may_name_a_note`]), with at most three spaces before it. Embeds in a list,
+/// quote or table, in code (fenced or indented), in an HTML block, or among other text stay
+/// links.
 pub fn find_block_embeds(source: &str, body_start: usize) -> Vec<BlockEmbed> {
     if !source.contains("![[") {
         return Vec::new();
@@ -136,6 +186,8 @@ pub fn find_block_embeds(source: &str, body_start: usize) -> Vec<BlockEmbed> {
     let mut out = Vec::new();
     let mut fences = FenceTracker::new();
     let mut offset = 0usize;
+    // Inside an HTML block (it runs to the next blank line), and after a blank line.
+    let mut in_html = false;
     for raw in source.split_inclusive('\n') {
         let start = offset;
         offset += raw.len();
@@ -143,9 +195,23 @@ pub fn find_block_embeds(source: &str, body_start: usize) -> Vec<BlockEmbed> {
         if fences.classify(line) != FenceLine::Outside || start < body_start {
             continue;
         }
-        let indent = line.len() - line.trim_start_matches(' ').len();
         let t = line.trim();
-        if indent > 3 || !t.starts_with("![[") || !t.ends_with("]]") {
+        if t.is_empty() {
+            in_html = false;
+            continue;
+        }
+        let indent: usize = line
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .map(|b| if b == b'\t' { 4 } else { 1 })
+            .sum();
+        if indent <= 3
+            && t.starts_with('<')
+            && t[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!')
+        {
+            in_html = true;
+        }
+        if in_html || indent > 3 || !t.starts_with("![[") || !t.ends_with("]]") {
             continue;
         }
         let mut links = parse_wikilinks(line);
@@ -153,7 +219,7 @@ pub fn find_block_embeds(source: &str, body_start: usize) -> Vec<BlockEmbed> {
             continue;
         }
         let mut link = links.remove(0);
-        if !link.is_embed || link.raw != t || !names_a_note(&link.target) {
+        if !link.is_embed || link.raw != t || !may_name_a_note(&link.target) {
             continue;
         }
         link.byte_range = start + link.byte_range.start..start + link.byte_range.end;
@@ -250,5 +316,34 @@ mod tests {
         assert!(names_a_note("v1.2 plan"));
         assert!(!names_a_note("chart.png"));
         assert!(!names_a_note("report.pdf"));
+    }
+
+    #[test]
+    fn dotted_names_may_be_notes_but_files_are_not() {
+        for name in ["Release 1.0", "v1.2", "Meeting 2024.01", "Draft.md", "#H"] {
+            assert!(may_name_a_note(name), "{name}");
+        }
+        for name in ["chart.png", "report.PDF", "talk.mp3", "notes.txt"] {
+            assert!(!may_name_a_note(name), "{name}");
+        }
+        assert!(!names_a_note("Release 1.0"), "the vault decides");
+    }
+
+    #[test]
+    fn embed_lines_in_code_or_html_stay_links() {
+        assert!(find_block_embeds("\t![[TabCode]]\n", 0).is_empty());
+        assert!(find_block_embeds("    ![[Indented]]\n", 0).is_empty());
+        assert!(find_block_embeds("<div>\n![[InHtml]]\n</div>\n", 0).is_empty());
+        assert_eq!(find_block_embeds("<div></div>\n\n![[After]]\n", 0).len(), 1);
+        assert_eq!(find_block_embeds("![[Release 1.0]]\n", 0).len(), 1);
+        assert!(find_block_embeds("![[chart.png]]\n", 0).is_empty());
+    }
+
+    #[test]
+    fn a_hash_in_a_heading_is_found_whole() {
+        let src = "# Top\n\n## C# tips\nbody\n";
+        assert_eq!(subpath_line(src, "C# tips"), Some(3));
+        let part = note_part(src, &parse_subpath(Some("C# tips"))).unwrap();
+        assert_eq!(&src[part], "## C# tips\nbody\n");
     }
 }

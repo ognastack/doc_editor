@@ -2,12 +2,14 @@
 //! and `![[Note#^id]]` embed it.
 //!
 //! The rules follow Obsidian's:
-//! - a paragraph or list item takes its ID at the end of its line, after white space
-//!   (`Prices rose 20%. ^q3-price`); a list item's ID covers the items nested under it;
+//! - a paragraph takes its ID at the end of its last line and a list item at the end of
+//!   its own, after white space (`Prices rose 20%. ^q3-price`); a list item's ID covers the
+//!   items nested under it; an embed on a line of its own takes it on the line under it;
 //! - a table, quote, callout, code block or whole list takes it on a line of its own right
 //!   after the block, with at most one blank line between;
-//! - an ID is letters, digits and `-` (`[^1]` is a footnote, never an ID), and a `^id` in
-//!   code is text.
+//! - an ID is letters, digits and `-` (`[^1]` is a footnote, never an ID; one at a line's
+//!   end has a letter or `-`, so `mc ^2` stays text), and a `^id` in code (fenced or
+//!   indented) is text.
 
 use std::ops::Range;
 
@@ -127,7 +129,8 @@ fn trailing_marker(line: &str) -> Option<(usize, &str)> {
     let t = line.trim_end();
     let caret = t.rfind('^')?;
     let id = &t[caret + 1..];
-    if !is_valid_block_id(id) || caret == 0 {
+    // `e = mc ^2` is an exponent: an ID at a line's end has a letter or `-` in it.
+    if !is_valid_block_id(id) || caret == 0 || id.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let before = &t[..caret];
@@ -140,28 +143,44 @@ fn trailing_marker(line: &str) -> Option<(usize, &str)> {
     Some((before.trim_end().len(), id))
 }
 
-fn lines_of(source: &str) -> Vec<Line<'_>> {
-    let body = frontmatter_end_offset(source);
+/// The lines of `source`, front matter (ending at `body`) skipped.
+fn lines_of(source: &str, body: usize) -> Vec<Line<'_>> {
     let headings = heading_spans(source);
+    // Headings in order: walked along with the lines.
+    let mut heading = 0usize;
     let mut fences = FenceTracker::new();
-    let mut out = Vec::new();
+    let mut out: Vec<Line> = Vec::new();
     let mut offset = 0;
+    // Whether a list is open: a line indented four spaces after a blank line goes on with
+    // its item there, and is indented code anywhere else.
+    let mut list_open = false;
     for raw in source.split_inclusive('\n') {
         let text = raw.trim_end_matches(['\r', '\n']);
         let start = offset;
         offset += raw.len();
         let indent = indent_of(text);
+        while heading < headings.len() && headings[heading].body_start <= start {
+            heading += 1;
+        }
+        let in_heading = headings
+            .get(heading)
+            .is_some_and(|h| start >= h.range.start && start < h.body_start);
         let kind = if start < body {
             LineKind::Skip
         } else if fences.classify(text) != FenceLine::Outside {
             LineKind::Code
-        } else if headings
-            .iter()
-            .any(|h| start >= h.range.start && start < h.body_start)
-        {
+        } else if in_heading {
             LineKind::Skip
         } else if text.trim().is_empty() {
             LineKind::Blank
+        } else if indent >= 4
+            && !list_open
+            && out.last().is_none_or(|p| {
+                matches!(p.kind, LineKind::Blank | LineKind::Skip)
+                    || (p.kind == LineKind::Code && p.indent >= 4)
+            })
+        {
+            LineKind::Code
         } else if standalone_marker(text).is_some() {
             LineKind::Marker
         } else {
@@ -176,6 +195,12 @@ fn lines_of(source: &str) -> Vec<Line<'_>> {
                 LineKind::Text
             }
         };
+        match kind {
+            LineKind::Item => list_open = true,
+            LineKind::Blank | LineKind::Code => {}
+            _ if indent == 0 => list_open = false,
+            _ => {}
+        }
         out.push(Line {
             start,
             end: start + text.len(),
@@ -243,21 +268,13 @@ fn blocks_of(lines: &[Line]) -> Vec<Block> {
                 i = last + 1;
             }
             LineKind::Item => {
-                let last = list_end(lines, i, None);
+                let last = list_end(lines, i);
                 out.push(Block {
                     kind: BlockKind::List,
                     first: i,
                     last,
                 });
-                for k in i..=last {
-                    if lines[k].kind == LineKind::Item {
-                        out.push(Block {
-                            kind: BlockKind::ListItem,
-                            first: k,
-                            last: list_end(lines, k, Some(lines[k].indent)),
-                        });
-                    }
-                }
+                out.extend(list_items(lines, i, last));
                 i = last + 1;
             }
             LineKind::Skip | LineKind::Blank | LineKind::Marker => i += 1,
@@ -266,20 +283,14 @@ fn blocks_of(lines: &[Line]) -> Vec<Block> {
     out
 }
 
-/// The last line of the list starting at `first` (`item: None`), or of the item there with
-/// that indent: lines indented past it, items nested in it, text run on from the line
-/// before (lazy continuation), and blank lines before more of them.
-fn list_end(lines: &[Line], first: usize, item: Option<usize>) -> usize {
-    let belongs = |l: &Line, after_text: bool| match item {
-        None => {
-            l.kind == LineKind::Item
-                || (l.kind != LineKind::Blank && l.kind != LineKind::Skip && l.indent > 0)
-                || (after_text && l.kind == LineKind::Text)
-        }
-        Some(d) => {
-            (l.kind != LineKind::Blank && l.kind != LineKind::Skip && l.indent > d)
-                || (after_text && l.kind == LineKind::Text)
-        }
+/// The last line of the list starting at `first`: items, lines indented past the left
+/// edge, text run on from the line before (lazy continuation), and blank lines before more
+/// of them.
+fn list_end(lines: &[Line], first: usize) -> usize {
+    let belongs = |l: &Line, after_text: bool| {
+        l.kind == LineKind::Item
+            || (l.kind != LineKind::Blank && l.kind != LineKind::Skip && l.indent > 0)
+            || (after_text && l.kind == LineKind::Text)
     };
     let mut last = first;
     let mut j = first + 1;
@@ -306,6 +317,50 @@ fn list_end(lines: &[Line], first: usize, item: Option<usize>) -> usize {
     last
 }
 
+/// The items of the list on lines `first..=last`, nested ones too, each with the lines it
+/// holds: lines indented past its own, items nested in it, and text run on from the line
+/// before. One pass, the open items on a stack (their indents rise from bottom to top).
+fn list_items(lines: &[Line], first: usize, last: usize) -> Vec<Block> {
+    let mut out = Vec::new();
+    // (index into `out`, the item's indent)
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    // The last line every open item holds.
+    let mut held = first;
+    for j in first..=last {
+        let l = lines[j];
+        if l.kind == LineKind::Blank {
+            continue;
+        }
+        let after_text = j == held + 1 && l.kind == LineKind::Text;
+        while let Some(&(at, indent)) = open.last() {
+            let belongs = l.kind != LineKind::Skip
+                && l.kind != LineKind::Marker
+                && (l.indent > indent || after_text);
+            if belongs {
+                break;
+            }
+            out[at] = Block {
+                last: held,
+                ..out[at]
+            };
+            open.pop();
+        }
+        held = j;
+        if l.kind == LineKind::Item {
+            out.push(Block {
+                kind: BlockKind::ListItem,
+                first: j,
+                last: j,
+            });
+            open.push((out.len() - 1, l.indent));
+        }
+    }
+    for (at, _) in open {
+        out[at].last = held;
+    }
+    out
+}
+
 fn block_id(lines: &[Line], b: &Block, id: &str, marker: Range<usize>, line: usize) -> BlockId {
     BlockId {
         id: id.to_owned(),
@@ -318,15 +373,20 @@ fn block_id(lines: &[Line], b: &Block, id: &str, marker: Range<usize>, line: usi
 
 /// Every block ID in `source`, in order.
 pub fn parse_block_ids(source: &str) -> Vec<BlockId> {
-    let lines = lines_of(source);
+    ids_in(source, frontmatter_end_offset(source))
+}
+
+/// The block IDs of `source` after byte `body`.
+fn ids_in(source: &str, body: usize) -> Vec<BlockId> {
+    let lines = lines_of(source, body);
     let blocks = blocks_of(&lines);
     let mut out = Vec::new();
     for b in &blocks {
-        // The lines that carry an ID at their end: a list item's own line, any of a
-        // paragraph's (usually its last) or a quote's.
+        // The line that carries an ID at its end: a list item's own line, a paragraph's or
+        // a quote's last.
         let carriers = match b.kind {
             BlockKind::ListItem => b.first..=b.first,
-            BlockKind::Paragraph | BlockKind::Quote | BlockKind::Callout => b.first..=b.last,
+            BlockKind::Paragraph | BlockKind::Quote | BlockKind::Callout => b.last..=b.last,
             _ => continue,
         };
         for carrier in carriers {
@@ -393,7 +453,7 @@ pub struct BlockAt {
 /// The innermost block holding byte `at` (a nested list item rather than its list), or
 /// `None` on a heading, a blank line or front matter.
 pub fn block_at(source: &str, at: usize) -> Option<BlockAt> {
-    let lines = lines_of(source);
+    let lines = lines_of(source, frontmatter_end_offset(source));
     let row = lines
         .iter()
         .rposition(|l| l.start <= at)
@@ -418,9 +478,14 @@ pub fn block_at(source: &str, at: usize) -> Option<BlockAt> {
         .into_iter()
         .find(|i| i.block == range && i.kind == b.kind)
         .map(|i| i.id);
+    // An embed on a line of its own would stop being one with ` ^id` after it.
+    let lone_embed = b.first == b.last && {
+        let t = lines[b.first].text.trim();
+        t.starts_with("![[") && t.ends_with("]]")
+    };
     let id_line_end = match b.kind {
         BlockKind::ListItem => Some(lines[b.first].end),
-        BlockKind::Paragraph => Some(lines[b.last].end),
+        BlockKind::Paragraph if !lone_embed => Some(lines[b.last].end),
         _ => None,
     };
     Some(BlockAt {
@@ -483,7 +548,10 @@ pub fn add_block_id(source: &str, at: usize) -> Option<(String, String)> {
             let end = block.range.end;
             out.push_str(&source[..end]);
             out.push_str(eol);
-            out.push_str(eol);
+            // An embed's ID goes right under it; another block's after a blank line.
+            if block.kind != BlockKind::Paragraph {
+                out.push_str(eol);
+            }
             out.push('^');
             out.push_str(&id);
             // A line right after the block gets a blank line before it.
@@ -504,37 +572,33 @@ pub fn add_block_id(source: &str, at: usize) -> Option<(String, String)> {
     Some((out, id))
 }
 
-/// `chunk` as the preview shows it: a ` ^id` at the end of a line dropped, and a `^id` line
-/// left empty (the line stays, so what follows keeps its place). Code is left alone.
+/// Whether `line` is a `^id` line of its own.
+pub fn is_marker_line(line: &str) -> bool {
+    standalone_marker(line.trim_end_matches(['\r', '\n'])).is_some()
+}
+
+/// `chunk` as the preview shows it: the markers [`parse_block_ids`] finds dropped, a
+/// ` ^id` at the end of a line and a `^id` line left empty (the line stays, so what
+/// follows keeps its place). Anything else with a `^` (code, `e = mc ^2`) is left alone.
 pub fn hide_block_markers(chunk: &str) -> String {
     if !chunk.contains('^') {
         return chunk.to_owned();
     }
-    let mut fences = FenceTracker::new();
-    let mut out = String::with_capacity(chunk.len());
-    for raw in chunk.split_inclusive('\n') {
-        let text = raw.trim_end_matches(['\r', '\n']);
-        let eol = &raw[text.len()..];
-        if fences.classify(text) != FenceLine::Outside {
-            out.push_str(raw);
-            continue;
-        }
-        if standalone_marker(text).is_some() {
-            out.push_str(eol);
-            continue;
-        }
-        let t = text.trim_start();
-        let marker = (!t.starts_with(['|', '#']))
-            .then(|| trailing_marker(text))
-            .flatten();
-        match marker {
-            Some((at, _)) => {
-                out.push_str(&text[..at]);
-                out.push_str(eol);
-            }
-            None => out.push_str(raw),
-        }
+    // A chunk is part of a note's body: a `---` at its top is a rule, not front matter.
+    let ids = ids_in(chunk, 0);
+    if ids.is_empty() {
+        return chunk.to_owned();
     }
+    let mut out = String::with_capacity(chunk.len());
+    let mut at = 0;
+    for b in &ids {
+        if b.marker.start < at {
+            continue;
+        }
+        out.push_str(&chunk[at..b.marker.start]);
+        at = b.marker.end;
+    }
+    out.push_str(&chunk[at..]);
     out
 }
 
@@ -700,5 +764,73 @@ mod tests {
         );
         assert_eq!(hide_block_markers("a[^1] b\r\n"), "a[^1] b\r\n");
         assert_eq!(hide_block_markers("x ^id\r\n"), "x\r\n");
+    }
+
+    #[test]
+    fn long_notes_and_deep_lists_take_one_pass() {
+        let t = std::time::Instant::now();
+        let src = "#\n".repeat(40_000);
+        assert!(parse_block_ids(&src).is_empty());
+        // Each item one deeper than the last: every item holds the rest of the list.
+        let src: String = (0..3_000)
+            .map(|i| format!("{}- x\n", " ".repeat(i * 2)))
+            .collect();
+        let lines = lines_of(&src, 0);
+        assert_eq!(blocks_of(&lines).len(), 3_001);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(3),
+            "{:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn list_items_hold_what_is_nested_under_them() {
+        let src = "- a\n  - b\n    more\n  - c\nlazy\n\n- d\n";
+        let lines = lines_of(src, 0);
+        let items: Vec<(usize, usize)> = blocks_of(&lines)
+            .into_iter()
+            .filter(|b| b.kind == BlockKind::ListItem)
+            .map(|b| (b.first, b.last))
+            .collect();
+        assert_eq!(items, [(0, 4), (1, 2), (3, 4), (6, 6)]);
+    }
+
+    #[test]
+    fn only_real_markers_are_ids_or_hidden() {
+        for src in [
+            "Para ^a\nmore\n",
+            "e = mc ^2\n",
+            "Para\n\n    indented code ^abc\n",
+            "Title ^t\n=====\n",
+            "Text\n\n^orphan\n",
+        ] {
+            let found = parse_block_ids(src);
+            // An orphan `^id` names the paragraph before it, so only it may give one.
+            if src.contains("orphan") {
+                assert_eq!(found.len(), 1, "{src:?}");
+                continue;
+            }
+            assert!(found.is_empty(), "{src:?}: {found:?}");
+            assert_eq!(hide_block_markers(src), src, "{src:?}");
+        }
+        assert_eq!(hide_block_markers("Para\nmore ^a\n"), "Para\nmore\n");
+        assert_eq!(
+            hide_block_markers("---\nRule above ^r\n"),
+            "---\nRule above\n"
+        );
+        // In a list, a line indented four spaces goes on with its item.
+        let lines = lines_of("- item\n\n    more\n", 0);
+        assert_eq!(lines[2].kind, LineKind::Text);
+    }
+
+    #[test]
+    fn an_embed_line_takes_its_id_on_the_next_line() {
+        // Among other lines it is a paragraph's, at the end of its last line.
+        let (out, id) = add_block_id("![[Other]]\nAfter\n", 2).unwrap();
+        assert_eq!(out, format!("![[Other]]\nAfter ^{id}\n"));
+        let (out, id) = add_block_id("![[Other]]\n\nAfter\n", 2).unwrap();
+        assert_eq!(out, format!("![[Other]]\n^{id}\n\nAfter\n"));
+        assert_eq!(block_range(&out, &id).unwrap().block, 0..10);
     }
 }

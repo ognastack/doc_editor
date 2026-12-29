@@ -341,7 +341,10 @@ impl WorkspaceKernel {
         B: FnMut(&FencedCodeBlock) -> Option<BlockReplacement>,
     {
         // Embeds start inside this note drawn whole: it can't embed itself whole.
-        let stack = [(rel_path.to_path_buf(), doc_markdown::embed::Subpath::Whole)];
+        let body = doc_markdown::embed::note_part(raw, &doc_markdown::embed::Subpath::Whole)
+            .unwrap_or(0..raw.len());
+        let stack = [(rel_path.to_path_buf(), body)];
+        let budget = crate::embed::EmbedBudget::default();
         prepare_document_with_embeds(
             raw,
             transformed,
@@ -352,7 +355,7 @@ impl WorkspaceKernel {
             },
             |raw| self.resolve_note_asset(rel_path, raw),
             |block| self.builtin_block(block).or_else(|| block_renderer(block)),
-            |req| Some(self.resolve_embed(rel_path, raw, req, &stack)),
+            |req| self.resolve_embed(rel_path, raw, req, &stack, &budget),
         )
     }
 

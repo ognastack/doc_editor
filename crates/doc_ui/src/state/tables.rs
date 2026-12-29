@@ -38,6 +38,14 @@ impl AppState {
                 || (data_moved && has_chart_block(content, true))
         };
 
+        // A table or chart in an embedded part counts as one in the note it is drawn in.
+        let stale_doc = |content: &str, prepared: &doc_markdown::PreparedDocument| {
+            stale(content)
+                || prepared
+                    .embed_deps
+                    .iter()
+                    .any(|d| !d.blocks.is_empty() && stale(&d.blocks))
+        };
         let mut changed = false;
         let open: Vec<(usize, std::path::PathBuf, String)> = self
             .kernel
@@ -45,7 +53,7 @@ impl AppState {
             .buffers
             .iter()
             .enumerate()
-            .filter(|(_, b)| stale(&b.content))
+            .filter(|(_, b)| stale_doc(&b.content, &b.prepared))
             .map(|(i, b)| (i, b.rel_path.clone(), b.content.clone()))
             .collect();
         for (idx, rel, content) in open {
@@ -57,7 +65,7 @@ impl AppState {
         let viewed: Vec<(String, String)> = self
             .viewer_docs
             .iter()
-            .filter(|(_, d)| stale(&d.content))
+            .filter(|(_, d)| stale_doc(&d.content, &d.prepared))
             .map(|(id, d)| (id.clone(), d.content.clone()))
             .collect();
         for (id, content) in viewed {
@@ -164,6 +172,53 @@ mod tests {
         let before = s.tables_generation;
         s.poll();
         assert_eq!(s.tables_generation, before);
+    }
+
+    /// A table in an embedded section follows the notes it lists as a table in the note
+    /// itself would.
+    #[test]
+    fn a_table_in_an_embed_follows_other_notes() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join("Leads")).unwrap();
+        std::fs::write(dir.path().join("Leads/Acme.md"), "---\nstage: new\n---\n").unwrap();
+        std::fs::write(
+            dir.path().join("Board.md"),
+            "# Board\n\n```table\nfrom: Leads\ncolumns: name, stage\n```\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("Brief.md"), "# Brief\n\n![[Board]]\n").unwrap();
+        let mut s = state();
+        s.open_vault_path(dir.path().to_path_buf());
+        s.open_note(Path::new("Brief.md"), None);
+        s.poll();
+        let embedded = |s: &AppState| {
+            let idx = s
+                .kernel
+                .buffers
+                .position_by_path(Path::new("Brief.md"))
+                .unwrap();
+            let card = s.kernel.buffers.buffers[idx]
+                .prepared
+                .segments
+                .iter()
+                .find_map(|seg| match seg {
+                    PreviewSegment::Embed(e) => Some(e.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            card.body
+                .iter()
+                .filter_map(|seg| match seg {
+                    PreviewSegment::MarkdownChunk { markdown, .. } => Some(markdown.clone()),
+                    _ => None,
+                })
+                .collect::<String>()
+        };
+        assert!(embedded(&s).contains("| new |"), "{}", embedded(&s));
+        type_into(&mut s, "Leads/Acme.md", "---\nstage: won\n---\n");
+        s.open_note(Path::new("Brief.md"), None);
+        s.poll();
+        assert!(embedded(&s).contains("| won |"), "{}", embedded(&s));
     }
 
     #[test]

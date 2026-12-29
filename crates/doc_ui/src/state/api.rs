@@ -335,13 +335,14 @@ impl AppState {
                     .kernel
                     .resolve_note_part_ref(p.str("note")?)
                     .map_err(api_error)?;
+                // One read: the part and the hash come from the same text.
                 let whole = self.kernel.api_read(&rel).map_err(api_error)?;
                 let k = &self.kernel;
                 let (content, part) = match &subpath {
                     doc_markdown::embed::Subpath::Whole => (whole.clone(), Value::Null),
                     sub => {
                         let (text, _, start, end) =
-                            k.read_note_part(&rel, sub).map_err(api_error)?;
+                            k.note_part_of(&rel, &whole, sub).map_err(api_error)?;
                         let kind = match sub {
                             doc_markdown::embed::Subpath::Block(_) => "block",
                             _ => "heading",
@@ -355,7 +356,11 @@ impl AppState {
                 // Embeds are listed, not expanded: read each for its text.
                 let embeds: Vec<Value> = doc_markdown::parse_wikilinks(&content)
                     .into_iter()
-                    .filter(|l| l.is_embed && doc_markdown::embed::names_a_note(&l.target))
+                    .filter(|l| {
+                        l.is_embed
+                            && (doc_markdown::embed::names_a_note(&l.target)
+                                || k.index.resolve_wikilink(&l.target).is_some())
+                    })
                     .map(|l| {
                         let path = if l.target.trim().is_empty() {
                             Some(rel.clone())
@@ -373,6 +378,7 @@ impl AppState {
                     "path": normalize_slash_path(&rel),
                     "link": k.note_link(&rel, None, None).ok(),
                     "hash": text_hash(&whole),
+                    "note_hash": text_hash(&whole),
                     "unsaved": k.buffers.position_by_path(&rel).is_some_and(|i| k.buffers.buffers[i].dirty),
                     "tags": k.index.tags_for(&rel),
                     "properties": k.index.frontmatter_for(&rel),
@@ -381,6 +387,11 @@ impl AppState {
                 });
                 if !part.is_null() {
                     out["part"] = part;
+                    // `hash` is a base for writing `content` back as the whole note, which
+                    // would cut the note down to this part: a part read has none.
+                    if let Some(o) = out.as_object_mut() {
+                        o.remove("hash");
+                    }
                 }
                 out
             }
@@ -1203,14 +1214,22 @@ mod tests {
     /// The built `doc` command in the profile folder above the test binary
     /// (`target/<profile>/doc`), if there is one. The test binary sits in `<profile>/deps/`, or
     /// deeper under `<profile>/build/<crate>/<hash>/` with newer cargo.
+    /// Missing, the tests that need it are skipped, except in CI (`CI` set), where that
+    /// is a failure.
     fn doc_binary() -> Option<PathBuf> {
         let file = if cfg!(windows) { "doc.exe" } else { "doc" };
         let exe = std::env::current_exe().ok()?;
-        exe.ancestors()
+        let found = exe
+            .ancestors()
             .skip(1)
             .take_while(|d| d.file_name().is_some_and(|n| n != "target"))
             .map(|d| d.join(file))
-            .find(|b| b.is_file())
+            .find(|b| b.is_file());
+        assert!(
+            found.is_some() || std::env::var_os("CI").is_none(),
+            "{file} is missing: CI runs `cargo test --workspace`, which builds it"
+        );
+        found
     }
 
     /// Run `doc` with `args` (and `stdin`) against the state's server; its output and status.
@@ -1280,7 +1299,14 @@ mod tests {
             q3["part"],
             json!({"kind": "heading", "start_line": 6, "end_line": 8})
         );
-        assert_eq!(q3["hash"], whole["hash"], "the hash stays the note's");
+        assert!(
+            q3.get("hash").is_none(),
+            "no base to write the part back as the note"
+        );
+        assert_eq!(
+            q3["note_hash"], whole["hash"],
+            "the note's hash, from the same read"
+        );
         assert_eq!(block["content"], "Prices rose 20%. ^q3-price");
         assert_eq!(
             block["part"],
@@ -1310,7 +1336,7 @@ mod tests {
         let (out, err, code) = run_doc(&mut s, &bin, &["read", "Pricing#^q3-price"], "");
         assert_eq!(code, 0, "{err}");
         assert_eq!(out, "Prices rose 20%. ^q3-price\n");
-        assert!(err.contains("Pricing.md  lines 8-8"), "{err}");
+        assert!(err.contains("Pricing.md  lines 8-8  note hash "), "{err}");
         let (out, _, code) = run_doc(&mut s, &bin, &["read", "[[Pricing#Q4]]"], "");
         assert_eq!(
             (out.as_str(), code),

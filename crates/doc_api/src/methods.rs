@@ -132,8 +132,9 @@ pub const METHODS: &[MethodSpec] = &[
         command: "read",
         summary: "A note's text (with the user's unsaved edits), its hash for later edits, tags \
              and properties, and the notes it embeds (listed, not expanded). Note#Heading or \
-             Note#^block reads only that section or block, with its lines in `part`; the hash \
-             stays the whole note's.",
+             Note#^block reads only that section or block, with its lines in `part`, and no \
+             `hash` (writing the part back as the note would cut the note down to it): \
+             `note_hash` is the whole note's, for appending under a heading.",
         kind: MethodKind::Read,
         params: &[pos("note", Str, NOTE_PART)],
     },
