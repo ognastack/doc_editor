@@ -97,6 +97,9 @@ pub struct WorkspaceKernel {
     pub plugin_look: crate::themes::PluginLook,
     /// The vault's web notes (`provenance.rs`), valid while their key stays put.
     pub(crate) web_cache: crate::provenance::WebCache,
+    /// Where approved agent config texts are kept (`agent_config.rs`): none until the app
+    /// gives it a folder with [`Self::set_agent_config_copies`].
+    pub agent_config_copies: doc_storage::agent_config::ApprovedCopies,
 }
 
 impl Default for WorkspaceKernel {
@@ -129,6 +132,7 @@ impl WorkspaceKernel {
             activity: Default::default(),
             plugin_look: Default::default(),
             web_cache: Default::default(),
+            agent_config_copies: Default::default(),
         }
     }
 

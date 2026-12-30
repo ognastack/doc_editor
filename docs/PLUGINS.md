@@ -14,6 +14,8 @@ Doc Editor automatically discovers plugins from two directories. The first sourc
 > **Restricted Mode (Vault Trust):** Vault-local `.doc-editor/plugins/` binaries are never compiled or executed automatically when opening an untrusted vault. Doc Editor displays a **Restricted Mode** banner so you can inspect requested capabilities and explicitly click **Trust Vault Plugins** (revocable anytime via **Restrict Vault** or the Command Palette).
 >
 > Trust is pinned to the exact contents of each plugin folder at the moment you trust the vault (a BLAKE3 fingerprint of every file). A plugin that is added or modified afterwards — for example by `git pull` — returns to **Untrusted** until you approve it again. The check runs on the very bytes of `plugin.json` and the module that are loaded, so a file swapped while the plugin loads cannot run under the earlier approval. A plugin folder may itself be a symlink, but a plugin containing a folder symlink can never be trusted.
+>
+> A vault's own coding-agent settings (`.claude/`, `.mcp.json`, `.gemini/`, `CLAUDE.md`…) are trusted the same way, apart from plugins: see *Vault agent settings* in the README's Coding Agent section.
 
 Each plugin folder contains two files:
 

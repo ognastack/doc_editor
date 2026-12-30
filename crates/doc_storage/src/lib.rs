@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod agent_config;
 pub mod config;
 pub mod memory;
 pub mod new_vault;
