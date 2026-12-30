@@ -867,3 +867,39 @@ fn an_unknown_provenance_kind_counts_as_a_web_read() {
     assert_eq!(reads.len(), 1);
     assert_eq!(reads[0].path, Path::new("Mail/A.md"));
 }
+
+/// A change held because its session read web content says so in the log once applied,
+/// even if the session started afresh while it waited.
+#[test]
+fn a_change_held_after_a_web_read_is_marked_when_applied_later() {
+    let (_dir, _logs, mut s) = vault();
+    let (endpoint, token) = terminal(&mut s);
+    let client = std::thread::spawn(move || {
+        let mut c = Client::connect_as(&endpoint, &token, Some("doc")).unwrap();
+        c.call("note.read", json!({"note": "Acme"})).unwrap();
+        c.call("note.append", json!({"note": "Plan", "text": "- later"}))
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while s.proposals.items.is_empty() {
+        s.poll_api();
+        assert!(Instant::now() < deadline, "never held");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(s.proposals.items[0].because_web);
+    s.web_start_afresh(ExposureKey::Terminal);
+    assert!(s.web_reads(ExposureKey::Terminal).is_empty());
+    let id = s.proposals.items[0].id;
+    s.apply_proposal(id);
+    while !client.is_finished() {
+        s.poll_api();
+        assert!(Instant::now() < deadline, "never answered");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    client.join().unwrap().unwrap();
+    s.flush_activity();
+    let append = logged(&s)
+        .into_iter()
+        .find(|e| e.action == ActivityAction::Appended)
+        .unwrap();
+    assert!(append.after_web);
+}

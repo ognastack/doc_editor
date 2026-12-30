@@ -324,16 +324,34 @@ impl ActivityEntry {
 
     /// Whether the entry is a change an agent made (not a refusal, a read, or the user's).
     pub fn is_agent_change(&self) -> bool {
-        matches!(
-            self.action,
+        // Every action is named, so a new one has to be placed on one side or the other.
+        let changes = match self.action {
             ActivityAction::Created
-                | ActivityAction::Edited
-                | ActivityAction::Appended
-                | ActivityAction::Replaced
-                | ActivityAction::Renamed
-                | ActivityAction::LinksUpdated
-                | ActivityAction::Captured
-        ) && !matches!(self.source, ActivitySource::User | ActivitySource::Unknown)
+            | ActivityAction::Edited
+            | ActivityAction::Appended
+            | ActivityAction::Replaced
+            | ActivityAction::Renamed
+            | ActivityAction::LinksUpdated
+            | ActivityAction::Captured => true,
+            ActivityAction::Refused
+            | ActivityAction::Reverted
+            | ActivityAction::Kept
+            | ActivityAction::PartKept
+            | ActivityAction::PartUndone
+            | ActivityAction::Approved
+            | ActivityAction::Rejected
+            | ActivityAction::Expired
+            | ActivityAction::Withdrawn
+            | ActivityAction::ReadWeb
+            | ActivityAction::Other => false,
+        };
+        let agent = match self.source {
+            ActivitySource::Panel { .. }
+            | ActivitySource::PanelMcp { .. }
+            | ActivitySource::Api { .. } => true,
+            ActivitySource::User | ActivitySource::Unknown => false,
+        };
+        changes && agent
     }
 
     /// A rename of a note from `from` to `to`.

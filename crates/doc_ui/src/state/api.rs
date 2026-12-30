@@ -370,7 +370,8 @@ impl AppState {
                 notes.sort();
                 let total = notes.len();
                 notes.truncate(limit);
-                json!({ "notes": notes.iter().map(|n| self.note_summary(n)).collect::<Vec<_>>(), "total": total })
+                let web = k.web_notes();
+                json!({ "notes": notes.iter().map(|n| self.note_summary(n, &web)).collect::<Vec<_>>(), "total": total })
             }
             "note.read" => {
                 // `Note#Heading`, `Note#^id`: that part's text; the hash stays the note's.
@@ -645,7 +646,8 @@ impl AppState {
                     .take(limit)
                     .map(|i| i.rel_path)
                     .collect();
-                json!({ "notes": notes.iter().map(|n| self.note_summary(n)).collect::<Vec<_>>() })
+                let web = k.web_notes();
+                json!({ "notes": notes.iter().map(|n| self.note_summary(n, &web)).collect::<Vec<_>>() })
             }
             "tags.list" => {
                 json!({ "tags": k.index.all_tags().into_iter().map(|(tag, count)| json!({ "tag": tag, "notes": count })).collect::<Vec<_>>() })
@@ -654,7 +656,8 @@ impl AppState {
                 let tag = p.str("tag")?.trim().trim_start_matches('#').to_lowercase();
                 let mut notes = k.index.notes_with_tag(&tag);
                 notes.sort();
-                json!({ "tag": tag, "notes": notes.iter().map(|n| self.note_summary(n)).collect::<Vec<_>>() })
+                let web = k.web_notes();
+                json!({ "tag": tag, "notes": notes.iter().map(|n| self.note_summary(n, &web)).collect::<Vec<_>>() })
             }
             "templates.list" => {
                 json!({ "templates": k.list_templates().iter().map(|t| normalize_slash_path(t)).collect::<Vec<_>>() })
@@ -743,14 +746,15 @@ impl AppState {
         self.kernel.resolve_note_ref(p.str(key)?).map_err(api_error)
     }
 
-    fn note_summary(&self, rel: &Path) -> Value {
+    /// A note as lists name it; `web` is the vault's web notes, taken once per answer.
+    fn note_summary(&self, rel: &Path, web: &HashMap<PathBuf, doc_kernel::WebOrigin>) -> Value {
         let mut summary = json!({
             "path": normalize_slash_path(rel),
             "title": doc_storage::note_title(rel),
             "link": self.kernel.note_link(rel, None, None).ok(),
         });
         // Clipped from the web: said, as its text isn't in the answer.
-        if self.kernel.web_notes().contains_key(rel) {
+        if web.contains_key(rel) {
             summary["web"] = json!(true);
         }
         summary
