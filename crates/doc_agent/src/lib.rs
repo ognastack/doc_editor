@@ -25,7 +25,8 @@ pub use agent_client_protocol_schema::v1 as acp;
 
 pub use changes::{AgentChange, ChangeLog, LineStats, line_stats};
 pub use command::{
-    AgentCommand, AgentPreset, PRESETS, find_program, login_shell_path, preset_by_id,
+    AgentCommand, AgentPreset, AgentRequirement, PRESETS, WithoutProjectSettings, find_program,
+    login_shell_path, preset_by_id, without_project_settings,
 };
 pub use connection::{
     AgentEvent, AgentHandle, AuthMethodInfo, McpServerSpec, STRIPPED_ENV, SpawnOptions,

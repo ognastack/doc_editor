@@ -744,6 +744,14 @@ pub struct AppConfig {
     pub agent: AgentPreferences,
     #[serde(default)]
     pub notes: NotePreferences,
+    /// The vaults' own agent config the user trusted, by vault, then agent family (see
+    /// [`crate::agent_config`]). An entry that can't be read is dropped: that agent asks again.
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "crate::agent_config::lenient_approvals"
+    )]
+    pub agent_config_trust: crate::agent_config::ConfigApprovals,
     /// Set when the config file exists but could not be read (a lock, a permission or mount
     /// problem): these are defaults, and saving them would wipe the real settings.
     #[serde(skip)]
@@ -763,6 +771,7 @@ impl Default for AppConfig {
             plugins: PluginPreferences::default(),
             agent: AgentPreferences::default(),
             notes: NotePreferences::default(),
+            agent_config_trust: HashMap::new(),
             save_blocked: false,
         }
     }
@@ -1242,7 +1251,76 @@ impl AppConfig {
         merged.agent.write_scope = on_disk.agent.write_scope;
         merged.agent.ask_before_changes = on_disk.agent.ask_before_changes;
         merged.agent.ask_after_web = on_disk.agent.ask_after_web;
+        merged.agent_config_trust = on_disk.agent_config_trust;
         merged.save_to(path)
+    }
+
+    /// Save a change to which of one vault's agent settings the user trusted (`family`'s, or
+    /// with `None` every agent's, as after "Stop trusting"): the config file is read again and
+    /// only that entry is replaced. Every other save keeps the file's entries
+    /// ([`Self::save_keeping_agent_access_to`]), so a process holding an older copy never
+    /// brings back a trust the user took away. If the file can't be read as a config, the
+    /// whole config is saved instead.
+    pub fn save_agent_config_trust_to(
+        &self,
+        path: &Path,
+        vault_root: &Path,
+        family: Option<crate::agent_config::AgentFamily>,
+    ) -> Result<()> {
+        if self.save_blocked {
+            return Err(crate::StorageError::PermissionDenied(
+                "the config file could not be read at startup; not overwriting it".into(),
+            ));
+        }
+        let mut on_disk = match Self::load_from(path) {
+            Ok(c) if path.exists() => c,
+            _ => return self.save_to(path),
+        };
+        let key = vault_root.to_string_lossy().into_owned();
+        let mine = self.agent_config_trust.get(&key);
+        match family {
+            None => match mine {
+                Some(m) if !m.is_empty() => {
+                    on_disk.agent_config_trust.insert(key, m.clone());
+                }
+                _ => {
+                    on_disk.agent_config_trust.remove(&key);
+                }
+            },
+            Some(f) => {
+                let entry = on_disk.agent_config_trust.entry(key.clone()).or_default();
+                match mine.and_then(|m| m.get(f.id())) {
+                    Some(a) => {
+                        entry.insert(f.id().to_owned(), a.clone());
+                    }
+                    None => {
+                        entry.remove(f.id());
+                    }
+                }
+                if entry.is_empty() {
+                    on_disk.agent_config_trust.remove(&key);
+                }
+            }
+        }
+        let mut merged = self.clone();
+        merged.agent_config_trust = on_disk.agent_config_trust;
+        merged.appearance = on_disk.appearance;
+        merged.agent.api_access = on_disk.agent.api_access;
+        merged.agent.write_folders = on_disk.agent.write_folders;
+        merged.agent.write_scope = on_disk.agent.write_scope;
+        merged.agent.ask_before_changes = on_disk.agent.ask_before_changes;
+        merged.agent.ask_after_web = on_disk.agent.ask_after_web;
+        merged.save_to(path)
+    }
+
+    /// Take which agent settings the user trusted from the config file at `path` (another
+    /// process may have changed them). Nothing changes if the file can't be read.
+    pub fn reload_agent_config_trust_from(&mut self, path: &Path) {
+        if let Ok(on_disk) = Self::load_from(path)
+            && path.exists()
+        {
+            self.agent_config_trust = on_disk.agent_config_trust;
+        }
     }
 
     /// [`Self::save_agent_access_to`] the default config file.
@@ -1253,7 +1331,8 @@ impl AppConfig {
         }
     }
 
-    /// Save everything but the agent access settings and the appearance, which are taken from
+    /// Save everything but the agent access settings, the trusted agent settings and the
+    /// appearance, which are taken from
     /// the file as it is (they are saved on their own, when they change, by
     /// [`Self::save_agent_access_to`] and [`Self::save_appearance_to`]), so an ordinary save
     /// never undoes another process's access or theme change.
@@ -1274,6 +1353,8 @@ impl AppConfig {
                 merged.agent.write_scope = on_disk.agent.write_scope;
                 merged.agent.ask_before_changes = on_disk.agent.ask_before_changes;
                 merged.agent.ask_after_web = on_disk.agent.ask_after_web;
+                // Saved on its own too (`save_agent_config_trust_to`).
+                merged.agent_config_trust = on_disk.agent_config_trust;
                 merged.save_to(path)
             }
             _ => self.save_to(path),

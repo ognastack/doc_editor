@@ -368,6 +368,8 @@ impl AppState {
         self.sync_plugins_after_change();
         self.refresh_recent_vaults();
         self.save_current_session();
+        // The Agent panel says whether this vault's agent settings are trusted.
+        self.agent_config_refresh_status();
     }
 
     pub fn rebuild_file_tree(&mut self) {

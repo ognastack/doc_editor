@@ -1,6 +1,9 @@
 pub mod activity;
 mod agent;
 pub mod agent_access;
+pub mod agent_config_trust;
+#[cfg(test)]
+mod agent_config_trust_tests;
 mod callouts;
 mod capture;
 pub mod clip;
