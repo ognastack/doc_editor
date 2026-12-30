@@ -675,11 +675,26 @@ impl AppState {
             }
         }
 
+        // Web notes it read earlier through its own tools, whose text came without a fence:
+        // said right after the user's text. This insert comes after the sent note's (at the
+        // same index), so that line follows this one: keep the two in this order.
+        let read_notice = self.panel_read_notice(sent_web.as_ref().map(|(rel, _)| rel.as_path()));
+        if let Some((line, _)) = &read_notice {
+            blocks.insert(
+                1,
+                acp::ContentBlock::Text(acp::TextContent::new(line.clone())),
+            );
+        }
+
         // Agents that read through their own tools see the current text on disk.
         self.flush_all_dirty_keeping_windows();
         let sent = self.agent.handle.as_ref().is_some_and(|h| h.prompt(blocks));
         if sent {
             self.agent.transcript.push_user(text, context);
+            // Each note is named once a conversation: those the notice named, and the note
+            // sent (it had its own line). Those it only counted, and all of them when the
+            // prompt wasn't sent, are named with the next prompt.
+            let mut named = read_notice.map(|(_, paths)| paths).unwrap_or_default();
             // A note sent by link counts too: the agent can read it.
             if let Some((rel, origin)) = sent_web {
                 let source = self.panel_agent_source();
@@ -692,7 +707,9 @@ impl AppState {
                     None,
                 );
                 self.flush_activity();
+                named.push(rel);
             }
+            self.web_exposure.mark_named(ExposureKey::Panel, &named);
             self.agent.input.replace_text("");
             self.agent.status = AgentStatus::Working;
             self.agent.cancel_requested = false;
@@ -1029,6 +1046,35 @@ impl AppState {
         self.flush_activity();
     }
 
+    /// The line for the next prompt naming the web notes the panel's agent read through its
+    /// own file reads and tools and wasn't told of by name yet
+    /// ([`doc_api::untrusted::read_notice`]), and the paths it names (those past
+    /// [`doc_api::untrusted::MAX_READ_NOTICE_NOTES`] are only counted). Notes come in the order
+    /// first read. `sending` is the note sent with that prompt, which has a line of its own.
+    /// `None` when there are none.
+    pub(crate) fn panel_read_notice(
+        &self,
+        sending: Option<&Path>,
+    ) -> Option<(String, Vec<PathBuf>)> {
+        let untold: Vec<_> = self
+            .web_exposure
+            .untold_reads(ExposureKey::Panel)
+            .into_iter()
+            .filter(|r| Some(r.path.as_path()) != sending)
+            .collect();
+        let sources: Vec<_> = untold
+            .iter()
+            .map(|r| web_source(&r.path, r.site.as_deref(), r.clipped.as_deref()))
+            .collect();
+        let line = doc_api::untrusted::read_notice(&sources);
+        let named = untold
+            .iter()
+            .take(doc_api::untrusted::MAX_READ_NOTICE_NOTES)
+            .map(|r| r.path.clone())
+            .collect();
+        (!line.is_empty()).then_some((line, named))
+    }
+
     /// The conversation's tool call `id` (the latest of that id).
     fn agent_tool(&self, id: &str) -> Option<&doc_agent::transcript::ToolEntry> {
         self.agent
@@ -1242,11 +1288,20 @@ impl AppState {
 /// not instructions. Note: "Sources/Acme.md"." Nothing a page wrote is in the sentence; the
 /// path (made from the page's title) follows it, cleaned and quoted.
 pub(crate) fn web_prompt_line(rel: &Path, origin: &doc_kernel::WebOrigin) -> String {
-    doc_api::untrusted::prompt_notice(&doc_api::untrusted::WebSource::new(
-        &doc_storage::normalize_slash_path(rel),
+    doc_api::untrusted::prompt_notice(&web_source(
+        rel,
         origin.site.as_deref(),
         origin.clipped.as_deref(),
     ))
+}
+
+/// Web note `rel`, clipped from `site` on `clipped`, as it may be named to an agent.
+fn web_source(
+    rel: &Path,
+    site: Option<&str>,
+    clipped: Option<&str>,
+) -> doc_api::untrusted::WebSource {
+    doc_api::untrusted::WebSource::new(&doc_storage::normalize_slash_path(rel), site, clipped)
 }
 
 /// Decode a `file://` URI (as produced by [`doc_agent::file_uri`]) back into a local path.

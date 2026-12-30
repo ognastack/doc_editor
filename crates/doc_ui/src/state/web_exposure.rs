@@ -63,6 +63,19 @@ pub enum ReadVia {
     AgentTool,
 }
 
+impl ReadVia {
+    /// Whether text read this way reaches the agent as it is, with nothing beside it saying
+    /// it came from the web. Every way is listed, so a new one has to be decided.
+    fn is_raw(&self) -> bool {
+        match self {
+            // Its text must come back byte for byte, so it can't be fenced.
+            ReadVia::File | ReadVia::AgentTool => true,
+            // Fenced, or with a line saying so, by the editor.
+            ReadVia::Tool(_) | ReadVia::Prompt | ReadVia::Search | ReadVia::Backlinks => false,
+        }
+    }
+}
+
 /// One web note a session read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebRead {
@@ -74,6 +87,14 @@ pub struct WebRead {
     /// How it was first read.
     pub via: ReadVia,
     pub at: DateTime<Utc>,
+    /// Whether its text reached the agent unmarked at least once ([`ReadVia::is_raw`]: its
+    /// own file reads and tools), the first read or a later one.
+    pub raw: bool,
+    /// Whether the agent was told by name that it is web content: by the line put before a
+    /// prompt (the panel's session only; the terminal's are never named this way), or the
+    /// line for the note sent with one. A fence around a search or listing that held it
+    /// doesn't count: it may have named another note and counted this one.
+    pub named: bool,
 }
 
 /// A search worker's web hits, sent before it answers (so a write the caller sends after
@@ -136,6 +157,24 @@ impl WebExposure {
         self.generations[key as usize]
     }
 
+    /// `key`'s web reads whose text reached it unmarked and that it wasn't told of by name
+    /// yet ([`WebRead::raw`], [`WebRead::named`]), in the order it first read them.
+    pub(crate) fn untold_reads(&self, key: ExposureKey) -> Vec<&WebRead> {
+        self.reads(key)
+            .iter()
+            .filter(|r| r.raw && !r.named)
+            .collect()
+    }
+
+    /// `key`'s agent was told by name of the notes at `paths`.
+    pub(crate) fn mark_named(&mut self, key: ExposureKey, paths: &[PathBuf]) {
+        for r in self.reads_mut(key) {
+            if paths.contains(&r.path) {
+                r.named = true;
+            }
+        }
+    }
+
     /// Where search workers send their web hits.
     pub(crate) fn sender(&self) -> Sender<SearchHits> {
         self.tx.clone()
@@ -178,8 +217,11 @@ impl AppState {
             return false;
         };
         let at = self.activity_now();
+        let raw = via.is_raw();
         let reads = self.web_exposure.reads_mut(key);
-        if reads.iter().any(|r| r.path == rel) {
+        if let Some(read) = reads.iter_mut().find(|r| r.path == rel) {
+            // Seen before (in a search, say), its whole text now reached the agent unmarked.
+            read.raw |= raw;
             return false;
         }
         let first = reads.is_empty();
@@ -191,6 +233,8 @@ impl AppState {
             clipped,
             via,
             at,
+            raw,
+            named: false,
         });
         if logged {
             self.log_activity(ActivityEntry::read_web(at, source.clone(), rel, hash));
