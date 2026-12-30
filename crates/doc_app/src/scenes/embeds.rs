@@ -4,7 +4,7 @@ use super::*;
 
 /// Give note `rel` the text `edit(text)` in its buffer, as if typed and not saved yet (the
 /// demo vault is read-only to scenes), and leave the buffer clean-looking.
-fn set_buffer(s: &mut AppState, rel: &str, edit: impl FnOnce(String) -> String) {
+pub(super) fn set_buffer(s: &mut AppState, rel: &str, edit: impl FnOnce(String) -> String) {
     s.open_note(Path::new(rel), None);
     let Some(text) = s.active_edit_mut().map(|e| e.text.clone()) else {
         return;

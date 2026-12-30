@@ -1,4 +1,5 @@
 use crate::fence::{FenceLine, FenceTracker};
+use crate::html_block::{BlockLine, BlockLines};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
@@ -138,17 +139,30 @@ pub fn parse_wikilinks(source: &str) -> Vec<ParsedWikilink> {
     out
 }
 
-/// Extract GFM task list checkboxes outside fenced code blocks.
+/// Whether `line` is Markdown text (not code or HTML), reading it with `lines`: in front
+/// matter only fences count.
+fn is_text_line(lines: &mut BlockLines, line: &str, in_front_matter: bool) -> bool {
+    let kind = if in_front_matter {
+        lines.classify_front_matter(line)
+    } else {
+        lines.classify(line)
+    };
+    matches!(kind, BlockLine::Text | BlockLine::Math)
+}
+
+/// Extract GFM task list checkboxes outside fenced code blocks and HTML blocks (a
+/// `- [ ]` inside a `<!-- comment -->` is the comment's text, not a task).
 pub fn parse_checkboxes(source: &str) -> Vec<CheckboxSpan> {
     let mut out = Vec::new();
-    let mut fences = FenceTracker::new();
+    let mut lines = BlockLines::new();
     let mut offset = 0usize;
+    let body_start = crate::metadata::frontmatter_end_offset(source);
 
     for (line_idx, raw_line) in source.split_inclusive('\n').enumerate() {
         let line_no = line_idx + 1;
         let line = raw_line.trim_end_matches(['\r', '\n']);
 
-        if fences.classify(line) != FenceLine::Outside {
+        if !is_text_line(&mut lines, line, offset < body_start) {
             offset += raw_line.len();
             continue;
         }
@@ -199,10 +213,11 @@ pub fn toggle_checkbox_from_prepared_offset(
     toggle_checkbox_in_source(raw_source, idx)
 }
 
-/// Parse ATX headings (`# H1` .. `###### H6`) outside fenced code blocks and front matter.
+/// Parse ATX headings (`# H1` .. `###### H6`) outside fenced code blocks, HTML blocks and
+/// front matter.
 pub fn parse_headings(source: &str) -> Vec<HeadingAnchor> {
     let mut out = Vec::new();
-    let mut fences = FenceTracker::new();
+    let mut lines = BlockLines::new();
     let mut offset = 0usize;
     // `# comment` lines in front matter are YAML, not headings.
     let body_start = crate::metadata::frontmatter_end_offset(source);
@@ -210,8 +225,9 @@ pub fn parse_headings(source: &str) -> Vec<HeadingAnchor> {
     for (line_idx, raw_line) in source.split_inclusive('\n').enumerate() {
         let line_no = line_idx + 1;
         let line = raw_line.trim_end_matches(['\r', '\n']);
+        let in_front_matter = offset < body_start;
 
-        if offset < body_start || fences.classify(line) != FenceLine::Outside {
+        if !is_text_line(&mut lines, line, in_front_matter) || in_front_matter {
             offset += raw_line.len();
             continue;
         }
