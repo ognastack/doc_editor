@@ -523,7 +523,7 @@ fn settings_changed_while_the_agent_starts_stop_it() {
     let (dir, _logs, _data, mut s) = vault_with_config(MISSING_CLAUDE);
     s.agent_start();
     s.agent_trust_config_and_start();
-    let root = s.kernel.vault_root().unwrap().to_path_buf();
+    let root = s.kernel.agent_vault_root().unwrap();
     let command = s.agent_command().unwrap();
     // As a start does: checked, then noted.
     assert!(s.agent_config_gate(&command).is_some());
@@ -545,7 +545,7 @@ fn the_note_after_a_run_names_the_changed_files() {
     let (dir, _logs, _data, mut s) = vault_with_config(MISSING_CLAUDE);
     s.agent_start();
     s.agent_trust_config_and_start();
-    let root = s.kernel.vault_root().unwrap().to_path_buf();
+    let root = s.kernel.agent_vault_root().unwrap();
     let command = s.agent_command().unwrap();
     s.agent_config_gate(&command);
     s.agent_config_note_start(&root, &command, &Default::default());
