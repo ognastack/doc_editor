@@ -27,6 +27,7 @@ mod graph;
 mod modern;
 mod navigation;
 mod plugins;
+mod preview_html;
 mod prism;
 mod research;
 mod states;
@@ -70,6 +71,7 @@ const GROUPS: &[&[Scene]] = &[
     modern::SCENES,
     prism::SCENES,
     embeds::SCENES,
+    preview_html::SCENES,
 ];
 
 /// Every scene, for the app's `--scene`.

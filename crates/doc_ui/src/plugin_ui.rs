@@ -190,6 +190,8 @@ pub fn render_ui_node(
             Markdown::new(content.clone())
                 .key(format!("{key_prefix}-md"))
                 .style(style)
+                // As in notes: raw HTML is shown as written, never dropped.
+                .html_as_text(true)
                 .selectable(true)
                 .build(k)
         }
@@ -277,6 +279,8 @@ pub fn render_block_output(
             Markdown::new(content.clone())
                 .key(format!("pblk-md-{block_id}"))
                 .style(style)
+                // As in notes: raw HTML is shown as written, never dropped.
+                .html_as_text(true)
                 .selectable(true)
                 .build(k)
         }

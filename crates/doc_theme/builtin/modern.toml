@@ -138,6 +138,7 @@ h2_rule = "alpha(card_border, 0)"
 properties.fill = "alpha(bg, 0.6)"
 properties.radius = "xl"
 property.radius = "sm"
+raw_html.radius = "xl"
 
 [terminal]
 font_size = 13

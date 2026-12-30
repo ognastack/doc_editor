@@ -10,6 +10,7 @@ pub mod drawing;
 pub mod editor_ops;
 pub mod embed;
 pub mod fence;
+pub mod html_block;
 pub mod line_stats;
 pub mod links;
 pub mod metadata;
@@ -17,9 +18,11 @@ pub mod note_edit;
 pub mod paste;
 pub mod pipeline;
 pub mod query;
+pub mod refdef;
 pub mod sections;
 pub mod table_edit;
 pub mod template;
+pub mod visible;
 
 pub use bridge::{
     CheckboxSpan, HeadingAnchor, ParsedWikilink, PreparedMarkdown, VaultLinkAction,
@@ -33,14 +36,17 @@ pub use clip::{
     MAX_CLIP_DEPTH, MAX_CLIP_HTML, SOURCE_URL_KEY, clean_tag, clip_file_stem, clip_marks,
     clip_page, clip_selection, is_invisible_char, source_note, source_tag, text_to_html,
 };
+pub use html_block::{HtmlBlock, HtmlBlockKind, find_html_blocks};
 pub use line_stats::line_stats;
 pub use links::{ExternalLink, parse_external_links, url_site};
-pub use metadata::{NoteMetadata, frontmatter_end_offset, parse_note_metadata, parse_tags};
+pub use metadata::{
+    NoteMetadata, front_matter_not_shown, frontmatter_end_offset, parse_note_metadata, parse_tags,
+};
 pub use pipeline::{
     BlockReplacement, EmbedDep, EmbedRequest, EmbedResolution, EmbedSegment, EmbedStatus,
-    FencedCodeBlock, PreparedDocument, PreparedFootnote, PreviewSegment, parse_fenced_blocks,
-    prepare_document, prepare_document_transformed, prepare_document_with_embeds,
-    prepare_embedded_part, toggle_checkbox_in_segment,
+    FencedCodeBlock, LiteralKind, PreparedDocument, PreparedFootnote, PreviewSegment,
+    parse_fenced_blocks, prepare_document, prepare_document_transformed,
+    prepare_document_with_embeds, prepare_embedded_part, toggle_checkbox_in_segment,
 };
 pub use query::{
     BUILTIN_COLUMNS, Condition, DEFAULT_ROW_LIMIT, Op, QueryError, SortKey, Source,

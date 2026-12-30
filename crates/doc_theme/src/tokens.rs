@@ -674,6 +674,12 @@ group! {
         dim chip_spacing: f32,
         /// A plugin block's frame.
         group plugin_block: BoxStyle<C>,
+        /// Raw HTML or a comment on lines of its own, shown as its text: the block, the
+        /// text, and the chip that says which it is.
+        group raw_html: BoxStyle<C>,
+        color raw_html_text,
+        group raw_html_chip: BoxStyle<C>,
+        color raw_html_chip_text,
         /// Footnotes under the note.
         dim footnote_gap: f32,
         dim footnote_number_width: f32,

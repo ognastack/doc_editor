@@ -454,7 +454,7 @@ pub fn render_footnote_refs(text: &str, notes: &[Footnote]) -> String {
 /// As [`render_footnote_refs`], with each reference a link to its footnote (`linked`) or
 /// only its number (in an embedded note, whose footnotes are listed in its card).
 pub fn render_footnote_refs_as(text: &str, notes: &[Footnote], linked: bool) -> String {
-    if notes.is_empty() {
+    if notes.is_empty() && !text.contains("[^") {
         return text.to_owned();
     }
     let numbers: HashMap<&str, usize> =

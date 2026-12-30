@@ -169,7 +169,14 @@ fn cut_part(text: &str, max: usize) -> String {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    let end = text[..end].rfind('\n').map_or(end, |i| i + 1);
+    let mut end = text[..end].rfind('\n').map_or(end, |i| i + 1);
+    // Not in the middle of an HTML block: before it, unless it starts the part.
+    if let Some(b) = doc_markdown::find_html_blocks(text, 0)
+        .into_iter()
+        .find(|b| b.range.start < end && end < b.range.end && b.range.start > 0)
+    {
+        end = b.range.start;
+    }
     let mut out = text[..end].to_owned();
     let mut fences = FenceTracker::new();
     for line in out.lines() {
@@ -191,12 +198,15 @@ fn cut_part(text: &str, max: usize) -> String {
 /// with no such place.
 fn fold_point(text: &str) -> Option<usize> {
     let mut fences = FenceTracker::new();
+    // A comment or raw-text HTML block may hold blank lines: the part never folds in one.
+    let html = doc_markdown::find_html_blocks(text, 0);
     let mut at = 0;
     for (n, raw) in text.split_inclusive('\n').enumerate() {
         let line = raw.trim_end_matches(['\r', '\n']);
         let outside = fences.classify(line) == doc_markdown::fence::FenceLine::Outside;
         let past = n >= EMBED_FOLD_LINES || at >= EMBED_FOLD_BYTES;
-        if past && outside && !fences.is_open() && line.trim().is_empty() {
+        let in_html = html.iter().any(|b| b.range.start < at && at < b.range.end);
+        if past && outside && !fences.is_open() && !in_html && line.trim().is_empty() {
             return (!text[at..].trim().is_empty()).then_some(at);
         }
         at += raw.len();
@@ -413,6 +423,14 @@ impl WorkspaceKernel {
         };
         let head_doc = prep(head);
         card.body = head_doc.segments;
+        // Numbered through the whole part, so the start's list is the part's: only those
+        // whose definitions are in the part itself.
+        let defs_here: Vec<String> = footnote_defs(&text).into_iter().map(|d| d.label).collect();
+        card.unlisted_footnotes = head_doc
+            .unlisted_footnotes
+            .into_iter()
+            .filter(|f| defs_here.contains(&f.label))
+            .collect();
         deps.extend(head_doc.embed_deps);
         let mut footnotes: Vec<PreparedFootnote> = head_doc.footnotes;
         let in_head = footnote_ref_labels(head);
@@ -587,8 +605,44 @@ mod tests {
                 PreviewSegment::Embed(e) => format!("[card {} {:?}]", e.title, e.status),
                 PreviewSegment::Callout { body, .. } => words(body),
                 PreviewSegment::CustomBlock { .. } => String::new(),
+                PreviewSegment::Literal { text, .. } => text.clone(),
             })
             .collect()
+    }
+
+    /// A long part never folds, or is cut, inside a comment that holds blank lines: the
+    /// comment stays one block, shown whole.
+    #[test]
+    fn a_part_folds_and_cuts_outside_html_blocks() {
+        let mut text: String = (1..=29).map(|i| format!("Line {i}.\n")).collect();
+        text.push_str("<!--\nhidden one\n\n\nhidden two\n-->\n\nAfter.\n\nMore.\n");
+        let at = fold_point(&text).unwrap();
+        assert!(text[..at].contains("hidden two\n-->"), "{}", &text[..at]);
+        let mut long = String::from("Intro.\n\n<!--\n");
+        long.push_str(&"hidden text\n".repeat(MAX_EMBED_PART_BYTES / 10));
+        long.push_str("-->\n");
+        let cut = cut_part(&long, MAX_EMBED_PART_BYTES);
+        assert!(cut.starts_with("Intro.\n\n\n"), "{}", &cut[..40]);
+        assert!(!cut.contains("<!--"), "cut before the comment");
+    }
+
+    #[test]
+    fn a_cards_unreferenced_footnotes_are_listed() {
+        let (_d, k) = vault(&[
+            (
+                "Src.md",
+                "# Src\n\nText[^a].\n\n[^a]: used\n[^b]: SECRETFN\n",
+            ),
+            ("Host.md", "![[Src]]\n"),
+        ]);
+        let doc = k.prepare_markdown(Path::new("Host.md"), "![[Src]]\n");
+        let c = cards(&doc);
+        let unlisted: Vec<&str> = c[0]
+            .unlisted_footnotes
+            .iter()
+            .map(|f| f.markdown.as_str())
+            .collect();
+        assert_eq!(unlisted, ["SECRETFN"]);
     }
 
     #[test]

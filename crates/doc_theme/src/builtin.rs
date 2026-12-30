@@ -385,6 +385,54 @@ mod tests {
         }
     }
 
+    /// Raw HTML shown as text reads at AA in both built-in themes and both modes: its text
+    /// on its block over the preview, and the chip's word on the chip.
+    #[test]
+    fn raw_html_blocks_meet_wcag_aa() {
+        let flat = |top: crate::Rgba, under: crate::Rgba| {
+            let [r, g, b] = top.over(under);
+            crate::Rgba::linear(r, g, b, 1.0)
+        };
+        for (name, theme) in [
+            ("classic", classic as fn(bool) -> Tokens),
+            ("modern", modern),
+            ("prism", prism),
+        ] {
+            for dark in [false, true] {
+                let t = theme(dark);
+                let p = &t.preview;
+                // On the preview, in an embed card, and in each kind of callout.
+                let co = &t.callout;
+                let mut grounds = vec![
+                    ("preview", t.surface.preview),
+                    ("embed", flat(t.embed.card.fill, t.surface.preview)),
+                ];
+                for (kind, tone) in [
+                    ("note", co.colors.note),
+                    ("tip", co.colors.tip),
+                    ("important", co.colors.important),
+                    ("warning", co.colors.warning),
+                    ("danger", co.colors.danger),
+                    ("quote", co.colors.quote),
+                ] {
+                    let tint = tone.alpha(co.fill_alpha);
+                    grounds.push((kind, flat(tint, t.surface.preview)));
+                }
+                for (ground, under) in grounds {
+                    let block = flat(p.raw_html.fill, under);
+                    let chip = flat(p.raw_html_chip.fill, block);
+                    for (what, fg, bg) in [
+                        ("text", p.raw_html_text, block),
+                        ("chip", p.raw_html_chip_text, chip),
+                    ] {
+                        let ratio = crate::contrast(fg, bg);
+                        assert!(ratio >= 4.5, "{name} dark {dark} {ground}: {what} {ratio}");
+                    }
+                }
+            }
+        }
+    }
+
     /// A switch that is off shows its track in the light mode: it stands off the card it is on.
     #[test]
     fn switches_show_when_off() {
