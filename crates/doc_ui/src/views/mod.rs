@@ -1,4 +1,5 @@
 pub mod activity_window;
+pub mod agent_config_trust;
 pub mod agent_pane;
 pub mod appearance;
 pub mod backlinks_pane;

@@ -148,6 +148,11 @@ pub fn on_key_capture(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.find.open = false;
             return true;
         }
+        // The agent's trust prompt: Escape is its Cancel.
+        if in_main && s.agent.config_trust.prompt.is_some() {
+            s.agent_cancel_config_trust();
+            return true;
+        }
         return false;
     }
 

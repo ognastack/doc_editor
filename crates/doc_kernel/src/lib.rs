@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod agent_access;
+pub mod agent_config;
 pub mod agent_fs;
 pub mod api;
 pub mod buffers;
@@ -31,6 +32,7 @@ pub use agent_access::{
     AccessRefusal, AgentOp, FolderError, check_agent_access, folder_within, folders_after_removal,
     folders_after_rename, normalize_folder, write_allowed,
 };
+pub use agent_config::{AgentConfigReview, AgentConfigTrust, Approved, ChangeKind, ConfigSummary};
 pub use agent_fs::{AgentFsError, AgentRead, AgentWrite, TextStamp, simplify_verbatim};
 pub use api::{
     ApiError, LinkIssue, LinkProblem, NoteCapture, NoteRename, NoteWrite, PlannedChange, text_hash,
