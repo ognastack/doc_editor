@@ -36,7 +36,20 @@ pub const CONTEXT: usize = 3;
 /// How long one diff may take before it settles for a coarser result.
 pub const DIFF_TIME_LIMIT: Duration = Duration::from_millis(100);
 
+/// Set once a process wants every diff worked out in full ([`run_diffs_in_full`]).
+static IN_FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Work every diff in this process out in full, however long it takes, instead of settling
+/// for a coarser result after [`DIFF_TIME_LIMIT`]. For reproducible renders (scenes and their
+/// digests): with the limit, a slow machine can draw different parts than a fast one.
+pub fn run_diffs_in_full() {
+    IN_FULL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn deadline() -> Option<Instant> {
+    if IN_FULL.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     Instant::now().checked_add(DIFF_TIME_LIMIT)
 }
 
