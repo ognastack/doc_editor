@@ -312,6 +312,7 @@ fn starts(file: &Path) -> usize {
 /// that asks for the user's settings only, and a restart does the same without asking.
 #[test]
 fn the_agent_starts_only_after_the_vault_settings_are_trusted_end_to_end() {
+    // Under CI (`CI` set) `built` fails the test rather than skipping it.
     let Some(fake) = built("doc-agent-fake") else {
         eprintln!("skipped: build doc-agent-fake first (cargo build --workspace)");
         return;
@@ -412,6 +413,7 @@ fn the_agent_starts_only_after_the_vault_settings_are_trusted_end_to_end() {
 /// gets `GEMINI_CLI_TRUST_WORKSPACE=false` and no `_meta`.
 #[test]
 fn gemini_is_told_the_vault_is_untrusted_end_to_end() {
+    // Under CI (`CI` set) `built` fails the test rather than skipping it.
     let Some(fake) = built("doc-agent-fake") else {
         eprintln!("skipped: build doc-agent-fake first (cargo build --workspace)");
         return;
@@ -583,7 +585,7 @@ fn the_prompt_is_reachable_and_shows_no_secret() {
     std::fs::write(
         dir.path().join(".mcp.json"),
         r#"{"mcpServers": {"tools": {"command": "node", "args": ["server.js"],
-            "env": {"API_KEY": "sk-live-456"}, "headers": {"Authorization": "Bearer sk-live-456"}}}}"#,
+            "env": {"API_KEY": "sk-live-456", "SAFE\u202Etxt.sh": "1"}, "headers": {"Authorization": "Bearer sk-live-456"}}}}"#,
     )
     .unwrap();
     s.layout.backlinks_open = true;
@@ -622,6 +624,19 @@ fn the_prompt_is_reachable_and_shows_no_secret() {
             .as_deref()
             .is_some_and(|n| n.starts_with("Changes to .mcp.json: 1 lines added"))),
         "the diff says what it is"
+    );
+    // A variable's name with a direction override shows the marker, not the reversal.
+    assert!(
+        elements.iter().any(|e| e
+            .text
+            .as_deref()
+            .is_some_and(|t| t.contains("Variables: API_KEY, SAFE⟨U+202E⟩txt.sh"))),
+        "the hidden character is shown"
+    );
+    assert!(
+        elements
+            .iter()
+            .any(|e| e.key.as_deref() == Some("agent-config-hidden-warning"))
     );
     for e in &elements {
         for t in [&e.text, &e.accessible_name, &e.label] {
