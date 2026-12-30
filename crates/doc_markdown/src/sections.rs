@@ -100,11 +100,15 @@ pub fn heading_spans(source: &str) -> Vec<HeadingSpan> {
     let mut out: Vec<HeadingSpan> = Vec::new();
     // The sections still open, by index into `out`: their levels rise from bottom to top.
     let mut open: Vec<usize> = Vec::new();
+    // The first line of the paragraph line `i` is in, if it is in one: a setext heading's
+    // text is the whole paragraph over its underline.
+    let mut para: Option<usize> = None;
     let mut i = 0;
     while i < lines.len() {
-        let (start, raw) = lines[i];
+        let (_, raw) = lines[i];
         let line = line_of(raw);
-        if start < body || fences.classify(&line) != FenceLine::Outside {
+        if lines[i].0 < body || fences.classify(&line) != FenceLine::Outside {
+            para = None;
             i += 1;
             continue;
         }
@@ -112,14 +116,29 @@ pub fn heading_spans(source: &str) -> Vec<HeadingSpan> {
             .get(i + 1)
             .filter(|_| setext_text(&line))
             .and_then(|(_, next)| setext_level(&line_of(next)));
-        let (level, text, last) = match (heading_of(&line), setext) {
-            (Some((level, text)), _) => (level, text.to_owned(), i),
-            (None, Some(level)) => (level, line.trim().to_owned(), i + 1),
+        let (first, level, text, last) = match (heading_of(&line), setext) {
+            (Some((level, text)), _) => (i, level, text.to_owned(), i),
+            (None, Some(level)) => {
+                let first = para.unwrap_or(i);
+                let text = lines[first..=i]
+                    .iter()
+                    .map(|(_, raw)| line_of(raw).trim().to_owned())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (first, level, text, i + 1)
+            }
             (None, None) => {
+                para = match para {
+                    _ if !setext_text(&line) => None,
+                    Some(p) => Some(p),
+                    None => Some(i),
+                };
                 i += 1;
                 continue;
             }
         };
+        para = None;
+        let start = lines[first].0;
         // This heading ends every open section at its level or deeper.
         while let Some(&top) = open.last() {
             if out[top].level < level {
@@ -136,7 +155,7 @@ pub fn heading_spans(source: &str) -> Vec<HeadingSpan> {
         out.push(HeadingSpan {
             level,
             text,
-            line: i + 1,
+            line: first + 1,
             range: start..usize::MAX,
             body_start: last_start + last_raw.len(),
         });
@@ -348,6 +367,23 @@ mod tests {
         assert_eq!(texts, [(1, "Title"), (2, "Sub")]);
         assert_eq!(&src[spans[1].range.clone()], "Sub\n---\nbody\n");
         assert_eq!(&src[spans[1].body_start..spans[1].range.end], "body\n");
+    }
+
+    /// A setext heading's text is the whole paragraph over its underline, and its section
+    /// starts at the paragraph's first line.
+    #[test]
+    fn a_setext_heading_starts_at_its_paragraphs_first_line() {
+        let src = "intro\n\na\nb\n---\nbody\n";
+        let spans = heading_spans(src);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "a b");
+        assert_eq!(spans[0].line, 3);
+        assert_eq!(&src[spans[0].range.clone()], "a\nb\n---\nbody\n");
+        assert_eq!(&src[spans[0].body_start..spans[0].range.end], "body\n");
+        // A list item isn't part of the paragraph.
+        let src = "- item\nTitle\n=====\n";
+        let spans = heading_spans(src);
+        assert_eq!(&src[spans[0].range.clone()], "Title\n=====\n");
     }
 
     #[test]

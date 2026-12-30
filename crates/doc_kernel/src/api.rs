@@ -310,41 +310,6 @@ const MAX_LINK_ISSUES: usize = 200;
 const MAX_SUGGESTED: usize = 20;
 /// Longer link targets get no suggestions.
 const MAX_SUGGESTED_TARGET: usize = 200;
-/// Files a `[[link]]` may point at that aren't notes, so aren't checked.
-const ATTACHMENTS: &[&str] = &[
-    "png",
-    "jpg",
-    "jpeg",
-    "gif",
-    "webp",
-    "svg",
-    "bmp",
-    "avif",
-    "ico",
-    "tif",
-    "tiff",
-    "pdf",
-    "mp3",
-    "wav",
-    "ogg",
-    "m4a",
-    "flac",
-    "mp4",
-    "webm",
-    "mov",
-    "mkv",
-    "csv",
-    "json",
-    "txt",
-    "canvas",
-    "excalidraw",
-    "zip",
-    "docx",
-    "xlsx",
-    "pptx",
-    "html",
-];
-
 impl WorkspaceKernel {
     fn api_root(&self) -> Result<PathBuf, ApiError> {
         self.agent_vault_root().ok_or(ApiError::NoVault)
@@ -424,7 +389,8 @@ impl WorkspaceKernel {
                 break;
             }
             let ext = Path::new(target).extension().and_then(|e| e.to_str());
-            if ext.is_some_and(|e| ATTACHMENTS.contains(&e.to_ascii_lowercase().as_str())) {
+            // Files a `[[link]]` may point at that aren't notes, so aren't checked.
+            if ext.is_some_and(doc_markdown::embed::is_attachment_extension) {
                 continue;
             }
             let problem = match self.index.resolve_wikilink(target) {

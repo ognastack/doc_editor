@@ -24,6 +24,16 @@ pub enum Subpath {
 }
 
 impl Subpath {
+    /// What it names, in a word: `"whole"`, `"heading"` or `"block"` (the editor API's
+    /// `part.kind`).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Subpath::Whole => "whole",
+            Subpath::Heading(_) => "heading",
+            Subpath::Block(_) => "block",
+        }
+    }
+
     /// The `#…` a link writes for it (empty for the whole note).
     pub fn suffix(&self) -> String {
         match self {
@@ -101,21 +111,15 @@ pub fn subpath_line(source: &str, heading: &str) -> Option<usize> {
     Some(source[..range.start].matches('\n').count() + 1)
 }
 
-/// Extensions of files a vault holds beside its notes, which an embed shows as themselves
-/// (a picture, a PDF, a recording), never as a note.
-const ATTACHMENT_EXTENSIONS: &[&str] = &[
-    "png",
-    "jpg",
-    "jpeg",
-    "gif",
-    "webp",
-    "svg",
-    "bmp",
-    "avif",
-    "tif",
-    "tiff",
-    "ico",
-    "heic",
+/// Extensions of pictures (lowercase): an embed shows them, the file list calls them
+/// images.
+pub const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "tif", "tiff", "ico", "heic",
+];
+
+/// Extensions (lowercase) of the other files a vault holds beside its notes, which an embed
+/// shows as themselves (a PDF, a recording) and a link check doesn't take for notes.
+const OTHER_ATTACHMENT_EXTENSIONS: &[&str] = &[
     "pdf",
     "mp3",
     "wav",
@@ -135,7 +139,25 @@ const ATTACHMENT_EXTENSIONS: &[&str] = &[
     "csv",
     "json",
     "zip",
+    "docx",
+    "xlsx",
+    "pptx",
+    "html",
 ];
+
+/// Whether `ext` (any case) is a picture's ([`IMAGE_EXTENSIONS`]).
+pub fn is_image_extension(ext: &str) -> bool {
+    IMAGE_EXTENSIONS.iter().any(|a| ext.eq_ignore_ascii_case(a))
+}
+
+/// Whether `ext` (any case) is an attachment's, a file notes never are: a picture, a PDF, a
+/// recording, a canvas…; the one list the editor goes by.
+pub fn is_attachment_extension(ext: &str) -> bool {
+    is_image_extension(ext)
+        || OTHER_ATTACHMENT_EXTENSIONS
+            .iter()
+            .any(|a| ext.eq_ignore_ascii_case(a))
+}
 
 /// An embed target that is a note by its name alone: `![[Draft]]`, `![[Draft.md]]`, or
 /// none (`![[#Heading]]`, this note). A name with some other dot in it (`![[Release 1.0]]`,
@@ -160,11 +182,9 @@ pub fn names_a_note(target: &str) -> bool {
 pub fn may_name_a_note(target: &str) -> bool {
     let name = target.rsplit(['/', '\\']).next().unwrap_or(target);
     names_a_note(target)
-        || name.rsplit_once('.').is_none_or(|(_, ext)| {
-            !ATTACHMENT_EXTENSIONS
-                .iter()
-                .any(|a| ext.eq_ignore_ascii_case(a))
-        })
+        || name
+            .rsplit_once('.')
+            .is_none_or(|(_, ext)| !is_attachment_extension(ext))
 }
 
 /// An embed of a note on a line of its own, which the preview draws as a card.
