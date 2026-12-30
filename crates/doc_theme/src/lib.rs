@@ -26,6 +26,7 @@ mod edit;
 mod expr;
 mod file;
 mod glass;
+pub use glass::PageRange;
 mod group;
 pub use group::Dense;
 mod resolve;
