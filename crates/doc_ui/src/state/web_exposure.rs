@@ -327,13 +327,14 @@ impl AppState {
     }
 }
 
-/// Each object in `v` (at any depth) with a web `"provenance"`: its path, the provenance, and
-/// its `"content"` when it has one.
+/// Each object in `v` (at any depth) with an untrusted `"provenance"` (any but the vault's,
+/// [`doc_api::untrusted::is_untrusted`]): its path, the provenance, and its `"content"` when
+/// it has one.
 fn collect_web(v: &Value, out: &mut Vec<(String, Value, Option<String>)>) {
     match v {
         Value::Object(map) => {
             if let Some(p) = map.get("provenance")
-                && p.get("kind").and_then(Value::as_str) == Some("web")
+                && doc_api::untrusted::is_untrusted(p)
                 && let Some(path) = map.get("path").and_then(Value::as_str)
             {
                 let content = map

@@ -842,3 +842,28 @@ fn doc_read_of_a_web_notes_part_prints_the_fence() {
     );
     assert_eq!(s.web_reads(ExposureKey::Terminal).len(), 1);
 }
+
+/// The editor API's list of characters that hide text (it depends on no other crate, so it
+/// keeps its own) is the same as the Markdown layer's.
+#[test]
+fn the_api_and_the_markdown_layer_hide_the_same_characters() {
+    for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+        assert_eq!(
+            doc_api::untrusted::is_format(c),
+            doc_markdown::is_invisible_char(c),
+            "U+{:04X}",
+            c as u32
+        );
+    }
+}
+
+/// A provenance kind this side doesn't know counts as untrusted: the read is recorded.
+#[test]
+fn an_unknown_provenance_kind_counts_as_a_web_read() {
+    let (_dir, _logs, mut s) = vault();
+    let answer = json!({"path": "Mail/A.md", "content": "x", "provenance": {"kind": "email"}});
+    s.record_web_answer(&ActivitySource::api(Some("doc")), "note.read", &answer);
+    let reads = s.web_reads(ExposureKey::Terminal);
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].path, Path::new("Mail/A.md"));
+}
