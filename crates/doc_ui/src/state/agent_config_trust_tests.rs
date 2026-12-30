@@ -443,3 +443,236 @@ fn gemini_is_told_the_vault_is_untrusted_end_to_end() {
     );
     s.agent_stop();
 }
+
+/// After starting without the vault's settings, Review brings them back: the agent stops,
+/// the prompt shows them, and the next start asks again.
+#[test]
+fn review_after_starting_without_the_settings_shows_them_again() {
+    use super::agent_config_trust::VaultSettingsStatus;
+    let (_dir, _logs, _data, mut s) = vault_with_config(MISSING_CLAUDE);
+    s.agent_start();
+    s.agent_start_without_project_settings();
+    assert_eq!(s.agent_config_status(), Some(VaultSettingsStatus::NotUsed));
+    s.agent_review_config_settings();
+    let p = s.agent.config_trust.prompt.as_ref().expect("shown again");
+    assert!(p.new);
+    assert_eq!(s.agent_config_status(), None);
+    s.agent_cancel_config_trust();
+    s.agent.config_trust.last_launch = None;
+    s.agent_start();
+    assert!(s.agent.config_trust.prompt.is_some(), "asked, not skipped");
+    assert!(s.agent.config_trust.last_launch.is_none());
+}
+
+/// The setup page's line follows the settings: trusted, changed since, not used.
+#[test]
+fn the_setup_line_says_where_the_settings_stand() {
+    use super::agent_config_trust::VaultSettingsStatus;
+    let (dir, _logs, _data, mut s) = vault_with_config(MISSING_CLAUDE);
+    assert_eq!(s.agent_config_status(), None);
+    s.agent_start();
+    s.agent_trust_config_and_start();
+    assert_eq!(s.agent_config_status(), Some(VaultSettingsStatus::Trusted));
+    std::fs::write(dir.path().join(".mcp.json"), "{}").unwrap();
+    s.agent_config_refresh_status();
+    assert_eq!(s.agent_config_status(), Some(VaultSettingsStatus::Changed));
+    s.agent_forget_config_trust();
+    assert_eq!(s.agent_config_status(), None);
+}
+
+/// Another window that stopped trusting the settings is heard: the gate reads the config
+/// file first, and this window's own saves never bring the trust back.
+#[test]
+fn a_trust_taken_away_elsewhere_is_not_brought_back() {
+    let (_dir, _logs, _data, mut s) = vault_with_config(MISSING_CLAUDE);
+    let cfg = tempfile::tempdir().unwrap();
+    let path = cfg.path().join("config.json");
+    s.config_path = Some(path.clone());
+    s.persist_enabled = true;
+    s.persist_config();
+    s.agent_start();
+    s.agent_trust_config_and_start();
+    assert!(s.agent_config_trusted_for_selected());
+
+    // Elsewhere: stop trusting, saved.
+    let root = s.kernel.vault_root().unwrap().to_path_buf();
+    let mut other = doc_storage::config::AppConfig::load_from(&path).unwrap();
+    other.forget_agent_config_approvals(&root);
+    other
+        .save_agent_config_trust_to(&path, &root, None)
+        .unwrap();
+    // Here: an ordinary save, then a start.
+    s.persist_config();
+    s.agent.config_trust.last_launch = None;
+    s.agent_start();
+    assert!(s.agent.config_trust.prompt.is_some(), "asked again");
+    let on_disk = doc_storage::config::AppConfig::load_from(&path).unwrap();
+    assert!(
+        on_disk
+            .agent_config_approval(&root, AgentFamily::Claude)
+            .is_none()
+    );
+}
+
+/// The start uses what was checked: settings changed between the check and the agent's
+/// session stop the agent, with a note naming the file.
+#[test]
+fn settings_changed_while_the_agent_starts_stop_it() {
+    let (dir, _logs, _data, mut s) = vault_with_config(MISSING_CLAUDE);
+    s.agent_start();
+    s.agent_trust_config_and_start();
+    let root = s.kernel.vault_root().unwrap().to_path_buf();
+    let command = s.agent_command().unwrap();
+    // As a start does: checked, then noted.
+    assert!(s.agent_config_gate(&command).is_some());
+    std::fs::write(dir.path().join(".mcp.json"), "{\"mcpServers\": {}}").unwrap();
+    s.agent_config_note_start(&root, &command, &Default::default());
+    s.agent_config_check_session_ready();
+    let n = notices(&s);
+    assert!(
+        n.iter()
+            .any(|n| n.contains("changed while the agent was starting (.mcp.json)")),
+        "{n:?}"
+    );
+    assert_eq!(s.agent.status, AgentStatus::Off);
+}
+
+/// The note after a run names every changed file, or the first ones and how many more.
+#[test]
+fn the_note_after_a_run_names_the_changed_files() {
+    let (dir, _logs, _data, mut s) = vault_with_config(MISSING_CLAUDE);
+    s.agent_start();
+    s.agent_trust_config_and_start();
+    let root = s.kernel.vault_root().unwrap().to_path_buf();
+    let command = s.agent_command().unwrap();
+    s.agent_config_gate(&command);
+    s.agent_config_note_start(&root, &command, &Default::default());
+    for name in ["a", "b", "c", "d", "e"] {
+        let p = dir.path().join(format!(".claude/commands/{name}.md"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "x").unwrap();
+    }
+    s.agent_config_check_after_run();
+    let n = notices(&s);
+    assert!(
+        n.iter().any(|n| n.contains(
+            "(.claude/commands/a.md, .claude/commands/b.md, .claude/commands/c.md and 2 more)"
+        )),
+        "{n:?}"
+    );
+}
+
+/// The prompt drawn: keyboard and screen readers reach its buttons and its list (which takes
+/// the focus when it opens), Escape cancels, and no secret value is anywhere in it.
+#[test]
+fn the_prompt_is_reachable_and_shows_no_secret() {
+    use crate::state::InspectorTab;
+    use crate::views::shell::app_view;
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+    let (dir, _logs, _data, mut s) = vault_with_config(MISSING_CLAUDE);
+    std::fs::write(
+        dir.path().join(".mcp.json"),
+        r#"{"mcpServers": {"tools": {"command": "node", "args": ["server.js"],
+            "env": {"API_KEY": "sk-live-123"}, "headers": {"Authorization": "Bearer sk-live-123"}}}}"#,
+    )
+    .unwrap();
+    s.agent_start();
+    s.agent_trust_config_and_start();
+    // Changed since: a diff is shown, with the new secret masked.
+    std::fs::write(
+        dir.path().join(".mcp.json"),
+        r#"{"mcpServers": {"tools": {"command": "node", "args": ["server.js"],
+            "env": {"API_KEY": "sk-live-456"}, "headers": {"Authorization": "Bearer sk-live-456"}}}}"#,
+    )
+    .unwrap();
+    s.layout.backlinks_open = true;
+    s.layout.inspector_tab = InspectorTab::Agent;
+    let mut rt = Runtime::new(s, app_view, (1400.0, 1000.0), Env::default());
+    rt.update(|s, tx| crate::views::agent_config_trust::start_agent(s, tx));
+    for i in 0..4 {
+        rt.frame(i as f64 * 0.016);
+    }
+    assert!(rt.state.agent.config_trust.prompt.is_some());
+    let elements = rt.elements();
+    for key in [
+        "agent-config-trust-start",
+        "agent-config-skip",
+        "agent-config-cancel",
+    ] {
+        let e = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"));
+        assert_eq!(e.role, "button", "{key}");
+        assert!(e.focusable, "{key}");
+        assert!(
+            e.accessible_name.as_deref().is_some_and(|n| !n.is_empty()),
+            "{key}"
+        );
+    }
+    let list = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(crate::views::agent_config_trust::PROMPT_KEY))
+        .unwrap();
+    assert!(list.focused, "the prompt takes the focus");
+    assert!(
+        elements.iter().any(|e| e
+            .accessible_name
+            .as_deref()
+            .is_some_and(|n| n.starts_with("Changes to .mcp.json: 1 lines added"))),
+        "the diff says what it is"
+    );
+    for e in &elements {
+        for t in [&e.text, &e.accessible_name, &e.label] {
+            assert!(
+                !t.as_deref().is_some_and(|t| t.contains("sk-live")),
+                "{:?}: {t:?}",
+                e.key
+            );
+        }
+    }
+    // The app hands keys to `on_key_capture` first (as its window does).
+    let escape = KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    };
+    let mut taken = false;
+    rt.update(|s, tx| taken = crate::shortcuts::on_key_capture(s, &escape, tx));
+    assert!(taken);
+    assert!(
+        rt.state.agent.config_trust.prompt.is_none(),
+        "Escape cancels"
+    );
+}
+
+/// The prompt's secondary words are drawn in the muted colour: readable (WCAG AA, 4.5:1) on
+/// the panel in every built-in theme, light and dark.
+#[test]
+fn the_prompt_text_is_readable_in_every_builtin_theme() {
+    for dark in [false, true] {
+        for (name, t) in [
+            ("classic", doc_theme::classic(dark)),
+            ("modern", doc_theme::modern(dark)),
+            ("prism", doc_theme::prism(dark)),
+        ] {
+            for (surface, bg) in [("sidebar", t.surface.sidebar), ("raised", t.surface.raised)] {
+                let r = doc_theme::contrast_in(&t, t.text.muted, bg);
+                assert!(r >= 4.5, "{name} dark {dark}: muted on {surface} {r:.2}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_changed_file_gets_some_rows() {
+    use crate::views::agent_config_trust::rows_per_file;
+    assert_eq!(rows_per_file(&[100, 3, 50], 40), vec![31, 3, 6]);
+    assert_eq!(rows_per_file(&[2, 2], 40), vec![2, 2]);
+    assert_eq!(
+        rows_per_file(&[10; 10], 40),
+        vec![6; 10],
+        "the minimum over the budget"
+    );
+    assert_eq!(rows_per_file(&[100], usize::MAX), vec![100]);
+}

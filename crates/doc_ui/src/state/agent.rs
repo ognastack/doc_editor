@@ -420,6 +420,7 @@ impl AppState {
         // A prompt open for another agent's settings closes.
         self.agent.config_trust.prompt = None;
         self.kernel.config.agent.preset = Some(id.to_string());
+        self.agent_config_refresh_status();
         if id == CUSTOM_PRESET {
             let prefs = &self.kernel.config.agent;
             let line = AgentCommand::new(prefs.custom_program.clone(), prefs.custom_args.clone())
@@ -457,6 +458,7 @@ impl AppState {
             self.agent_stop();
         }
         self.persist_config();
+        self.agent_config_refresh_status();
     }
 
     /// Start the selected agent in the current vault. When the vault has agent config the
@@ -856,6 +858,7 @@ impl AppState {
                 self.agent
                     .transcript
                     .notice(format!("{name} is ready"), false);
+                self.agent_config_check_session_ready();
             }
             AgentEvent::AuthRequired { methods, message } => {
                 self.agent.status = AgentStatus::NeedsSignIn { methods, message };

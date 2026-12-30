@@ -95,6 +95,7 @@ fn settings_body(s: &AppState, theme: &EditorTheme) -> El {
                         .key("agent-settings-done"),
                 ),
         )
+        .children(vault_settings_line(s, theme))
         .child(access_section(s, theme));
     col()
         .key("agent-settings-scroll")
@@ -464,7 +465,9 @@ fn status_bar(s: &AppState, theme: &EditorTheme) -> El {
                     .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Small)
                     .disabled(!can_start(s))
-                    .on_press(|s: &mut AppState| s.agent_start())
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        crate::views::agent_config_trust::start_agent(s, tx)
+                    })
                     .build(k)
                     .key("agent-start"),
             )
@@ -903,29 +906,8 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
             );
     }
 
-    if enabled && s.agent_config_trusted_for_selected() {
-        content = content.child(
-            row()
-                .w_full()
-                .gap(theme.sp(Space::S4))
-                .center_y()
-                .justify_between()
-                .child(
-                    text("Agent settings in this vault: trusted")
-                        .font(k.ty.text_small)
-                        .color(c.text_muted)
-                        .truncate(),
-                )
-                .child(
-                    Button::new("Forget")
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Small)
-                        .help("Show this vault's agent settings again before the next start")
-                        .on_press(|s: &mut AppState| s.agent_forget_config_trust())
-                        .build(k)
-                        .key("agent-config-forget"),
-                ),
-        );
+    if enabled && let Some(line) = vault_settings_line(s, theme) {
+        content = content.child(line);
     }
 
     content = content.child(access_section(s, theme));
@@ -934,7 +916,9 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
         Button::new("Start agent")
             .variant(ButtonVariant::Contrast)
             .disabled(!can_start(s))
-            .on_press(|s: &mut AppState| s.agent_start())
+            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                crate::views::agent_config_trust::start_agent(s, tx)
+            })
             .build(k)
             .key("agent-start-setup"),
     );
@@ -948,6 +932,68 @@ fn setup_body(s: &AppState, theme: &EditorTheme) -> El {
             stick_bottom: false,
         })
         .child(content)
+}
+
+/// Where this vault's agent settings stand for the selected agent, with what can be done
+/// about it: stop trusting them, or review them after starting without them. Nothing when
+/// there is nothing to say (no settings, or never trusted: starting asks).
+fn vault_settings_line(s: &AppState, theme: &EditorTheme) -> Option<El> {
+    use crate::state::agent_config_trust::VaultSettingsStatus;
+    let k = &theme.kit;
+    let c = &k.c;
+    let status = s.agent_config_status()?;
+    let (words, button) = match status {
+        VaultSettingsStatus::Trusted => (
+            "Agent settings in this vault: trusted",
+            Button::new("Stop trusting")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .help("Show this vault's agent settings again before the next start")
+                .on_press(|s: &mut AppState| s.agent_forget_config_trust())
+                .build(k)
+                .key("agent-config-forget"),
+        ),
+        VaultSettingsStatus::Changed => (
+            "Agent settings in this vault: changed since you trusted them; you'll be asked \
+             before the next start",
+            Button::new("Stop trusting")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.agent_forget_config_trust())
+                .build(k)
+                .key("agent-config-forget"),
+        ),
+        VaultSettingsStatus::NotUsed => (
+            "Agent settings in this vault: not used (for this run of Doc Editor)",
+            Button::new("Review")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .help("Show this vault's agent settings, to trust them or not")
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    s.agent_review_config_settings();
+                    tx.focus_when_shown(crate::views::agent_config_trust::PROMPT_KEY, false);
+                })
+                .build(k)
+                .key("agent-config-review"),
+        ),
+    };
+    Some(
+        row()
+            .key("agent-config-status")
+            .w_full()
+            .gap(theme.sp(Space::S4))
+            .center_y()
+            .flex_wrap()
+            .child(
+                text(words)
+                    .font(k.ty.text_small)
+                    .color(c.text_muted)
+                    .wrap()
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(button),
+    )
 }
 
 fn choice_card(
@@ -1224,6 +1270,40 @@ fn item_view(s: &AppState, theme: &EditorTheme, idx: usize, item: &TranscriptIte
             plan
         }
         TranscriptItem::Permission(p) => permission_view(s, theme, idx, p),
+        TranscriptItem::Notice { text: note, .. }
+            if note == crate::state::agent_config_trust::STARTED_WITHOUT_SETTINGS =>
+        {
+            // Started without the vault's settings: a way back to them.
+            row()
+                .key(format!("agent-item-{idx}"))
+                .w_full()
+                .gap(theme.sp(Space::S3))
+                .center_y()
+                .flex_wrap()
+                .child(
+                    text(note.clone())
+                        .font(k.ty.small)
+                        .color(c.text_muted)
+                        .wrap()
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(
+                    Button::new("Review")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .help("Stop the agent and show this vault's settings, to trust them or not")
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            s.agent_review_config_settings();
+                            tx.focus_when_shown(
+                                crate::views::agent_config_trust::PROMPT_KEY,
+                                false,
+                            );
+                        })
+                        .build(k)
+                        .key(format!("agent-config-review-{idx}")),
+                )
+        }
         TranscriptItem::Notice {
             text: note,
             is_error,

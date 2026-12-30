@@ -8,7 +8,7 @@
 //! start it belongs to, and what the agent was started with, to say when the config changed
 //! while it ran.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,8 +20,10 @@ use doc_storage::agent_config::AgentFamily;
 use super::AppState;
 use super::agent::PermissionDiffRows;
 
-/// The panel's note when the agent starts without the vault's settings.
-pub const STARTED_WITHOUT_SETTINGS: &str = "Started without the vault's own agent settings";
+/// The panel's note when the agent starts without the vault's settings (drawn with a
+/// "Review" button).
+pub const STARTED_WITHOUT_SETTINGS: &str =
+    "Started without this vault's agent settings (for this run of Doc Editor)";
 /// The prompt's note when the files changed between showing them and the click.
 pub const CHANGED_WHILE_REVIEWING: &str = "The files changed while you were reviewing them";
 
@@ -60,6 +62,20 @@ pub struct ConfigTrustPrompt {
     pub notice: Option<String>,
     /// Every row of every change is drawn (not only the first ones).
     pub show_all: bool,
+    /// Files (by path) whose text is shown in full: listed files opened, and files that
+    /// couldn't be read as JSON beyond their first lines.
+    pub expanded: BTreeSet<String>,
+}
+
+/// Where the vault's settings for the selected agent stand, for the setup page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultSettingsStatus {
+    /// Trusted as they are.
+    Trusted,
+    /// Trusted once, changed since: the next start asks.
+    Changed,
+    /// The user chose to start without them (for this run of the app).
+    NotUsed,
 }
 
 /// What the agent was started with, to tell when the vault's config changed while it ran.
@@ -68,6 +84,8 @@ struct StartedWith {
     family: AgentFamily,
     fingerprint: Option<String>,
     files: BTreeMap<String, String>,
+    /// Started without the vault's settings: a change to them doesn't touch this run.
+    skipped: bool,
 }
 
 /// The panel's trust step.
@@ -78,6 +96,11 @@ pub struct ConfigTrustState {
     /// do the same without asking while it stays as it is.
     skip_for: Option<(PathBuf, AgentFamily, String)>,
     started_with: Option<StartedWith>,
+    /// What the last check decided on (from [`AppState::agent_config_gate`]): the start uses
+    /// it rather than reading the files again.
+    checked: Option<StartedWith>,
+    /// For the setup page: (vault, agent, status), refreshed when it may have changed.
+    status: Option<(PathBuf, AgentFamily, VaultSettingsStatus)>,
     /// What the last start was given, for tests.
     #[cfg(test)]
     pub last_launch: Option<ConfigLaunch>,
@@ -87,6 +110,13 @@ impl ConfigTrustState {
     /// The agent didn't start after all: there is no run to compare with.
     pub(crate) fn forget_start(&mut self) {
         self.started_with = None;
+    }
+
+    /// The user chose to start without the settings of `root` for `family`.
+    pub fn skipped(&self, root: &std::path::Path, family: AgentFamily) -> bool {
+        self.skip_for
+            .as_ref()
+            .is_some_and(|(r, f, _)| r == root && *f == family)
     }
 }
 
@@ -148,14 +178,29 @@ impl AppState {
 
     /// Whether `command` may start with the vault's config as it is: with it when there is
     /// none or it is trusted, without it when the user chose that for this very config;
-    /// otherwise the prompt opens and there is no start (`None`).
+    /// otherwise the prompt opens and there is no start (`None`). Which settings the user
+    /// trusted is read from the config file first (another window may have changed it), and
+    /// the files are read once: the start uses what was checked.
     pub(crate) fn agent_config_gate(&mut self, command: &AgentCommand) -> Option<ConfigLaunch> {
+        if self.persist_enabled
+            && let Some(path) = &self.config_path
+        {
+            self.kernel.config.reload_agent_config_trust_from(path);
+        }
         let family = agent_family(command);
-        let state = self.kernel.agent_config_trust(family);
+        let root = self.kernel.agent_vault_root()?;
+        let (state, fingerprint, files) = self.kernel.agent_config_trust_and_files(family);
+        let checked = |skipped| StartedWith {
+            root: root.clone(),
+            family,
+            fingerprint: fingerprint.clone(),
+            files: files.clone(),
+            skipped,
+        };
         let Some(review) = state.review() else {
+            self.agent.config_trust.checked = Some(checked(false));
             return Some(ConfigLaunch::default());
         };
-        let root = self.kernel.agent_vault_root()?;
         if let (Some((r, f, fp)), Some(how)) = (
             &self.agent.config_trust.skip_for,
             without_project_settings(command),
@@ -163,6 +208,7 @@ impl AppState {
             && *f == family
             && Some(fp.as_str()) == review.fingerprint()
         {
+            self.agent.config_trust.checked = Some(checked(true));
             self.agent
                 .transcript
                 .notice(STARTED_WITHOUT_SETTINGS, false);
@@ -189,6 +235,7 @@ impl AppState {
             skip: without_project_settings(command),
             notice,
             show_all: false,
+            expanded: BTreeSet::new(),
         });
         // The prompt takes the panel's place: the access settings close.
         self.agent.settings_open = false;
@@ -226,17 +273,27 @@ impl AppState {
             Ok(how) => {
                 match how {
                     Approved::Remembered => {
-                        self.persist_config();
+                        self.persist_agent_config_trust(&root, Some(family));
                         self.set_status(format!(
                             "Trusted this vault's settings for {}",
                             family.name()
                         ));
                     }
                     Approved::ThisTimeOnly => self.set_status(
-                        "Started with this vault's settings this once: they can't be pinned",
+                        "Started with this vault's settings this once: you'll be asked again \
+                         next time because a file can't be fully checked",
                     ),
                 }
+                // What was approved is what was shown: the start is checked against it.
+                self.agent.config_trust.checked = Some(StartedWith {
+                    root: root.clone(),
+                    family,
+                    fingerprint: Some(shown.clone()),
+                    files: prompt.review.snapshot.file_hashes(),
+                    skipped: false,
+                });
                 self.agent_spawn(root, command, ConfigLaunch::default());
+                self.agent_config_refresh_status();
             }
             // Gone meanwhile: nothing of the vault's is loaded.
             Err(AgentConfigTrust::NoConfig | AgentConfigTrust::Trusted { .. }) => {
@@ -270,15 +327,108 @@ impl AppState {
             self.agent.config_trust.skip_for =
                 Some((root.clone(), prompt.review.family, fp.into()));
         }
+        self.agent.config_trust.checked = Some(StartedWith {
+            root: root.clone(),
+            family: prompt.review.family,
+            fingerprint: prompt.review.fingerprint().map(str::to_owned),
+            files: prompt.review.snapshot.file_hashes(),
+            skipped: true,
+        });
         self.agent
             .transcript
             .notice(STARTED_WITHOUT_SETTINGS, false);
         self.agent_spawn(root, command, ConfigLaunch::skip(&how));
+        self.agent_config_refresh_status();
     }
 
     /// "Cancel": close the prompt; the agent doesn't start.
     pub fn agent_cancel_config_trust(&mut self) {
         self.agent.config_trust.prompt = None;
+    }
+
+    /// "Review" (after starting without the vault's settings): stop the agent if it runs
+    /// without them, stop starting without them, and show them, to trust them or not.
+    pub fn agent_review_config_settings(&mut self) {
+        let Some((root, command)) = self.agent_start_target() else {
+            return;
+        };
+        if self.agent.handle.is_some() {
+            self.agent_stop();
+        }
+        self.agent.config_trust.skip_for = None;
+        let state = self.kernel.agent_config_trust(agent_family(&command));
+        if state.review().is_some() {
+            self.agent_show_config_trust_state(state, &command, None);
+        } else {
+            self.set_status("This vault has no agent settings to review now");
+        }
+        let _ = root;
+        self.agent_config_refresh_status();
+    }
+
+    /// Show `rel`'s whole text in the prompt, or only its start again.
+    pub fn agent_config_toggle_file(&mut self, rel: &str) {
+        if let Some(p) = &mut self.agent.config_trust.prompt
+            && !p.expanded.remove(rel)
+        {
+            p.expanded.insert(rel.to_owned());
+        }
+    }
+
+    /// Where the vault's settings for the selected agent stand, for the setup page (as last
+    /// found: see [`Self::agent_config_refresh_status`]).
+    pub fn agent_config_status(&self) -> Option<VaultSettingsStatus> {
+        let root = self.kernel.agent_vault_root()?;
+        let family = agent_family(&self.agent_command()?);
+        let (r, f, status) = self.agent.config_trust.status.as_ref()?;
+        (*r == root && *f == family).then_some(*status)
+    }
+
+    /// Show `status` on the setup page as if it had been found (for scenes, which have no
+    /// settings on disk).
+    pub fn agent_config_show_status(&mut self, status: VaultSettingsStatus) {
+        if let (Some(root), Some(command)) = (self.kernel.agent_vault_root(), self.agent_command())
+        {
+            self.agent.config_trust.status = Some((root, agent_family(&command), status));
+        }
+    }
+
+    /// Find again where the vault's settings for the selected agent stand.
+    pub fn agent_config_refresh_status(&mut self) {
+        let (Some(root), Some(command)) = (self.kernel.agent_vault_root(), self.agent_command())
+        else {
+            self.agent.config_trust.status = None;
+            return;
+        };
+        let family = agent_family(&command);
+        let status = if self.agent.config_trust.skipped(&root, family) {
+            Some(VaultSettingsStatus::NotUsed)
+        } else if self.kernel.agent_config_approved(family) {
+            match self.kernel.agent_config_trust(family) {
+                AgentConfigTrust::Changed(_) | AgentConfigTrust::New(_) => {
+                    Some(VaultSettingsStatus::Changed)
+                }
+                _ => Some(VaultSettingsStatus::Trusted),
+            }
+        } else {
+            None
+        };
+        self.agent.config_trust.status = status.map(|s| (root, family, s));
+    }
+
+    /// Save which of vault `root`'s settings the user trusted (`family`'s, or every agent's),
+    /// merged into the config file entry by entry.
+    fn persist_agent_config_trust(&mut self, root: &std::path::Path, family: Option<AgentFamily>) {
+        if self.persist_enabled
+            && let Some(path) = &self.config_path
+            && let Err(e) = self
+                .kernel
+                .config
+                .save_agent_config_trust_to(path, root, family)
+        {
+            eprintln!("doc-editor: could not save the trusted agent settings: {e}");
+            self.set_status("Couldn't save that: it applies until Doc Editor quits");
+        }
     }
 
     /// Draw every row of the prompt's changes, or only the first ones again.
@@ -298,11 +448,15 @@ impl AppState {
     pub fn agent_forget_config_trust(&mut self) {
         self.kernel.forget_agent_config_trust();
         self.agent.config_trust.skip_for = None;
-        self.persist_config();
+        if let Some(root) = self.kernel.agent_vault_root() {
+            self.persist_agent_config_trust(&root, None);
+        }
         self.set_status("This vault's agent settings will be shown again before the next start");
+        self.agent_config_refresh_status();
     }
 
-    /// Note what the agent starts with, to tell later whether the config changed while it ran.
+    /// Note what the agent starts with (what the check before it decided on), to tell later
+    /// whether the config changed while it ran.
     pub(crate) fn agent_config_note_start(
         &mut self,
         root: &std::path::Path,
@@ -310,19 +464,80 @@ impl AppState {
         launch: &ConfigLaunch,
     ) {
         let family = agent_family(command);
-        let (fingerprint, files) = WorkspaceKernel::agent_config_files_at(root, family);
-        self.agent.config_trust.started_with = Some(StartedWith {
-            root: root.to_path_buf(),
-            family,
-            fingerprint,
-            files,
-        });
+        let started = match self.agent.config_trust.checked.take() {
+            Some(c) if c.root == root && c.family == family => c,
+            _ => {
+                let (fingerprint, files) = WorkspaceKernel::agent_config_files_at(root, family);
+                StartedWith {
+                    root: root.to_path_buf(),
+                    family,
+                    fingerprint,
+                    files,
+                    skipped: launch.skipped,
+                }
+            }
+        };
+        self.agent.config_trust.started_with = Some(started);
         #[cfg(test)]
         {
             self.agent.config_trust.last_launch = Some(launch.clone());
         }
-        #[cfg(not(test))]
-        let _ = launch;
+    }
+
+    /// The files that differ between `started` and (`files` now), named: all of them, or
+    /// the first few and how many more.
+    fn changed_files(
+        started: &BTreeMap<String, String>,
+        files: &BTreeMap<String, String>,
+    ) -> String {
+        let changed: Vec<&str> = files
+            .iter()
+            .filter(|(rel, hash)| started.get(*rel) != Some(*hash))
+            .map(|(rel, _)| rel.as_str())
+            .chain(
+                started
+                    .keys()
+                    .filter(|rel| !files.contains_key(*rel))
+                    .map(String::as_str),
+            )
+            .collect();
+        const NAMED: usize = 3;
+        if changed.len() <= NAMED {
+            changed.join(", ")
+        } else {
+            format!(
+                "{} and {} more",
+                changed[..NAMED].join(", "),
+                changed.len() - NAMED
+            )
+        }
+    }
+
+    /// The agent's session is ready: if the vault's settings changed since they were checked
+    /// (between the check and the agent reading them), the agent is stopped, since it may
+    /// have loaded what nobody reviewed. Changes after this are found when it stops.
+    pub(crate) fn agent_config_check_session_ready(&mut self) {
+        let Some(started) = &self.agent.config_trust.started_with else {
+            return;
+        };
+        if started.skipped {
+            return;
+        }
+        let (fingerprint, files) =
+            WorkspaceKernel::agent_config_files_at(&started.root, started.family);
+        if fingerprint == started.fingerprint {
+            return;
+        }
+        let changed = Self::changed_files(&started.files, &files);
+        self.agent.config_trust.started_with = None;
+        self.agent_stop();
+        self.agent.transcript.notice(
+            format!(
+                "This vault's agent settings changed while the agent was starting ({changed}), \
+                 so it was stopped. Start it again to review them."
+            ),
+            true,
+        );
     }
 
     /// The agent stopped: if the vault's config for it changed while it ran (the agent may
@@ -336,18 +551,7 @@ impl AppState {
         if fingerprint == started.fingerprint {
             return;
         }
-        let changed = files
-            .iter()
-            .find(|(rel, hash)| started.files.get(*rel) != Some(*hash))
-            .map(|(rel, _)| rel.clone())
-            .or_else(|| {
-                started
-                    .files
-                    .keys()
-                    .find(|rel| !files.contains_key(*rel))
-                    .cloned()
-            })
-            .unwrap_or_default();
+        let changed = Self::changed_files(&started.files, &files);
         let text = if fingerprint.is_some() {
             format!(
                 "This vault's agent settings changed while the agent ran ({changed}); you'll be \
@@ -357,5 +561,6 @@ impl AppState {
             format!("This vault's agent settings were removed while the agent ran ({changed}).")
         };
         self.agent.transcript.notice(text, false);
+        self.agent_config_refresh_status();
     }
 }
