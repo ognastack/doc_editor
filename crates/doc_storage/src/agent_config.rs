@@ -282,7 +282,7 @@ pub fn is_agent_instruction_path(rel: &str) -> bool {
 /// How a config file was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileState {
-    /// Read and hashed; its text is kept (cut at [`MAX_DISPLAY_BYTES`]).
+    /// Read and hashed; its text is kept (cut at [`MAX_PARSE_BYTES`]).
     Read,
     /// Read and hashed, but not text (it has NUL bytes).
     Binary,
@@ -321,8 +321,7 @@ pub struct ConfigFile {
     pub state: FileState,
     /// BLAKE3 of the whole file, hex (a marker when it couldn't be read or pinned).
     pub hash: String,
-    /// Its text (lossy UTF-8) when [`FileState::Read`]: all of a settings, MCP or `.env` file
-    /// (up to [`MAX_PARSE_BYTES`]), the start of others ([`MAX_DISPLAY_BYTES`]); none for a
+    /// Its text (lossy UTF-8) when [`FileState::Read`], up to [`MAX_PARSE_BYTES`]; none for a
     /// file reached through a link out of the vault.
     pub text: Option<String>,
     /// Its size in bytes (for a folder that can't be pinned: the bytes seen before giving up).
@@ -618,13 +617,11 @@ fn unreadable(
     }
 }
 
-/// How much of a file of `class` is kept as text: settings, MCP and `.env` files whole (up to
-/// [`MAX_PARSE_BYTES`], so what they run can be read from all of them), others their start.
-fn kept_bytes(class: ConfigClass) -> usize {
-    match class {
-        ConfigClass::Settings | ConfigClass::Mcp | ConfigClass::Env => MAX_PARSE_BYTES,
-        _ => MAX_DISPLAY_BYTES,
-    }
+/// How much of a file is kept as text: all of it up to [`MAX_PARSE_BYTES`], so what it runs
+/// (a hook, a skill's `!` line, an import) can be read from all of it; what is drawn of it is
+/// cut later, for display only.
+fn kept_bytes(_class: ConfigClass) -> usize {
+    MAX_PARSE_BYTES
 }
 
 /// Open `abs` for reading without blocking on a FIFO swapped in since it was looked at.
@@ -1455,11 +1452,11 @@ mod tests {
 
     #[test]
     fn big_files_are_cut_for_display_only_and_crowded_folders_cannot_be_pinned() {
-        let big = "x".repeat(MAX_DISPLAY_BYTES + 10);
+        let big = "x".repeat(MAX_PARSE_BYTES + 10);
         let v = vault(&[("CLAUDE.md", &big)]);
         let s = scan_agent_config(v.path(), AgentFamily::Claude);
         let f = s.file("CLAUDE.md").unwrap();
-        assert_eq!(f.text.as_ref().unwrap().len(), MAX_DISPLAY_BYTES);
+        assert_eq!(f.text.as_ref().unwrap().len(), MAX_PARSE_BYTES);
         assert!(f.cut);
         assert_eq!(f.len, big.len() as u64);
         let first = s.fingerprint.unwrap();

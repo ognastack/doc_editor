@@ -565,29 +565,48 @@ fn masked(value: &str) -> String {
 /// What a secret's place shows.
 pub const MASK: &str = "••••••••";
 
-/// Whether a key's name says its value is a secret (not a command or a path to one, such as
-/// `apiKeyHelper`).
+/// Whether a key's name says its value is a secret (`apiKey`, `API_TOKEN`, `x-api-key`,
+/// `Authorization`), by its words; not a command or a path to one (`apiKeyHelper`).
 fn secret_key(name: &str) -> bool {
-    let n = name.to_ascii_uppercase();
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut prev_lower = false;
+    for ch in name.chars() {
+        if !ch.is_alphanumeric() {
+            words.push(std::mem::take(&mut word));
+            prev_lower = false;
+            continue;
+        }
+        if ch.is_uppercase() && prev_lower {
+            words.push(std::mem::take(&mut word));
+        }
+        prev_lower = ch.is_lowercase();
+        word.push(ch.to_ascii_lowercase());
+    }
+    words.push(word);
+    words.retain(|w| !w.is_empty());
     let not = [
-        "HELPER", "COMMAND", "REFRESH", "EXPORT", "FILE", "PATH", "DIR", "NAME",
+        "helper", "command", "refresh", "export", "file", "path", "dir", "name", "url",
     ];
-    if not.iter().any(|w| n.ends_with(w)) {
+    if words.last().is_some_and(|w| not.contains(&w.as_str())) {
         return false;
     }
-    [
-        "KEY",
-        "TOKEN",
-        "SECRET",
-        "PASSWORD",
-        "PASSWD",
-        "AUTH",
-        "CREDENTIAL",
-        "COOKIE",
-        "SESSION",
-    ]
-    .iter()
-    .any(|w| n.contains(w))
+    const SECRET: &[&str] = &[
+        "key",
+        "apikey",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "pwd",
+        "auth",
+        "authorization",
+        "cookie",
+        "credential",
+        "credentials",
+        "bearer",
+    ];
+    words.iter().any(|w| SECRET.contains(&w.as_str()))
 }
 
 /// A variable's name (`UPPER_CASE`): in a file that can't be parsed, its value is masked as
@@ -975,11 +994,8 @@ pub fn summarize(snapshot: &AgentConfigSnapshot) -> ConfigSummary {
     for f in &snapshot.files {
         let rel = f.rel.as_str();
         let text = f.text.as_deref().filter(|_| f.state == FileState::Read);
-        let whole = matches!(
-            f.class,
-            ConfigClass::Settings | ConfigClass::Mcp | ConfigClass::Env
-        );
-        if let (Some(text), true, true) = (text, f.cut, whole) {
+        // Past what was kept a hook, a `!` line or an import could hide: it can't be checked.
+        if let (Some(text), true) = (text, f.cut) {
             s.unparsed.push(Unparsed {
                 file: rel.to_owned(),
                 error: format!(
@@ -1233,10 +1249,30 @@ impl WorkspaceKernel {
 
     /// Whether the agent `family` may start with the open vault's config as it is now.
     pub fn agent_config_trust(&self, family: AgentFamily) -> AgentConfigTrust {
+        self.agent_config_trust_and_files(family).0
+    }
+
+    /// [`Self::agent_config_trust`], with the fingerprint and file hashes it was decided on
+    /// (one scan: what the agent then starts with is exactly what was checked).
+    pub fn agent_config_trust_and_files(
+        &self,
+        family: AgentFamily,
+    ) -> (AgentConfigTrust, Option<String>, BTreeMap<String, String>) {
         let (Some(root), Some(snapshot)) = (self.vault_root(), self.agent_config_snapshot(family))
         else {
-            return AgentConfigTrust::NoConfig;
+            return (AgentConfigTrust::NoConfig, None, BTreeMap::new());
         };
+        let fingerprint = snapshot.fingerprint.clone();
+        let files = snapshot.file_hashes();
+        (self.trust_of(root, family, snapshot), fingerprint, files)
+    }
+
+    fn trust_of(
+        &self,
+        root: &Path,
+        family: AgentFamily,
+        snapshot: AgentConfigSnapshot,
+    ) -> AgentConfigTrust {
         let approval = self.config.agent_config_approval(root, family);
         let copies = approval
             .map(|a| self.agent_config_copies.load(root, family, &a.files))
@@ -1801,6 +1837,30 @@ mod tests {
         );
         assert_eq!(s.env_value(".env", "GEMINI_API_KEY"), None);
         assert!(!format!("{s:?}").contains("sk-live-123"));
+    }
+
+    #[test]
+    fn secret_names_are_told_by_their_words() {
+        for name in [
+            "apiKey",
+            "API_KEY",
+            "x-api-key",
+            "Authorization",
+            "GITHUB_TOKEN",
+            "dbPassword",
+        ] {
+            assert!(secret_key(name), "{name}");
+        }
+        for name in [
+            "SessionStart",
+            "apiKeyHelper",
+            "hooks",
+            "keyboard",
+            "monkey",
+            "authorUrl",
+        ] {
+            assert!(!secret_key(name), "{name}");
+        }
     }
 
     /// Secrets never reach a diff or a kept copy: `.env` values and the values under `env`,
