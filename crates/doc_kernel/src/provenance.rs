@@ -252,6 +252,72 @@ impl WorkspaceKernel {
         *cache = Some((key, notes.clone()));
         notes
     }
+
+    /// The web content a place an agent's own Read or Search tool names (absolute, or from
+    /// the vault's root) may have shown it: a web note at a file; every web note under a
+    /// folder (the vault's root included), or the folder itself when it is in the sources
+    /// folder and holds none the index knows. Nothing outside the vault, sorted by path.
+    pub fn agent_location_web_notes(&self, location: &Path) -> Vec<(PathBuf, WebOrigin)> {
+        let Some(root) = self.agent_vault_root() else {
+            return Vec::new();
+        };
+        let abs = if location.is_absolute() {
+            location.to_path_buf()
+        } else {
+            root.join(location)
+        };
+        let Ok(rel) = abs.strip_prefix(&root).map(Path::to_path_buf) else {
+            return Vec::new();
+        };
+        if !abs.is_dir() {
+            return self
+                .note_provenance(&rel)
+                .web()
+                .map(|w| vec![(rel, w.clone())])
+                .unwrap_or_default();
+        }
+        let prefix = normalize_slash_path(&rel).trim_matches('/').to_lowercase();
+        let under = |p: &Path| {
+            prefix.is_empty() || {
+                let p = normalize_slash_path(p).to_lowercase();
+                p.strip_prefix(&prefix).is_some_and(|r| r.starts_with('/'))
+            }
+        };
+        let mut found: Vec<(PathBuf, WebOrigin)> = self
+            .web_notes()
+            .iter()
+            .filter(|(p, _)| under(p))
+            .map(|(p, w)| (p.clone(), w.clone()))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        if found.is_empty()
+            && !prefix.is_empty()
+            && let Some(w) = self.note_provenance(&rel.join("_")).web()
+        {
+            found.push((rel, w.clone()));
+        }
+        found
+    }
+
+    /// The web notes whose vault path (`Sources/Acme.md`) `text` names, as a tool's output
+    /// lists what it found; sorted by path.
+    pub fn web_notes_named_in(&self, text: &str) -> Vec<(PathBuf, WebOrigin)> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<(PathBuf, WebOrigin)> = self
+            .web_notes()
+            .iter()
+            .filter(|(p, _)| {
+                let slash = normalize_slash_path(p);
+                text.contains(slash.as_str())
+                    || (cfg!(windows) && text.contains(&slash.replace('/', "\\")))
+            })
+            .map(|(p, w)| (p.clone(), w.clone()))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    }
 }
 
 #[cfg(test)]
@@ -471,5 +537,53 @@ mod tests {
         assert_eq!(k.web_notes().len(), 1, "worked out again");
         k.index.upsert_note(PathBuf::from("Plan.md"), "# Plan\n");
         assert!(k.web_notes().is_empty());
+    }
+
+    /// What an agent's own tool may have seen at a place: a web note at a file, every web
+    /// note under a folder or the root, the sources folder itself when it holds no note.
+    #[test]
+    fn an_agent_tools_places_name_the_web_notes_under_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = clipping(Some("https://technews.example/a"), false);
+        for (rel, text) in [
+            ("Inbox/Clip.md", clip.as_str()),
+            ("Plan.md", "# Plan\n"),
+            ("Inbox/Todo.md", "# Todo\n"),
+        ] {
+            let p = dir.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        std::fs::create_dir_all(dir.path().join("Sources/Empty")).unwrap();
+        let mut k = WorkspaceKernel::default();
+        let store = doc_storage::LocalFsStore::open(dir.path()).unwrap();
+        k.open_store(Arc::new(store), None).unwrap();
+        let root = k.agent_vault_root().unwrap();
+        let paths = |at: &Path| -> Vec<PathBuf> {
+            k.agent_location_web_notes(at)
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect()
+        };
+        let clip_path = vec![PathBuf::from("Inbox/Clip.md")];
+        assert_eq!(paths(&root), clip_path, "the root");
+        assert_eq!(paths(&root.join("Inbox")), clip_path);
+        assert_eq!(paths(Path::new("Inbox")), clip_path, "from the root");
+        assert_eq!(paths(&root.join("Inbox/Clip.md")), clip_path);
+        assert!(paths(&root.join("Inbox/Todo.md")).is_empty());
+        assert!(paths(&root.join("Plan.md")).is_empty());
+        assert!(
+            paths(&root.join("Inb")).is_empty(),
+            "not a prefix of a name"
+        );
+        assert_eq!(
+            paths(&root.join("Sources/Empty")),
+            [PathBuf::from("Sources/Empty")]
+        );
+        assert!(paths(Path::new("/elsewhere")).is_empty());
+        let named = k.web_notes_named_in("Inbox/Todo.md:1: x\nInbox/Clip.md:3: prices\n");
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].0, PathBuf::from("Inbox/Clip.md"));
+        assert!(k.web_notes_named_in("Plan.md:1").is_empty());
     }
 }

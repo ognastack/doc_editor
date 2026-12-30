@@ -950,58 +950,41 @@ impl AppState {
 
 impl AppState {
     /// Show a session update, and count what the agent's own Read and Search tools say they
-    /// looked at: a web note, or a place in the sources folder, counts for the panel's
-    /// session as a read (its text reached the agent without the editor serving it).
+    /// looked at: a web note, every web note under a folder (or the vault's root) they name,
+    /// and the web notes their output names, count for the panel's session as reads (their
+    /// text reached the agent without the editor serving it).
     pub fn apply_agent_update(&mut self, update: acp::SessionUpdate) {
         let tool = match &update {
             acp::SessionUpdate::ToolCall(call) => Some(call.tool_call_id.to_string()),
             acp::SessionUpdate::ToolCallUpdate(u) => Some(u.tool_call_id.to_string()),
             _ => None,
         };
-        self.agent.transcript.apply_update(update);
         let Some(id) = tool else {
+            self.agent.transcript.apply_update(update);
             return;
         };
-        let Some(entry) = self
-            .agent
-            .transcript
-            .items
-            .iter()
-            .find_map(|item| match item {
-                TranscriptItem::Tool(t) if t.id == id => Some(t),
-                _ => None,
-            })
-        else {
+        // What the tool said before: only what an update changed is looked at again.
+        let before = self
+            .agent_tool(&id)
+            .map(|t| (t.locations.clone(), t.output.clone()));
+        self.agent.transcript.apply_update(update);
+        let Some(entry) = self.agent_tool(&id) else {
             return;
         };
         if !matches!(entry.kind, acp::ToolKind::Read | acp::ToolKind::Search) {
             return;
         }
-        let Some(root) = self.kernel.agent_vault_root() else {
-            return;
-        };
+        let (old_locations, old_output) = before.unwrap_or_default();
         let mut found = Vec::new();
-        for path in &entry.locations {
-            let abs = if path.is_absolute() {
-                path.clone()
-            } else {
-                root.join(path)
-            };
-            let Some(rel) = abs.strip_prefix(&root).ok().map(Path::to_path_buf) else {
-                continue;
-            };
-            if rel.as_os_str().is_empty() {
-                continue;
+        if entry.locations != old_locations {
+            for path in &entry.locations {
+                found.extend(self.kernel.agent_location_web_notes(path));
             }
-            // A folder counts by what is inside it (the sources folder, or one inside it).
-            let probe = if abs.is_dir() {
-                rel.join("_")
-            } else {
-                rel.clone()
-            };
-            if let Some(origin) = self.kernel.note_provenance(&probe).web() {
-                found.push((rel, origin.clone()));
-            }
+        }
+        if entry.output != old_output
+            && let Some(output) = &entry.output
+        {
+            found.extend(self.kernel.web_notes_named_in(output));
         }
         if found.is_empty() {
             return;
@@ -1018,6 +1001,19 @@ impl AppState {
             );
         }
         self.flush_activity();
+    }
+
+    /// The conversation's tool call `id` (the latest of that id).
+    fn agent_tool(&self, id: &str) -> Option<&doc_agent::transcript::ToolEntry> {
+        self.agent
+            .transcript
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                TranscriptItem::Tool(t) if t.id == id => Some(t),
+                _ => None,
+            })
     }
 }
 

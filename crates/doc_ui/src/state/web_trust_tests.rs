@@ -452,10 +452,20 @@ fn stale_search_hits_are_dropped() {
 }
 
 /// The agent's own Read and Search tools (not the editor's) count when their locations name
-/// a web note or the sources folder; edits and other notes don't.
+/// a web note, or a folder (the vault's root included) with web notes in it, or their output
+/// names one; edits and other notes don't.
 #[test]
 fn the_agents_own_read_tools_count_by_their_locations() {
-    let (_dir, _logs, mut s) = vault();
+    let acme = acme_clipping();
+    let (_dir, _logs, mut s) = state(&[
+        ("Sources/Acme.md", acme.as_str()),
+        ("Sources/Beta.md", "# Beta\n"),
+        ("Inbox/Clip.md", acme.as_str()),
+        ("Inbox/Todo.md", "# Todo\n"),
+        ("Research/Page.md", acme.as_str()),
+        ("Archive/Old.md", acme.as_str()),
+        ("Plan.md", "# Plan\n"),
+    ]);
     let root = s.kernel.agent_vault_root().unwrap();
     let call = |id: &str, kind: acp::ToolKind, at: &Path| {
         acp::SessionUpdate::ToolCall(
@@ -464,11 +474,22 @@ fn the_agents_own_read_tools_count_by_their_locations() {
                 .locations(vec![acp::ToolCallLocation::new(at.to_path_buf())]),
         )
     };
+    let paths = |s: &AppState| -> Vec<String> {
+        s.web_reads(ExposureKey::Panel)
+            .iter()
+            .map(|r| doc_storage::normalize_slash_path(&r.path))
+            .collect()
+    };
     s.apply_agent_update(call("1", acp::ToolKind::Read, &root.join("Plan.md")));
     s.apply_agent_update(call(
         "2",
         acp::ToolKind::Edit,
         &root.join("Sources/Acme.md"),
+    ));
+    s.apply_agent_update(call(
+        "2b",
+        acp::ToolKind::Search,
+        &root.join("Inbox/Todo.md"),
     ));
     assert!(s.web_reads(ExposureKey::Panel).is_empty());
     s.apply_agent_update(call(
@@ -492,7 +513,27 @@ fn the_agents_own_read_tools_count_by_their_locations() {
                 .locations(vec![acp::ToolCallLocation::new(root.join("Sources"))]),
         ),
     ));
-    assert_eq!(s.web_reads(ExposureKey::Panel).len(), 2);
+    assert_eq!(paths(&s), ["Sources/Acme.md", "Sources/Beta.md"]);
+    // Another folder, with a clipping marked by its properties alone.
+    s.apply_agent_update(call("5", acp::ToolKind::Search, &root.join("Inbox")));
+    assert_eq!(paths(&s)[2..], ["Inbox/Clip.md"]);
+    // The whole vault: every web note (each once).
+    s.apply_agent_update(call("6", acp::ToolKind::Search, &root));
+    assert_eq!(paths(&s)[3..], ["Archive/Old.md", "Research/Page.md"]);
+    // No location, but its output names what it found.
+    s.web_start_afresh(ExposureKey::Panel);
+    s.apply_agent_update(acp::SessionUpdate::ToolCall(
+        acp::ToolCall::new("7", "grep").kind(acp::ToolKind::Search),
+    ));
+    s.apply_agent_update(acp::SessionUpdate::ToolCallUpdate(
+        acp::ToolCallUpdate::new(
+            "7",
+            acp::ToolCallUpdateFields::new().content(vec![acp::ToolCallContent::from(
+                "Plan.md:1: # Plan\nArchive/Old.md:9: prices\n",
+            )]),
+        ),
+    ));
+    assert_eq!(paths(&s), ["Archive/Old.md"]);
     assert!(s.web_reads(ExposureKey::Terminal).is_empty());
 }
 
