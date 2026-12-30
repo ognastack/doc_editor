@@ -14,3 +14,6 @@
 
 ## 2026-12-30T14:32Z release (manual)
 - v0.10.0-nightly.20261230 not published: macOS ARM64 got no GitHub runner twice (capacity). Linux and Windows built. The user chose to wait for the 4:13 am nightly.
+
+## 2026-12-30T15:18Z setup test A
+- concurrency test A
