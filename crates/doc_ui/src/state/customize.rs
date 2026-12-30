@@ -1626,6 +1626,32 @@ mod tests {
         );
     }
 
+    /// Text too faint to read is drawn in Classic's colours, but its row shows the colour
+    /// the file sets, with a warning, so it can be fixed there.
+    #[test]
+    fn a_faint_texts_row_shows_the_files_colour_and_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("themes/faint.toml"),
+            "name = \"Faint\"\n[text]\nbase = \"#202020\"\n",
+        );
+        let mut s = state(&dir);
+        s.select_theme("user:faint");
+        s.open_customize();
+        let drawn = s
+            .look
+            .registry
+            .resolve("user:faint", &[], true, &doc_theme::Prefs::default())
+            .0;
+        assert_ne!(drawn.text.base, Rgba::hex(0x202020), "drawn readable");
+        let r = row(&s, "text.base");
+        assert_eq!(r.color, Some(Rgba::hex(0x202020)));
+        assert!(
+            r.warning.as_deref().is_some_and(|w| w.contains("4.5:1")),
+            "{r:?}"
+        );
+    }
+
     #[test]
     fn a_search_looks_in_every_group_and_steps_follow_the_scale() {
         let dir = tempfile::tempdir().unwrap();

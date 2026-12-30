@@ -226,6 +226,9 @@ pub struct ThemeRegistry {
     vault_present: bool,
     /// The vault the last load read from: a last good version never crosses to another one.
     loaded_vault: Option<PathBuf>,
+    /// Each file's version as last read (or kept), by path: what a broken file falls back to.
+    /// Apart from what is drawn, which Customize's preview of unsaved edits may replace.
+    last_read: HashMap<PathBuf, ThemeDoc>,
 }
 
 impl Default for ThemeRegistry {
@@ -256,6 +259,7 @@ impl ThemeRegistry {
             plugin_themes: HashMap::new(),
             vault_present: false,
             loaded_vault: None,
+            last_read: HashMap::new(),
         }
     }
 
@@ -265,14 +269,19 @@ impl ThemeRegistry {
     /// vault's theme. The vault's theme is read only when [`ThemeSources::vault_allowed`].
     pub fn load(&mut self, sources: &ThemeSources) {
         if self.loaded_vault != sources.vault_root {
+            if let Some(path) = self
+                .themes
+                .iter()
+                .find(|e| e.source == ThemeSource::Vault)
+                .and_then(|e| e.path.clone())
+            {
+                self.last_read.remove(&path);
+            }
             self.themes.retain(|e| e.source != ThemeSource::Vault);
             self.loaded_vault = sources.vault_root.clone();
         }
-        let old: HashMap<PathBuf, ThemeEntry> = self
-            .themes
-            .drain(..)
-            .filter_map(|e| e.path.clone().map(|p| (p, e)))
-            .collect();
+        let old = std::mem::take(&mut self.last_read);
+        self.themes.clear();
         let mut themes = builtins();
         if let Some(dir) = &sources.themes_dir {
             for file in list_theme_files(dir) {
@@ -292,11 +301,14 @@ impl ThemeRegistry {
                 &old,
             ));
         }
+        for e in &themes {
+            if let Some(path) = &e.path {
+                self.last_read.insert(path.clone(), e.doc.clone());
+            }
+        }
         self.themes = themes;
         self.add_plugin_entries();
 
-        let old_styles: HashMap<PathBuf, StyleEntry> =
-            self.styles.drain(..).map(|s| (s.path.clone(), s)).collect();
         self.styles = sources
             .styles_dir
             .as_deref()
@@ -306,8 +318,9 @@ impl ThemeRegistry {
             .map(|file| {
                 let shown = shown_path(&file.path);
                 let (doc, problems) = read_doc(&file, &shown);
-                let prev = old_styles.get(&file.path).map(|p| &p.doc);
+                let prev = old.get(&file.path);
                 let (doc, problems) = keep_last_good(doc, problems, prev, &file, &shown);
+                self.last_read.insert(file.path.clone(), doc.clone());
                 StyleEntry {
                     id: file.stem,
                     doc,
@@ -543,18 +556,31 @@ impl ThemeRegistry {
         dark: bool,
         prefs: &Prefs,
     ) -> (Tokens, Vec<Diagnostic>) {
-        let (tokens, problems) = self.resolve_raw(id, styles, dark, prefs);
+        let (tokens, problems) = self.resolve_with(id, styles, dark, prefs, true);
         (tokens.densified(), problems)
     }
 
-    /// As [`resolve`](Self::resolve), without density applied: the values as the theme's
-    /// files set them, for Customize, which shows them and writes them back.
+    /// As [`resolve`](Self::resolve), with the values as the theme's files set them, for
+    /// Customize, which shows them and writes them back: no density applied, and text kept
+    /// as set even when too faint to read (Customize warns on it; the theme drawn uses
+    /// Classic's text then).
     pub fn resolve_raw(
         &self,
         id: &str,
         styles: &[String],
         dark: bool,
         prefs: &Prefs,
+    ) -> (Tokens, Vec<Diagnostic>) {
+        self.resolve_with(id, styles, dark, prefs, false)
+    }
+
+    fn resolve_with(
+        &self,
+        id: &str,
+        styles: &[String],
+        dark: bool,
+        prefs: &Prefs,
+        keep_readable: bool,
     ) -> (Tokens, Vec<Diagnostic>) {
         let mut problems = Vec::new();
         let leaf = match self.get(id) {
@@ -580,7 +606,8 @@ impl ThemeRegistry {
         let (mut tokens, resolve_problems) = resolve_raw(&docs, &snippets, dark, prefs);
         problems.extend(resolve_problems);
         // A theme from a file (or snippets over a built-in one) keeps its text readable.
-        if (leaf.source != ThemeSource::BuiltIn || !snippets.is_empty())
+        if keep_readable
+            && (leaf.source != ThemeSource::BuiltIn || !snippets.is_empty())
             && let Some(why) = keep_text_readable(&mut tokens)
         {
             let file = if leaf.source == ThemeSource::BuiltIn {
@@ -656,7 +683,8 @@ pub fn plugin_theme_tokens(t: &Tokens, id: &str, revision: u64) -> doc_plugin_ap
         palette.insert(name.to_owned(), hex(c));
     });
     let mut radius = std::collections::BTreeMap::new();
-    for (name, v) in RADIUS_NAMES.iter().zip([
+    // One value per name: a name added to the scale without its value here doesn't build.
+    let radii: [f32; RADIUS_NAMES.len()] = [
         t.radius.none,
         t.radius.xs,
         t.radius.sm,
@@ -665,7 +693,8 @@ pub fn plugin_theme_tokens(t: &Tokens, id: &str, revision: u64) -> doc_plugin_ap
         t.radius.xl,
         t.radius.xxl,
         t.radius.full,
-    ]) {
+    ];
+    for (name, v) in RADIUS_NAMES.iter().zip(radii) {
         radius.insert((*name).to_owned(), v);
     }
     let space = SPACE_NAMES
@@ -801,11 +830,11 @@ fn entry_from_file(
     id: String,
     source: ThemeSource,
     file: ThemeFile,
-    old: &HashMap<PathBuf, ThemeEntry>,
+    old: &HashMap<PathBuf, ThemeDoc>,
 ) -> ThemeEntry {
     let shown = shown_path(&file.path);
     let (doc, problems) = read_doc(&file, &shown);
-    let prev = old.get(&file.path).map(|e| &e.doc);
+    let prev = old.get(&file.path);
     let (doc, problems) = keep_last_good(doc, problems, prev, &file, &shown);
     ThemeEntry {
         id,
@@ -1583,6 +1612,33 @@ mod tests {
         let (doc, problems) = parse(&snippet_template("a\"\nb"), "t");
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(doc.name.as_deref(), Some("a\" b"));
+    }
+
+    /// Customize's preview of unsaved edits is never what a broken file falls back to: the
+    /// last version read from the file is.
+    #[test]
+    fn a_broken_file_falls_back_to_what_was_read_not_a_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("themes/t.toml");
+        write(path.clone(), "name = \"T\"\n[row]\nradius = 11\n");
+        let mut reg = ThemeRegistry::new();
+        reg.load(&sources(dir.path()));
+        let (preview, _) = parse("name = \"T\"\n[row]\nradius = 3\n", "t.toml");
+        reg.preview_doc("user:t", preview);
+        assert_eq!(
+            reg.resolve("user:t", &[], true, &Prefs::default())
+                .0
+                .row
+                .radius,
+            3.0
+        );
+        write(path.clone(), "name = \"T\"\n[row\n");
+        reg.load(&sources(dir.path()));
+        let (t, _) = reg.resolve("user:t", &[], true, &Prefs::default());
+        assert_eq!(
+            t.row.radius, 11.0,
+            "the file's last version, not the preview"
+        );
     }
 
     #[test]
