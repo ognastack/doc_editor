@@ -318,6 +318,29 @@ pub fn save_theme_file(path: &Path, text: &str, vault_root: Option<&Path>) -> Re
             return Err("it isn't a regular file".into());
         }
     }
+    check_in_vault(path, vault_root)?;
+    crate::vault::atomic_write(path, text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Writes `text` as a new theme file at `path`, beside the one it copies, with the checks of
+/// [`save_theme_file`]: a vault's (`vault_root` given) only inside the vault. Nothing at
+/// `path` is written over, a link included; its folder must exist.
+pub fn create_theme_copy(path: &Path, text: &str, vault_root: Option<&Path>) -> Result<(), String> {
+    if text.len() as u64 > MAX_THEME_FILE_BYTES {
+        return Err(too_big(text.len() as u64));
+    }
+    check_in_vault(path, vault_root)?;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut f, text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// For a vault's theme file (`vault_root` given): its folder is no link, and is under the
+/// vault's root once every link is followed.
+fn check_in_vault(path: &Path, vault_root: Option<&Path>) -> Result<(), String> {
     if let Some(root) = vault_root {
         let outside = || "it isn't inside the vault".to_owned();
         let dir = path.parent().ok_or_else(outside)?;
@@ -330,7 +353,7 @@ pub fn save_theme_file(path: &Path, text: &str, vault_root: Option<&Path>) -> Re
             return Err(outside());
         }
     }
-    crate::vault::atomic_write(path, text.as_bytes()).map_err(|e| e.to_string())
+    Ok(())
 }
 
 /// How long theme files must be quiet before a change is reported: an editor's save is often

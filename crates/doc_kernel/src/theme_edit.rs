@@ -434,6 +434,22 @@ impl ThemeEditSession {
         true
     }
 
+    /// Keeps the edits that can't be written (a conflict, a failed write) as a copy beside
+    /// the file, `.<name> (unsaved <stamp>).toml`: hidden, so it is no theme of its own, and
+    /// with the checks of a write (a vault's theme's copy stays in the vault). Its path.
+    pub fn save_copy(&self, stamp: &str) -> Result<PathBuf, String> {
+        let stem = self
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "theme".into());
+        let copy = self
+            .path
+            .with_file_name(format!(".{stem} (unsaved {stamp}).toml"));
+        doc_storage::themes::create_theme_copy(&copy, &self.text, self.vault_root.as_deref())?;
+        Ok(copy)
+    }
+
     /// Makes the waiting write due now (quitting, tests and scenes, which can't wait).
     pub fn make_save_due(&mut self) {
         if self.unsaved() {
@@ -634,6 +650,67 @@ mod tests {
             Flushed::Saved
         );
         assert!(s.failure().is_none());
+    }
+
+    /// Edits that can't be written are kept as a hidden copy beside the file, which no list
+    /// of themes takes for a theme.
+    #[test]
+    fn edits_that_cant_be_written_are_kept_as_a_hidden_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = on_disk(&dir);
+        s.set(Scope::Shared, "row.radius", "4").unwrap();
+        std::fs::write(&s.path, "name = \"Theirs\"\n").unwrap();
+        assert_eq!(s.flush(), Flushed::Conflict);
+        let copy = s.save_copy("2026-12-29 2200").unwrap();
+        assert_eq!(
+            copy.file_name().unwrap(),
+            ".mine (unsaved 2026-12-29 2200).toml"
+        );
+        assert!(
+            std::fs::read_to_string(&copy)
+                .unwrap()
+                .contains("radius = 4")
+        );
+        assert!(
+            s.save_copy("2026-12-29 2200").is_err(),
+            "never written over"
+        );
+        let listed: Vec<String> = doc_storage::themes::list_theme_files(dir.path())
+            .into_iter()
+            .map(|f| f.stem)
+            .collect();
+        assert_eq!(listed, ["mine"]);
+    }
+
+    /// A vault's theme in a folder that links out of the vault: neither the file nor its
+    /// copy is written there.
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_themes_copy_stays_in_the_vault() {
+        let vault = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("theme.toml"), FILE).unwrap();
+        std::os::unix::fs::symlink(outside.path(), vault.path().join(".doc-editor")).unwrap();
+        let mut s = ThemeEditSession::new(
+            EditTarget::Theme("vault".into()),
+            vault.path().join(".doc-editor/theme.toml"),
+            ".doc-editor/theme.toml".into(),
+            FILE.into(),
+        );
+        s.vault_root = Some(vault.path().to_path_buf());
+        s.set(Scope::Shared, "row.radius", "4").unwrap();
+        s.make_save_due();
+        assert!(matches!(s.flush(), Flushed::Failed { .. }));
+        assert!(s.save_copy("2026-12-29 2200").is_err());
+        let names: Vec<_> = std::fs::read_dir(outside.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["theme.toml"]);
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("theme.toml")).unwrap(),
+            FILE
+        );
     }
 
     #[test]

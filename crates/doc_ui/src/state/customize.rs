@@ -375,7 +375,7 @@ impl AppState {
         if self.customize.snippet.as_deref() == id {
             return;
         }
-        self.customize_flush();
+        self.customize_flush_now();
         self.customize.snippet = id.map(str::to_owned);
         self.customize.group = None;
         self.customize.drafts.clear();
@@ -420,8 +420,10 @@ impl AppState {
             (Editable::File(p), Target::Theme(id)) => (p, EditTarget::Theme(id.clone())),
             (Editable::File(p), Target::Snippet(id)) => (p, EditTarget::Snippet(id.clone())),
             _ => {
-                self.customize_flush();
-                self.customize.session = None;
+                if self.customize.session.is_some() {
+                    self.customize_flush_now();
+                    self.customize.session = None;
+                }
                 return;
             }
         };
@@ -433,7 +435,8 @@ impl AppState {
         {
             return;
         }
-        self.customize_flush();
+        // What can't be written is kept as a copy: the session it was in goes.
+        self.customize_flush_now();
         self.customize.drafts.clear();
         self.customize.errors.clear();
         // A vault's theme is written only inside the vault.
@@ -542,23 +545,16 @@ impl AppState {
             return;
         }
         let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
-        let stem = session
-            .path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "theme".into());
-        let copy = session
-            .path
-            .with_file_name(format!("{stem} (unsaved {stamp}).toml"));
-        match doc_storage::themes::create_theme_file(&copy, session.text()) {
-            Ok(()) => self.set_status(format!(
+        match session.save_copy(&stamp) {
+            Ok(copy) => self.set_status(format!(
                 "Your theme edits are saved as {}",
                 shown_path(&copy)
             )),
-            Err(e) => eprintln!(
-                "doc-editor: could not save theme edits as {}: {e}",
-                copy.display()
-            ),
+            Err(e) => {
+                let msg = format!("Couldn't keep your edits to {}: {e}", session.shown);
+                eprintln!("doc-editor: {msg}");
+                self.set_status(msg);
+            }
         }
     }
 
@@ -1595,6 +1591,38 @@ mod tests {
             s.theme().t.field.height,
             (29.0f32 * 0.8).round(),
             "drawn compact"
+        );
+    }
+
+    /// Switching away from a theme whose edits can't be written (here a folder stands where
+    /// its file was) keeps them as a copy: they aren't lost with the session.
+    #[test]
+    fn edits_that_cant_be_written_survive_a_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = mine(&dir);
+        s.customize_set("row.radius", "4").unwrap();
+        let file = dir.path().join("themes/mine.toml");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        s.select_theme(doc_theme::CLASSIC_ID);
+        s.sync_customize();
+        assert!(s.customize.session.is_none(), "Classic isn't edited itself");
+        let copies: Vec<String> = std::fs::read_dir(dir.path().join("themes"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".mine (unsaved "))
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let copy = std::fs::read_to_string(dir.path().join("themes").join(&copies[0])).unwrap();
+        assert!(copy.contains("radius = 4"), "{copy}");
+        // And no new theme is listed.
+        s.reload_themes();
+        assert!(
+            s.look
+                .registry
+                .themes()
+                .iter()
+                .all(|t| !t.id.contains("unsaved"))
         );
     }
 
