@@ -1578,11 +1578,13 @@ body: Custom block here
         );
     }
 
-    /// Thousands of HTML blocks between tasks are prepared in linear time.
+    /// Tens of thousands of HTML blocks between tasks are prepared in linear time. The
+    /// input is sized so a quadratic pass would blow far past the limit, while slow CI
+    /// runners (debug builds on macOS run about twice as slow as Linux) stay well inside it.
     #[test]
     fn many_html_blocks_prepare_quickly() {
         let mut src = String::new();
-        while src.len() < 5_000_000 {
+        while src.len() < 1_500_000 {
             src.push_str("- [ ] task\n\n<!-- c -->\n\n");
         }
         let started = std::time::Instant::now();
