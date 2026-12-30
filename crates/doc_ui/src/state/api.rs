@@ -431,7 +431,8 @@ impl AppState {
                     "unsaved": k.buffers.position_by_path(&rel).is_some_and(|i| k.buffers.buffers[i].dirty),
                     "tags": k.index.tags_for(&rel),
                     "properties": k.index.frontmatter_for(&rel),
-                    "provenance": self.read_provenance(&rel, &content),
+                    // The whole note's: a part has no front matter of its own.
+                    "provenance": self.read_provenance(&rel, &whole),
                     "content": content,
                     "embeds": embeds,
                 });
