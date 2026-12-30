@@ -9,6 +9,7 @@ branch so the cycle survives a fresh container.
 - `log.sh`: appends an entry to `digest_log.md` and pushes it (retries on concurrent pushes).
 - `digest_log.md`: what each stage did, newest last. Stages read it for context.
 - `agent_safety_rules.md`: the standing rules every sub-agent follows.
+- `retro/`: the retro's proposed stage changes, one file per week.
 
 This branch never merges into main.
 

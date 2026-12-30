@@ -8,7 +8,7 @@ REPO=/home/user/doc_editor
 URL=https://github.com/ognastack/doc_editor
 B=claude/cycle-state
 
-mkdir -p /home/user/doc_editor_files/target
+mkdir -p /home/user/doc_editor_files/target /home/user/cycle_work
 
 if [ ! -d "$REPO/.git" ]; then
   git clone -q "$URL" "$REPO"
@@ -31,4 +31,4 @@ if ! rustup target list --toolchain 1.99.1 --installed | grep -q '^wasm32-unknow
   rustup target add --toolchain 1.99.1 wasm32-unknown-unknown
 fi
 
-echo "ready: repo $REPO, state $STATE (log: $STATE/digest_log.md, rules: $STATE/agent_safety_rules.md)"
+echo "ready: repo $REPO, state $STATE (log: $STATE/digest_log.md, rules: $STATE/agent_safety_rules.md), work files: /home/user/cycle_work"
