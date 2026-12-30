@@ -332,8 +332,11 @@ fn tool_content(entry: &mut ToolEntry, content: &[acp::ToolCallContent]) {
 }
 
 impl Transcript {
+    /// Start a new conversation: no items, and no secrets (the tokens they were are taken
+    /// back with the session; the next session adds its own).
     pub fn clear(&mut self) {
         self.items.clear();
+        self.secrets.clear();
     }
 
     pub fn push_user(&mut self, text: impl Into<String>, context: Vec<String>) {
@@ -370,14 +373,38 @@ impl Transcript {
         self.secrets.push(secret);
     }
 
-    /// Redact the last item and the tool call `tool` (what an update changed).
-    fn scrub_changed(&mut self, tool: Option<&str>) {
+    /// The streamed text of the last item (a message or a thought), which chunks extend.
+    fn streamed_text(&mut self) -> Option<&mut String> {
+        match self.items.last_mut()? {
+            TranscriptItem::Agent { text } | TranscriptItem::Thought { text } => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Redact the last item and the tool call `tool` (what an update changed). When the last
+    /// item is the streamed text it was, `extended_from` bytes long before, only what was
+    /// added is looked at, with enough before it to find a secret split over the join: the
+    /// text before that has no secret left, so a long message costs as much as its chunks.
+    fn scrub_changed(&mut self, tool: Option<&str>, extended_from: Option<usize>) {
         if self.secrets.is_empty() {
             return;
         }
         let secrets = std::mem::take(&mut self.secrets);
-        if let Some(last) = self.items.last_mut() {
-            scrub(last, &secrets);
+        let longest = secrets.iter().map(String::len).max().unwrap_or(0);
+        match (extended_from, self.streamed_text()) {
+            (Some(from), Some(text)) if from <= text.len() => {
+                let mut start = from.saturating_sub(longest.saturating_sub(1));
+                while !text.is_char_boundary(start) {
+                    start -= 1;
+                }
+                let tail = text.split_off(start);
+                text.push_str(&redact(tail, &secrets));
+            }
+            _ => {
+                if let Some(last) = self.items.last_mut() {
+                    scrub(last, &secrets);
+                }
+            }
         }
         if let Some(id) = tool
             && let Some(entry) = self.tool_mut(id)
@@ -394,8 +421,24 @@ impl Transcript {
             acp::SessionUpdate::ToolCallUpdate(u) => Some(u.tool_call_id.to_string()),
             _ => None,
         };
+        // A chunk that extends the message or thought being streamed: its length before.
+        let chunk = matches!(
+            (&update, self.items.last()),
+            (
+                acp::SessionUpdate::AgentMessageChunk(_),
+                Some(TranscriptItem::Agent { .. })
+            ) | (
+                acp::SessionUpdate::AgentThoughtChunk(_),
+                Some(TranscriptItem::Thought { .. })
+            )
+        );
+        let extended_from = if chunk {
+            self.streamed_text().map(|t| t.len())
+        } else {
+            None
+        };
         self.apply(update);
-        self.scrub_changed(tool.as_deref());
+        self.scrub_changed(tool.as_deref(), extended_from);
         self.trim();
     }
 
@@ -585,7 +628,7 @@ impl Transcript {
             choices,
             resolved: None,
         }));
-        self.scrub_changed(None);
+        self.scrub_changed(None, None);
         self.trim();
     }
 
@@ -669,6 +712,70 @@ mod tests {
 
     fn text_chunk(t: &str) -> acp::ContentChunk {
         acp::ContentChunk::new(acp::ContentBlock::Text(acp::TextContent::new(t)))
+    }
+
+    /// A long message streamed in many chunks costs as much as its chunks, with every secret
+    /// kept: each is still found split over a join, at the end as in the middle.
+    #[test]
+    fn a_long_message_is_redacted_as_it_streams() {
+        let secrets: Vec<String> = (0..MAX_SECRETS)
+            .map(|i| format!("{i:02}secret{}", "x".repeat(30)))
+            .collect();
+        let mut tr = Transcript::default();
+        for secret in &secrets {
+            tr.add_secret(secret.clone());
+        }
+        // 10,000 chunks of 100 bytes: 1 MB, with a secret split over a join every 1000.
+        let chunk = "a".repeat(100);
+        let started = std::time::Instant::now();
+        let mut expected = String::new();
+        for i in 0..10_000 {
+            let mut text = chunk.clone();
+            if i % 1000 == 999 {
+                let secret = &secrets[(i / 1000) % MAX_SECRETS];
+                let (a, b) = secret.split_at(7);
+                text.push_str(a);
+                tr.apply_update(acp::SessionUpdate::AgentMessageChunk(text_chunk(&text)));
+                expected.push_str(&text[..100]);
+                expected.push_str("[redacted]");
+                text = b.to_owned();
+            } else {
+                expected.push_str(&text);
+            }
+            tr.apply_update(acp::SessionUpdate::AgentMessageChunk(text_chunk(&text)));
+        }
+        let elapsed = started.elapsed();
+        let TranscriptItem::Agent { text } = &tr.items[0] else {
+            panic!("{:?}", tr.items[0]);
+        };
+        assert_eq!(tr.items.len(), 1);
+        assert_eq!(text.len(), expected.len());
+        assert!(
+            *text == expected,
+            "every secret, and nothing else, is taken out"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(15),
+            "took {elapsed:?}: redaction should be linear"
+        );
+    }
+
+    /// A new conversation forgets the secrets of the session before (its token is taken
+    /// back); the next session adds its own.
+    #[test]
+    fn a_new_conversation_forgets_old_secrets() {
+        let mut tr = Transcript::default();
+        tr.add_secret("old-token-0123456789");
+        tr.clear();
+        tr.apply_update(acp::SessionUpdate::AgentMessageChunk(text_chunk(
+            "old-token-0123456789",
+        )));
+        assert_eq!(
+            tr.items[0],
+            TranscriptItem::Agent {
+                text: "old-token-0123456789".into()
+            }
+        );
     }
 
     /// A secret split over a message's chunks, in capitals, is taken out once they join; and

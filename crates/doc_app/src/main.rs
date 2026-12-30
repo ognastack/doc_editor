@@ -31,6 +31,8 @@ fn init() -> AppState {
     if scenes::requested() {
         // Scenes are drawn in Classic unless they pick another theme.
         s.kernel.config.appearance.theme = scenes::CLASSIC.to_owned();
+        // The same parts on any machine: no diff settles early because this one is slow.
+        doc_ui::run_diffs_in_full();
     }
     // A scene (or any headless run) never writes the user's agent activity log.
     if !scenes::requested() {

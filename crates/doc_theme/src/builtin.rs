@@ -438,7 +438,9 @@ mod tests {
     fn switches_show_when_off() {
         for (name, t) in [("modern", modern(false)), ("classic", classic(false))] {
             let track = t.fill.strong;
-            assert!(track.alpha >= 0.15, "{name}: {track:?}");
+            // The off track stands off the card it sits on, not merely isn't clear.
+            let ratio = crate::contrast(track, t.surface.raised);
+            assert!(ratio >= 1.3, "{name}: {track:?} {ratio:.2}:1");
             assert_ne!(track, t.palette.card, "{name}: white on white");
         }
     }

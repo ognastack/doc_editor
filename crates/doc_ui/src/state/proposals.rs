@@ -1032,6 +1032,7 @@ impl AppState {
             PlannedChange::Rename { .. } => None,
         };
         let asked_at = p.asked_at;
+        let because_web = p.because_web;
         let source = p.source.clone();
         let answered = match p.origin {
             ProposalOrigin::Api {
@@ -1044,7 +1045,9 @@ impl AppState {
                 let result = match &outcome {
                     Outcome::Applied => {
                         self.api_time = Some(asked_at);
+                        self.applying_after_web = because_web;
                         let result = self.api_call_from(source.clone(), &method, &params);
+                        self.applying_after_web = false;
                         self.api_time = None;
                         Some(result)
                     }
@@ -1090,7 +1093,9 @@ impl AppState {
             } => {
                 let result = match &outcome {
                     Outcome::Applied => {
+                        self.applying_after_web = because_web;
                         let result = self.agent_write_file(&path, after.as_deref().unwrap_or(""));
+                        self.applying_after_web = false;
                         if let Err(e) = &result {
                             self.set_status(format!("Not applied: {}", e.message));
                         }

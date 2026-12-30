@@ -337,8 +337,9 @@ impl AppState {
         }
         // A change from a session that read web content says so.
         if entry.is_agent_change()
-            && super::web_exposure::ExposureKey::of(&entry.source)
-                .is_some_and(|key| !self.web_reads(key).is_empty())
+            && (self.applying_after_web
+                || super::web_exposure::ExposureKey::of(&entry.source)
+                    .is_some_and(|key| !self.web_reads(key).is_empty()))
         {
             entry.after_web = true;
         }

@@ -138,6 +138,8 @@ struct Ctx {
     /// Per key, every file's value, the first file's first.
     stacks: HashMap<String, Vec<Setting>>,
     done: HashMap<String, Result<Val, String>>,
+    /// Per key worked out, which of its settings gave the value (the last that works).
+    chosen: HashMap<String, usize>,
     busy: HashSet<String>,
     /// How many values [`Self::get`] is inside.
     depth: usize,
@@ -149,6 +151,7 @@ impl Ctx {
         Ctx {
             stacks: HashMap::new(),
             done: HashMap::new(),
+            chosen: HashMap::new(),
             busy: HashSet::new(),
             depth: 0,
             diags: Vec::new(),
@@ -189,10 +192,11 @@ impl Ctx {
         } else {
             format!("{key} can't be worked out")
         });
-        for s in settings.iter().rev() {
+        for (i, s) in settings.iter().enumerate().rev() {
             match self.eval(key, &s.entry.expr) {
                 Ok(v) => {
                     result = Ok(v);
+                    self.chosen.insert(key.to_owned(), i);
                     break;
                 }
                 Err(msg) => {
@@ -319,6 +323,18 @@ pub fn resolve(
     dark: bool,
     prefs: &Prefs,
 ) -> (Tokens, Vec<Diagnostic>) {
+    let (t, diags) = resolve_raw(chain, styles, dark, prefs);
+    (t.densified(), diags)
+}
+
+/// As [`resolve`], without density applied: the values as the files set them (with
+/// `density` itself as chosen), for an editor that writes them back.
+pub fn resolve_raw(
+    chain: &[&ThemeDoc],
+    styles: &[&ThemeDoc],
+    dark: bool,
+    prefs: &Prefs,
+) -> (Tokens, Vec<Diagnostic>) {
     let mut ctx = Ctx::new();
     push_all(&mut ctx, chain, styles, dark);
     apply_prefs(&mut ctx, prefs);
@@ -365,7 +381,7 @@ pub fn resolve(
     let mut seen = HashSet::new();
     diags.retain(|d| seen.insert(d.clone()));
     sort_problems(&mut diags);
-    (t.densified(), diags)
+    (t, diags)
 }
 
 fn push_all(ctx: &mut Ctx, chain: &[&ThemeDoc], styles: &[&ThemeDoc], dark: bool) {
@@ -377,8 +393,8 @@ fn push_all(ctx: &mut Ctx, chain: &[&ThemeDoc], styles: &[&ThemeDoc], dark: bool
 }
 
 /// For every key some file (or a preference) sets, where the value it ends up with is set,
-/// with the same files as [`resolve`]: the last one that sets the key. Cheap: nothing is
-/// worked out but what the preferences scale.
+/// with the same files as [`resolve`]: the last one that sets the key with a value that works
+/// out (one that doesn't falls back to the one before it, as [`resolve`] does).
 pub fn provenance(
     chain: &[&ThemeDoc],
     styles: &[&ThemeDoc],
@@ -388,20 +404,29 @@ pub fn provenance(
     let mut ctx = Ctx::new();
     push_all(&mut ctx, chain, styles, dark);
     apply_prefs(&mut ctx, prefs);
+    let keys: Vec<String> = ctx.stacks.keys().cloned().collect();
+    for key in &keys {
+        let _ = ctx.get(key);
+    }
     ctx.stacks
-        .into_iter()
+        .iter()
         .filter_map(|(key, stack)| {
-            let last = stack.last()?;
-            let origin = match last.src {
+            // None works out: the last file's, whose problem is reported.
+            let used = ctx
+                .chosen
+                .get(key)
+                .and_then(|i| stack.get(*i))
+                .or(stack.last())?;
+            let origin = match used.src {
                 PREFS_SRC => Origin::Prefs,
                 i if i < chain.len() => Origin::Theme(i),
                 i => Origin::Snippet(i - chain.len()),
             };
             Some((
-                key,
+                key.clone(),
                 Provenance {
                     origin,
-                    expr: last.entry.expr.clone(),
+                    expr: used.entry.expr.clone(),
                 },
             ))
         })
@@ -645,6 +670,10 @@ mod tests {
         assert_eq!(p["density"].origin, Origin::Prefs);
         let light = provenance(&[classic_doc(), &mine], &[], false, &Prefs::default());
         assert_eq!(light["surface.page"].origin, Origin::Theme(0));
+        // A value that can't be worked out falls back to the file before: that one is named.
+        let broken = doc("[row]\nradius = \"radius.nope\"\n");
+        let p = provenance(&[classic_doc(), &broken], &[], true, &Prefs::default());
+        assert_eq!(p["row.radius"].origin, Origin::Theme(0));
     }
 
     #[test]

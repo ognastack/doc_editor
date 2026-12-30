@@ -88,7 +88,7 @@ pub fn classify(path: &Path) -> FileKind {
         language: Some(language),
     };
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" => FileKind::Image,
+        e if doc_markdown::embed::is_image_extension(e) => FileKind::Image,
         "csv" => FileKind::Table { tab: false },
         "tsv" | "tab" => FileKind::Table { tab: true },
         "pdf" => FileKind::Pdf,
@@ -551,6 +551,12 @@ mod tests {
     #[test]
     fn kinds_come_from_names() {
         assert_eq!(classify(Path::new("a/Chart.PNG")), FileKind::Image);
+        // Every picture the editor embeds is an image here too, and never a note.
+        for ext in doc_markdown::embed::IMAGE_EXTENSIONS {
+            let name = format!("a/Pic.{}", ext.to_uppercase());
+            assert_eq!(classify(Path::new(&name)), FileKind::Image, "{name}");
+            assert!(!doc_markdown::embed::may_name_a_note(&name), "{name}");
+        }
         assert_eq!(classify(Path::new("x.tsv")), FileKind::Table { tab: true });
         assert_eq!(
             classify(Path::new("main.rs")),

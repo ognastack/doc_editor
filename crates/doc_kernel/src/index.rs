@@ -49,9 +49,6 @@ struct NoteEntry {
     /// Hash of the indexed text: tells a real change from a re-read, and recognises the
     /// note under a new name.
     content_hash: [u8; 32],
-    /// Its headings' texts and its block IDs, in order, for links to a part of it.
-    headings: Vec<String>,
-    block_ids: Vec<String>,
 }
 
 /// A link from a note to a web page (see [`doc_markdown::parse_external_links`]).
@@ -533,16 +530,6 @@ impl VaultIndex {
         out
     }
 
-    /// The note's headings' texts, in order.
-    pub fn headings_for(&self, rel_path: &Path) -> &[String] {
-        self.notes.get(rel_path).map_or(&[], |n| &n.headings)
-    }
-
-    /// The note's block IDs (`^id`), in order.
-    pub fn block_ids_for(&self, rel_path: &Path) -> &[String] {
-        self.notes.get(rel_path).map_or(&[], |n| &n.block_ids)
-    }
-
     pub fn frontmatter_for(&self, rel_path: &Path) -> BTreeMap<String, serde_json::Value> {
         self.notes
             .get(rel_path)
@@ -787,15 +774,6 @@ impl VaultIndex {
             modified: None,
             words: doc_storage::word_and_char_count(content).0,
             content_hash: doc_storage::content_hash(content),
-            headings: doc_markdown::sections::heading_spans(content)
-                .into_iter()
-                .map(|h| h.text)
-                .filter(|t| !t.is_empty())
-                .collect(),
-            block_ids: doc_markdown::blocks::parse_block_ids(content)
-                .into_iter()
-                .map(|b| b.id)
-                .collect(),
         };
         self.notes.insert(rel_path, entry);
     }
@@ -1244,17 +1222,5 @@ mod tests {
                 .len(),
             1
         );
-    }
-
-    #[test]
-    fn headings_and_block_ids_are_indexed() {
-        let mut index = VaultIndex::default();
-        index.upsert_note(
-            "N.md".into(),
-            "# Title\n## Q3\nRose. ^q3\n\n| a |\n\n^tbl\n",
-        );
-        assert_eq!(index.headings_for(Path::new("N.md")), ["Title", "Q3"]);
-        assert_eq!(index.block_ids_for(Path::new("N.md")), ["q3", "tbl"]);
-        assert!(index.headings_for(Path::new("Nope.md")).is_empty());
     }
 }

@@ -26,6 +26,7 @@ mod edit;
 mod expr;
 mod file;
 mod glass;
+pub use glass::PageRange;
 mod group;
 pub use group::Dense;
 mod resolve;
@@ -54,7 +55,7 @@ pub use file::{
 };
 pub use resolve::{
     Corners, MAX_DEPTH, MAX_REF_DEPTH, Origin, PREFS_FILE, Prefs, Provenance, chain, provenance,
-    resolve, sort_problems,
+    resolve, resolve_raw, sort_problems,
 };
 pub use sanitize::number_range;
 pub use scale::{

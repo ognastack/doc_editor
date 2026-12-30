@@ -375,7 +375,7 @@ impl AppState {
         if self.customize.snippet.as_deref() == id {
             return;
         }
-        self.customize_flush();
+        self.customize_flush_now();
         self.customize.snippet = id.map(str::to_owned);
         self.customize.group = None;
         self.customize.drafts.clear();
@@ -420,8 +420,10 @@ impl AppState {
             (Editable::File(p), Target::Theme(id)) => (p, EditTarget::Theme(id.clone())),
             (Editable::File(p), Target::Snippet(id)) => (p, EditTarget::Snippet(id.clone())),
             _ => {
-                self.customize_flush();
-                self.customize.session = None;
+                if self.customize.session.is_some() {
+                    self.customize_flush_now();
+                    self.customize.session = None;
+                }
                 return;
             }
         };
@@ -433,7 +435,8 @@ impl AppState {
         {
             return;
         }
-        self.customize_flush();
+        // What can't be written is kept as a copy: the session it was in goes.
+        self.customize_flush_now();
         self.customize.drafts.clear();
         self.customize.errors.clear();
         // A vault's theme is written only inside the vault.
@@ -542,23 +545,16 @@ impl AppState {
             return;
         }
         let stamp = chrono::Local::now().format("%Y-%m-%d %H%M").to_string();
-        let stem = session
-            .path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "theme".into());
-        let copy = session
-            .path
-            .with_file_name(format!("{stem} (unsaved {stamp}).toml"));
-        match doc_storage::themes::create_theme_file(&copy, session.text()) {
-            Ok(()) => self.set_status(format!(
+        match session.save_copy(&stamp) {
+            Ok(copy) => self.set_status(format!(
                 "Your theme edits are saved as {}",
                 shown_path(&copy)
             )),
-            Err(e) => eprintln!(
-                "doc-editor: could not save theme edits as {}: {e}",
-                copy.display()
-            ),
+            Err(e) => {
+                let msg = format!("Couldn't keep your edits to {}: {e}", session.shown);
+                eprintln!("doc-editor: {msg}");
+                self.set_status(msg);
+            }
         }
     }
 
@@ -1022,11 +1018,9 @@ impl AppState {
             prefs_from(a)
         };
         let reg = &self.look.registry;
-        // One resolve per mode, and one look at where values come from.
-        let worked = |d: bool| -> Tokens {
-            let (t, _) = reg.resolve(&theme_id, &styles, d, &prefs);
-            t.densified()
-        };
+        // One resolve per mode, and one look at where values come from. Without density
+        // applied: a row shows, and steps, the number the file has.
+        let worked = |d: bool| -> Tokens { reg.resolve_raw(&theme_id, &styles, d, &prefs).0 };
         let mut shown = worked(dark);
         let mut other = worked(!dark);
         let prov = reg.provenance(&theme_id, &styles, dark, &prefs);
@@ -1570,6 +1564,91 @@ mod tests {
         assert!(
             text.contains("radius = 4"),
             "the edit made before is kept: {text}"
+        );
+    }
+
+    /// Under Compact (or Comfortable) density the rows show and step the number the file
+    /// has, not the one density scaled it to, and the theme drawn is still densified.
+    #[test]
+    fn steps_under_a_density_start_from_the_files_number() {
+        use doc_storage::config::DensityChoice;
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("themes/mine.toml"),
+            "name = \"Mine\"\n[field]\nheight = 28\n",
+        );
+        let mut s = state(&dir);
+        s.select_theme("user:mine");
+        s.set_density(Some(DensityChoice::Compact));
+        s.open_customize();
+        assert_eq!(row(&s, "field.height").number, Some(28.0));
+        s.customize_step("field.height", 1);
+        s.customize_flush();
+        let text = std::fs::read_to_string(dir.path().join("themes/mine.toml")).unwrap();
+        assert!(text.contains("height = 29"), "{text}");
+        assert_eq!(row(&s, "field.height").number, Some(29.0), "it grew");
+        assert_eq!(
+            s.theme().t.field.height,
+            (29.0f32 * 0.8).round(),
+            "drawn compact"
+        );
+    }
+
+    /// Switching away from a theme whose edits can't be written (here a folder stands where
+    /// its file was) keeps them as a copy: they aren't lost with the session.
+    #[test]
+    fn edits_that_cant_be_written_survive_a_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = mine(&dir);
+        s.customize_set("row.radius", "4").unwrap();
+        let file = dir.path().join("themes/mine.toml");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        s.select_theme(doc_theme::CLASSIC_ID);
+        s.sync_customize();
+        assert!(s.customize.session.is_none(), "Classic isn't edited itself");
+        let copies: Vec<String> = std::fs::read_dir(dir.path().join("themes"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".mine (unsaved "))
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let copy = std::fs::read_to_string(dir.path().join("themes").join(&copies[0])).unwrap();
+        assert!(copy.contains("radius = 4"), "{copy}");
+        // And no new theme is listed.
+        s.reload_themes();
+        assert!(
+            s.look
+                .registry
+                .themes()
+                .iter()
+                .all(|t| !t.id.contains("unsaved"))
+        );
+    }
+
+    /// Text too faint to read is drawn in Classic's colours, but its row shows the colour
+    /// the file sets, with a warning, so it can be fixed there.
+    #[test]
+    fn a_faint_texts_row_shows_the_files_colour_and_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("themes/faint.toml"),
+            "name = \"Faint\"\n[text]\nbase = \"#202020\"\n",
+        );
+        let mut s = state(&dir);
+        s.select_theme("user:faint");
+        s.open_customize();
+        let drawn = s
+            .look
+            .registry
+            .resolve("user:faint", &[], true, &doc_theme::Prefs::default())
+            .0;
+        assert_ne!(drawn.text.base, Rgba::hex(0x202020), "drawn readable");
+        let r = row(&s, "text.base");
+        assert_eq!(r.color, Some(Rgba::hex(0x202020)));
+        assert!(
+            r.warning.as_deref().is_some_and(|w| w.contains("4.5:1")),
+            "{r:?}"
         );
     }
 

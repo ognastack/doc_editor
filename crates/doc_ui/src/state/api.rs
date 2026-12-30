@@ -370,7 +370,8 @@ impl AppState {
                 notes.sort();
                 let total = notes.len();
                 notes.truncate(limit);
-                json!({ "notes": notes.iter().map(|n| self.note_summary(n)).collect::<Vec<_>>(), "total": total })
+                let web = k.web_notes();
+                json!({ "notes": notes.iter().map(|n| self.note_summary(n, &web)).collect::<Vec<_>>(), "total": total })
             }
             "note.read" => {
                 // `Note#Heading`, `Note#^id`: that part's text; the hash stays the note's.
@@ -386,25 +387,29 @@ impl AppState {
                     sub => {
                         let (text, _, start, end) =
                             k.note_part_of(&rel, &whole, sub).map_err(api_error)?;
-                        let kind = match sub {
-                            doc_markdown::embed::Subpath::Block(_) => "block",
-                            _ => "heading",
-                        };
                         (
                             text,
-                            json!({"kind": kind, "start_line": start, "end_line": end}),
+                            json!({"kind": sub.kind(), "start_line": start, "end_line": end}),
                         )
                     }
                 };
-                // Embeds are listed, not expanded: read each for its text. One clipped from
-                // the web is marked, as link targets are (its text isn't in the answer).
+                // Embeds are listed, not expanded: read each for its text. Only those drawn
+                // as cards (a note's embed on a line of its own); one among other text stays
+                // a link. One clipped from the web is marked, as link targets are (its text
+                // isn't in the answer).
                 let web = k.web_notes();
-                let embeds: Vec<Value> = doc_markdown::parse_wikilinks(&content)
+                let body = match &subpath {
+                    doc_markdown::embed::Subpath::Whole => {
+                        doc_markdown::frontmatter_end_offset(&content)
+                    }
+                    _ => 0,
+                };
+                let embeds: Vec<Value> = doc_markdown::embed::find_block_embeds(&content, body)
                     .into_iter()
+                    .map(|b| b.link)
                     .filter(|l| {
-                        l.is_embed
-                            && (doc_markdown::embed::names_a_note(&l.target)
-                                || k.index.resolve_wikilink(&l.target).is_some())
+                        doc_markdown::embed::names_a_note(&l.target)
+                            || k.index.resolve_wikilink(&l.target).is_some()
                     })
                     .map(|l| {
                         let path = if l.target.trim().is_empty() {
@@ -431,7 +436,8 @@ impl AppState {
                     "unsaved": k.buffers.position_by_path(&rel).is_some_and(|i| k.buffers.buffers[i].dirty),
                     "tags": k.index.tags_for(&rel),
                     "properties": k.index.frontmatter_for(&rel),
-                    "provenance": self.read_provenance(&rel, &content),
+                    // The whole note's: a part has no front matter of its own.
+                    "provenance": self.read_provenance(&rel, &whole),
                     "content": content,
                     "embeds": embeds,
                 });
@@ -644,7 +650,8 @@ impl AppState {
                     .take(limit)
                     .map(|i| i.rel_path)
                     .collect();
-                json!({ "notes": notes.iter().map(|n| self.note_summary(n)).collect::<Vec<_>>() })
+                let web = k.web_notes();
+                json!({ "notes": notes.iter().map(|n| self.note_summary(n, &web)).collect::<Vec<_>>() })
             }
             "tags.list" => {
                 json!({ "tags": k.index.all_tags().into_iter().map(|(tag, count)| json!({ "tag": tag, "notes": count })).collect::<Vec<_>>() })
@@ -653,7 +660,8 @@ impl AppState {
                 let tag = p.str("tag")?.trim().trim_start_matches('#').to_lowercase();
                 let mut notes = k.index.notes_with_tag(&tag);
                 notes.sort();
-                json!({ "tag": tag, "notes": notes.iter().map(|n| self.note_summary(n)).collect::<Vec<_>>() })
+                let web = k.web_notes();
+                json!({ "tag": tag, "notes": notes.iter().map(|n| self.note_summary(n, &web)).collect::<Vec<_>>() })
             }
             "templates.list" => {
                 json!({ "templates": k.list_templates().iter().map(|t| normalize_slash_path(t)).collect::<Vec<_>>() })
@@ -742,14 +750,15 @@ impl AppState {
         self.kernel.resolve_note_ref(p.str(key)?).map_err(api_error)
     }
 
-    fn note_summary(&self, rel: &Path) -> Value {
+    /// A note as lists name it; `web` is the vault's web notes, taken once per answer.
+    fn note_summary(&self, rel: &Path, web: &HashMap<PathBuf, doc_kernel::WebOrigin>) -> Value {
         let mut summary = json!({
             "path": normalize_slash_path(rel),
             "title": doc_storage::note_title(rel),
             "link": self.kernel.note_link(rel, None, None).ok(),
         });
         // Clipped from the web: said, as its text isn't in the answer.
-        if self.kernel.web_notes().contains_key(rel) {
+        if web.contains_key(rel) {
             summary["web"] = json!(true);
         }
         summary
@@ -1367,6 +1376,26 @@ mod tests {
         );
         // The host's own text is the vault's: the embedded page's text isn't in the answer.
         assert_eq!(host["provenance"]["kind"], "vault");
+    }
+
+    /// `embeds` lists the cards a note draws: an embed among other text, or in a list,
+    /// stays a link and isn't listed.
+    #[test]
+    fn note_read_lists_only_embeds_drawn_as_cards() {
+        let (_dir, mut s) = state_with_vault(&[
+            (
+                "Host.md",
+                "See ![[Brief]] here.\n- ![[Brief]]\n\n![[Brief#Summary]]\n",
+            ),
+            ("Brief.md", "# Brief\n## Summary\nShort.\n"),
+        ]);
+        let host = with_client(&mut s, |mut c| {
+            c.call("note.read", json!({"note": "Host"})).unwrap()
+        });
+        assert_eq!(
+            host["embeds"],
+            json!([{"target": "Brief", "subpath": "Summary", "path": "Brief.md"}])
+        );
     }
 
     #[test]

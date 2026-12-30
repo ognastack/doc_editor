@@ -38,6 +38,9 @@ fn init() -> AppState {
     let mut config = AppConfig::default();
     // Scenes are drawn in Classic unless they pick another theme.
     config.appearance.theme = super::CLASSIC.to_owned();
+    // Digests must not depend on the machine's speed: a slow runner would otherwise settle
+    // a review diff early and draw different parts.
+    doc_ui::run_diffs_in_full();
     AppState::with_config(config, Box::new(runtime))
 }
 

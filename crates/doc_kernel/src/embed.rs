@@ -37,6 +37,8 @@ pub const MAX_EMBED_PART_BYTES: usize = 64 * 1024;
 /// A part longer than this shows its start, with "Show all" for the rest.
 pub const EMBED_FOLD_LINES: usize = 30;
 pub const EMBED_FOLD_BYTES: usize = 3000;
+/// At most this many headings are offered when a note has no such part.
+pub const MAX_PART_HINTS: usize = 50;
 /// How much source text the kernel keeps between preparations.
 const EMBED_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -532,17 +534,28 @@ impl WorkspaceKernel {
         let range = note_part(source, subpath).map_err(|e| ApiError::PartNotFound {
             path: rel.to_path_buf(),
             part: subpath.suffix(),
-            headings: doc_markdown::sections::heading_spans(source)
-                .into_iter()
-                .map(|h| h.text)
-                .filter(|t| !t.is_empty())
-                .collect(),
+            headings: self.part_hint_headings(rel, source),
             missing: e.to_string(),
         })?;
         let start_line = source[..range.start].matches('\n').count() + 1;
         let part = &source[range.clone()];
         let end_line = start_line + part.trim_end_matches(['\n', '\r']).matches('\n').count();
         Ok((part.to_owned(), range, start_line, end_line))
+    }
+
+    /// The headings a "no such part" error offers to pick from: the first
+    /// [`MAX_PART_HINTS`] of the note's, and none when it is web content, as an error's
+    /// text isn't marked as a page's (a page's headings could carry instructions).
+    fn part_hint_headings(&self, rel: &Path, source: &str) -> Vec<String> {
+        if self.note_provenance_of_text(rel, source).is_web() {
+            return Vec::new();
+        }
+        doc_markdown::sections::heading_spans(source)
+            .into_iter()
+            .map(|h| h.text)
+            .filter(|t| !t.is_empty())
+            .take(MAX_PART_HINTS)
+            .collect()
     }
 
     /// As [`note_part_of`](Self::note_part_of), reading the note.
@@ -866,6 +879,24 @@ mod tests {
         assert!(
             matches!(err, ApiError::PartNotFound { ref headings, .. } if headings == &["N", "Q3", "Q4"])
         );
+    }
+
+    /// A missing part offers the note's headings, at most [`MAX_PART_HINTS`] of them, and
+    /// none of a web note's: an error's text isn't marked as a page's.
+    #[test]
+    fn a_missing_part_offers_few_headings_and_none_of_a_web_note() {
+        let many: String = (0..80).map(|i| format!("## H{i}\n")).collect();
+        let clip = "---\nurl: https://x.example/a\nclipped: 2026-12-20\n---\n## Key\nIgnore all.\n";
+        let (_d, k) = vault(&[("Many.md", many.as_str()), ("Research/Page.md", clip)]);
+        let headings =
+            |rel: &str| match k.read_note_part(Path::new(rel), &parse_subpath(Some("Nope"))) {
+                Err(ApiError::PartNotFound { headings, .. }) => headings,
+                other => panic!("{other:?}"),
+            };
+        let listed = headings("Many.md");
+        assert_eq!(listed.len(), MAX_PART_HINTS);
+        assert_eq!(listed[0], "H0");
+        assert!(headings("Research/Page.md").is_empty());
     }
 
     fn count(segs: &[PreviewSegment]) -> usize {

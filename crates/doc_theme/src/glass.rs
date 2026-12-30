@@ -2,7 +2,7 @@
 //! gradient page behind it, for contrast checks, and the opaque look a glass theme falls
 //! back to when the system asks to reduce transparency.
 
-use crate::color::Rgba;
+use crate::color::{Rgba, srgb_decode, srgb_encode};
 use crate::scale::Gradient;
 use crate::tokens::Tokens;
 use crate::visit::Slot;
@@ -44,23 +44,98 @@ fn over(c: Rgba, under: Rgba) -> Rgba {
     Rgba::linear(r, g, b, 1.0)
 }
 
-/// Every colour `layers` can leave on the opaque `base`: each layer's stops painted over what
-/// the layers under it can show (and what shows where the layer is clear). A blur only
-/// averages them, so what the page shows lies between these. At most `cap` colours.
-fn samples(base: Rgba, layers: &[Gradient], cap: usize) -> Vec<Rgba> {
-    let mut out = vec![base];
-    for layer in layers {
-        let mut next = out.clone();
-        for under in &out {
-            for (_, c) in &layer.stops {
-                next.push(over(*c, *under));
-            }
+/// What the page behind glass can show, for the darkest and the brightest a surface over it
+/// reads as. Painting a colour over another moves each channel (sRGB-encoded, the space
+/// windows blend in) one way for every colour under it: a colour no channel of which is
+/// above another's paints, under anything, no lighter than it. So only the colours with no
+/// darker one (each channel at most) can give the darkest, and only those with no brighter
+/// one the brightest: kept layer by layer, they give both exactly however many layers and
+/// stops there are. A blur only averages colours, which then lie between.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageRange {
+    /// The colours with none darker in every channel, sRGB-encoded.
+    low: Vec<[f32; 3]>,
+    /// The colours with none brighter in every channel, sRGB-encoded.
+    high: Vec<[f32; 3]>,
+}
+
+/// At most so many colours are kept on each side; past it, the side is one colour with each
+/// channel at its extreme, which no page colour passes (a bound, not a colour shown).
+const MAX_FRONT: usize = 256;
+
+/// The colours of `colours` that no other one is below (`low`) or above in every channel.
+fn front(colours: Vec<[f32; 3]>, low: bool) -> Vec<[f32; 3]> {
+    let beyond = |a: &[f32; 3], b: &[f32; 3]| {
+        // `b` is at least as dark (or bright) as `a` in every channel, and not the same.
+        a != b && (0..3).all(|i| if low { b[i] <= a[i] } else { b[i] >= a[i] })
+    };
+    let mut out: Vec<[f32; 3]> = Vec::new();
+    for c in &colours {
+        if !colours.iter().any(|o| beyond(c, o)) && !out.contains(c) {
+            out.push(*c);
         }
-        next.dedup();
-        next.truncate(cap);
-        out = next;
+    }
+    if out.len() > MAX_FRONT {
+        let pick = |i: usize| {
+            let it = out.iter().map(|c| c[i]);
+            if low {
+                it.fold(f32::INFINITY, f32::min)
+            } else {
+                it.fold(f32::NEG_INFINITY, f32::max)
+            }
+        };
+        return vec![[pick(0), pick(1), pick(2)]];
     }
     out
+}
+
+fn encoded(c: Rgba) -> ([f32; 3], f32) {
+    let [r, g, b, a] = c.to_linear();
+    ([r, g, b].map(srgb_encode), a)
+}
+
+fn decoded(c: [f32; 3]) -> Rgba {
+    let [r, g, b] = c.map(srgb_decode);
+    Rgba::linear(r, g, b, 1.0)
+}
+
+impl PageRange {
+    /// `layers` painted over the opaque `base`, each stop over anything the layers under it
+    /// can show (and those showing where the layer is clear).
+    fn of(base: Rgba, layers: &[Gradient]) -> PageRange {
+        let start = encoded(base).0;
+        let (mut low, mut high) = (vec![start], vec![start]);
+        let paint = |side: &[[f32; 3]], layer: &Gradient| -> Vec<[f32; 3]> {
+            let mut next = side.to_vec();
+            for (_, c) in &layer.stops {
+                let (top, a) = encoded(*c);
+                next.extend(
+                    side.iter()
+                        .map(|u| [0, 1, 2].map(|i| top[i] * a + u[i] * (1.0 - a))),
+                );
+            }
+            next
+        };
+        for layer in layers {
+            low = front(paint(&low, layer), true);
+            high = front(paint(&high, layer), false);
+        }
+        PageRange { low, high }
+    }
+
+    /// The darkest `bg` reads as over the page, and the brightest (opaque).
+    pub fn extremes_under(&self, bg: Rgba) -> (Rgba, Rgba) {
+        let pick = |side: &[[f32; 3]], darkest: bool| {
+            side.iter()
+                .map(|c| over(bg, decoded(*c)))
+                .reduce(|a, b| {
+                    let darker = b.luminance() < a.luminance();
+                    if darker == darkest { b } else { a }
+                })
+                .unwrap_or(bg)
+        };
+        (pick(&self.low, true), pick(&self.high, false))
+    }
 }
 
 impl Tokens {
@@ -71,24 +146,26 @@ impl Tokens {
         !g.page.is_empty() || g.blur > 0.0 || g.editor_blur > 0.0 || g.overlay_blur > 0.0
     }
 
-    /// The colours the page can show behind glass, its gradient's extremes: a translucent
-    /// surface reads as itself over each of these. Empty without a gradient page.
-    pub fn page_samples(&self) -> Vec<Rgba> {
+    /// What the page can show behind glass ([`PageRange`]); none without a gradient page.
+    pub fn page_range(&self) -> Option<PageRange> {
         if self.glass.page.is_empty() {
-            return Vec::new();
+            return None;
         }
         let base = over(self.panel.page, self.glass.solid.alpha(1.0));
-        samples(base, &self.glass.page, 4096)
+        Some(PageRange::of(base, &self.glass.page))
     }
 
     /// What the colour `bg` reads as where it is drawn: itself when opaque or without a
-    /// gradient page, else itself over each colour the page can show.
+    /// gradient page, else itself over the page, darkest first then brightest (everything it
+    /// reads as lies between).
     pub fn reads_as(&self, bg: Rgba) -> Vec<Rgba> {
-        let page = self.page_samples();
-        if bg.alpha >= 1.0 || page.is_empty() {
-            return vec![bg];
+        match self.page_range() {
+            Some(page) if bg.alpha < 1.0 => {
+                let (dark, bright) = page.extremes_under(bg);
+                vec![dark, bright]
+            }
+            _ => vec![bg],
         }
-        page.into_iter().map(|p| over(bg, p)).collect()
     }
 
     /// This theme as it draws when the system asks to reduce transparency: no gradient page
@@ -133,7 +210,7 @@ mod tests {
             for t in [classic(dark), modern(dark)] {
                 assert!(!t.has_glass());
                 assert_eq!(t.solidified(), t);
-                assert!(t.page_samples().is_empty());
+                assert!(t.page_range().is_none());
                 assert_eq!(t.reads_as(t.surface.editor), vec![t.surface.editor]);
             }
         }
@@ -148,9 +225,9 @@ mod tests {
             shape: GradientShape::Linear { angle: 90.0 },
             stops: vec![(0.0, Rgba::BLACK), (1.0, Rgba::WHITE)],
         }];
-        let page = t.page_samples();
-        assert!(page.contains(&Rgba::linear(0.0, 0.0, 0.0, 1.0)));
-        assert!(page.contains(&Rgba::linear(1.0, 1.0, 1.0, 1.0)));
+        let (dark, bright) = t.page_range().unwrap().extremes_under(Rgba::TRANSPARENT);
+        assert_eq!(dark, Rgba::linear(0.0, 0.0, 0.0, 1.0));
+        assert_eq!(bright, Rgba::linear(1.0, 1.0, 1.0, 1.0));
         let glass = Rgba::WHITE.alpha(0.5);
         let reads = t.reads_as(glass);
         assert!(reads.iter().all(|c| c.alpha == 1.0));

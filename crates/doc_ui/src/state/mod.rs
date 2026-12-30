@@ -267,6 +267,9 @@ pub struct AppState {
     /// The time an API create or capture is dated, while a change the user approved is
     /// applied: when it was asked for (`state::proposals`).
     pub api_time: Option<chrono::NaiveDateTime>,
+    /// While a held change that waited because its session read web content is made: its
+    /// entry says "after reading a web source" even if the session started afresh since.
+    pub(crate) applying_after_web: bool,
     /// The index's `(properties_generation, modified_generation)` that open property tables
     /// were last drawn from.
     pub tables_generation: (u64, u64, u64),
@@ -358,6 +361,7 @@ impl AppState {
             template_parent_dir: None,
             clock_override: None,
             api_time: None,
+            applying_after_web: false,
             tables_generation: (0, 0, 0),
             embeds_generation: 0,
             viewer_docs: HashMap::new(),

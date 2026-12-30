@@ -26,12 +26,31 @@ impl ContrastCheck {
 pub type Shortfall = ContrastCheck;
 
 /// The contrast of `fg` on `bg` where it is drawn: on a translucent surface over a gradient
-/// page (glass), the least it reaches over any part of the page ([`Tokens::reads_as`]).
+/// page (glass), the least it reaches over any part of the page. What the surface reads as
+/// runs from its darkest to its brightest ([`Tokens::reads_as`]), and the worst is where its
+/// luminance comes nearest the text's: an opaque `fg` is checked against that, which may lie
+/// between the two. (A translucent `fg` blends with what is under it, and is checked at the
+/// two ends.)
 pub fn contrast_in(t: &Tokens, fg: Rgba, bg: Rgba) -> f32 {
-    t.reads_as(bg)
-        .into_iter()
-        .map(|bg| contrast(fg, bg))
-        .fold(f32::INFINITY, f32::min)
+    let reads = t.reads_as(bg);
+    let ends = reads
+        .iter()
+        .map(|bg| contrast(fg, *bg))
+        .fold(f32::INFINITY, f32::min);
+    if fg.alpha < 1.0 || reads.len() < 2 {
+        return ends;
+    }
+    let lums = reads.iter().map(|c| c.luminance());
+    let (lo, hi) = lums.fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), l| {
+        (lo.min(l), hi.max(l))
+    });
+    let text = fg.luminance();
+    ends.min(ratio(text, text.clamp(lo, hi)))
+}
+
+/// The WCAG ratio of two relative luminances.
+fn ratio(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Every pair a theme must keep readable, with its ratio: primary text at least 4.5:1, and
@@ -172,6 +191,68 @@ mod tests {
                 .iter()
                 .any(|c| c.fg == "text.base" && c.bg == "surface.editor")
         );
+    }
+
+    fn glass_over(t: &mut Tokens, layers: Vec<crate::Gradient>) {
+        t.panel.page = Rgba::TRANSPARENT;
+        t.glass.solid = Rgba::BLACK;
+        t.glass.page = layers;
+        let clear = Rgba::WHITE.alpha(0.05);
+        let s = &mut t.surface;
+        for c in [
+            &mut s.base,
+            &mut s.raised,
+            &mut s.overlay,
+            &mut s.chrome,
+            &mut s.sidebar,
+            &mut s.editor,
+            &mut s.preview,
+        ] {
+            *c = clear;
+        }
+    }
+
+    fn linear(stops: Vec<(f32, Rgba)>) -> crate::Gradient {
+        crate::Gradient {
+            shape: crate::GradientShape::Linear { angle: 90.0 },
+            stops,
+        }
+    }
+
+    /// Many layers of many stops: the top one, near the text's colour, still counts.
+    #[test]
+    fn the_top_layer_of_a_deep_page_counts() {
+        let mut t = classic(true);
+        let light = |i: usize| Rgba::hex(0xc0c0c0 + i as u32 * 0x010101);
+        let mut layers: Vec<_> = (0..5)
+            .map(|_| linear((0..8).map(|i| (i as f32 / 7.0, light(i))).collect()))
+            .collect();
+        layers.push(linear(vec![(0.0, light(0)), (1.0, t.text.base)]));
+        glass_over(&mut t, layers);
+        let why = keep_text_readable(&mut t).expect("text the colour of the page");
+        assert!(why.contains("text.base"), "{why}");
+    }
+
+    /// Text halfway between a page's darkest and brightest reads worst in the middle, not
+    /// at either end.
+    #[test]
+    fn mid_grey_text_over_black_to_white_falls_short() {
+        let mut t = classic(true);
+        glass_over(
+            &mut t,
+            vec![linear(vec![(0.0, Rgba::BLACK), (1.0, Rgba::WHITE)])],
+        );
+        let grey = Rgba::hex(0x777777);
+        let ends = t
+            .reads_as(t.surface.editor)
+            .into_iter()
+            .map(|c| contrast(grey, c))
+            .fold(f32::INFINITY, f32::min);
+        assert!(ends > 2.0, "each end alone reads: {ends}");
+        let worst = contrast_in(&t, grey, t.surface.editor);
+        assert!(worst < 1.01, "{worst}");
+        t.text.base = grey;
+        assert!(keep_text_readable(&mut t).is_some());
     }
 
     #[test]

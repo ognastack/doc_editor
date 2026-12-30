@@ -95,8 +95,6 @@ pub struct ThemeEditSession {
     redo: Vec<String>,
     /// The bytes `undo` and `redo` hold.
     history_bytes: usize,
-    /// The first edit not written yet; the file is written once edits pause.
-    pending_since: Option<Instant>,
     last_edit: Option<Instant>,
     /// Bumped on every change of `text`.
     revision: u64,
@@ -123,7 +121,6 @@ impl ThemeEditSession {
             undo: Vec::new(),
             redo: Vec::new(),
             history_bytes: 0,
-            pending_since: None,
             last_edit: None,
             revision: 0,
             parsed: OnceCell::new(),
@@ -207,11 +204,6 @@ impl ThemeEditSession {
         // A failed write is tried again with this edit, once edits pause.
         if let Some(f) = &mut self.failure {
             f.retry_at = now;
-        }
-        if self.text == self.saved {
-            self.pending_since = None;
-        } else if self.pending_since.is_none() {
-            self.pending_since = Some(now);
         }
     }
 
@@ -320,9 +312,6 @@ impl ThemeEditSession {
     pub fn saved(&mut self, text: &str) {
         self.saved = text.to_owned();
         self.failure = None;
-        if self.text == self.saved {
-            self.pending_since = None;
-        }
     }
 
     /// Why the last write failed, while it waits to be tried again.
@@ -349,16 +338,24 @@ impl ThemeEditSession {
         if self.failure.as_ref().is_some_and(|f| now < f.retry_at) {
             return Flushed::Nothing;
         }
-        match read_theme_file_checked(&self.path) {
+        let text = self.text.clone();
+        let written = match read_theme_file_checked(&self.path) {
+            // Someone else's edits are the same as these: nothing to write.
+            Ok(disk) if disk == text => Ok(()),
             Ok(disk) if disk != self.saved => {
                 self.conflict = Some(disk);
                 return Flushed::Conflict;
             }
             // As read, or gone (written again).
-            _ => {}
-        }
-        let text = self.text.clone();
-        match save_theme_file(&self.path, &text, self.vault_root.as_deref()) {
+            Ok(_) => save_theme_file(&self.path, &text, self.vault_root.as_deref()),
+            Err(_) if is_gone(&self.path) => {
+                save_theme_file(&self.path, &text, self.vault_root.as_deref())
+            }
+            // There, but it can't be read (a link, too large, not allowed): it isn't
+            // written over, and the write is tried again later.
+            Err(message) => Err(message),
+        };
+        match written {
             Ok(()) => {
                 self.saved(&text);
                 Flushed::Saved
@@ -397,6 +394,12 @@ impl ThemeEditSession {
             self.conflict = None;
             return DiskChange::Same;
         }
+        if text == self.text {
+            // Saved elsewhere as edited here: these edits are written.
+            self.saved(text);
+            self.conflict = None;
+            return DiskChange::Same;
+        }
         if self.unsaved() {
             if self.conflict.as_deref() == Some(text) {
                 return DiskChange::Same;
@@ -430,8 +433,23 @@ impl ThemeEditSession {
         };
         self.saved = theirs.clone();
         self.replace(theirs);
-        self.pending_since = None;
         true
+    }
+
+    /// Keeps the edits that can't be written (a conflict, a failed write) as a copy beside
+    /// the file, `.<name> (unsaved <stamp>).toml`: hidden, so it is no theme of its own, and
+    /// with the checks of a write (a vault's theme's copy stays in the vault). Its path.
+    pub fn save_copy(&self, stamp: &str) -> Result<PathBuf, String> {
+        let stem = self
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "theme".into());
+        let copy = self
+            .path
+            .with_file_name(format!(".{stem} (unsaved {stamp}).toml"));
+        doc_storage::themes::create_theme_copy(&copy, &self.text, self.vault_root.as_deref())?;
+        Ok(copy)
     }
 
     /// Makes the waiting write due now (quitting, tests and scenes, which can't wait).
@@ -446,6 +464,11 @@ impl ThemeEditSession {
             }
         }
     }
+}
+
+/// Whether nothing is at `path` (so writing it makes it again).
+fn is_gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 #[cfg(test)]
@@ -634,6 +657,103 @@ mod tests {
             Flushed::Saved
         );
         assert!(s.failure().is_none());
+    }
+
+    /// Edits that can't be written are kept as a hidden copy beside the file, which no list
+    /// of themes takes for a theme.
+    #[test]
+    fn edits_that_cant_be_written_are_kept_as_a_hidden_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = on_disk(&dir);
+        s.set(Scope::Shared, "row.radius", "4").unwrap();
+        std::fs::write(&s.path, "name = \"Theirs\"\n").unwrap();
+        assert_eq!(s.flush(), Flushed::Conflict);
+        let copy = s.save_copy("2026-12-29 2200").unwrap();
+        assert_eq!(
+            copy.file_name().unwrap(),
+            ".mine (unsaved 2026-12-29 2200).toml"
+        );
+        assert!(
+            std::fs::read_to_string(&copy)
+                .unwrap()
+                .contains("radius = 4")
+        );
+        assert!(
+            s.save_copy("2026-12-29 2200").is_err(),
+            "never written over"
+        );
+        let listed: Vec<String> = doc_storage::themes::list_theme_files(dir.path())
+            .into_iter()
+            .map(|f| f.stem)
+            .collect();
+        assert_eq!(listed, ["mine"]);
+    }
+
+    /// A vault's theme in a folder that links out of the vault: neither the file nor its
+    /// copy is written there.
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_themes_copy_stays_in_the_vault() {
+        let vault = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("theme.toml"), FILE).unwrap();
+        std::os::unix::fs::symlink(outside.path(), vault.path().join(".doc-editor")).unwrap();
+        let mut s = ThemeEditSession::new(
+            EditTarget::Theme("vault".into()),
+            vault.path().join(".doc-editor/theme.toml"),
+            ".doc-editor/theme.toml".into(),
+            FILE.into(),
+        );
+        s.vault_root = Some(vault.path().to_path_buf());
+        s.set(Scope::Shared, "row.radius", "4").unwrap();
+        s.make_save_due();
+        assert!(matches!(s.flush(), Flushed::Failed { .. }));
+        assert!(s.save_copy("2026-12-29 2200").is_err());
+        let names: Vec<_> = std::fs::read_dir(outside.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["theme.toml"]);
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("theme.toml")).unwrap(),
+            FILE
+        );
+    }
+
+    /// A file that is there but can't be read is never written over; one that is gone is
+    /// written again; one saved elsewhere as edited here counts as written.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_missing_file_is_written_without_reading_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = on_disk(&dir);
+        s.set(Scope::Shared, "row.radius", "4").unwrap();
+        // A link where the file was: not read, not written through.
+        let elsewhere = dir.path().join("elsewhere.toml");
+        std::fs::write(&elsewhere, "name = \"Other\"\n").unwrap();
+        std::fs::remove_file(&s.path).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &s.path).unwrap();
+        s.make_save_due();
+        assert!(matches!(s.flush(), Flushed::Failed { .. }));
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).unwrap(),
+            "name = \"Other\"\n"
+        );
+        // Gone: written again.
+        std::fs::remove_file(&s.path).unwrap();
+        s.make_save_due();
+        assert_eq!(s.flush(), Flushed::Saved);
+        assert!(
+            std::fs::read_to_string(&s.path)
+                .unwrap()
+                .contains("radius = 4")
+        );
+        // Saved elsewhere just as edited here: written, no conflict.
+        s.set(Scope::Shared, "row.radius", "5").unwrap();
+        let mine = s.text().to_owned();
+        assert_eq!(s.file_changed(&mine), DiskChange::Same);
+        assert!(!s.unsaved());
+        assert!(s.conflict().is_none());
     }
 
     #[test]
