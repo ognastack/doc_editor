@@ -63,6 +63,19 @@ pub enum ReadVia {
     AgentTool,
 }
 
+impl ReadVia {
+    /// Whether text read this way reaches the agent as it is, with nothing beside it saying
+    /// it came from the web. Every way is listed, so a new one has to be decided.
+    fn is_raw(&self) -> bool {
+        match self {
+            // Its text must come back byte for byte, so it can't be fenced.
+            ReadVia::File | ReadVia::AgentTool => true,
+            // Fenced, or with a line saying so, by the editor.
+            ReadVia::Tool(_) | ReadVia::Prompt | ReadVia::Search | ReadVia::Backlinks => false,
+        }
+    }
+}
+
 /// One web note a session read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebRead {
@@ -74,18 +87,14 @@ pub struct WebRead {
     /// How it was first read.
     pub via: ReadVia,
     pub at: DateTime<Utc>,
-    /// Whether the agent was told it is web content: by a fence or a line beside its text
-    /// (an editor tool, a search, the note sent with a prompt), or by the line put before its
-    /// next prompt ([`doc_api::untrusted::read_notice`]). Its own file reads and tools carry
-    /// no such mark, so those are told with the next prompt.
-    pub told: bool,
-}
-
-impl ReadVia {
-    /// Whether text read this way reaches the agent with a mark saying it came from the web.
-    fn marks_web(&self) -> bool {
-        !matches!(self, ReadVia::File | ReadVia::AgentTool)
-    }
+    /// Whether its text reached the agent unmarked at least once ([`ReadVia::is_raw`]: its
+    /// own file reads and tools), the first read or a later one.
+    pub raw: bool,
+    /// Whether the agent was told by name that it is web content: by the line put before a
+    /// prompt (the panel's session only; the terminal's are never named this way), or the
+    /// line for the note sent with one. A fence around a search or listing that held it
+    /// doesn't count: it may have named another note and counted this one.
+    pub named: bool,
 }
 
 /// A search worker's web hits, sent before it answers (so a write the caller sends after
@@ -148,25 +157,22 @@ impl WebExposure {
         self.generations[key as usize]
     }
 
-    /// The panel's web reads it wasn't told of yet ([`WebRead::told`]), in the order it read
-    /// them, as they may be named to it.
-    pub(crate) fn untold_panel_reads(&self) -> Vec<doc_api::untrusted::WebSource> {
-        self.panel
+    /// `key`'s web reads whose text reached it unmarked and that it wasn't told of by name
+    /// yet ([`WebRead::raw`], [`WebRead::named`]), in the order it first read them.
+    pub(crate) fn untold_reads(&self, key: ExposureKey) -> Vec<&WebRead> {
+        self.reads(key)
             .iter()
-            .filter(|r| !r.told)
-            .map(|r| {
-                doc_api::untrusted::WebSource::new(
-                    &doc_storage::normalize_slash_path(&r.path),
-                    r.site.as_deref(),
-                    r.clipped.as_deref(),
-                )
-            })
+            .filter(|r| r.raw && !r.named)
             .collect()
     }
 
-    /// The panel's agent was told of every web note it read.
-    pub(crate) fn mark_panel_reads_told(&mut self) {
-        self.panel.iter_mut().for_each(|r| r.told = true);
+    /// `key`'s agent was told by name of the notes at `paths`.
+    pub(crate) fn mark_named(&mut self, key: ExposureKey, paths: &[PathBuf]) {
+        for r in self.reads_mut(key) {
+            if paths.contains(&r.path) {
+                r.named = true;
+            }
+        }
     }
 
     /// Where search workers send their web hits.
@@ -211,21 +217,24 @@ impl AppState {
             return false;
         };
         let at = self.activity_now();
+        let raw = via.is_raw();
         let reads = self.web_exposure.reads_mut(key);
-        if reads.iter().any(|r| r.path == rel) {
+        if let Some(read) = reads.iter_mut().find(|r| r.path == rel) {
+            // Seen before (in a search, say), its whole text now reached the agent unmarked.
+            read.raw |= raw;
             return false;
         }
         let first = reads.is_empty();
         let logged = reads.len() < MAX_LOGGED_WEB_READS;
         let sent = via == ReadVia::Prompt;
-        let told = via.marks_web();
         reads.push(WebRead {
             path: rel.to_path_buf(),
             site,
             clipped,
             via,
             at,
-            told,
+            raw,
+            named: false,
         });
         if logged {
             self.log_activity(ActivityEntry::read_web(at, source.clone(), rel, hash));
