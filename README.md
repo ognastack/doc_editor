@@ -5,8 +5,8 @@ product manager, developer, code review, release, QA and retro). It lives on thi
 branch so the cycle survives a fresh container.
 
 - `bootstrap.sh`: every stage runs it first. It clones the repo if missing,
-  installs the pinned toolchain, and copies the files below to /home/user/cycle_state.
-- `log.sh`: appends an entry to `digest_log.md` (retries on concurrent writes).
+  installs the pinned toolchain, and checks this branch out at /home/user/cycle_state.
+- `log.sh`: appends an entry to `digest_log.md` and pushes it (retries on concurrent pushes).
 - `digest_log.md`: what each stage did, newest last. Stages read it for context.
 - `agent_safety_rules.md`: the standing rules every sub-agent follows.
 

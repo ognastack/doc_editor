@@ -1,31 +1,31 @@
 #!/usr/bin/env bash
 # Appends one entry to the shared digest log on the claude/cycle-state branch.
-# Usage: log.sh "<stage name>" <<'TXT'
+# Usage: bash /home/user/cycle_state/log.sh "<stage name>" <<'TXT'
 #        - line one
 #        - line two
 #        TXT
-# Retries when another stage wrote at the same moment (the sha moved).
+# Run bootstrap.sh first. Retries when another stage pushed at the same moment.
 set -euo pipefail
 stage=$1
 entry=$(cat)
-R=repos/ognastack/doc_editor
-P=digest_log.md
+STATE=/home/user/cycle_state
 B=claude/cycle-state
-msg=$(printf 'log: %s\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_011dApqtjvdJPbm9zpPFcJjR\n' "$stage")
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
+stamp=$(date -u +%Y-%m-%dT%H:%MZ)
+cd "$STATE"
 for i in 1 2 3 4 5 6; do
-  sha=$(gh api "$R/contents/$P?ref=$B" --jq .sha)
-  gh api -H 'Accept: application/vnd.github.raw' "$R/contents/$P?ref=$B" > "$tmp"
-  printf '\n## %s %s\n%s\n' "$(date -u +%Y-%m-%dT%H:%MZ)" "$stage" "$entry" >> "$tmp"
-  if base64 -w0 "$tmp" | jq -Rn --arg m "$msg" --arg b "$B" --arg s "$sha" \
-       '{message:$m, branch:$b, sha:$s, content:input}' \
-     | gh api -X PUT "$R/contents/$P" --input - >/dev/null 2>&1; then
-    mkdir -p /home/user/cycle_state && cp "$tmp" /home/user/cycle_state/$P
+  git fetch -q origin "$B"
+  git reset -q --hard "origin/$B"
+  printf '\n## %s %s\n%s\n' "$stamp" "$stage" "$entry" >> digest_log.md
+  git add digest_log.md
+  git -c user.name=Claude -c user.email=noreply@anthropic.com commit -q -m "log: $stage
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011dApqtjvdJPbm9zpPFcJjR"
+  if git push -q origin "HEAD:$B" 2>/dev/null; then
     echo "logged: $stage"
     exit 0
   fi
   sleep $((i * 3))
 done
-echo "log.sh: could not write the log after 6 tries" >&2
+echo "log.sh: could not push the log after 6 tries" >&2
 exit 1
