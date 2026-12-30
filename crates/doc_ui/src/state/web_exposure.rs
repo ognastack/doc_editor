@@ -74,6 +74,18 @@ pub struct WebRead {
     /// How it was first read.
     pub via: ReadVia,
     pub at: DateTime<Utc>,
+    /// Whether the agent was told it is web content: by a fence or a line beside its text
+    /// (an editor tool, a search, the note sent with a prompt), or by the line put before its
+    /// next prompt ([`doc_api::untrusted::read_notice`]). Its own file reads and tools carry
+    /// no such mark, so those are told with the next prompt.
+    pub told: bool,
+}
+
+impl ReadVia {
+    /// Whether text read this way reaches the agent with a mark saying it came from the web.
+    fn marks_web(&self) -> bool {
+        !matches!(self, ReadVia::File | ReadVia::AgentTool)
+    }
 }
 
 /// A search worker's web hits, sent before it answers (so a write the caller sends after
@@ -136,6 +148,27 @@ impl WebExposure {
         self.generations[key as usize]
     }
 
+    /// The panel's web reads it wasn't told of yet ([`WebRead::told`]), in the order it read
+    /// them, as they may be named to it.
+    pub(crate) fn untold_panel_reads(&self) -> Vec<doc_api::untrusted::WebSource> {
+        self.panel
+            .iter()
+            .filter(|r| !r.told)
+            .map(|r| {
+                doc_api::untrusted::WebSource::new(
+                    &doc_storage::normalize_slash_path(&r.path),
+                    r.site.as_deref(),
+                    r.clipped.as_deref(),
+                )
+            })
+            .collect()
+    }
+
+    /// The panel's agent was told of every web note it read.
+    pub(crate) fn mark_panel_reads_told(&mut self) {
+        self.panel.iter_mut().for_each(|r| r.told = true);
+    }
+
     /// Where search workers send their web hits.
     pub(crate) fn sender(&self) -> Sender<SearchHits> {
         self.tx.clone()
@@ -185,12 +218,14 @@ impl AppState {
         let first = reads.is_empty();
         let logged = reads.len() < MAX_LOGGED_WEB_READS;
         let sent = via == ReadVia::Prompt;
+        let told = via.marks_web();
         reads.push(WebRead {
             path: rel.to_path_buf(),
             site,
             clipped,
             via,
             at,
+            told,
         });
         if logged {
             self.log_activity(ActivityEntry::read_web(at, source.clone(), rel, hash));

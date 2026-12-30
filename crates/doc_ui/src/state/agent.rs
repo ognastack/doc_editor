@@ -675,10 +675,19 @@ impl AppState {
             }
         }
 
+        // Web notes it read earlier through its own tools, whose text came without a fence:
+        // said after the user's text, before the line for the note sent now (if any).
+        if let Some(line) = self.panel_read_notice(sent_web.as_ref().map(|(rel, _)| rel.as_path()))
+        {
+            blocks.insert(1, acp::ContentBlock::Text(acp::TextContent::new(line)));
+        }
+
         // Agents that read through their own tools see the current text on disk.
         self.flush_all_dirty_keeping_windows();
         let sent = self.agent.handle.as_ref().is_some_and(|h| h.prompt(blocks));
         if sent {
+            // Each is said once a conversation; a prompt that wasn't sent says them next time.
+            self.web_exposure.mark_panel_reads_told();
             self.agent.transcript.push_user(text, context);
             // A note sent by link counts too: the agent can read it.
             if let Some((rel, origin)) = sent_web {
@@ -1027,6 +1036,25 @@ impl AppState {
             );
         }
         self.flush_activity();
+    }
+
+    /// The line for the next prompt naming the web notes the panel's agent read through its
+    /// own file reads and tools and wasn't told of yet ([`doc_api::untrusted::read_notice`]);
+    /// `sending` is the note sent with that prompt, which has a line of its own. `None` when
+    /// there are none.
+    pub(crate) fn panel_read_notice(&self, sending: Option<&Path>) -> Option<String> {
+        // Cleaned as the reads are, so the two compare.
+        let sending = sending.map(|rel| {
+            doc_api::untrusted::WebSource::new(&doc_storage::normalize_slash_path(rel), None, None)
+                .path
+        });
+        let untold: Vec<_> = self
+            .web_exposure
+            .untold_panel_reads()
+            .into_iter()
+            .filter(|s| sending.as_ref() != Some(&s.path))
+            .collect();
+        (!untold.is_empty()).then(|| doc_api::untrusted::read_notice(&untold))
     }
 
     /// The conversation's tool call `id` (the latest of that id).
