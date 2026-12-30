@@ -16,7 +16,7 @@ use doc_storage::themes::{ThemeFile, list_theme_files, read_vault_theme, vault_h
 use doc_theme::{
     CLASSIC_ID, Corners, Density, Diagnostic, MODERN_ID, PRISM_ID, PanelStyle, Prefs, ThemeDoc,
     Tokens, chain, classic_doc, clean_name, keep_text_readable, modern_doc, parse, prism_doc,
-    resolve, sort_problems, toml_string, write_theme,
+    resolve_raw, sort_problems, toml_string, write_theme,
 };
 
 /// The id of the open vault's own theme.
@@ -543,6 +543,19 @@ impl ThemeRegistry {
         dark: bool,
         prefs: &Prefs,
     ) -> (Tokens, Vec<Diagnostic>) {
+        let (tokens, problems) = self.resolve_raw(id, styles, dark, prefs);
+        (tokens.densified(), problems)
+    }
+
+    /// As [`resolve`](Self::resolve), without density applied: the values as the theme's
+    /// files set them, for Customize, which shows them and writes them back.
+    pub fn resolve_raw(
+        &self,
+        id: &str,
+        styles: &[String],
+        dark: bool,
+        prefs: &Prefs,
+    ) -> (Tokens, Vec<Diagnostic>) {
         let mut problems = Vec::new();
         let leaf = match self.get(id) {
             Some(e) => e,
@@ -564,7 +577,7 @@ impl ThemeRegistry {
             .filter_map(|s| self.styles.iter().find(|e| &e.id == s))
             .map(|e| &e.doc)
             .collect();
-        let (mut tokens, resolve_problems) = resolve(&docs, &snippets, dark, prefs);
+        let (mut tokens, resolve_problems) = resolve_raw(&docs, &snippets, dark, prefs);
         problems.extend(resolve_problems);
         // A theme from a file (or snippets over a built-in one) keeps its text readable.
         if (leaf.source != ThemeSource::BuiltIn || !snippets.is_empty())

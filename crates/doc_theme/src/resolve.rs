@@ -319,6 +319,18 @@ pub fn resolve(
     dark: bool,
     prefs: &Prefs,
 ) -> (Tokens, Vec<Diagnostic>) {
+    let (t, diags) = resolve_raw(chain, styles, dark, prefs);
+    (t.densified(), diags)
+}
+
+/// As [`resolve`], without density applied: the values as the files set them (with
+/// `density` itself as chosen), for an editor that writes them back.
+pub fn resolve_raw(
+    chain: &[&ThemeDoc],
+    styles: &[&ThemeDoc],
+    dark: bool,
+    prefs: &Prefs,
+) -> (Tokens, Vec<Diagnostic>) {
     let mut ctx = Ctx::new();
     push_all(&mut ctx, chain, styles, dark);
     apply_prefs(&mut ctx, prefs);
@@ -365,7 +377,7 @@ pub fn resolve(
     let mut seen = HashSet::new();
     diags.retain(|d| seen.insert(d.clone()));
     sort_problems(&mut diags);
-    (t.densified(), diags)
+    (t, diags)
 }
 
 fn push_all(ctx: &mut Ctx, chain: &[&ThemeDoc], styles: &[&ThemeDoc], dark: bool) {

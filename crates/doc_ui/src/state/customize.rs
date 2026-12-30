@@ -1022,11 +1022,9 @@ impl AppState {
             prefs_from(a)
         };
         let reg = &self.look.registry;
-        // One resolve per mode, and one look at where values come from.
-        let worked = |d: bool| -> Tokens {
-            let (t, _) = reg.resolve(&theme_id, &styles, d, &prefs);
-            t.densified()
-        };
+        // One resolve per mode, and one look at where values come from. Without density
+        // applied: a row shows, and steps, the number the file has.
+        let worked = |d: bool| -> Tokens { reg.resolve_raw(&theme_id, &styles, d, &prefs).0 };
         let mut shown = worked(dark);
         let mut other = worked(!dark);
         let prov = reg.provenance(&theme_id, &styles, dark, &prefs);
@@ -1570,6 +1568,33 @@ mod tests {
         assert!(
             text.contains("radius = 4"),
             "the edit made before is kept: {text}"
+        );
+    }
+
+    /// Under Compact (or Comfortable) density the rows show and step the number the file
+    /// has, not the one density scaled it to, and the theme drawn is still densified.
+    #[test]
+    fn steps_under_a_density_start_from_the_files_number() {
+        use doc_storage::config::DensityChoice;
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path().join("themes/mine.toml"),
+            "name = \"Mine\"\n[field]\nheight = 28\n",
+        );
+        let mut s = state(&dir);
+        s.select_theme("user:mine");
+        s.set_density(Some(DensityChoice::Compact));
+        s.open_customize();
+        assert_eq!(row(&s, "field.height").number, Some(28.0));
+        s.customize_step("field.height", 1);
+        s.customize_flush();
+        let text = std::fs::read_to_string(dir.path().join("themes/mine.toml")).unwrap();
+        assert!(text.contains("height = 29"), "{text}");
+        assert_eq!(row(&s, "field.height").number, Some(29.0), "it grew");
+        assert_eq!(
+            s.theme().t.field.height,
+            (29.0f32 * 0.8).round(),
+            "drawn compact"
         );
     }
 
