@@ -45,3 +45,8 @@
 ## 2026-12-31T02:09Z setup
 - Added the security stage (daily at 6:41 am): a gitleaks scan of all branches and of new GitHub text, for any kind of secret (AI providers, AWS and S3-compatible, GitHub, passwords, private keys) and for personal data. Real findings go only to the user, never to a public issue.
 - Added a guard: bootstrap installs gitleaks v8.30.1 and a pre-push hook in every cycle clone, with a "never publish secrets" section in agent_safety_rules.md. Baseline: 5 false positives (test fixtures). First full scan: clean.
+
+## 2026-12-31T04:17Z developer
+- Picked #69 (P1 security, top of triage, acceptance criteria written): agent changes to agent instruction files (CLAUDE.md, AGENTS.md, GEMINI.md, SKILL.md…) always wait for the user. PR #95.
+- Review (2 reviewers): fixed a symlink bypass, Unicode case folding, the missing AGENT.md, log marks, wording, rename lists, the doc guide/MCP text and test gaps. Skipped the double rename planning (minor). Follow-up #94 (trust for nested files).
+- Merged 33e5606; #69 closed; main green at 33e5606.
