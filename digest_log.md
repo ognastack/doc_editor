@@ -28,3 +28,7 @@
 ## 2026-12-31T00:32Z setup
 - Usage optimizations: research now runs Mon, Wed and Fri only, with its agent on Sonnet; on other Full nights the CTO fires triage. The developer sizes its review (one reviewer for small, low-risk changes; builds small changes itself) and uses one fallback check-in. Code review skips agents for dev-nightly PRs already reviewed, and its agents run on Sonnet except for security work.
 - Not applied: fresh sessions per stage. A test fresh session had no repo access and no scheduling tools, so stages stay in the shared session. The test task trig_01NG2UHx8Das3mVMirf8xeJJ is disabled; deleting it was blocked by auto mode.
+
+## 2026-12-31T00:47Z research
+- Filed #90 (standard Markdown links between notes are missing from backlinks, the graph and link checks, and break on rename; a data-integrity problem), #91 (an API for agents to cite a paragraph with a block link) and #92 (rename or merge a tag). Research agent ran on Sonnet.
+- Not filed: comments for agents (overlaps #72), unlinked mentions (after aliases in #73), image sizing (low). No product research requests yet, because there's no vision issue. Nothing urgent. Triage fired.
