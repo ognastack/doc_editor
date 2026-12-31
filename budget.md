@@ -8,6 +8,10 @@
 - **Level: Minimal.** The allowance is below even Minimal, but the development cycle always runs while more than 0.02 remains.
 - Triggers changed: research off (so triage and the PM don't run), code review off, QA off, developer once (9:37 pm). Release stays on. Retro untouched (not Saturday).
 
+## 2026-12-30 override by the user, 2026-12-31T00:23Z
+- The user asked for a **Full** cycle tonight, even if later nights get nothing. Research, code review and QA were turned back on, and the developer runs twice again (9:37 pm and 12:37 am).
+- Estimated cost: about 0.21, which leaves about 0.05 for Thu–Sun. Expect Minimal or Hold on those nights. Measure tonight's real cost per stage in the next run.
+
 ## Cost table (fraction of the weekly budget)
 | Stage | Measured | Estimate used |
 |---|---|---|
