@@ -355,6 +355,9 @@ impl AppState {
                     "ask_before_changes": key.is_some_and(|key| self.session_asks(key)) || k.asks_before_changes(),
                     "ask_after_web": self.asks_after_web(),
                     "web_sources_read": key.map_or(0, |key| self.web_reads(key).len()),
+                    // The files a change to which always waits for the user, even when
+                    // ask_before_changes is false (`doc guide` lists the same).
+                    "always_asks": doc_storage::agent_config::protected_agent_patterns(),
                 })
             }
             "notes.list" => {

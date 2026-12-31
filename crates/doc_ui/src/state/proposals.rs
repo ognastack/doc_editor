@@ -133,10 +133,10 @@ pub(crate) fn exposure_key(call: &doc_api::Call) -> ExposureKey {
 /// What a proposal's card says when it waits only because its agent read web content.
 pub const BECAUSE_WEB: &str = "Asked because the agent read web content";
 
-/// What a proposal's card says when it changes a file that gives instructions to agents
-/// (the note itself, or one whose links a rename rewrites).
-pub const BECAUSE_INSTRUCTIONS: &str =
-    "This changes a file that gives instructions to agents, so it always waits for you.";
+/// What a proposal's card says when it changes a file that gives instructions to agents or
+/// configures them (the note itself, or one whose links a rename rewrites).
+pub const BECAUSE_INSTRUCTIONS: &str = "This changes a file that gives instructions to agents or \
+     configures them, so it always waits for you.";
 
 /// The label for a file that gives instructions to agents, wherever one is marked.
 pub const AGENT_INSTRUCTIONS: &str = "Agent instructions";
@@ -498,11 +498,12 @@ impl AppState {
         plan: &PlannedChange,
         when: NaiveDateTime,
     ) -> bool {
+        let top = self.kernel.top_links();
         self.kernel.plan_touches_agent_instructions(plan)
             || self
                 .api_requested_paths(name, params, when)
                 .iter()
-                .any(|p| self.kernel.writes_agent_instructions(p))
+                .any(|p| self.kernel.writes_agent_instructions_with(p, &top))
     }
 
     /// The vault paths an API write names, as the caller wrote them (`.md` added): the note

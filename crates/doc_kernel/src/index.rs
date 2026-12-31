@@ -750,7 +750,10 @@ impl VaultIndex {
         let mut out = Vec::new();
         for link in &entry.raw_links {
             let resolved = self.resolve_link(rel_path, &link.target, link.kind);
+            // The kind counts: `[[Other.md]]` and `[x](Other.md)` on one line of a note in a
+            // folder can go to different notes (by name, and beside the note).
             let dedup_key = (
+                link.kind,
                 link.target.to_lowercase(),
                 link.heading.as_deref().unwrap_or("").to_lowercase(),
                 link.line,
@@ -1027,6 +1030,27 @@ mod tests {
     use super::*;
     use doc_storage::MemoryStore;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn outgoing_links_keep_both_kinds_on_one_line() {
+        let store = MemoryStore::with_notes(
+            "Test",
+            [
+                ("Dir/a.md", "[[Other.md]] [x](Other.md) [[Other.md]]"),
+                ("Dir/Other.md", "beside"),
+                ("Deep/Other.md", "by name"),
+            ],
+        )
+        .unwrap();
+        let index = VaultIndex::build_from_store(&store).unwrap();
+        let out = index.outgoing_for(Path::new("Dir/a.md"));
+        let kinds: Vec<LinkKind> = out.iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, vec![LinkKind::Wiki, LinkKind::Markdown], "{out:?}");
+        assert_eq!(
+            out[1].resolved_path.as_deref(),
+            Some(Path::new("Dir/Other.md"))
+        );
+    }
 
     #[test]
     fn counts_words_and_lists_the_notes_changed_last() {

@@ -238,6 +238,48 @@ fn footnotes_for(source: &str, part: &Range<usize>, text: &str) -> String {
 }
 
 /// The fenced source of a block, as a note would hold it.
+/// `text` (from the note at `from`) with each relative Markdown note link written from the
+/// vault's top (`[o](Other.md)` in `Folder/Src.md` becomes `[o](/Folder/Other.md)`), so it
+/// goes where the link index says however the card is shown: a click on an embed card counts
+/// from the note it is shown in. `resolve` says where a link's path goes (`None`: no note);
+/// a link to no note is written where it would be beside `from`.
+fn note_links_from_top(
+    text: &str,
+    from: &Path,
+    resolve: impl Fn(&str) -> Option<PathBuf>,
+) -> String {
+    if from.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+        return text.to_owned(); // a note at the top counts from the top already
+    }
+    let mut out = text.to_owned();
+    // Back to front, so the ranges still before each rewrite stay right.
+    for link in doc_markdown::parse_markdown_note_links(text)
+        .into_iter()
+        .rev()
+    {
+        if link.path.starts_with('/') || link.dest_range.end > out.len() {
+            continue;
+        }
+        let target = resolve(&link.path).or_else(|| {
+            doc_markdown::note_link_candidates(from, &link.path)
+                .into_iter()
+                .next()
+                .map(|(p, _)| p)
+        });
+        let Some(target) = target else {
+            continue;
+        };
+        let dest = doc_markdown::note_links::note_link_destination(
+            &link,
+            from,
+            &target,
+            doc_markdown::LinkBase::Absolute,
+        );
+        out.replace_range(link.dest_range.clone(), &dest);
+    }
+    out
+}
+
 fn fenced(block: &doc_markdown::FencedCodeBlock) -> String {
     format!(
         "```{}\n{}\n```\n",
@@ -247,6 +289,13 @@ fn fenced(block: &doc_markdown::FencedCodeBlock) -> String {
 }
 
 impl WorkspaceKernel {
+    /// [`note_links_from_top`] with the index's rule for where a link goes.
+    fn links_from_vault_top(&self, from: &Path, text: &str) -> String {
+        note_links_from_top(text, from, |path| {
+            self.index.resolve_markdown_link(from, path)
+        })
+    }
+
     /// The card for one embed in note `host` (whose text is `host_raw`), drawn inside the
     /// notes and parts of `stack`, spending from `budget`. `None` for an embed of a file
     /// that is no note (`![[Release 1.0]]` when the vault has no such note): it stays a
@@ -403,8 +452,9 @@ impl WorkspaceKernel {
         };
         let blocks = RefCell::new(String::new());
         let prep = |piece: &str| -> PreparedDocument {
+            let piece = self.links_from_vault_top(&rel, piece);
             prepare_embedded_part(
-                piece,
+                &piece,
                 &whole,
                 |target| match target.trim() {
                     "" => Some(rel.clone()),
@@ -643,6 +693,43 @@ mod tests {
             .map(|f| f.markdown.as_str())
             .collect();
         assert_eq!(unlisted, ["SECRETFN"]);
+    }
+
+    /// A relative Markdown link inside an embed goes where the link index says, counted from
+    /// the embedded note's folder: it is written from the vault's top in the card.
+    #[test]
+    fn relative_markdown_links_in_an_embed_count_from_the_embedded_note() {
+        let (d, k) = vault(&[
+            ("Home.md", "![[Src]]\n"),
+            (
+                "Folder/Src.md",
+                "[o](Other.md#Part) [t](../Top.md) [<s>](<Sub Dir/N.md>) [m](Missing.md) \
+                 [a](/Other.md) [w](https://example.com/x.md) `[c](Other.md)`\n",
+            ),
+            ("Folder/Other.md", "# Part\n"),
+            ("Folder/Sub Dir/N.md", "n\n"),
+            ("Other.md", "top\n"),
+            ("Top.md", "top\n"),
+        ]);
+        let raw = std::fs::read_to_string(d.path().join("Home.md")).unwrap();
+        let doc = k.prepare_markdown(Path::new("Home.md"), &raw);
+        let body = words(&cards(&doc)[0].body);
+        for want in [
+            "[o](/Folder/Other.md#Part)",
+            "[t](/Top.md)",
+            "[<s>](</Folder/Sub Dir/N.md>)",
+            "[m](/Folder/Missing.md)",
+            "[a](/Other.md)",
+            "[w](https://example.com/x.md)",
+            "`[c](Other.md)`",
+        ] {
+            assert!(body.contains(want), "{want} in {body}");
+        }
+        // A note at the top counts from the top already: its text is kept as written.
+        assert_eq!(
+            note_links_from_top("[o](Other.md)", Path::new("Top.md"), |_| None),
+            "[o](Other.md)"
+        );
     }
 
     #[test]

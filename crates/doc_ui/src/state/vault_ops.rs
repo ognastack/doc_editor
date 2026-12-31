@@ -661,8 +661,20 @@ impl AppState {
     }
 
     /// [`Self::open_external_link`] for a link in the note at `from` (`None`: from the
-    /// vault's top).
+    /// vault's top). Cmd/Ctrl+click opens a note in a window of its own, as for `[[links]]`.
     pub fn open_link_from(&mut self, url: &str, from: Option<&Path>, tx: &mut Tx) {
+        let new_window = tx.mods().primary();
+        self.follow_link_from(url, from, new_window, tx);
+    }
+
+    /// [`Self::open_link_from`], a note opened in a window of its own when `new_window`.
+    pub fn follow_link_from(
+        &mut self,
+        url: &str,
+        from: Option<&Path>,
+        new_window: bool,
+        tx: &mut Tx,
+    ) {
         if let Some(rel) = self.vault_file_for_link(url, from.unwrap_or(Path::new(""))) {
             // A link to a file in the vault (`[report](<data/report.pdf>)`): show it here.
             // A note's `#heading` (or `#^block`) is scrolled to.
@@ -670,6 +682,13 @@ impl AppState {
                 .split_once('#')
                 .map(|(_, h)| doc_markdown::note_links::percent_decode(h))
                 .filter(|h| !h.trim().is_empty());
+            if new_window && doc_storage::is_markdown_path(&rel) {
+                let opened = self.open_note_window(&rel);
+                if let (Some(key), Some(h)) = (opened, heading) {
+                    self.jump_window_editor(&key, &h, tx);
+                }
+                return;
+            }
             match heading {
                 Some(h) if doc_storage::is_markdown_path(&rel) => {
                     self.open_note_and_scroll(&rel, Some(NoteJump::Heading(h)), tx);
