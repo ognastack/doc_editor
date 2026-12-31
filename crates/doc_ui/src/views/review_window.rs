@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use doc_agent::transcript::{clean_agent_text, reveal_hidden};
-use doc_kernel::PlannedChange;
+use doc_kernel::{PlannedChange, is_agent_instruction_file};
 use doc_markdown::diff::{DiffRow, DisplayItem, HunkState, LineDiff, RowKind};
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
@@ -228,6 +228,15 @@ fn file_list(s: &AppState, theme: &EditorTheme, showing_proposal: bool) -> El {
                     .gap(theme.sp(Space::S3))
                     .center_y()
                     .child(text(summary).font(k.ty.mono).color(c.text_faint))
+                    .children(is_agent_instruction_file(&change.rel_path).then(|| {
+                        text("Instructions")
+                            .font(k.ty.small)
+                            .color(c.warning.fg)
+                            .truncate()
+                            .min_w(0.0)
+                            .help("This file gives instructions to agents")
+                            .key(format!("review-file-{i}-instructions"))
+                    }))
                     .child(row().grow(1.0).min_w(0.0))
                     .child(text(status_label).font(k.ty.small).color(status_color)),
             )
@@ -299,6 +308,15 @@ fn proposal_list_item(theme: &EditorTheme, p: &Proposal, selected: bool) -> El {
                 .gap(theme.sp(Space::S3))
                 .center_y()
                 .child(text(lines).font(k.ty.mono).color(c.text_faint))
+                .children(p.because_instructions.then(|| {
+                    text("Instructions")
+                        .font(k.ty.small)
+                        .color(c.warning.fg)
+                        .truncate()
+                        .min_w(0.0)
+                        .help(crate::state::proposals::BECAUSE_INSTRUCTIONS)
+                        .key(format!("review-proposal-{id}-instructions"))
+                }))
                 .children(p.because_web.then(|| {
                     text("After a web source")
                         .font(k.ty.small)
@@ -950,6 +968,13 @@ fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
                     .truncate()
                     .min_w(0.0),
                 )
+                .children(p.because_instructions.then(|| {
+                    text(crate::state::proposals::BECAUSE_INSTRUCTIONS)
+                        .font(k.ty.small)
+                        .color(c.warning.fg)
+                        .wrap()
+                        .key("review-proposal-instructions")
+                }))
                 .children(p.because_web.then(|| {
                     text(crate::state::proposals::BECAUSE_WEB)
                         .font(k.ty.small)

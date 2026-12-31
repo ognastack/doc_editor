@@ -368,6 +368,23 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
                 .help("The agent made this change after reading a note clipped from the web"),
         );
     }
+    if r.agent_instructions {
+        note = note.child(
+            row()
+                .key(format!("activity-entry-{}-instructions", r.key))
+                .chip(&t.chip)
+                .fill(c.warning.bg)
+                .child(
+                    text("agent instructions")
+                        .font(k.ty.small)
+                        .color(c.warning.fg),
+                )
+                .help(
+                    "This file gives instructions to agents, so changes to it always waited \
+                     for you",
+                ),
+        );
+    }
     let mut line = row()
         .w_full()
         .gap(rv.activity_row_gap)

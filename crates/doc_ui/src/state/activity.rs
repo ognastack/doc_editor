@@ -185,6 +185,8 @@ pub struct ActivityRow {
     pub reason: Option<String>,
     /// An agent's change made after it read web content in the same session.
     pub after_web: bool,
+    /// What became of an agent's change to a file that gives instructions to agents.
+    pub agent_instructions: bool,
     /// The row's stable key.
     pub key: u64,
 }
@@ -605,6 +607,7 @@ impl AppState {
                 lines,
                 reason: e.reason.map(|r| reason_label(r).to_owned()),
                 after_web: e.after_web,
+                agent_instructions: e.agent_instructions,
                 key: *seq,
             });
         }

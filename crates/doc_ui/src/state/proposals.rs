@@ -29,6 +29,14 @@
 //! withdrawn, refused — goes to the activity log, and its caller is answered: a vault closed
 //! or the app quitting withdraws them first, logged in that vault.
 //!
+//! Changes to files that give instructions to agents (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
+//! `CLAUDE.local.md` in any folder, a `SKILL.md` under a `skills` folder; see
+//! [`doc_kernel::is_agent_instruction_file`]) always become proposals, even when the vault
+//! doesn't ask before each change: every later agent session obeys what they say, so an agent
+//! that read something hostile (a page clipped from the web) could otherwise plant orders
+//! there unseen. A rename counts when either name is one, or when it would rewrite links
+//! inside one.
+//!
 //! Honest limit: like the access settings, this covers what agents do through the editor;
 //! an agent's own file tools and shell commands are not asked about.
 
@@ -41,7 +49,7 @@ use doc_agent::acp;
 use doc_api::{MethodKind, RpcError, codes, method};
 use doc_kernel::{
     ActivityAction, ActivityEntry, ActivitySource, AgentFsError, AgentOp, PlannedChange,
-    RefusalReason, TextStamp,
+    RefusalReason, TextStamp, is_agent_instruction_file,
 };
 use doc_markdown::diff::{self as md_diff, CONTEXT, DisplayItem, LineDiff};
 use doc_storage::config::ApiAccess;
@@ -123,6 +131,10 @@ pub(crate) fn exposure_key(call: &doc_api::Call) -> ExposureKey {
 /// What a proposal's card says when it waits only because its agent read web content.
 pub const BECAUSE_WEB: &str = "Asked because the agent read web content";
 
+/// What a proposal's card says when it changes a file that gives instructions to agents.
+pub const BECAUSE_INSTRUCTIONS: &str =
+    "This file gives instructions to agents, so changes to it always wait for you.";
+
 /// Who asked for a change, as the limits on waiting changes count them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Asker<'a> {
@@ -157,6 +169,10 @@ pub struct Proposal {
     /// It waits only because its agent read web content in this session (the vault doesn't
     /// ask before each change): the card says so.
     pub because_web: bool,
+    /// It changes a file that gives instructions to agents (`CLAUDE.md`, `AGENTS.md`, a
+    /// skill's `SKILL.md`, …; see [`doc_kernel::is_agent_instruction_file`]), which always
+    /// waits for the user, whether or not the vault asks before each change: the card says so.
+    pub because_instructions: bool,
     /// When it was asked for (dates in templates and captures are of this time).
     pub asked_at: NaiveDateTime,
     pub deadline: Instant,
@@ -199,6 +215,8 @@ impl Proposal {
 
     fn set_shown(&mut self, shown: PlannedChange, now: Instant) {
         let (diff, items) = plan_diff(&shown);
+        // Once it touched agent instructions it stays marked (it may wait only for that).
+        self.because_instructions |= shown.touches_agent_instructions();
         self.shown = shown;
         self.diff = diff;
         self.items = items;
@@ -437,13 +455,24 @@ impl AppState {
             .unwrap_or_else(|| chrono::Local::now().naive_local())
     }
 
-    /// Whether an API call should wait for the user: the vault asks (before each change, or
-    /// once the caller's session read web content), it is a write, and the access settings
-    /// would let it through.
+    /// Whether an API call should wait for the user: it is a write the access settings would
+    /// let through, and the vault asks (before each change, or once the caller's session read
+    /// web content) or the write would change a file that gives instructions to agents.
     pub(crate) fn api_call_needs_approval(&self, call: &doc_api::Call) -> bool {
-        self.session_asks(exposure_key(call))
-            && method(&call.method).is_some_and(|m| m.kind == MethodKind::Write)
-            && self.kernel.check_agent_op(AgentOp::Write).is_ok()
+        if !method(&call.method).is_some_and(|m| m.kind == MethodKind::Write)
+            || self.kernel.check_agent_op(AgentOp::Write).is_err()
+        {
+            return false;
+        }
+        self.session_asks(exposure_key(call)) || self.api_call_touches_agent_instructions(call)
+    }
+
+    /// Whether an API write would change a file that gives instructions to agents (worked out
+    /// without making it; a write that would fail or change nothing doesn't).
+    fn api_call_touches_agent_instructions(&self, call: &doc_api::Call) -> bool {
+        let when = chrono::Local::now().naive_local();
+        self.api_plan(&call.method, &call.params, when)
+            .is_ok_and(|plan| !plan.is_no_op() && plan.touches_agent_instructions())
     }
 
     /// Why a new change from `source` (an API `client`, or the panel's agent) can't wait for
@@ -520,21 +549,22 @@ impl AppState {
         held && !self.proposals.is_empty()
     }
 
-    /// Hold the panel agent's write for the user. Returns `false` when it shouldn't wait (it
-    /// would be refused or fail, or change nothing): the caller answers it as usual. One over
-    /// the limits is answered here, [`codes::NOT_APPROVED`].
+    /// Hold the panel agent's write for the user, when the vault asks or the write would
+    /// change a file that gives instructions to agents. Returns `false` when it shouldn't wait
+    /// (nothing asks, or it would be refused or fail, or change nothing): the caller answers
+    /// it as usual. One over the limits is answered here, [`codes::NOT_APPROVED`].
     pub(crate) fn propose_panel_write(
         &mut self,
         request_id: &acp::RequestId,
         path: &Path,
         content: &str,
     ) -> bool {
-        if !self.session_asks(ExposureKey::Panel) {
-            return false;
-        }
         let Ok(rel) = self.panel_write_target(path) else {
             return false;
         };
+        if !self.session_asks(ExposureKey::Panel) && !is_agent_instruction_file(&rel) {
+            return false;
+        }
         // Any text file, as the write itself reads it (not only notes); one that can't be
         // read as text isn't proposed: the write is refused as usual.
         let Ok(base) = self.kernel.file_text_now(&rel) else {
@@ -585,6 +615,7 @@ impl AppState {
         let (diff, items) = plan_diff(&plan);
         let note = plan.note().to_path_buf();
         let because_web = ExposureKey::of(&source).is_some_and(|k| self.asks_because_web(k));
+        let because_instructions = plan.touches_agent_instructions();
         let mut proposal = Proposal {
             id,
             source: source.clone(),
@@ -597,6 +628,7 @@ impl AppState {
             items,
             stale: None,
             because_web,
+            because_instructions,
             asked_at,
             deadline,
             checked_at: now,
@@ -995,6 +1027,7 @@ impl AppState {
             }
         };
         entry.attempted = Some(p.request.clone());
+        entry.agent_instructions = p.because_instructions;
         entry.cleaned()
     }
 
