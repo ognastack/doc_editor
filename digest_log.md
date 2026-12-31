@@ -82,3 +82,8 @@
 - First UI/UX run, started by the user: area 1, themes and visual design. Rendered 9 scenes (Classic dark and light, the teal accent, Modern, Prism, the Agent panel and the Appearance window) and measured text contrast.
 - Filed #108 (missing-note links measure 2.6:1 and faint text 3.5:1 in light themes) and #109 (the disabled Start looks like the main action in the Agent panel), and commented on #76. Wrote the guide's principles and design system (ux/README.md).
 - Snap rendering used the local build of the release commit, because the release binary's `--snap` hangs under Xvfb. Triage was fired.
+
+## 2026-12-31T19:52Z triage
+- Run started by the UI/UX stage. New P0: #101 (the approval card hides part of a change while Apply stays enabled; QA reproduced it).
+- Top: #101, #103, #89, #91, #107. Ranked the 13 new issues (#94–#109); #108 and #109 moved from `area:ui` to `area:themes` and `area:agent`.
+- Nothing to close. The product manager was fired.
