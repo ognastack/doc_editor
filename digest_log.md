@@ -36,3 +36,8 @@
 ## 2026-12-31T00:48Z triage
 - Top: #69, #90 (new: Markdown links missing from backlinks and broken on rename), #81, #89, #70, #73. No P0.
 - New issues ranked: #90 P1, #86 P2, #91 P2, #92 P2; #89 kept at P1. #77 closed by #87. Nothing to close. PM fired.
+
+## 2026-12-31T00:49Z product
+- First run: created the vision issue #93 (5 themes, market signals, Not doing, decisions, research requests). Audited theme 1 (reviewing agent edits): gaps are #62, #66, #91, plus agent-actionable comments (noted, not filed).
+- Priority call: #91 P2 → P1 (pm-set; small, pairs with #89). Product fit posted on #90, #91 and #92. Acceptance criteria written for #69 and #90, the next two the developer picks.
+- Closed: #24 (local AI runtime) and #25 (semantic memory), both on the Not doing list. No retro findings yet; no gap issues filed.
