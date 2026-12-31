@@ -55,3 +55,12 @@
 - Second run: picked #90 (P1, next in triage, acceptance written): Markdown links between notes now count everywhere and follow renames and moves; the tree rename now rewrites both link styles. PR #97.
 - Review (2 reviewers): fixed parsing in code and comments, unsafe rewrites in tables, missed links, escapes, O(n²) folder renames (31 s → 3.4 s for 2000 notes), unsafe names and failure reporting. Two Windows-only test fixes. Follow-up #96.
 - Merged 0d55cc5; #90 closed; main green at 0d55cc5.
+
+## 2026-12-31T09:14Z code review
+- Scope: #95 (security, reviewed in full on the default model) and #97 (file storage and rename paths, reviewed in full); nothing else unreviewed. Architecture and layering held in both; no high-severity findings.
+- Fixed in review-fix PR #99, merged (73c31f8):
+  - From #95: agent config files outside hidden folders (opencode.json) and every file of a skill now always ask; the skills symlink check is case-insensitive; `vault.info` returns `always_asks`, the single source for `doc info` and `doc guide`; the `@path` import limit is documented.
+  - From #97: relative Markdown links in embed cards resolve from the embedded note; Cmd/Ctrl+click on a Markdown note link opens a window; outgoing-link dedup includes the link kind.
+- Filed and commented: #96 also covers folder renames that break links to non-note files; #94 should consider `@path` import targets; #100 is a flaky Windows timing test in doc_agent (failed once, green on re-run).
+- Dependencies: cargo audit found no vulnerabilities; chrono and ttf-parser are unmaintained with no fix, filed as #98. No routine updates (not Saturday).
+- main green at 73c31f8.
