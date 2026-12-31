@@ -68,3 +68,8 @@
 ## 2026-12-31T09:58Z release
 - Published prerelease v0.10.0-nightly.20261231 from main 73c31f8, with every platform's assets: https://github.com/ognastack/doc_editor/releases/tag/v0.10.0-nightly.20261231. The macOS runner was available this time.
 - Release edits are blocked for this session type (403), so the body stays auto-generated; the written notes are in releases/v0.10.0-nightly.20261231.md on this branch. QA was fired.
+
+## 2026-12-31T10:17Z qa
+- Tested v0.10.0-nightly.20261231 (Linux x86_64 tar.gz, checksum OK): issues found, safe to install with care. 5 journeys and #69/#90 "Done when" checks passed; nothing reopened.
+- Filed: #101 (urgent: panel approval card hides part of a change), #102 (preview sync on long notes), #103 (cut-off panel text), docs #104, ideas #105 and #106.
+- Not tested: macOS, Windows, ARM64, .deb install, real Claude/Gemini agents (fake agent only), plugin themes, Ctrl+click opening a window (synthetic clicks here may not carry modifiers).
