@@ -21,3 +21,6 @@
 ## 2026-12-31T00:14Z cto
 - Usage: weekly 0.74 (resets Mon 2027-01-04 07:00 Bogotá), 5-hour 0.01. 5 nights left, allowance 0.052 a night.
 - Level: Minimal (developer once at 9:37 pm, release). Research, code review and QA turned off; developer set to one run. Nothing measured yet.
+
+## 2026-12-31T00:23Z cto
+- User override: a Full cycle tonight (research, triage, PM, developer twice, code review, release, QA), even if later nights get nothing. Estimated cost ~0.21 of the 0.26 left.
