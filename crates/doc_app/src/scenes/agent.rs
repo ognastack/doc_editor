@@ -1121,14 +1121,25 @@ pub fn scene_agent_instructions_ask(s: &mut AppState) {
     s.status_message = None;
 }
 
+/// The toolbar's "Agent instructions" badge in a narrow editor (the sidebar open, the Agent
+/// panel wide): the path is cut short, the badge and the tools stay.
+pub fn scene_agent_instructions_narrow(s: &mut AppState) {
+    scene_agent_instructions_ask(s);
+    s.layout.sidebar_open = true;
+    s.layout.backlinks_ratio = 0.45;
+    s.kernel.config.view_mode = ViewMode::Editor;
+    s.status_message = None;
+}
+
 /// [`scene_agent_instructions_ask`] in the light theme.
 pub fn scene_agent_instructions_ask_light(s: &mut AppState) {
     scene_agent_instructions_ask(s);
     s.kernel.config.appearance.mode = ThemeMode::Light.into();
 }
 
-/// The review window with the waiting change to `CLAUDE.md`, and a changed `AGENTS.md` in
-/// the list, both marked as agent instructions (capture with `--window win-1`).
+/// The review window with the waiting change to `CLAUDE.md`, a changed `AGENTS.md` in the
+/// list, and a rename that rewrites a link inside `CLAUDE.md` (shown), all marked as agent
+/// instructions (capture with `--window win-1`).
 pub fn scene_agent_instructions_review(s: &mut AppState) {
     scene_agent_instructions_ask(s);
     s.agent.changes.record(
@@ -1136,9 +1147,12 @@ pub fn scene_agent_instructions_review(s: &mut AppState) {
         Some("# Research agents\n".into()),
         "# Research agents\n\n- Summaries go in Research/.\n".into(),
     );
+    // A rename of Tasks rewrites the link inside CLAUDE.md: listed first, marked.
+    s.poll_note_updates(true);
+    s.propose_api_change_for_scene("note.rename", r#"{"note": "Tasks", "to": "Todo"}"#);
     s.windows.registry = WindowRegistry::default();
     s.open_review_window(None);
-    if let Some(id) = s.proposals.items.first().map(|p| p.id) {
+    if let Some(id) = s.proposals.items.last().map(|p| p.id) {
         s.select_proposal(id);
     }
     s.status_message = None;
@@ -1467,6 +1481,7 @@ pub(super) const SCENES: &[Scene] = &[
         scene_agent_instructions_ask_light,
     ),
     ("agent-instructions-review", scene_agent_instructions_review),
+    ("agent-instructions-narrow", scene_agent_instructions_narrow),
     (
         "agent-instructions-activity",
         scene_agent_instructions_activity,
