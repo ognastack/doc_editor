@@ -21,6 +21,7 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use doc_storage::agent_config::is_agent_instruction_path;
 use doc_storage::config::{ApiAccess, WriteScope};
 use doc_storage::{normalize_slash_path, should_ignore_entry};
 
@@ -181,6 +182,18 @@ pub fn folders_after_removal(folders: &[String], removed: &str) -> Vec<String> {
         .filter(|f| !folder_within(f, removed))
         .cloned()
         .collect()
+}
+
+/// Whether vault path `rel` is a file that gives instructions to agents: `AGENTS.md`,
+/// `CLAUDE.md`, `CLAUDE.local.md` or `GEMINI.md` in any folder, or a `SKILL.md` anywhere
+/// under a folder named `skills`. Names are compared without case. The list is storage's
+/// ([`is_agent_instruction_path`]), shared with the agent config trust step.
+///
+/// An agent that changes one of these can steer every later agent session (a page clipped
+/// from the web could ask it to plant instructions there), so agent changes to them always
+/// wait for the user, even when the vault doesn't ask before each change.
+pub fn is_agent_instruction_file(rel: &Path) -> bool {
+    is_agent_instruction_path(&rel.to_string_lossy())
 }
 
 /// The path's names, `./` dropped; `None` if it has `..`, a root or a drive.
@@ -349,6 +362,39 @@ mod tests {
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
+    }
+
+    #[test]
+    fn agent_instruction_files_are_known_in_any_folder_and_case() {
+        for yes in [
+            "CLAUDE.md",
+            "AGENTS.md",
+            "GEMINI.md",
+            "CLAUDE.local.md",
+            "claude.md",
+            "Agents.MD",
+            "Projects/AGENTS.md",
+            "Projects/Deep/gemini.md",
+            "skills/x/SKILL.md",
+            "skills/SKILL.md",
+            "Projects/Skills/writing/deep/skill.md",
+        ] {
+            assert!(is_agent_instruction_file(&p(yes)), "{yes}");
+        }
+        for no in [
+            "MY-CLAUDE.md",
+            "CLAUDE.md.bak",
+            "CLAUDE.txt",
+            "skills.md",
+            "SKILL.md",
+            "Projects/SKILL.md",
+            "myskills/x/SKILL.md",
+            "skills/x/README.md",
+            "CLAUDE/notes.md",
+            "",
+        ] {
+            assert!(!is_agent_instruction_file(&p(no)), "{no}");
+        }
     }
 
     #[test]

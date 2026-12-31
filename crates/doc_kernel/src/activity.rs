@@ -278,6 +278,10 @@ pub struct ActivityEntry {
     /// An agent's change made after it read web content in the same session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub after_web: bool,
+    /// What became of an agent's change to a file that gives instructions to agents (see
+    /// [`crate::agent_access::is_agent_instruction_file`]), which always waits for the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_instructions: bool,
 }
 
 impl ActivityEntry {
@@ -306,6 +310,7 @@ impl ActivityEntry {
             reason: None,
             attempted: None,
             after_web: false,
+            agent_instructions: false,
         }
     }
 
@@ -384,6 +389,7 @@ impl ActivityEntry {
             reason: Some(reason),
             attempted: Some(attempted.to_owned()),
             after_web: false,
+            agent_instructions: false,
         }
         .cleaned()
     }

@@ -30,7 +30,7 @@ pub use activity::{
 };
 pub use agent_access::{
     AccessRefusal, AgentOp, FolderError, check_agent_access, folder_within, folders_after_removal,
-    folders_after_rename, normalize_folder, write_allowed,
+    folders_after_rename, is_agent_instruction_file, normalize_folder, write_allowed,
 };
 pub use agent_config::{AgentConfigReview, AgentConfigTrust, Approved, ChangeKind, ConfigSummary};
 pub use agent_fs::{AgentFsError, AgentRead, AgentWrite, TextStamp, simplify_verbatim};
