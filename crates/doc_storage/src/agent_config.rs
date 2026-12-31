@@ -276,10 +276,14 @@ pub const AGENT_INSTRUCTION_NAMES: [&str; 6] = [
 ];
 
 /// Whether `rel` is an agent instruction file in any folder: `AGENTS.md`, `AGENT.md`,
-/// `CLAUDE.md`, `CLAUDE.local.md` or `GEMINI.md`, or a skill's `SKILL.md` anywhere under a
-/// `skills` folder. `\` counts as `/`, and names are compared loosely, so that no spelling a
-/// disk could take for the same file slips by: case is ignored (with `ſ` taken as `s`, and
-/// the Kelvin sign as `k`), and trailing dots and spaces, which Windows drops, are too.
+/// `CLAUDE.md`, `CLAUDE.local.md` or `GEMINI.md`, a skill's `SKILL.md` anywhere under a
+/// `skills` folder, or any other file of a skill (`skills/<name>/…`, at any depth: the scripts
+/// and references a skill points to run or are read when it fires). `\` counts as `/`, and
+/// names are compared loosely, so that no spelling a disk could take for the same file slips
+/// by: case is ignored (with `ſ` taken as `s`, and the Kelvin sign as `k`), and trailing dots
+/// and spaces, which Windows drops, are too.
+///
+/// Files that `CLAUDE.md` or `GEMINI.md` import with an `@path` line aren't covered.
 pub fn is_agent_instruction_path(rel: &str) -> bool {
     let parts: Vec<String> = rel
         .split(['/', '\\'])
@@ -293,7 +297,42 @@ pub fn is_agent_instruction_path(rel: &str) -> bool {
     if is("SKILL.md") {
         return folders.iter().any(|f| *f == "skills");
     }
-    AGENT_INSTRUCTION_NAMES.iter().any(|known| is(known))
+    // A file in a skill's own folder: a `skills` folder with at least one folder below it.
+    let in_skill = folders.iter().rev().skip(1).any(|f| *f == "skills");
+    in_skill || AGENT_INSTRUCTION_NAMES.iter().any(|known| is(known))
+}
+
+/// Whether a file or folder `name` is a `skills` folder's, compared as loosely as
+/// [`is_agent_instruction_path`] compares names.
+pub fn is_skills_folder_name(name: &str) -> bool {
+    fold_name(name) == "skills"
+}
+
+/// Whether a change to `rel` can steer agents: an instruction file
+/// ([`is_agent_instruction_path`]) or a file that configures them ([`is_agent_config_path`],
+/// such as `opencode.json`, which can add an MCP server that runs code at the next start).
+pub fn steers_agents(rel: &str) -> bool {
+    is_agent_instruction_path(rel) || is_agent_config_path(rel)
+}
+
+/// The files, by vault-relative pattern, a change to which always waits for the user, in
+/// plain words, as `doc` lists them: the instruction files ([`AGENT_INSTRUCTION_NAMES`],
+/// in any folder), a skill's folder, and the agent config files that aren't hidden (hidden
+/// ones can't be written through the editor at all).
+pub fn protected_agent_patterns() -> Vec<String> {
+    let mut out: Vec<String> = AGENT_INSTRUCTION_NAMES
+        .iter()
+        .filter(|n| **n != "SKILL.md")
+        .map(|n| (*n).to_owned())
+        .collect();
+    out.push("skills/<name>/…".to_owned());
+    out.extend(
+        AGENT_CONFIG_PATHS
+            .iter()
+            .filter(|p| !p.rel.starts_with('.') && p.class != ConfigClass::Instructions)
+            .map(|p| p.rel.to_owned()),
+    );
+    out
 }
 
 /// A file or folder name as a case-insensitive disk might take it: lowercased (the Kelvin
@@ -1562,6 +1601,36 @@ mod tests {
         ] {
             assert!(is_agent_instruction_path(rel), "{rel}");
         }
+        // Every file of a skill, not only its SKILL.md.
+        for rel in [
+            "skills/x/run.sh",
+            "skills/x/reference.md",
+            r"Skills\x\scripts\deep\run.py",
+            "Projects/SKILLS/x/ref.md",
+            "ſkills/x/notes.md",
+        ] {
+            assert!(is_agent_instruction_path(rel), "{rel}");
+        }
+        for rel in [
+            "skills/README.md",
+            "skills",
+            "myskills/x/a.md",
+            "skills.md/x",
+        ] {
+            assert!(!is_agent_instruction_path(rel), "{rel}");
+        }
+        // Config files that aren't hidden steer agents too.
+        for rel in [
+            "opencode.json",
+            "OpenCode.JSONC",
+            "CLAUDE.md",
+            "skills/x/a.sh",
+        ] {
+            assert!(steers_agents(rel), "{rel}");
+        }
+        for rel in ["Notes/opencode.json", "Plan.md", "settings.json"] {
+            assert!(!steers_agents(rel), "{rel}");
+        }
         for rel in [
             "SKILL.md",
             "notes/SKILL.md",
@@ -1573,6 +1642,28 @@ mod tests {
         ] {
             assert!(!is_agent_instruction_path(rel), "{rel}");
         }
+    }
+
+    #[test]
+    fn protected_patterns_name_every_instruction_file_and_visible_config() {
+        let all = protected_agent_patterns();
+        for want in [
+            "AGENTS.md",
+            "AGENT.md",
+            "CLAUDE.md",
+            "CLAUDE.local.md",
+            "GEMINI.md",
+            "skills/<name>/…",
+            "opencode.json",
+            "opencode.jsonc",
+        ] {
+            assert!(all.iter().any(|p| p == want), "{want} in {all:?}");
+        }
+        assert!(all.iter().all(|p| !p.starts_with('.')), "{all:?}");
+        assert!(
+            all.iter()
+                .all(|p| steers_agents(&p.replace("<name>/…", "x/a")))
+        );
     }
 
     #[test]

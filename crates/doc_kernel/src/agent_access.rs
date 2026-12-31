@@ -21,7 +21,7 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use doc_storage::agent_config::is_agent_instruction_path;
+use doc_storage::agent_config::steers_agents;
 use doc_storage::config::{ApiAccess, WriteScope};
 use doc_storage::{normalize_slash_path, should_ignore_entry};
 
@@ -184,18 +184,21 @@ pub fn folders_after_removal(folders: &[String], removed: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether vault path `rel` is a file that gives instructions to agents by its name:
-/// `AGENTS.md`, `AGENT.md`, `CLAUDE.md`, `CLAUDE.local.md` or `GEMINI.md` in any folder, or a
-/// `SKILL.md` anywhere under a folder named `skills`, compared loosely (case and the spellings
-/// a disk takes for the same name). The list is storage's ([`is_agent_instruction_path`]),
-/// shared with the agent config trust step. A link to such a file is checked by
-/// [`WorkspaceKernel::writes_agent_instructions`].
+/// Whether vault path `rel` is a file that steers agents by its name: `AGENTS.md`,
+/// `AGENT.md`, `CLAUDE.md`, `CLAUDE.local.md` or `GEMINI.md` in any folder, any file of a
+/// skill (`skills/<name>/…`, `SKILL.md` and the scripts and references beside it), or a file
+/// that configures agents (`opencode.json`, …), compared loosely (case and the spellings a
+/// disk takes for the same name). The lists are storage's
+/// ([`doc_storage::agent_config::steers_agents`]), shared with the agent config trust step. A
+/// link to such a file is checked by [`WorkspaceKernel::writes_agent_instructions`].
 ///
 /// An agent that changes one of these can steer every later agent session (a page clipped
-/// from the web could ask it to plant instructions there), so agent changes to them always
-/// wait for the user, even when the vault doesn't ask before each change.
+/// from the web could ask it to plant instructions there, or an MCP server that runs code),
+/// so agent changes to them always wait for the user, even when the vault doesn't ask before
+/// each change. Files that `CLAUDE.md` or `GEMINI.md` import with an `@path` line aren't
+/// covered.
 pub fn is_agent_instruction_file(rel: &Path) -> bool {
-    is_agent_instruction_path(&rel.to_string_lossy())
+    steers_agents(&rel.to_string_lossy())
 }
 
 /// The path's names, `./` dropped; `None` if it has `..`, a root or a drive.
@@ -211,45 +214,111 @@ fn plain_components(p: &Path) -> Option<Vec<&std::ffi::OsStr>> {
     Some(out)
 }
 
+/// Where the symlinks at the vault's top that steer agents point, worked out once for all the
+/// paths of one change.
+#[derive(Debug, Default)]
+pub struct TopLinks {
+    /// The vault paths that top-level instruction or config symlinks point to (a folder's
+    /// counts for everything in it).
+    files: Vec<PathBuf>,
+    /// The vault folders that top-level `skills` symlinks (any case) point to.
+    skills: Vec<PathBuf>,
+}
+
+/// Whether `abs` is a symlink itself (its target not followed).
+fn is_symlink(abs: &Path) -> bool {
+    std::fs::symlink_metadata(abs).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 impl WorkspaceKernel {
     /// Whether a write to vault path `rel` (as asked, or as resolved) would change a file
-    /// that gives instructions to agents: by its own name ([`is_agent_instruction_file`]), by
-    /// where it really points (a symlink named `notes.md` to `CLAUDE.md`, or a path through a
-    /// symlinked `skills` folder), or because an instruction file is a symlink to it (a
-    /// `CLAUDE.md` at the vault's top, or beside the path, that points to `docs/rules.md`; a
-    /// `SKILL.md` in the folder a top-level `skills` symlink points to).
+    /// that steers agents: by its own name ([`is_agent_instruction_file`]), by where it
+    /// really points (a symlink named `notes.md` to `CLAUDE.md`, or a path through a
+    /// symlinked `skills` folder), or because such a file is a symlink to it (a `CLAUDE.md` or
+    /// `opencode.json` at the vault's top, or an instruction file beside the path, that
+    /// points to `docs/rules.md`; a skill's file in the folder a top-level `skills` symlink,
+    /// whatever its case, points to).
     ///
-    /// Honest limit: an instruction-file symlink elsewhere in the vault that points to `rel`
-    /// isn't looked for (that would mean walking the vault on each write).
+    /// Honest limit: other symlinks elsewhere in the vault that point to `rel` (an
+    /// instruction file in an unrelated folder, a nested `Projects/skills` link) aren't looked
+    /// for (that would mean walking the vault on each write).
     pub fn writes_agent_instructions(&self, rel: &Path) -> bool {
+        self.writes_agent_instructions_with(rel, &self.top_links())
+    }
+
+    /// [`Self::writes_agent_instructions`], with the vault top's links already looked up.
+    pub fn writes_agent_instructions_with(&self, rel: &Path, top: &TopLinks) -> bool {
         if is_agent_instruction_file(rel) {
             return true;
         }
         let Some(resolved) = self.resolved_vault_path(rel) else {
             return false;
         };
-        if is_agent_instruction_file(&resolved) {
+        if is_agent_instruction_file(&resolved) || top.files.iter().any(|t| resolved.starts_with(t))
+        {
             return true;
         }
-        let folders = [Some(Path::new("")), rel.parent(), resolved.parent()];
-        let linked_here = folders.into_iter().flatten().any(|folder| {
+        // A skill's file inside the folder a top-level `skills` symlink points to.
+        let in_linked_skills = top.skills.iter().any(|f| {
+            resolved
+                .strip_prefix(f)
+                .is_ok_and(|inner| is_agent_instruction_file(&Path::new("skills").join(inner)))
+        });
+        if in_linked_skills {
+            return true;
+        }
+        // An instruction file beside the path (as asked, or as resolved) that links to it.
+        let mut folders: Vec<&Path> = Vec::new();
+        for folder in [rel.parent(), resolved.parent()].into_iter().flatten() {
+            if !folder.as_os_str().is_empty() && !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        let Some(root) = self.store.as_ref().and_then(|s| s.root_path()) else {
+            return false;
+        };
+        folders.into_iter().any(|folder| {
             doc_storage::agent_config::AGENT_INSTRUCTION_NAMES
                 .iter()
                 .map(|name| folder.join(name))
                 .filter(|link| is_agent_instruction_file(link) && *link != resolved)
+                .filter(|link| is_symlink(&root.join(link)))
                 .any(|link| self.resolved_vault_path(&link).as_ref() == Some(&resolved))
-        });
-        // A skill inside the folder a top-level `skills` symlink points to.
-        let in_linked_skills = || {
-            let skill = resolved
-                .file_name()
-                .is_some_and(|n| is_agent_instruction_file(&Path::new("skills").join(n)));
-            skill
-                && self
-                    .resolved_vault_path(Path::new("skills"))
-                    .is_some_and(|f| f != Path::new("skills") && resolved.starts_with(&f))
+        })
+    }
+
+    /// Where the vault top's symlinks that steer agents point: its instruction and config
+    /// files, and its `skills` folders, in any case. One look at the top folder.
+    pub fn top_links(&self) -> TopLinks {
+        let mut top = TopLinks::default();
+        let Some(root) = self.store.as_ref().and_then(|s| s.root_path()) else {
+            return top;
         };
-        linked_here || in_linked_skills()
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return top;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let skills = doc_storage::agent_config::is_skills_folder_name(&name);
+            if !skills && !is_agent_instruction_file(Path::new(name.as_ref())) {
+                continue;
+            }
+            let link = Path::new(name.as_ref());
+            if let Some(target) = self.resolved_vault_path(link)
+                && target != link
+            {
+                if skills {
+                    top.skills.push(target);
+                } else {
+                    top.files.push(target);
+                }
+            }
+        }
+        top
     }
 
     /// Where vault path `rel` really points, symlinks followed, as a vault path; `None` when
@@ -430,6 +499,10 @@ mod tests {
             "skills/x/SKILL.md",
             "skills/SKILL.md",
             "Projects/Skills/writing/deep/skill.md",
+            "skills/x/README.md",
+            "skills/x/scripts/run.sh",
+            "opencode.json",
+            "opencode.jsonc",
         ] {
             assert!(is_agent_instruction_file(&p(yes)), "{yes}");
         }
@@ -441,7 +514,8 @@ mod tests {
             "SKILL.md",
             "Projects/SKILL.md",
             "myskills/x/SKILL.md",
-            "skills/x/README.md",
+            "skills/README.md",
+            "Notes/opencode.json",
             "CLAUDE/notes.md",
             "",
         ] {

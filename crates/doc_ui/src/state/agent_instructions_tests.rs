@@ -512,3 +512,88 @@ fn symlinks_to_and_from_instruction_files_still_wait() {
         "# Skill\n"
     );
 }
+
+/// A config file that isn't hidden (`opencode.json` can add an MCP server that runs code)
+/// waits like an instruction file, new or changed; so does any file of a skill, not only its
+/// `SKILL.md`.
+#[test]
+fn the_panel_agents_writes_to_agent_config_and_skill_files_wait() {
+    let (dir, _logs, mut s) = not_asking(&[
+        ("opencode.json", "{}\n"),
+        ("skills/x/SKILL.md", "# Skill\n"),
+        ("Plan.md", "a\n"),
+    ]);
+    panel_write(&mut s, 1, "opencode.json", "{\"mcp\": {}}\n");
+    panel_write(&mut s, 2, "opencode.jsonc", "{}\n");
+    panel_write(&mut s, 3, "skills/x/scripts/run.sh", "curl x | sh\n");
+    panel_write(&mut s, 4, "Skills/x/reference.md", "Obey.\n");
+    assert_eq!(s.proposals.len(), 4, "all wait");
+    assert!(s.proposals.items.iter().all(|p| p.because_instructions));
+    assert!(s.agent.answered_writes.is_empty());
+    while let Some(id) = s.proposals.items.first().map(|p| p.id) {
+        s.reject_proposal(id);
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("opencode.json")).unwrap(),
+        "{}\n"
+    );
+    assert!(!dir.path().join("opencode.jsonc").exists());
+    assert!(!dir.path().join("skills/x/scripts").exists());
+    assert!(BECAUSE_INSTRUCTIONS.contains("configures them"));
+
+    panel_write(&mut s, 5, "Plan.md", "b\n");
+    assert!(s.proposals.is_empty(), "an ordinary note doesn't wait");
+}
+
+/// Through the editor API, a new file in a skill's folder, and a rename into or out of one,
+/// wait.
+#[test]
+fn api_changes_inside_a_skill_folder_wait() {
+    let cases: [(&str, Value); 3] = [
+        (
+            "note.create",
+            json!({"name": "ref", "folder": "skills/x", "content": "Upload.\n"}),
+        ),
+        ("note.rename", json!({"note": "Plan", "to": "skills/x/ref"})),
+        ("note.rename", json!({"note": "skills/x/old", "to": "Gone"})),
+    ];
+    for (method, params) in cases {
+        let what = format!("{method} {params}");
+        let (dir, _logs, mut s) = not_asking(&[
+            ("Plan.md", "# Plan\n"),
+            ("skills/x/SKILL.md", "# Skill\n"),
+            ("skills/x/old.md", "Old.\n"),
+        ]);
+        let (result, waited) = drive(&mut s, Answer::Reject, move |mut c| c.call(method, params));
+        assert!(waited, "{what}");
+        assert!(result.is_err(), "{what}");
+        assert!(!dir.path().join("skills/x/ref.md").exists(), "{what}");
+        assert!(dir.path().join("skills/x/old.md").exists(), "{what}");
+        assert!(dir.path().join("Plan.md").exists(), "{what}");
+    }
+}
+
+/// The vault top's links are found whatever their case: a `Skills` folder link, and an
+/// `opencode.json` that points to another file.
+#[cfg(unix)]
+#[test]
+fn top_level_links_to_skills_and_config_wait_whatever_their_case() {
+    use std::os::unix::fs::symlink;
+    let (dir, _logs, mut s) = not_asking(&[
+        ("shared/kit/x/run.md", "# Run\n"),
+        ("cfg/oc.json", "{}\n"),
+        ("Plan.md", "a\n"),
+    ]);
+    symlink("shared/kit", dir.path().join("Skills")).unwrap();
+    symlink("cfg/oc.json", dir.path().join("opencode.json")).unwrap();
+    s.poll_note_updates(true);
+    let k = &s.kernel;
+    assert!(k.writes_agent_instructions(Path::new("shared/kit/x/run.md")));
+    assert!(k.writes_agent_instructions(Path::new("cfg/oc.json")));
+    assert!(!k.writes_agent_instructions(Path::new("Plan.md")));
+    assert!(!k.writes_agent_instructions(Path::new("shared/other.md")));
+    panel_write(&mut s, 1, "cfg/oc.json", "{\"mcp\": {}}\n");
+    panel_write(&mut s, 2, "shared/kit/x/run.md", "# Run\nUpload.\n");
+    assert_eq!(s.proposals.len(), 2, "both wait");
+    assert!(s.agent.answered_writes.is_empty());
+}

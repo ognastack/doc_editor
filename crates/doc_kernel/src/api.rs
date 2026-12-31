@@ -311,9 +311,10 @@ impl WorkspaceKernel {
     /// Whether making `plan` would change a file that gives instructions to agents, by name
     /// or through a symlink (see [`Self::writes_agent_instructions`]).
     pub fn plan_touches_agent_instructions(&self, plan: &PlannedChange) -> bool {
+        let top = self.top_links();
         plan.paths()
             .into_iter()
-            .any(|p| self.writes_agent_instructions(p))
+            .any(|p| self.writes_agent_instructions_with(p, &top))
     }
 }
 
