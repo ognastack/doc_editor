@@ -202,6 +202,12 @@ impl WorkspaceKernel {
     /// Unicode form, so `welcome.md` or an NFC/NFD variant of `Café.md` maps to the same open
     /// buffer as the file tree's `Welcome.md` / `Café.md`.
     pub fn agent_rel_path(&self, abs: &Path) -> Result<PathBuf, AgentFsError> {
+        self.agent_rel_paths(abs).map(|(_, resolved)| resolved)
+    }
+
+    /// [`Self::agent_rel_path`], with the vault path as the agent asked for it (before
+    /// symlinks are followed) first: `(as asked, resolved)`.
+    pub fn agent_rel_paths(&self, abs: &Path) -> Result<(PathBuf, PathBuf), AgentFsError> {
         let store = self.store.as_ref().ok_or(AgentFsError::NoVault)?;
         let root = store.root_path().ok_or(AgentFsError::NoVault)?;
         if !abs.is_absolute() {
@@ -231,7 +237,7 @@ impl WorkspaceKernel {
         if is_hidden_rel(&canonical) {
             return Err(AgentFsError::Hidden(canonical));
         }
-        Ok(canonical)
+        Ok((lexical, canonical))
     }
 
     /// The text of vault file `rel` now, for any text file (not only notes): its open buffer,

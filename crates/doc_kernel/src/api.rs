@@ -277,17 +277,35 @@ impl PlannedChange {
         }
     }
 
-    /// Whether it would change a file that gives instructions to agents (see
-    /// [`is_agent_instruction_file`](crate::agent_access::is_agent_instruction_file)): the note
-    /// written, either end of a rename, or a note whose links a rename would rewrite.
-    pub fn touches_agent_instructions(&self) -> bool {
-        use crate::agent_access::is_agent_instruction_file as protected;
+    /// The vault paths it would change: the note written; a rename's both ends and the
+    /// notes whose links it rewrites.
+    pub fn paths(&self) -> Vec<&Path> {
         match self {
-            PlannedChange::Write { rel_path, .. } => protected(rel_path),
+            PlannedChange::Write { rel_path, .. } => vec![rel_path],
             PlannedChange::Rename { from, to, links_in } => {
-                protected(from) || protected(to) || links_in.iter().any(|p| protected(p))
+                let mut all: Vec<&Path> = vec![from, to];
+                all.extend(links_in.iter().map(PathBuf::as_path));
+                all
             }
         }
+    }
+
+    /// Whether it would change a file that gives instructions to agents, by the names of
+    /// [`Self::paths`] (see
+    /// [`is_agent_instruction_file`](crate::agent_access::is_agent_instruction_file); the
+    /// kernel's [`WorkspaceKernel::plan_touches_agent_instructions`] also follows symlinks).
+    pub fn touches_agent_instructions(&self) -> bool {
+        self.paths()
+            .into_iter()
+            .any(crate::agent_access::is_agent_instruction_file)
+    }
+
+    /// The instruction files among [`Self::paths`], by name.
+    pub fn agent_instruction_paths(&self) -> Vec<&Path> {
+        self.paths()
+            .into_iter()
+            .filter(|p| crate::agent_access::is_agent_instruction_file(p))
+            .collect()
     }
 
     /// The note it is about (a rename's new path).
@@ -296,6 +314,16 @@ impl PlannedChange {
             PlannedChange::Write { rel_path, .. } => rel_path,
             PlannedChange::Rename { to, .. } => to,
         }
+    }
+}
+
+impl WorkspaceKernel {
+    /// Whether making `plan` would change a file that gives instructions to agents, by name
+    /// or through a symlink (see [`Self::writes_agent_instructions`]).
+    pub fn plan_touches_agent_instructions(&self, plan: &PlannedChange) -> bool {
+        plan.paths()
+            .into_iter()
+            .any(|p| self.writes_agent_instructions(p))
     }
 }
 
