@@ -93,7 +93,7 @@ Each picture below is rendered headlessly from one of the app's built-in scenes 
 - **Property Tables:** A ```` ```table ```` block shows a live table of notes and their front-matter properties (see [Property Tables](#property-tables)). Run **Insert Property Table** from the command palette for a starter block.
 - **Charts from Data:** A ```` ```chart ```` block draws a bar, line or pie chart of notes' properties, or of a CSV file in the vault, and redraws it when the notes or the file change (see [Charts](#charts)). Run **Insert Chart**, or type `/chart`, for a starter block.
 - **Web Clipping & Sources:** **Clip Web Page…** (`Cmd/Ctrl+Shift+L`, **File ▸ Clip Web Page…**) downloads a page and saves its article as Markdown in a source note in `Sources/`, with its address, author, site and dates as properties; **Paste as Clipping** does the same for text copied from a browser; **Cite Source…** links a source from the note you are writing (see [Web Clipping](#web-clipping)).
-- **Vault File Tree & CRUD:** Virtualized folder tree with live filtering, inline rename, create note/folder, and safe deletion to the OS Trash.
+- **Vault File Tree & CRUD:** Virtualized folder tree with live filtering, inline rename (links to the note follow it), create note/folder, and safe deletion to the OS Trash.
 - **Multi-Tab Split Workspace:** Reorderable document tabs, draggable split panes, instant **Editor / Split / Preview** switcher, and **Dark / Light** theme toggle.
 - **Markdown Source Editor:** Rope-backed `rune_kit::CodeEditor` with Markdown + nested fenced code highlighting, distinct `[[wikilink]]` tinting, formatting shortcuts (`Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+Shift+C`), smart list continuation on `Enter`, `Tab`/`Shift+Tab` indenting, and in-document **Find & Replace** (`Cmd+F` / `Cmd+H`).
 - **Live Rune GPU Preview:** Powered by `rune_kit::Markdown` — CommonMark & GFM tables, syntax-highlighted code blocks, inline & display LaTeX math, native Mermaid diagrams (`rune-mermaid`), local images (`ImageCache`), selectable text, clickable `[[wikilinks]]` (creating missing notes on click), interactive checkboxes synced directly to source, and bidirectional synchronized scrolling.
@@ -113,6 +113,8 @@ Each picture below is rendered headlessly from one of the app's built-in scenes 
   - **Command Palette (`Cmd+P`)**: Fuzzy-search all app commands and shortcuts.
   - **Global Vault Search (`Cmd+Shift+F`)**: Background full-text search across all `.md` files with click-to-jump line results.
   - **Backlinks Inspector (`Cmd+Shift+B`)**: Collapsible right panel displaying Linked Mentions (with line snippets) and Outgoing Links.
+  - **Both link styles:** `[[wikilinks]]` and standard Markdown links between notes (`[text](Other.md)`, `[text](sub/Other%20Note.md#Heading)`, `[text](<Other Note.md>)`, reference definitions like `[ref]: Other.md`) count as links everywhere: backlinks, outgoing links, the graph, `doc back`/`doc out`, and `doc check` (pass `--note` so relative paths count from that note's folder), which reports one that goes to no note. A Markdown link's path counts from the linking note's folder first, then from the vault's top (only from the top when it starts with `/`); clicking it follows the same rule, and a `#heading` or `#^block` after it scrolls there. Only `.md`/`.markdown` paths without a scheme count: web links (`https://…`) and other schemes (`mailto:`, `file:`, `obsidian:`) are left alone, and pictures (`![…](…)`) aren't note links.
+  - **Links follow renames and moves:** renaming or moving a note, with `doc rename` or in the file tree (a folder too), rewrites the links that would otherwise break: `[[links]]` to it, Markdown links to it (keeping how each was written: angle brackets or `%20`, `./`, from the note's folder or from the top, and the `#heading`), and a moved note's own relative Markdown links. Links that still go to the same note are left as they are. Converting between the two styles isn't offered.
 - **Safe Auto-Save & Disk Sync:** 500ms debounced auto-save with BLAKE3 hash deduplication so self-writes never trigger reload loops, automatic reloading of external edits, and a non-intrusive conflict banner if a file changes on disk while you have unsaved edits.
 
 ### Property Tables
@@ -318,7 +320,7 @@ $ doc path "Pricing summary" Roadmap       # how two notes connect
 Research/Pricing summary.md → Research/Competitors.md → Roadmap.md
 $ doc new "Pricing summary" --folder Research --template Brief
 $ doc append "Pricing summary" "- [[Competitors]]" --heading Sources
-$ doc rename Competitors Rivals            # moves the note and updates every link to it
+$ doc rename Competitors Rivals            # moves the note and updates every link to it (both styles)
 $ doc open "Pricing summary"               # shows it in the editor
 ```
 
