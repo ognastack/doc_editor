@@ -87,3 +87,9 @@
 - Run started by the UI/UX stage. New P0: #101 (the approval card hides part of a change while Apply stays enabled; QA reproduced it).
 - Top: #101, #103, #89, #91, #107. Ranked the 13 new issues (#94–#109); #108 and #109 moved from `area:ui` to `area:themes` and `area:agent`.
 - Nothing to close. The product manager was fired.
+
+## 2026-12-31T19:55Z product
+- Roadmap created for the user's topic, Store vaults in an S3 bucket: #110, with 6 steps (#111–#116). Step 1 (#111, connect an account, key in the OS keyring) is at P2 as the user asked; the rest wait at P3. Plugin hosting is next.
+- First plugin idea: #117 (Sources block for research notes), plus its plugin API gap #118 (read the vault index).
+- Acceptance criteria written on #101 (the P0) and #103. No priority calls needed beyond triage's; nothing closed. No new research or retro findings.
+- Audited theme 2 (agents working safely): #69, #95 and #99 shipped. Still missing: #94, #81, #70, #86, #78 and `@path` imports.
