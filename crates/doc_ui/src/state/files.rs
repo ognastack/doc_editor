@@ -962,6 +962,92 @@ mod tests {
         );
     }
 
+    /// A relative Markdown link inside an embed card opens the note the index says: counted
+    /// from the embedded note's folder, not the note the card is shown in.
+    #[test]
+    fn a_markdown_link_in_an_embed_opens_from_the_embedded_notes_folder() {
+        let (dir, mut rt) = app();
+        for (name, text) in [
+            ("Home.md", "![[Src]]\n"),
+            ("Folder/Src.md", "[o](Other.md)\n"),
+            ("Folder/Other.md", "# beside\n"),
+            ("Other.md", "# top\n"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        rt.update(|s, _| {
+            s.kernel.open_local_vault(dir.path(), None).unwrap();
+            s.open_note(Path::new("Home.md"), None);
+        });
+        let raw = std::fs::read_to_string(dir.path().join("Home.md")).unwrap();
+        let doc = rt.state.kernel.prepare_markdown(Path::new("Home.md"), &raw);
+        let url = doc
+            .segments
+            .iter()
+            .find_map(|seg| match seg {
+                doc_markdown::PreviewSegment::Embed(e) => e.body.iter().find_map(|b| match b {
+                    doc_markdown::PreviewSegment::MarkdownChunk { markdown, .. } => markdown
+                        .split_once("](")
+                        .and_then(|(_, r)| r.split_once(')'))
+                        .map(|(u, _)| u.to_owned()),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .expect("the card's link");
+        rt.update(|s, tx| s.handle_preview_link(&url, tx));
+        assert_eq!(
+            rt.state.active_buffer().unwrap().rel_path,
+            Path::new("Folder/Other.md"),
+            "{url}"
+        );
+        assert_eq!(
+            rt.state
+                .kernel
+                .index
+                .resolve_markdown_link(Path::new("Folder/Src.md"), "Other.md")
+                .as_deref(),
+            Some(Path::new("Folder/Other.md")),
+            "the index agrees"
+        );
+    }
+
+    /// Cmd/Ctrl+click on a Markdown note link opens the note in a window of its own, as it
+    /// does for a `[[link]]`; the main tab stays.
+    #[test]
+    fn a_markdown_link_opens_a_note_window_with_the_primary_modifier() {
+        let (dir, mut rt) = app();
+        for (name, text) in [("Notes/A.md", "# A\n"), ("Notes/Other.md", "# Other\n")] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        rt.update(|s, tx| {
+            s.kernel.open_local_vault(dir.path(), None).unwrap();
+            s.open_note(Path::new("Notes/A.md"), None);
+            s.follow_link_from("Other.md#Other", Some(Path::new("Notes/A.md")), true, tx);
+        });
+        assert_eq!(
+            rt.state.active_buffer().unwrap().rel_path,
+            Path::new("Notes/A.md"),
+            "the main tab stays"
+        );
+        let shown: Vec<_> = rt
+            .state
+            .windows
+            .registry
+            .entries()
+            .iter()
+            .filter_map(|e| match &e.content {
+                crate::windows::WindowContent::NoteViewer { note } => Some(note.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, vec![PathBuf::from("Notes/Other.md")]);
+    }
+
     #[test]
     fn links_to_files_paste_into_notes() {
         assert_eq!(
