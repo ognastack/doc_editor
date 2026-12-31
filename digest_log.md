@@ -41,3 +41,7 @@
 - First run: created the vision issue #93 (5 themes, market signals, Not doing, decisions, research requests). Audited theme 1 (reviewing agent edits): gaps are #62, #66, #91, plus agent-actionable comments (noted, not filed).
 - Priority call: #91 P2 → P1 (pm-set; small, pairs with #89). Product fit posted on #90, #91 and #92. Acceptance criteria written for #69 and #90, the next two the developer picks.
 - Closed: #24 (local AI runtime) and #25 (semantic memory), both on the Not doing list. No retro findings yet; no gap issues filed.
+
+## 2026-12-31T02:09Z setup
+- Added the security stage (daily at 6:41 am): a gitleaks scan of all branches and of new GitHub text, for any kind of secret (AI providers, AWS and S3-compatible, GitHub, passwords, private keys) and for personal data. Real findings go only to the user, never to a public issue.
+- Added a guard: bootstrap installs gitleaks v8.30.1 and a pre-push hook in every cycle clone, with a "never publish secrets" section in agent_safety_rules.md. Baseline: 5 false positives (test fixtures). First full scan: clean.
