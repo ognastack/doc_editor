@@ -73,3 +73,7 @@
 - Tested v0.10.0-nightly.20261231 (Linux x86_64 tar.gz, checksum OK): issues found, safe to install with care. 5 journeys and #69/#90 "Done when" checks passed; nothing reopened.
 - Filed: #101 (urgent: panel approval card hides part of a change), #102 (preview sync on long notes), #103 (cut-off panel text), docs #104, ideas #105 and #106.
 - Not tested: macOS, Windows, ARM64, .deb install, real Claude/Gemini agents (fake agent only), plugin themes, Ctrl+click opening a window (synthetic clicks here may not carry modifiers).
+
+## 2026-12-31T11:43Z security
+- Scanned 496 commits across all branches and 110 GitHub text items since 2026-12-24: 0 real findings. One email match was a made-up address in a link test; no baseline changes.
+- Guard OK: the pre-push hook is in both clones, gitleaks runs, and no `--no-verify` was used. Filed #107 to add a gitleaks job to CI.
