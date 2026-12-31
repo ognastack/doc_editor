@@ -64,3 +64,7 @@
 - Filed and commented: #96 also covers folder renames that break links to non-note files; #94 should consider `@path` import targets; #100 is a flaky Windows timing test in doc_agent (failed once, green on re-run).
 - Dependencies: cargo audit found no vulnerabilities; chrono and ttf-parser are unmaintained with no fix, filed as #98. No routine updates (not Saturday).
 - main green at 73c31f8.
+
+## 2026-12-31T09:58Z release
+- Published prerelease v0.10.0-nightly.20261231 from main 73c31f8, with every platform's assets: https://github.com/ognastack/doc_editor/releases/tag/v0.10.0-nightly.20261231. The macOS runner was available this time.
+- Release edits are blocked for this session type (403), so the body stays auto-generated; the written notes are in releases/v0.10.0-nightly.20261231.md on this branch. QA was fired.
