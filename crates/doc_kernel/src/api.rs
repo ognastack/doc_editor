@@ -300,14 +300,6 @@ impl PlannedChange {
             .any(crate::agent_access::is_agent_instruction_file)
     }
 
-    /// The instruction files among [`Self::paths`], by name.
-    pub fn agent_instruction_paths(&self) -> Vec<&Path> {
-        self.paths()
-            .into_iter()
-            .filter(|p| crate::agent_access::is_agent_instruction_file(p))
-            .collect()
-    }
-
     /// The note it is about (a rename's new path).
     pub fn note(&self) -> &Path {
         match self {
