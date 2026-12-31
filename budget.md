@@ -23,3 +23,7 @@
 | retro | — | 0.03 |
 
 No stage has run under this schedule yet, so nothing could be measured. Tomorrow's run measures tonight's developer run and release.
+
+## Security stage (added 2026-12-30 at the user's request)
+- `trig_018h5fVGupdD9bYBN3U7pPcn`, daily at 6:41 am Bogotá: secrets and personal-data leak scan. Placeholder cost: 0.01 a night.
+- **Always on, at every level including Hold.** The CTO never disables it; count its 0.01 before planning the other stages.
