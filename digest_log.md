@@ -50,3 +50,8 @@
 - Picked #69 (P1 security, top of triage, acceptance criteria written): agent changes to agent instruction files (CLAUDE.md, AGENTS.md, GEMINI.md, SKILL.md…) always wait for the user. PR #95.
 - Review (2 reviewers): fixed a symlink bypass, Unicode case folding, the missing AGENT.md, log marks, wording, rename lists, the doc guide/MCP text and test gaps. Skipped the double rename planning (minor). Follow-up #94 (trust for nested files).
 - Merged 33e5606; #69 closed; main green at 33e5606.
+
+## 2026-12-31T08:12Z developer
+- Second run: picked #90 (P1, next in triage, acceptance written): Markdown links between notes now count everywhere and follow renames and moves; the tree rename now rewrites both link styles. PR #97.
+- Review (2 reviewers): fixed parsing in code and comments, unsafe rewrites in tables, missed links, escapes, O(n²) folder renames (31 s → 3.4 s for 2000 notes), unsafe names and failure reporting. Two Windows-only test fixes. Follow-up #96.
+- Merged 0d55cc5; #90 closed; main green at 0d55cc5.
