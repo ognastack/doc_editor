@@ -521,6 +521,7 @@ impl AppState {
                     entry.to = Some(normalize_slash_path(&r.to));
                     self.log_activity(entry);
                 }
+                self.log_links_not_updated(source.clone(), &r.from, &r.to, &r.failed);
                 json!({
                     "from": normalize_slash_path(&r.from),
                     "to": normalize_slash_path(&r.to),
@@ -560,7 +561,17 @@ impl AppState {
                 })
             }
             "links.check" => {
-                let issues = k.lint_links(p.str("text")?);
+                // A note that isn't there yet (about to be written) counts from where it
+                // would be.
+                let note = match p.opt_str("note")? {
+                    Some(n) => Some(self.note_ref(&p, "note").or_else(|e| {
+                        let rel = doc_storage::vault::normalize_safe_rel_path(Path::new(n))
+                            .map_err(|_| e)?;
+                        Ok::<_, RpcError>(rel)
+                    })?),
+                    None => None,
+                };
+                let issues = self.kernel.lint_links_in(p.str("text")?, note.as_deref());
                 json!({ "issues": issues.iter().map(issue_json).collect::<Vec<_>>() })
             }
             "links.out" => {
@@ -570,6 +581,10 @@ impl AppState {
                 json!({ "path": normalize_slash_path(&rel), "provenance": k.note_provenance(&rel).to_json(), "links": k.index.outgoing_for(&rel).iter().map(|l| {
                     let mut item = json!({
                         "target": l.raw_target,
+                        "kind": match l.kind {
+                            doc_kernel::LinkKind::Wiki => "wikilink",
+                            doc_kernel::LinkKind::Markdown => "markdown",
+                        },
                         "heading": l.heading,
                         "alias": l.alias,
                         "path": l.resolved_path.as_deref().map(normalize_slash_path),
@@ -1170,6 +1185,76 @@ mod tests {
                 .changes
                 .get(Path::new("Research/Pricing.md"))
                 .is_some()
+        );
+    }
+
+    /// Standard Markdown links between notes count for `links.*` like `[[links]]`, and a
+    /// rename through the API rewrites them keeping their style.
+    #[test]
+    fn markdown_links_count_for_the_api_and_follow_a_rename() {
+        let (dir, mut s) = state_with_writable_vault(&[
+            ("Research/Competitors.md", "# Competitors\n\n## Pricing\n"),
+            (
+                "Roadmap.md",
+                "Plan: [rivals](Research/Competitors.md#Pricing) and [[Competitors]]\n",
+            ),
+            (
+                "Research/Notes.md",
+                "See [them](<Competitors.md>), [gone](Gone.md).\n",
+            ),
+        ]);
+        let (back, out, check, renamed) = with_client(&mut s, |mut c| {
+            let back = c
+                .call("links.back", json!({"note": "Competitors"}))
+                .unwrap();
+            let out = c.call("links.out", json!({"note": "Roadmap"})).unwrap();
+            let check = c
+                .call(
+                    "links.check",
+                    json!({"text": "[a](Competitors.md) [b](Compettors.md)", "note": "Research/Notes.md"}),
+                )
+                .unwrap();
+            // A note not written yet: links count from its folder.
+            let fresh = c
+                .call(
+                    "links.check",
+                    json!({"text": "[a](Competitors.md) [b](Compettors.md)", "note": "Research/New idea.md"}),
+                )
+                .unwrap();
+            assert_eq!(fresh["issues"].as_array().unwrap().len(), 1, "{fresh}");
+            let renamed = c
+                .call(
+                    "note.rename",
+                    json!({"note": "Competitors", "to": "Archive/Rival list"}),
+                )
+                .unwrap();
+            (back, out, check, renamed)
+        });
+        let sources: Vec<&str> = back["backlinks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(sources, ["Research/Notes.md", "Roadmap.md", "Roadmap.md"]);
+        assert_eq!(out["links"][0]["kind"], "markdown");
+        assert_eq!(out["links"][0]["target"], "Research/Competitors.md");
+        assert_eq!(out["links"][0]["heading"], "Pricing");
+        assert_eq!(out["links"][0]["path"], "Research/Competitors.md");
+        assert_eq!(out["links"][1]["kind"], "wikilink");
+        let issues = check["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0]["link"], "[b](Compettors.md)");
+        assert_eq!(issues[0]["suggestions"][0], "[b](Competitors.md)");
+        assert_eq!(renamed["to"], "Archive/Rival list.md");
+        let read = |n: &str| std::fs::read_to_string(dir.path().join(n)).unwrap();
+        assert_eq!(
+            read("Roadmap.md"),
+            "Plan: [rivals](Archive/Rival%20list.md#Pricing) and [[Rival list]]\n"
+        );
+        assert_eq!(
+            read("Research/Notes.md"),
+            "See [them](<../Archive/Rival list.md>), [gone](Gone.md).\n"
         );
     }
 

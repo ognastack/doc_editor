@@ -161,6 +161,10 @@ pub enum ActivityAction {
     Renamed,
     /// Links in this note were rewritten for a rename (`from` → `to`).
     LinksUpdated,
+    /// A rename (`from` → `to`) should have rewritten links in this note but couldn't (it
+    /// was in conflict with its file, or a link couldn't be written to keep its note): the
+    /// note was left as it was. `attempted` says why.
+    LinksNotUpdated,
     /// Added to the capture note.
     Captured,
     /// The editor refused a write; `reason` says why.
@@ -339,6 +343,7 @@ impl ActivityEntry {
             | ActivityAction::LinksUpdated
             | ActivityAction::Captured => true,
             ActivityAction::Refused
+            | ActivityAction::LinksNotUpdated
             | ActivityAction::Reverted
             | ActivityAction::Kept
             | ActivityAction::PartKept

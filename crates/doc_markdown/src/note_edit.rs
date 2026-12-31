@@ -144,11 +144,20 @@ pub fn wikilink_text(target: &str, heading: Option<&str>, alias: Option<&str>) -
 /// and `!` stay exactly as written. Returns the text and how many links changed.
 pub fn retarget_wikilinks(
     content: &str,
-    mut new_target: impl FnMut(&ParsedWikilink) -> Option<String>,
+    new_target: impl FnMut(&ParsedWikilink) -> Option<String>,
 ) -> (String, usize) {
-    let mut out = String::with_capacity(content.len());
-    let mut last = 0;
-    let mut changed = 0;
+    let edits = wikilink_target_edits(content, new_target);
+    let n = edits.len();
+    (crate::note_links::apply_edits(content, edits), n)
+}
+
+/// The edits [`retarget_wikilinks`] would make, as (byte range of a link's target, new
+/// target), in order: to make them together with other edits to the same text.
+pub fn wikilink_target_edits(
+    content: &str,
+    mut new_target: impl FnMut(&ParsedWikilink) -> Option<String>,
+) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut edits = Vec::new();
     for link in parse_wikilinks(content) {
         let Some(target) = new_target(&link) else {
             continue;
@@ -172,15 +181,10 @@ pub fn retarget_wikilinks(
                 matches!(c, '#' | '|' | ']' | '^') || (c == '\\' && inner[i + 1..].starts_with('|'))
             })
             .map_or(inner.len(), |(i, _)| i);
-        out.push_str(&content[last..link.byte_range.start]);
-        out.push_str(&span[..open]);
-        out.push_str(target);
-        out.push_str(&inner[cut..]);
-        last = link.byte_range.end;
-        changed += 1;
+        let start = link.byte_range.start + open;
+        edits.push((start..start + cut, target.to_owned()));
     }
-    out.push_str(&content[last..]);
-    (out, changed)
+    edits
 }
 
 #[cfg(test)]

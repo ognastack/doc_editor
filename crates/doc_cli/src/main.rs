@@ -331,9 +331,9 @@ pub fn guide(for_mcp: bool) -> String {
     };
     format!(
         "\
-This folder is a Doc Editor vault: Markdown notes linked with [[wikilinks]]. The editor is open
-and serves it through the `doc` command (or the doc-editor MCP tools). Prefer `doc` to editing
-the files directly:
+This folder is a Doc Editor vault: Markdown notes linked with [[wikilinks]] (standard
+[text](Other.md) links between notes count too). The editor is open and serves it through the
+`doc` command (or the doc-editor MCP tools). Prefer `doc` to editing the files directly:
 
 - Links: `doc link <note>` gives the correct [[link]] to paste. Never guess link text. After
   writing, `doc` reports links that go nowhere, with the links probably meant: fix them.

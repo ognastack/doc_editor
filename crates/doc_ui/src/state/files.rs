@@ -908,6 +908,60 @@ mod tests {
         );
     }
 
+    /// Clicking a Markdown link opens the note the link index says it goes to: beside the
+    /// open note first, then from the vault's top.
+    #[test]
+    fn a_markdown_link_opens_the_note_the_index_resolves() {
+        let (dir, mut rt) = app();
+        for (name, text) in [
+            ("Notes/A.md", "# A\n"),
+            ("Notes/Other.md", "# beside\n"),
+            ("Other.md", "# top\n"),
+            ("Deep/Far Note.md", "# Far\n\n## Part\n"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        rt.update(|s, _| {
+            s.kernel.open_local_vault(dir.path(), None).unwrap();
+            s.open_note(Path::new("Notes/A.md"), None);
+        });
+        for (url, want) in [
+            ("Other.md", "Notes/Other.md"),
+            ("../Other.md", "Other.md"),
+            ("/Other.md", "Other.md"),
+            ("../deep/far%20note.md#Part", "Deep/Far Note.md"),
+            ("Deep/Far%20Note.md", "Deep/Far Note.md"),
+        ] {
+            rt.update(|s, tx| {
+                s.open_note(Path::new("Notes/A.md"), None);
+                s.open_external_link(url, tx);
+            });
+            let open = rt.state.active_buffer().unwrap().rel_path.clone();
+            assert_eq!(open, Path::new(want), "{url}");
+            let (path, _) = doc_markdown::note_links::note_destination(url).unwrap();
+            assert_eq!(
+                rt.state
+                    .kernel
+                    .index
+                    .resolve_markdown_link(Path::new("Notes/A.md"), &path)
+                    .as_deref(),
+                Some(Path::new(want)),
+                "{url}: the index agrees"
+            );
+        }
+        // A note that isn't there: the message says where it would be.
+        rt.update(|s, tx| {
+            s.open_note(Path::new("Notes/A.md"), None);
+            s.open_external_link("Missing%20One.md#Part", tx);
+        });
+        assert_eq!(
+            rt.state.status_message.as_ref().map(|(m, _)| m.as_str()),
+            Some("No note at Notes/Missing One.md")
+        );
+    }
+
     #[test]
     fn links_to_files_paste_into_notes() {
         assert_eq!(

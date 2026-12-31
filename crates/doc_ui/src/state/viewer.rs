@@ -235,7 +235,12 @@ impl AppState {
             return;
         }
         let Some(action) = parse_vault_url(url) else {
-            self.open_external_link(url, tx);
+            // A relative link counts from the note this window shows.
+            let note = match self.windows.registry.get(key).map(|e| &e.content) {
+                Some(WindowContent::NoteViewer { note }) => Some(note.clone()),
+                _ => None,
+            };
+            self.open_link_from(url, note.as_deref(), tx);
             return;
         };
         let (target, heading) = match action {

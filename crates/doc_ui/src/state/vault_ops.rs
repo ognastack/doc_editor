@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
-use doc_kernel::{DocumentBuffer, search_vault_fulltext_with};
+use doc_kernel::{
+    ActivityAction, ActivityEntry, ActivitySource, DocumentBuffer, search_vault_fulltext_with,
+};
 use doc_markdown::{
     VaultLinkAction, is_safe_external_url, parse_vault_url, toggle_checkbox_in_segment,
 };
@@ -651,11 +653,39 @@ impl AppState {
         }
     }
 
-    /// Open a web or mail link from a note in the system browser; refuse other schemes.
+    /// Open a web or mail link from a note in the system browser; refuse other schemes. A
+    /// relative link to a file in the vault opens it here, counted from the open note.
     pub fn open_external_link(&mut self, url: &str, tx: &mut Tx) {
-        if let Some(rel) = self.vault_file_for_link(url) {
+        let from = self.active_buffer().map(|b| b.rel_path.clone());
+        self.open_link_from(url, from.as_deref(), tx);
+    }
+
+    /// [`Self::open_external_link`] for a link in the note at `from` (`None`: from the
+    /// vault's top).
+    pub fn open_link_from(&mut self, url: &str, from: Option<&Path>, tx: &mut Tx) {
+        if let Some(rel) = self.vault_file_for_link(url, from.unwrap_or(Path::new(""))) {
             // A link to a file in the vault (`[report](<data/report.pdf>)`): show it here.
-            self.open_file(&rel);
+            // A note's `#heading` (or `#^block`) is scrolled to.
+            let heading = url
+                .split_once('#')
+                .map(|(_, h)| doc_markdown::note_links::percent_decode(h))
+                .filter(|h| !h.trim().is_empty());
+            match heading {
+                Some(h) if doc_storage::is_markdown_path(&rel) => {
+                    self.open_note_and_scroll(&rel, Some(NoteJump::Heading(h)), tx);
+                }
+                _ => self.open_file(&rel),
+            }
+            return;
+        }
+        // A link to a note that isn't there (yet): say where it would be.
+        if let Some((path, _)) = doc_markdown::note_links::note_destination(url) {
+            let from = from.unwrap_or(Path::new(""));
+            let shown = doc_markdown::note_link_candidates(from, &path)
+                .first()
+                .map_or(path.clone(), |(p, _)| normalize_slash_path(p));
+            let shown: String = shown.chars().take(120).collect();
+            self.set_status(format!("No note at {shown}"));
             return;
         }
         if is_safe_external_url(url) {
@@ -668,24 +698,26 @@ impl AppState {
         }
     }
 
-    /// The vault file a relative link names: beside the open note first, then from the
-    /// vault's top. `None` for web addresses and anything not in the vault.
-    fn vault_file_for_link(&self, url: &str) -> Option<PathBuf> {
+    /// The vault file a relative link in the note at `from` names, by the rule the link index
+    /// uses ([`doc_markdown::note_link_candidates`]): beside the note first, then from the
+    /// vault's top (only from the top for `/…`). A note's name may differ in case. `None` for
+    /// web addresses and anything not in the vault.
+    fn vault_file_for_link(&self, url: &str, from: &Path) -> Option<PathBuf> {
         if url.contains("://") || url.starts_with("mailto:") || url.starts_with('#') {
             return None;
         }
         let url = url.split(['#', '?']).next().unwrap_or(url);
-        let decoded = percent_decode(url);
-        let rel = Path::new(decoded.trim_start_matches('/'));
-        let beside = self
-            .active_buffer()
-            .and_then(|b| b.rel_path.parent().map(|d| d.join(rel)));
+        let decoded = doc_markdown::note_links::percent_decode(url);
         let known = |p: &Path| {
             let p = doc_storage::vault::normalize_safe_rel_path(p).ok()?;
-            (self.kernel.attachment_files.contains(&p) || self.kernel.vault_files.contains(&p))
-                .then_some(p)
+            if self.kernel.attachment_files.contains(&p) || self.kernel.vault_files.contains(&p) {
+                return Some(p);
+            }
+            self.kernel.index.find_note_ignoring_case(&p)
         };
-        beside.as_deref().and_then(known).or_else(|| known(rel))
+        doc_markdown::note_link_candidates(from, &decoded)
+            .into_iter()
+            .find_map(|(p, _)| known(&p))
     }
 
     pub fn toggle_preview_checkbox(
@@ -798,12 +830,66 @@ impl AppState {
         // A pending update for what was just typed names the note by its old path: run it
         // now, so the index the rename works from has the note's latest text and links.
         self.poll_note_updates(true);
-        match self.kernel.rename_entry(&old_rel, &new_rel) {
-            Ok(final_rel) => {
+        // Links to it (and a moved note's own relative links) are rewritten to keep going
+        // where they did.
+        match self.kernel.rename_entry_with_links(&old_rel, &new_rel) {
+            Ok(done) => {
+                let final_rel = done.to;
                 self.after_rename_in_ui(&old_rel, &final_rel);
-                self.set_status(format!("Renamed to {}", final_rel.display()));
+                for idx in done.updated.iter().filter_map(|(_, idx)| *idx) {
+                    self.sync_buffer_view(idx);
+                }
+                if !done.updated.is_empty() {
+                    self.refresh_all_previews();
+                }
+                let links = match done.updated.len() {
+                    0 => String::new(),
+                    1 => " (links updated in 1 note)".to_owned(),
+                    n => format!(" (links updated in {n} notes)"),
+                };
+                // Every note left as it was goes in the activity log, where it stays.
+                self.log_links_not_updated(
+                    ActivitySource::User,
+                    &old_rel,
+                    &final_rel,
+                    &done.failed,
+                );
+                let failed = match done.failed.as_slice() {
+                    [] => String::new(),
+                    [(p, why)] => format!("; links in {} not updated: {why}", p.display()),
+                    more => format!(
+                        "; links in {} notes not updated (listed in the activity log)",
+                        more.len()
+                    ),
+                };
+                self.set_status(format!("Renamed to {}{links}{failed}", final_rel.display()));
             }
             Err(e) => self.set_status(format!("Rename failed: {e}")),
+        }
+    }
+
+    /// One activity entry for each note whose links a rename from `from` to `to` couldn't
+    /// rewrite (`failed`, with why), so none is missed.
+    pub(super) fn log_links_not_updated(
+        &mut self,
+        source: ActivitySource,
+        from: &Path,
+        to: &Path,
+        failed: &[(PathBuf, String)],
+    ) {
+        for (note, why) in failed {
+            let mut entry = ActivityEntry::change(
+                self.activity_now(),
+                source.clone(),
+                ActivityAction::LinksNotUpdated,
+                note,
+                None,
+                None,
+            );
+            entry.from = Some(normalize_slash_path(from));
+            entry.to = Some(normalize_slash_path(to));
+            entry.attempted = Some(why.clone());
+            self.log_activity(entry);
         }
     }
 
@@ -1051,6 +1137,111 @@ mod tests {
         s
     }
 
+    /// Renaming in the file tree rewrites the links to the note, in an open tab too, and a
+    /// note moved with its folder keeps its links.
+    #[test]
+    fn renaming_in_the_tree_keeps_links_working() {
+        let dir = TempDir::new().unwrap();
+        for (name, text) in [
+            ("Home.md", "[plan](Projects/Plan.md#Goals) and [[Plan]]\n"),
+            ("Projects/Plan.md", "# Plan\n[home](../Home.md)\n"),
+            ("Projects/Spec.md", "[the plan](<Plan.md>)\n"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut s = state();
+        s.open_vault_path(dir.path().to_path_buf());
+        s.open_note(Path::new("Projects/Spec.md"), None);
+        s.commit_tree_rename("Projects/Plan.md", "Road map");
+        // The path is shown the platform's way, as every rename message is.
+        let renamed = Path::new("Projects").join("Road map.md");
+        assert_eq!(
+            s.status_message.as_ref().map(|(m, _)| m.as_str()),
+            Some(
+                format!(
+                    "Renamed to {} (links updated in 2 notes)",
+                    renamed.display()
+                )
+                .as_str()
+            )
+        );
+        // Notes open in tabs take it as an edit: saved here.
+        s.kernel.flush_all_dirty();
+        let read = |n: &str| std::fs::read_to_string(dir.path().join(n)).unwrap();
+        assert_eq!(
+            read("Home.md"),
+            "[plan](Projects/Road%20map.md#Goals) and [[Road map]]\n"
+        );
+        // The open note takes the change in its tab (saved later, as an edit).
+        let tab = s.tab_views.get("Projects/Spec.md").unwrap();
+        assert_eq!(tab.edit.text, "[the plan](<Road map.md>)\n");
+        s.commit_tree_rename("Projects", "Work");
+        s.kernel.flush_all_dirty();
+        assert_eq!(
+            read("Home.md"),
+            "[plan](Work/Road%20map.md#Goals) and [[Road map]]\n"
+        );
+        assert_eq!(read("Work/Road map.md"), "# Plan\n[home](../Home.md)\n");
+        assert_eq!(
+            s.kernel
+                .index
+                .backlinks_for(Path::new("Work/Road map.md"))
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn a_tree_rename_refuses_names_links_cant_hold_and_logs_every_note_left_alone() {
+        let dir = TempDir::new().unwrap();
+        for (name, text) in [
+            ("A.md", ""),
+            ("One.md", "[[A]]\n"),
+            ("Two.md", "[a](A.md)\n"),
+            ("Three.md", "[[A]]\n"),
+        ] {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        let mut s = state();
+        s.open_vault_path(dir.path().to_path_buf());
+        s.commit_tree_rename("A.md", "A #2");
+        let status = s.status_message.as_ref().map(|(m, _)| m.clone()).unwrap();
+        assert!(
+            status.starts_with("Rename failed:") && status.contains("“#”"),
+            "{status}"
+        );
+        assert!(dir.path().join("A.md").exists());
+
+        // Two notes can't take the edit (open and in conflict with their files).
+        for n in ["One.md", "Two.md"] {
+            s.open_note(Path::new(n), None);
+            let idx = s.kernel.buffers.position_by_path(Path::new(n)).unwrap();
+            s.kernel.buffers.buffers[idx].conflict_on_disk = true;
+        }
+        s.commit_tree_rename("A.md", "B");
+        assert_eq!(
+            s.status_message.as_ref().map(|(m, _)| m.as_str()),
+            Some(
+                "Renamed to B.md (links updated in 1 note); links in 2 notes not updated \
+                 (listed in the activity log)"
+            )
+        );
+        let logged = s.kernel.activity.load_current().entries;
+        let left: Vec<&str> = logged
+            .iter()
+            .filter(|e| e.action == ActivityAction::LinksNotUpdated)
+            .map(|e| e.note.as_str())
+            .collect();
+        assert_eq!(left, ["One.md", "Two.md"]);
+        assert!(logged.iter().all(|e| e.source == ActivitySource::User));
+        assert_eq!(
+            crate::state::activity::summary(&logged[0]),
+            "renamed, but links weren't updated in"
+        );
+    }
+
     #[test]
     fn reopening_the_open_vault_keeps_tabs() {
         let a = vault(&["Welcome.md", "Other.md"]);
@@ -1231,26 +1422,4 @@ mod tests {
         assert!(s.kernel.buffers.position_by_id("table.csv").is_none());
         assert!(!s.kernel.index.contains_note(Path::new("table.csv")));
     }
-}
-
-/// `%XX` escapes in a link address decoded (invalid ones kept as written).
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
-        {
-            let b = (h * 16 + l) as u8;
-            out.push(b);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }

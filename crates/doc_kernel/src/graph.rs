@@ -12,6 +12,7 @@ use doc_markdown::{SOURCE_URL_KEY, url_site};
 use doc_storage::normalize_slash_path;
 
 use crate::clip::property_text;
+use crate::index::LinkKind;
 use crate::workspace::WorkspaceKernel;
 
 /// What a node stands for.
@@ -300,8 +301,9 @@ impl Builder {
 }
 
 /// One id for every spelling of a link to the same missing note: `[[Foo]]`, `[[foo.md]]`,
-/// `[[Foo.MD]]`; `\` as `/`, as links resolve. (`[[Folder/Foo]]` stays apart from
-/// `[[Foo]]`: they would create different notes.)
+/// `[[Foo.MD]]`, and `[x](Foo.md)` from a note at the top; `\` as `/`, as links resolve.
+/// (`[[Folder/Foo]]` stays apart from `[[Foo]]`, as does `[x](Foo.md)` from `Folder/`,
+/// which means `Folder/Foo.md`: they would create different notes.)
 fn missing_note_key(target: &str) -> String {
     let key = target.trim().replace('\\', "/").to_lowercase();
     match key.strip_suffix(".md") {
@@ -393,11 +395,20 @@ impl WorkspaceKernel {
             let Some(&from) = note_idx.get(n.rel_path) else {
                 continue;
             };
-            let embeds = n.embeds.iter().map(|t| (t.as_str(), true));
-            for (target, is_embed) in n.link_targets().map(|t| (t, false)).chain(embeds) {
-                let found = resolved
-                    .entry(target.to_owned())
-                    .or_insert_with(|| self.index.resolve_wikilink(target));
+            let embeds = n.embeds.iter().map(|t| (t.as_str(), LinkKind::Wiki, true));
+            let links = n.link_targets().map(|(t, kind)| (t, kind, false));
+            for (target, kind, is_embed) in links.chain(embeds) {
+                let markdown_found;
+                let found = match kind {
+                    LinkKind::Wiki => resolved
+                        .entry(target.to_owned())
+                        .or_insert_with(|| self.index.resolve_wikilink(target)),
+                    // A path, counted from the linking note's folder: not shared.
+                    LinkKind::Markdown => {
+                        markdown_found = self.index.resolve_markdown_link(n.rel_path, target);
+                        &markdown_found
+                    }
+                };
                 // A picture or other file embedded is neither a note nor a missing one; a
                 // dotted name (`Release 1.0`) is a note when the vault has one.
                 if is_embed && found.is_none() && !doc_markdown::embed::names_a_note(target) {
@@ -416,14 +427,28 @@ impl WorkspaceKernel {
                         }
                     }
                     None if filter.missing_notes => {
-                        let key = missing_note_key(target);
+                        // A Markdown link's missing note is where clicking it would look
+                        // first, as a vault path.
+                        let target = match kind {
+                            LinkKind::Wiki => target.trim().to_owned(),
+                            LinkKind::Markdown => {
+                                match doc_markdown::note_link_candidates(n.rel_path, target)
+                                    .into_iter()
+                                    .next()
+                                {
+                                    Some((p, _)) => normalize_slash_path(&p),
+                                    None => continue,
+                                }
+                            }
+                        };
+                        let key = missing_note_key(&target);
                         let to = b.node(format!("missing:{key}"), |id| GraphNode {
                             id,
                             kind: GraphNodeKind::MissingNote,
-                            label: target.trim().to_owned(),
+                            label: target.clone(),
                             path: None,
                             url: None,
-                            target: Some(target.trim().to_owned()),
+                            target: Some(target.clone()),
                             degree: 0,
                         });
                         b.edge(from, to, GraphEdgeKind::Link);
@@ -679,6 +704,25 @@ mod tests {
             ]
         );
         assert_eq!(g.nodes[1].label, "Foo");
+    }
+
+    #[test]
+    fn both_link_styles_to_one_missing_note_give_one_node() {
+        let k = kernel(&[
+            ("A.md", "[[Othr]] [x](Othr.md) [y](othr.MD)"),
+            ("Sub/B.md", "[[Othr]] [z](../Othr.md) [w](Othr.md)"),
+        ]);
+        let g = k.vault_graph(&GraphFilter::default());
+        // `[w](Othr.md)` from `Sub/` means `Sub/Othr.md`, another note.
+        assert_eq!(
+            ids(&g),
+            [
+                "note:A.md",
+                "note:Sub/B.md",
+                "missing:othr",
+                "missing:sub/othr"
+            ]
+        );
     }
 
     #[test]

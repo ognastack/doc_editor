@@ -558,6 +558,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dom_smoothie",
+ "rune-markdown",
  "serde",
  "serde_json",
  "similar",

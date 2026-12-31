@@ -15,6 +15,7 @@ pub mod line_stats;
 pub mod links;
 pub mod metadata;
 pub mod note_edit;
+pub mod note_links;
 pub mod paste;
 pub mod pipeline;
 pub mod query;
@@ -41,6 +42,10 @@ pub use line_stats::line_stats;
 pub use links::{ExternalLink, parse_external_links, url_site};
 pub use metadata::{
     NoteMetadata, front_matter_not_shown, frontmatter_end_offset, parse_note_metadata, parse_tags,
+};
+pub use note_links::{
+    LinkBase, MarkdownNoteLink, note_link_candidates, note_link_destination,
+    parse_markdown_note_links,
 };
 pub use pipeline::{
     BlockReplacement, EmbedDep, EmbedRequest, EmbedResolution, EmbedSegment, EmbedStatus,

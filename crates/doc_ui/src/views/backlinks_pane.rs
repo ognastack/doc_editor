@@ -287,7 +287,17 @@ fn backlinks_content(s: &AppState, theme: &EditorTheme) -> El {
             let display = out.alias.clone().unwrap_or_else(|| out.raw_target.clone());
             let resolved = out.resolved_path.clone();
             let heading = out.heading.clone();
-            let raw_target = out.raw_target.clone();
+            // A Markdown link's missing note is created where clicking it would look first.
+            let raw_target = match out.kind {
+                doc_kernel::LinkKind::Wiki => out.raw_target.clone(),
+                doc_kernel::LinkKind::Markdown => {
+                    doc_markdown::note_link_candidates(&rel_path, &out.raw_target)
+                        .into_iter()
+                        .next()
+                        .map(|(p, _)| doc_storage::normalize_slash_path(&p))
+                        .unwrap_or_else(|| out.raw_target.clone())
+                }
+            };
             let is_resolved = resolved.is_some();
 
             let badge = if is_resolved {

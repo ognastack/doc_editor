@@ -367,13 +367,12 @@ pub fn write_with(
                     Some(p) => p.to_owned(),
                     None => "(no note)".to_owned(),
                 };
-                o!(
-                    out,
-                    "{:>4}  [[{}]] → {}{target}",
-                    l["line"],
-                    s(&l["target"]),
-                    web_mark(l)
-                );
+                // A Markdown link shows its path as written (decoded).
+                let link = match s(&l["kind"]) {
+                    "markdown" => format!("({})", s(&l["target"])),
+                    _ => format!("[[{}]]", s(&l["target"])),
+                };
+                o!(out, "{:>4}  {link} → {}{target}", l["line"], web_mark(l));
             }
         }
         "links.back" => {
