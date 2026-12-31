@@ -425,7 +425,9 @@ impl WorkspaceKernel {
         if is_markdown_path(rel) {
             self.index.upsert_note(rel.to_path_buf(), content);
         }
-        let _ = self.refresh_file_list();
+        if !self.defer_file_list {
+            let _ = self.refresh_file_list();
+        }
         Ok(())
     }
 

@@ -301,8 +301,9 @@ impl Builder {
 }
 
 /// One id for every spelling of a link to the same missing note: `[[Foo]]`, `[[foo.md]]`,
-/// `[[Foo.MD]]`; `\` as `/`, as links resolve. (`[[Folder/Foo]]` stays apart from
-/// `[[Foo]]`: they would create different notes.)
+/// `[[Foo.MD]]`, and `[x](Foo.md)` from a note at the top; `\` as `/`, as links resolve.
+/// (`[[Folder/Foo]]` stays apart from `[[Foo]]`, as does `[x](Foo.md)` from `Folder/`,
+/// which means `Folder/Foo.md`: they would create different notes.)
 fn missing_note_key(target: &str) -> String {
     let key = target.trim().replace('\\', "/").to_lowercase();
     match key.strip_suffix(".md") {
@@ -703,6 +704,25 @@ mod tests {
             ]
         );
         assert_eq!(g.nodes[1].label, "Foo");
+    }
+
+    #[test]
+    fn both_link_styles_to_one_missing_note_give_one_node() {
+        let k = kernel(&[
+            ("A.md", "[[Othr]] [x](Othr.md) [y](othr.MD)"),
+            ("Sub/B.md", "[[Othr]] [z](../Othr.md) [w](Othr.md)"),
+        ]);
+        let g = k.vault_graph(&GraphFilter::default());
+        // `[w](Othr.md)` from `Sub/` means `Sub/Othr.md`, another note.
+        assert_eq!(
+            ids(&g),
+            [
+                "note:A.md",
+                "note:Sub/B.md",
+                "missing:othr",
+                "missing:sub/othr"
+            ]
+        );
     }
 
     #[test]

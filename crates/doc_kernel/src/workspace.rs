@@ -73,6 +73,9 @@ pub struct WorkspaceKernel {
     /// The text of each note already written by [`Self::save_unsaved_as_copies`], so asking
     /// again (the quit hooks both do) makes no second copy of the same edits.
     unsaved_copies: std::collections::HashMap<PathBuf, [u8; 32]>,
+    /// While many notes are written at once (links rewritten for a move): don't read the
+    /// file list again after each write. The writer reads it once at the end.
+    pub(crate) defer_file_list: bool,
     /// Size and modification time of notes as last taken into account (when the vault
     /// opened, and at each rescan or failed read): a rescan after lost watcher events
     /// re-reads only notes whose stats changed, and a note that can't be read (too big, not
@@ -128,6 +131,7 @@ impl WorkspaceKernel {
             attachment_files: Vec::new(),
             vault_files_rev: 0,
             unsaved_copies: Default::default(),
+            defer_file_list: false,
             disk_stats: Default::default(),
             activity: Default::default(),
             plugin_look: Default::default(),

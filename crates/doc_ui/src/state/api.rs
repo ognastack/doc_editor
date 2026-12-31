@@ -521,6 +521,7 @@ impl AppState {
                     entry.to = Some(normalize_slash_path(&r.to));
                     self.log_activity(entry);
                 }
+                self.log_links_not_updated(source.clone(), &r.from, &r.to, &r.failed);
                 json!({
                     "from": normalize_slash_path(&r.from),
                     "to": normalize_slash_path(&r.to),
@@ -560,8 +561,14 @@ impl AppState {
                 })
             }
             "links.check" => {
+                // A note that isn't there yet (about to be written) counts from where it
+                // would be.
                 let note = match p.opt_str("note")? {
-                    Some(_) => Some(self.note_ref(&p, "note")?),
+                    Some(n) => Some(self.note_ref(&p, "note").or_else(|e| {
+                        let rel = doc_storage::vault::normalize_safe_rel_path(Path::new(n))
+                            .map_err(|_| e)?;
+                        Ok::<_, RpcError>(rel)
+                    })?),
                     None => None,
                 };
                 let issues = self.kernel.lint_links_in(p.str("text")?, note.as_deref());
@@ -1207,6 +1214,14 @@ mod tests {
                     json!({"text": "[a](Competitors.md) [b](Compettors.md)", "note": "Research/Notes.md"}),
                 )
                 .unwrap();
+            // A note not written yet: links count from its folder.
+            let fresh = c
+                .call(
+                    "links.check",
+                    json!({"text": "[a](Competitors.md) [b](Compettors.md)", "note": "Research/New idea.md"}),
+                )
+                .unwrap();
+            assert_eq!(fresh["issues"].as_array().unwrap().len(), 1, "{fresh}");
             let renamed = c
                 .call(
                     "note.rename",

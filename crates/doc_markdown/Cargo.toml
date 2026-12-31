@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 dom_smoothie = "0.20"
+# The parser the preview uses: what it reads as a link is what the link index reads.
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "a2c59a478a24bd14e40f8fa09a563a23b5135cd9" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 similar = "2"

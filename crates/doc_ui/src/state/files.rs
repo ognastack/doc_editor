@@ -951,6 +951,15 @@ mod tests {
                 "{url}: the index agrees"
             );
         }
+        // A note that isn't there: the message says where it would be.
+        rt.update(|s, tx| {
+            s.open_note(Path::new("Notes/A.md"), None);
+            s.open_external_link("Missing%20One.md#Part", tx);
+        });
+        assert_eq!(
+            rt.state.status_message.as_ref().map(|(m, _)| m.as_str()),
+            Some("No note at Notes/Missing One.md")
+        );
     }
 
     #[test]

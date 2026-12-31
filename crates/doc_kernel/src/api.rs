@@ -19,7 +19,7 @@ use doc_markdown::{LinkBase, note_link_destination, parse_markdown_note_links, p
 use doc_storage::{StorageError, content_hash, is_markdown_path, normalize_slash_path, note_title};
 
 use crate::agent_fs::AgentFsError;
-use crate::link_moves::{LinkFixes, LinkToFix, moved_path, retargeted_text};
+use crate::link_moves::{LinkFixes, LinkToFix, Moves, Retarget, retargeted_text};
 use crate::workspace::WorkspaceKernel;
 
 /// Why an API operation was refused.
@@ -925,22 +925,10 @@ impl WorkspaceKernel {
             return Err(ApiError::InvalidPath(normalize_slash_path(&to)));
         };
 
-        let mut updated = Vec::new();
-        let mut failed = Vec::new();
-        let moves = [(from.clone(), to.clone())];
-        for (source, links) in retarget {
-            let source_now = moved_path(&moves, &source);
-            let Ok(text) = self.current_text(&source_now) else {
-                continue;
-            };
-            let Some(next) = retargeted_text(&self.index, &source, &text, &links, &moves) else {
-                continue;
-            };
-            match self.api_put(&source_now, next) {
-                Ok(w) => updated.push(w),
-                Err(e) => failed.push((source_now, e.to_string())),
-            }
-        }
+        let moves = Moves::new([(from.clone(), to.clone())]);
+        let (updated, failed) = self.apply_link_fixes(retarget, &moves, |k, source, next| {
+            k.api_put(source, next).map_err(|e| e.to_string())
+        });
         Ok(NoteRename {
             link: wikilink_text(&target, None, None).unwrap_or_default(),
             from,
@@ -962,9 +950,12 @@ impl WorkspaceKernel {
                 if *source == plan.from {
                     continue;
                 }
-                let moves = [(plan.from.clone(), plan.to.clone())];
+                let moves = Moves::new([(plan.from.clone(), plan.to.clone())]);
                 let changes = self.current_text(source).is_ok_and(|text| {
-                    retargeted_text(&moved, source, &text, links, &moves).is_some()
+                    matches!(
+                        retargeted_text(&moved, source, &text, links, &moves),
+                        Retarget::Changed(_)
+                    )
                 });
                 if changes {
                     links_in.push(source.clone());
@@ -1029,7 +1020,8 @@ impl WorkspaceKernel {
         // (which the moved note might take over), and the note's own Markdown links, with
         // the note each means.
         let new_stem = note_title(&to);
-        let (retarget, conflicts) = self.gather_link_fixes(&[(from.clone(), to.clone())]);
+        let (retarget, conflicts) =
+            self.gather_link_fixes(&Moves::new([(from.clone(), to.clone())]));
         // A note that can't take the edit would leave its links broken: refuse now.
         if let Some(source) = conflicts.into_iter().next() {
             return Err(ApiError::DiskConflict(source));
@@ -1071,9 +1063,12 @@ impl WorkspaceKernel {
         let notes: Vec<PathBuf> = outside
             .into_iter()
             .filter(|(source, links)| {
-                let moves = [(from.to_path_buf(), to.to_path_buf())];
+                let moves = Moves::new([(from.to_path_buf(), to.to_path_buf())]);
                 self.current_text(source).is_ok_and(|text| {
-                    retargeted_text(&moved, source, &text, links, &moves).is_some()
+                    matches!(
+                        retargeted_text(&moved, source, &text, links, &moves),
+                        Retarget::Changed(_)
+                    )
                 })
             })
             .map(|(source, _)| source.clone())

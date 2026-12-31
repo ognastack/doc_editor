@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
-use doc_kernel::{DocumentBuffer, search_vault_fulltext_with};
+use doc_kernel::{
+    ActivityAction, ActivityEntry, ActivitySource, DocumentBuffer, search_vault_fulltext_with,
+};
 use doc_markdown::{
     VaultLinkAction, is_safe_external_url, parse_vault_url, toggle_checkbox_in_segment,
 };
@@ -676,6 +678,16 @@ impl AppState {
             }
             return;
         }
+        // A link to a note that isn't there (yet): say where it would be.
+        if let Some((path, _)) = doc_markdown::note_links::note_destination(url) {
+            let from = from.unwrap_or(Path::new(""));
+            let shown = doc_markdown::note_link_candidates(from, &path)
+                .first()
+                .map_or(path.clone(), |(p, _)| normalize_slash_path(p));
+            let shown: String = shown.chars().take(120).collect();
+            self.set_status(format!("No note at {shown}"));
+            return;
+        }
         if is_safe_external_url(url) {
             let _ = tx.open_url(url);
         } else {
@@ -835,13 +847,49 @@ impl AppState {
                     1 => " (links updated in 1 note)".to_owned(),
                     n => format!(" (links updated in {n} notes)"),
                 };
-                let failed = match done.failed.first() {
-                    Some((p, why)) => format!("; links in {} not updated: {why}", p.display()),
-                    None => String::new(),
+                // Every note left as it was goes in the activity log, where it stays.
+                self.log_links_not_updated(
+                    ActivitySource::User,
+                    &old_rel,
+                    &final_rel,
+                    &done.failed,
+                );
+                let failed = match done.failed.as_slice() {
+                    [] => String::new(),
+                    [(p, why)] => format!("; links in {} not updated: {why}", p.display()),
+                    more => format!(
+                        "; links in {} notes not updated (listed in the activity log)",
+                        more.len()
+                    ),
                 };
                 self.set_status(format!("Renamed to {}{links}{failed}", final_rel.display()));
             }
             Err(e) => self.set_status(format!("Rename failed: {e}")),
+        }
+    }
+
+    /// One activity entry for each note whose links a rename from `from` to `to` couldn't
+    /// rewrite (`failed`, with why), so none is missed.
+    pub(super) fn log_links_not_updated(
+        &mut self,
+        source: ActivitySource,
+        from: &Path,
+        to: &Path,
+        failed: &[(PathBuf, String)],
+    ) {
+        for (note, why) in failed {
+            let mut entry = ActivityEntry::change(
+                self.activity_now(),
+                source.clone(),
+                ActivityAction::LinksNotUpdated,
+                note,
+                None,
+                None,
+            );
+            entry.from = Some(normalize_slash_path(from));
+            entry.to = Some(normalize_slash_path(to));
+            entry.attempted = Some(why.clone());
+            self.log_activity(entry);
         }
     }
 
@@ -1134,6 +1182,55 @@ mod tests {
                 .backlinks_for(Path::new("Work/Road map.md"))
                 .len(),
             3
+        );
+    }
+
+    #[test]
+    fn a_tree_rename_refuses_names_links_cant_hold_and_logs_every_note_left_alone() {
+        let dir = TempDir::new().unwrap();
+        for (name, text) in [
+            ("A.md", ""),
+            ("One.md", "[[A]]\n"),
+            ("Two.md", "[a](A.md)\n"),
+            ("Three.md", "[[A]]\n"),
+        ] {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        let mut s = state();
+        s.open_vault_path(dir.path().to_path_buf());
+        s.commit_tree_rename("A.md", "A #2");
+        let status = s.status_message.as_ref().map(|(m, _)| m.clone()).unwrap();
+        assert!(
+            status.starts_with("Rename failed:") && status.contains("“#”"),
+            "{status}"
+        );
+        assert!(dir.path().join("A.md").exists());
+
+        // Two notes can't take the edit (open and in conflict with their files).
+        for n in ["One.md", "Two.md"] {
+            s.open_note(Path::new(n), None);
+            let idx = s.kernel.buffers.position_by_path(Path::new(n)).unwrap();
+            s.kernel.buffers.buffers[idx].conflict_on_disk = true;
+        }
+        s.commit_tree_rename("A.md", "B");
+        assert_eq!(
+            s.status_message.as_ref().map(|(m, _)| m.as_str()),
+            Some(
+                "Renamed to B.md (links updated in 1 note); links in 2 notes not updated \
+                 (listed in the activity log)"
+            )
+        );
+        let logged = s.kernel.activity.load_current().entries;
+        let left: Vec<&str> = logged
+            .iter()
+            .filter(|e| e.action == ActivityAction::LinksNotUpdated)
+            .map(|e| e.note.as_str())
+            .collect();
+        assert_eq!(left, ["One.md", "Two.md"]);
+        assert!(logged.iter().all(|e| e.source == ActivitySource::User));
+        assert_eq!(
+            crate::state::activity::summary(&logged[0]),
+            "renamed, but links weren't updated in"
         );
     }
 

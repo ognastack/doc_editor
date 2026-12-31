@@ -250,6 +250,7 @@ pub fn action_label(action: ActivityAction) -> &'static str {
         ActivityAction::Replaced => "replaced",
         ActivityAction::Renamed => "renamed",
         ActivityAction::LinksUpdated => "updated links in",
+        ActivityAction::LinksNotUpdated => "renamed, but links weren't updated in",
         ActivityAction::Captured => "captured to",
         ActivityAction::Refused => "refused",
         ActivityAction::Reverted => "reverted",
