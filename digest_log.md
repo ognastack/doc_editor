@@ -17,3 +17,7 @@
 
 ## 2026-12-30T15:20Z setup
 - The cycle state moved to the claude/cycle-state branch (this log, the agent rules, bootstrap.sh and log.sh), so the stages survive a fresh container.
+
+## 2026-12-31T00:14Z cto
+- Usage: weekly 0.74 (resets Mon 2027-01-04 07:00 Bogotá), 5-hour 0.01. 5 nights left, allowance 0.052 a night.
+- Level: Minimal (developer once at 9:37 pm, release). Research, code review and QA turned off; developer set to one run. Nothing measured yet.
