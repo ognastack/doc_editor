@@ -77,3 +77,8 @@
 ## 2026-12-31T11:43Z security
 - Scanned 496 commits across all branches and 110 GitHub text items since 2026-12-24: 0 real findings. One email match was a made-up address in a link test; no baseline changes.
 - Guard OK: the pre-push hook is in both clones, gitleaks runs, and no `--no-verify` was used. Filed #107 to add a gitleaks job to CI.
+
+## 2026-12-31T19:51Z ux
+- First UI/UX run, started by the user: area 1, themes and visual design. Rendered 9 scenes (Classic dark and light, the teal accent, Modern, Prism, the Agent panel and the Appearance window) and measured text contrast.
+- Filed #108 (missing-note links measure 2.6:1 and faint text 3.5:1 in light themes) and #109 (the disabled Start looks like the main action in the Agent panel), and commented on #76. Wrote the guide's principles and design system (ux/README.md).
+- Snap rendering used the local build of the release commit, because the release binary's `--snap` hangs under Xvfb. Triage was fired.
