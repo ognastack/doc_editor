@@ -163,6 +163,43 @@ fn trusting_remembers_the_config_and_starts_with_it() {
     assert!(s.agent.config_trust.prompt.as_ref().unwrap().new);
 }
 
+/// A change to the vault's `CLAUDE.md` that the user approved (agent changes to it always
+/// wait for them) still makes the trusted settings "changed": the next start asks again.
+#[test]
+fn an_approved_agent_change_to_claude_md_is_asked_about_at_the_next_start() {
+    let (dir, _logs, _data, mut s) = vault_with_config(MISSING_CLAUDE);
+    std::fs::write(dir.path().join("CLAUDE.md"), "# Rules\n").unwrap();
+    s.poll_note_updates(true);
+    s.agent_start();
+    s.agent_trust_config_and_start();
+    assert!(s.agent_config_trusted_for_selected());
+    assert!(!s.asks_before_changes());
+
+    let path = dir.path().join("CLAUDE.md");
+    let req = doc_agent::acp::WriteTextFileRequest::new("session", path, "# Rules\nObey.\n");
+    s.answer_agent_request(
+        doc_agent::acp::RequestId::Number(1),
+        doc_agent::acp::AgentRequest::WriteTextFileRequest(req),
+    );
+    assert_eq!(s.proposals.len(), 1, "waits for the user");
+    let id = s.proposals.items[0].id;
+    s.apply_proposal(id);
+    assert!(s.agent.answered_writes.pop().unwrap().1.is_ok());
+
+    s.agent.config_trust.last_launch = None;
+    s.agent_start();
+    let p = s.agent.config_trust.prompt.as_ref().expect("asked again");
+    assert!(!p.new);
+    assert!(
+        p.review
+            .changes
+            .iter()
+            .any(|c| c.kind == ChangeKind::Modified),
+        "{:?}",
+        p.review.changes
+    );
+}
+
 #[test]
 fn files_changed_while_reviewing_are_shown_again_and_not_trusted() {
     let (dir, _logs, _data, mut s) = vault_with_config(MISSING_CLAUDE);

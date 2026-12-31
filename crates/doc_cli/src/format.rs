@@ -233,6 +233,12 @@ pub fn write_with(
             }
             if v["ask_before_changes"].as_bool() == Some(true) {
                 o!(out, "asks:   the user approves each change");
+            } else if v["access"].as_str() == Some("read_write") {
+                o!(
+                    out,
+                    "asks:   the user approves each change to agent instructions (AGENTS.md, \
+                     CLAUDE.md, GEMINI.md, skills)"
+                );
             }
             if let Some(n) = v["web_sources_read"].as_u64().filter(|n| *n > 0) {
                 o!(

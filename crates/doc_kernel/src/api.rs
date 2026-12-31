@@ -277,12 +277,45 @@ impl PlannedChange {
         }
     }
 
+    /// The vault paths it would change: the note written; a rename's both ends and the
+    /// notes whose links it rewrites.
+    pub fn paths(&self) -> Vec<&Path> {
+        match self {
+            PlannedChange::Write { rel_path, .. } => vec![rel_path],
+            PlannedChange::Rename { from, to, links_in } => {
+                let mut all: Vec<&Path> = vec![from, to];
+                all.extend(links_in.iter().map(PathBuf::as_path));
+                all
+            }
+        }
+    }
+
+    /// Whether it would change a file that gives instructions to agents, by the names of
+    /// [`Self::paths`] (see
+    /// [`is_agent_instruction_file`](crate::agent_access::is_agent_instruction_file); the
+    /// kernel's [`WorkspaceKernel::plan_touches_agent_instructions`] also follows symlinks).
+    pub fn touches_agent_instructions(&self) -> bool {
+        self.paths()
+            .into_iter()
+            .any(crate::agent_access::is_agent_instruction_file)
+    }
+
     /// The note it is about (a rename's new path).
     pub fn note(&self) -> &Path {
         match self {
             PlannedChange::Write { rel_path, .. } => rel_path,
             PlannedChange::Rename { to, .. } => to,
         }
+    }
+}
+
+impl WorkspaceKernel {
+    /// Whether making `plan` would change a file that gives instructions to agents, by name
+    /// or through a symlink (see [`Self::writes_agent_instructions`]).
+    pub fn plan_touches_agent_instructions(&self, plan: &PlannedChange) -> bool {
+        plan.paths()
+            .into_iter()
+            .any(|p| self.writes_agent_instructions(p))
     }
 }
 
@@ -1470,6 +1503,27 @@ mod tests {
                 .unwrap()
                 .is_no_op()
         );
+    }
+
+    #[test]
+    fn planned_changes_know_when_they_touch_agent_instructions() {
+        let write = |rel: &str| PlannedChange::Write {
+            rel_path: p(rel),
+            before: None,
+            after: "x".into(),
+        };
+        assert!(write("CLAUDE.md").touches_agent_instructions());
+        assert!(write("skills/x/SKILL.md").touches_agent_instructions());
+        assert!(!write("Notes/Plan.md").touches_agent_instructions());
+        let rename = |from: &str, to: &str, links_in: &[&str]| PlannedChange::Rename {
+            from: p(from),
+            to: p(to),
+            links_in: links_in.iter().map(|l| p(l)).collect(),
+        };
+        assert!(rename("Plan.md", "GEMINI.md", &[]).touches_agent_instructions());
+        assert!(rename("AGENTS.md", "Old.md", &[]).touches_agent_instructions());
+        assert!(rename("Plan.md", "Ideas.md", &["A.md", "CLAUDE.md"]).touches_agent_instructions());
+        assert!(!rename("Plan.md", "Ideas.md", &["A.md"]).touches_agent_instructions());
     }
 
     /// What a preview shows is where (and what) the write then makes, in the cases where the

@@ -21,6 +21,7 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use doc_storage::agent_config::is_agent_instruction_path;
 use doc_storage::config::{ApiAccess, WriteScope};
 use doc_storage::{normalize_slash_path, should_ignore_entry};
 
@@ -183,6 +184,20 @@ pub fn folders_after_removal(folders: &[String], removed: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether vault path `rel` is a file that gives instructions to agents by its name:
+/// `AGENTS.md`, `AGENT.md`, `CLAUDE.md`, `CLAUDE.local.md` or `GEMINI.md` in any folder, or a
+/// `SKILL.md` anywhere under a folder named `skills`, compared loosely (case and the spellings
+/// a disk takes for the same name). The list is storage's ([`is_agent_instruction_path`]),
+/// shared with the agent config trust step. A link to such a file is checked by
+/// [`WorkspaceKernel::writes_agent_instructions`].
+///
+/// An agent that changes one of these can steer every later agent session (a page clipped
+/// from the web could ask it to plant instructions there), so agent changes to them always
+/// wait for the user, even when the vault doesn't ask before each change.
+pub fn is_agent_instruction_file(rel: &Path) -> bool {
+    is_agent_instruction_path(&rel.to_string_lossy())
+}
+
 /// The path's names, `./` dropped; `None` if it has `..`, a root or a drive.
 fn plain_components(p: &Path) -> Option<Vec<&std::ffi::OsStr>> {
     let mut out = Vec::new();
@@ -197,6 +212,56 @@ fn plain_components(p: &Path) -> Option<Vec<&std::ffi::OsStr>> {
 }
 
 impl WorkspaceKernel {
+    /// Whether a write to vault path `rel` (as asked, or as resolved) would change a file
+    /// that gives instructions to agents: by its own name ([`is_agent_instruction_file`]), by
+    /// where it really points (a symlink named `notes.md` to `CLAUDE.md`, or a path through a
+    /// symlinked `skills` folder), or because an instruction file is a symlink to it (a
+    /// `CLAUDE.md` at the vault's top, or beside the path, that points to `docs/rules.md`; a
+    /// `SKILL.md` in the folder a top-level `skills` symlink points to).
+    ///
+    /// Honest limit: an instruction-file symlink elsewhere in the vault that points to `rel`
+    /// isn't looked for (that would mean walking the vault on each write).
+    pub fn writes_agent_instructions(&self, rel: &Path) -> bool {
+        if is_agent_instruction_file(rel) {
+            return true;
+        }
+        let Some(resolved) = self.resolved_vault_path(rel) else {
+            return false;
+        };
+        if is_agent_instruction_file(&resolved) {
+            return true;
+        }
+        let folders = [Some(Path::new("")), rel.parent(), resolved.parent()];
+        let linked_here = folders.into_iter().flatten().any(|folder| {
+            doc_storage::agent_config::AGENT_INSTRUCTION_NAMES
+                .iter()
+                .map(|name| folder.join(name))
+                .filter(|link| is_agent_instruction_file(link) && *link != resolved)
+                .any(|link| self.resolved_vault_path(&link).as_ref() == Some(&resolved))
+        });
+        // A skill inside the folder a top-level `skills` symlink points to.
+        let in_linked_skills = || {
+            let skill = resolved
+                .file_name()
+                .is_some_and(|n| is_agent_instruction_file(&Path::new("skills").join(n)));
+            skill
+                && self
+                    .resolved_vault_path(Path::new("skills"))
+                    .is_some_and(|f| f != Path::new("skills") && resolved.starts_with(&f))
+        };
+        linked_here || in_linked_skills()
+    }
+
+    /// Where vault path `rel` really points, symlinks followed, as a vault path; `None` when
+    /// it doesn't resolve inside the vault.
+    fn resolved_vault_path(&self, rel: &Path) -> Option<PathBuf> {
+        let store = self.store.as_ref()?;
+        let root = store.root_path()?;
+        let abs = store.resolve_safe(rel).ok()?;
+        let inside = abs.strip_prefix(root).ok()?;
+        doc_storage::vault::normalize_safe_rel_path(inside).ok()
+    }
+
     /// What agents may do in the open vault (read only when no vault is open, though nothing
     /// can be read then either).
     pub fn api_access(&self) -> ApiAccess {
@@ -349,6 +414,39 @@ mod tests {
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
+    }
+
+    #[test]
+    fn agent_instruction_files_are_known_in_any_folder_and_case() {
+        for yes in [
+            "CLAUDE.md",
+            "AGENTS.md",
+            "GEMINI.md",
+            "CLAUDE.local.md",
+            "claude.md",
+            "Agents.MD",
+            "Projects/AGENTS.md",
+            "Projects/Deep/gemini.md",
+            "skills/x/SKILL.md",
+            "skills/SKILL.md",
+            "Projects/Skills/writing/deep/skill.md",
+        ] {
+            assert!(is_agent_instruction_file(&p(yes)), "{yes}");
+        }
+        for no in [
+            "MY-CLAUDE.md",
+            "CLAUDE.md.bak",
+            "CLAUDE.txt",
+            "skills.md",
+            "SKILL.md",
+            "Projects/SKILL.md",
+            "myskills/x/SKILL.md",
+            "skills/x/README.md",
+            "CLAUDE/notes.md",
+            "",
+        ] {
+            assert!(!is_agent_instruction_file(&p(no)), "{no}");
+        }
     }
 
     #[test]

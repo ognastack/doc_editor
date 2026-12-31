@@ -575,6 +575,9 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
         Some(buf) => normalize_slash_path(&buf.rel_path),
         None => "No note selected".to_string(),
     };
+    let instructions = s
+        .active_buffer()
+        .is_some_and(|buf| doc_kernel::is_agent_instruction_file(&buf.rel_path));
 
     let mut right_tools = row()
         .gap(t.toolbar.tools_gap)
@@ -636,15 +639,46 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
                 .gap(t.toolbar.header_icon_gap)
                 .center_y()
                 .shrink()
+                .min_w(0.0)
                 .child(icon(&icons::FILE_TEXT, t.toolbar.header_icon).color(c.icon_faint))
                 .child(
                     text(breadcrumb)
                         .font(k.ty.small_medium)
                         .color(c.text_muted)
                         .truncate(),
-                ),
+                )
+                .children(instructions.then(|| agent_instructions_badge(theme))),
         )
         .child(right_tools)
+}
+
+/// "Agent instructions" next to the open note's path, when the note gives instructions to
+/// agents (`CLAUDE.md`, `AGENTS.md`, a skill's `SKILL.md`, …): agents' changes to it always
+/// wait for the user.
+fn agent_instructions_badge(theme: &EditorTheme) -> El {
+    let k = &theme.kit;
+    let c = &k.c;
+    // In a narrow editor the words are cut short before the path is; the shield stays.
+    row()
+        .key("note-agent-instructions")
+        .chip(&theme.t.chip)
+        .gap(theme.t.statusbar.chip.gap)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .fill(c.warning.bg)
+        .child(icon(&icons::SHIELD, theme.t.statusbar.chip.icon).color(c.warning.fg))
+        .child(
+            text(crate::state::proposals::AGENT_INSTRUCTIONS)
+                .font(k.ty.small)
+                .color(c.warning.fg)
+                .truncate()
+                .min_w(0.0),
+        )
+        .help(
+            "This note gives instructions to agents: their changes to it always wait for you \
+             to apply them",
+        )
 }
 
 /// Files agents changed and haven't been kept or reverted, from the coding agent or the `doc`

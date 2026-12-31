@@ -264,19 +264,44 @@ pub fn is_agent_config_path(rel: &str) -> bool {
     config_path_of(rel).is_some()
 }
 
-/// Whether `rel` is an agent instruction file in any folder: `AGENTS.md`, `CLAUDE.md`,
-/// `CLAUDE.local.md` or `GEMINI.md`, or a skill's `SKILL.md` anywhere under a `skills`
-/// folder. Case is ignored, and `\` counts as `/`.
+/// The names of the files agents take instructions from in any folder (besides a skill's
+/// `SKILL.md`, see [`is_agent_instruction_path`]).
+pub const AGENT_INSTRUCTION_NAMES: [&str; 6] = [
+    "AGENTS.md",
+    "AGENT.md",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "GEMINI.md",
+    "SKILL.md",
+];
+
+/// Whether `rel` is an agent instruction file in any folder: `AGENTS.md`, `AGENT.md`,
+/// `CLAUDE.md`, `CLAUDE.local.md` or `GEMINI.md`, or a skill's `SKILL.md` anywhere under a
+/// `skills` folder. `\` counts as `/`, and names are compared loosely, so that no spelling a
+/// disk could take for the same file slips by: case is ignored (with `ſ` taken as `s`, and
+/// the Kelvin sign as `k`), and trailing dots and spaces, which Windows drops, are too.
 pub fn is_agent_instruction_path(rel: &str) -> bool {
-    let parts = components(rel);
+    let parts: Vec<String> = rel
+        .split(['/', '\\'])
+        .filter(|c| !c.is_empty() && *c != ".")
+        .map(fold_name)
+        .collect();
     let Some((name, folders)) = parts.split_last() else {
         return false;
     };
-    match name.as_str() {
-        "agents.md" | "claude.md" | "claude.local.md" | "gemini.md" => true,
-        "skill.md" => folders.iter().any(|f| f == "skills"),
-        _ => false,
+    let is = |known: &str| *name == fold_name(known);
+    if is("SKILL.md") {
+        return folders.iter().any(|f| *f == "skills");
     }
+    AGENT_INSTRUCTION_NAMES.iter().any(|known| is(known))
+}
+
+/// A file or folder name as a case-insensitive disk might take it: lowercased (the Kelvin
+/// sign becomes `k`), `ſ` as `s`, without the trailing dots and spaces Windows ignores.
+fn fold_name(name: &str) -> String {
+    name.trim_end_matches(['.', ' '])
+        .to_lowercase()
+        .replace('ſ', "s")
 }
 
 /// How a config file was read.
@@ -1524,7 +1549,28 @@ mod tests {
         ] {
             assert!(is_agent_instruction_path(rel), "{rel}");
         }
-        for rel in ["SKILL.md", "notes/SKILL.md", "CLAUDE.md.bak", "AGENTS", ""] {
+        // Spellings a disk could take for the same file.
+        for rel in [
+            "AGENT.md",
+            "AGENTſ.md",
+            "ſkills/x/ſKILL.md",
+            "s\u{212A}ills/x/S\u{212A}ILL.md",
+            "CLAUDE.md.",
+            "CLAUDE.md ",
+            "skills. /x/SKILL.md",
+            "CLAUDE.LOCAL.MD",
+        ] {
+            assert!(is_agent_instruction_path(rel), "{rel}");
+        }
+        for rel in [
+            "SKILL.md",
+            "notes/SKILL.md",
+            "CLAUDE.md.bak",
+            "AGENTS",
+            "",
+            "MY-CLAUDE.md",
+            ".md",
+        ] {
             assert!(!is_agent_instruction_path(rel), "{rel}");
         }
     }

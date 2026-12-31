@@ -7,10 +7,10 @@
 //! hide or disguise text are shown as markers (see [`super::exact_text`]), and a long line is
 //! cut around where it differs, saying so, with a way to see all of it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use doc_agent::transcript::{clean_agent_text, reveal_hidden};
-use doc_kernel::PlannedChange;
+use doc_kernel::{PlannedChange, is_agent_instruction_file};
 use doc_markdown::diff::{DiffRow, DisplayItem, HunkState, LineDiff, RowKind};
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
@@ -231,6 +231,9 @@ fn file_list(s: &AppState, theme: &EditorTheme, showing_proposal: bool) -> El {
                     .child(row().grow(1.0).min_w(0.0))
                     .child(text(status_label).font(k.ty.small).color(status_color)),
             )
+            .children(is_agent_instruction_file(&change.rel_path).then(|| {
+                agent_instructions_label(theme).key(format!("review-file-{i}-instructions"))
+            }))
             .help(reveal_hidden(&change.rel_path.to_string_lossy(), true).text)
             .on_press(move |s: &mut AppState| s.review_select_file(&rel));
         list = list.child(k.interactive(item));
@@ -323,8 +326,24 @@ fn proposal_list_item(theme: &EditorTheme, p: &Proposal, selected: bool) -> El {
                     }),
                 ),
         )
+        .children(p.because_instructions.then(|| {
+            agent_instructions_label(theme)
+                .help(crate::state::proposals::BECAUSE_INSTRUCTIONS)
+                .key(format!("review-proposal-{id}-instructions"))
+        }))
         .on_press(move |s: &mut AppState| s.select_proposal(id));
     k.interactive(item)
+}
+
+/// "Agent instructions", on a line of its own in a list row or beside a path: the file gives
+/// instructions to agents.
+fn agent_instructions_label(theme: &EditorTheme) -> El {
+    text(crate::state::proposals::AGENT_INSTRUCTIONS)
+        .font(theme.kit.ty.small)
+        .color(theme.kit.c.warning.fg)
+        .truncate()
+        .min_w(0.0)
+        .help("This file gives instructions to agents")
 }
 
 /// A proposal's one-line title (as it is: draw it with [`exact_text`], which shows its
@@ -950,6 +969,13 @@ fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
                     .truncate()
                     .min_w(0.0),
                 )
+                .children(p.because_instructions.then(|| {
+                    text(crate::state::proposals::BECAUSE_INSTRUCTIONS)
+                        .font(k.ty.small)
+                        .color(c.warning.fg)
+                        .wrap()
+                        .key("review-proposal-instructions")
+                }))
                 .children(p.because_web.then(|| {
                     text(crate::state::proposals::BECAUSE_WEB)
                         .font(k.ty.small)
@@ -1217,7 +1243,28 @@ pub(crate) fn proposal_body(
             } else {
                 (range.end - range.start).min(50)
             };
-            for note in links_in.iter().take(most) {
+            // Agent instruction files come first, marked, and are never cut off.
+            let (instructions, others): (Vec<&PathBuf>, Vec<&PathBuf>) =
+                links_in.iter().partition(|n| is_agent_instruction_file(n));
+            for note in &instructions {
+                out = out.child(
+                    row()
+                        .w_full()
+                        .gap(theme.sp(Space::S3))
+                        .center_y()
+                        .child(
+                            show(note)
+                                .font(k.ty.text_small)
+                                .color(c.text_base)
+                                .truncate()
+                                .shrink()
+                                .min_w(0.0),
+                        )
+                        .child(agent_instructions_label(theme)),
+                );
+            }
+            let most = most.saturating_sub(instructions.len());
+            for note in others.iter().take(most) {
                 out = out.child(
                     show(note)
                         .font(k.ty.text_small)
@@ -1226,9 +1273,9 @@ pub(crate) fn proposal_body(
                         .min_w(0.0),
                 );
             }
-            if links_in.len() > most {
+            if others.len() > most {
                 out = out.child(
-                    text(format!("… and {} more", links_in.len() - most))
+                    text(format!("… and {} more", others.len() - most))
                         .font(k.ty.small)
                         .color(c.text_faint),
                 );

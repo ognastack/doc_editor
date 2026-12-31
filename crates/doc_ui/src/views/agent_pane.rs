@@ -1743,6 +1743,15 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
                 .child(row().grow(1.0).min_w(0.0))
                 .child(text(lines).font(k.ty.mono).color(c.text_faint)),
         );
+    if p.because_instructions {
+        card = card.child(
+            text(crate::state::proposals::BECAUSE_INSTRUCTIONS)
+                .font(k.ty.small)
+                .color(c.warning.fg)
+                .wrap()
+                .key(format!("agent-proposal-{}-instructions", p.id)),
+        );
+    }
     if p.because_web {
         card = card.child(
             text(crate::state::proposals::BECAUSE_WEB)

@@ -4,6 +4,8 @@ pub mod agent_access;
 pub mod agent_config_trust;
 #[cfg(test)]
 mod agent_config_trust_tests;
+#[cfg(test)]
+mod agent_instructions_tests;
 mod callouts;
 mod capture;
 pub mod clip;
