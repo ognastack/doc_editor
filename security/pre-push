@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Blocks a push whose new commits contain a secret. Installed by bootstrap.sh
+# into every cycle clone. Known false positives are in gitleaks_baseline.json.
+set -u
+BASE=/home/user/cycle_state/security/gitleaks_baseline.json
+command -v gitleaks >/dev/null || { echo "pre-push: gitleaks is missing; run bootstrap.sh. Push blocked." >&2; exit 1; }
+z=0000000000000000000000000000000000000000
+while read -r lref lsha rref rsha; do
+  [ "$lsha" = "$z" ] && continue
+  if [ "$rsha" = "$z" ]; then range="$lsha --not --remotes=origin"; else range="$rsha..$lsha"; fi
+  if ! gitleaks git . -c /home/user/cycle_state/security/gitleaks.toml --log-opts="$range" --redact --no-banner -l warn --baseline-path "$BASE"; then
+    echo "pre-push: possible secret in the commits being pushed to $rref. Push blocked." >&2
+    echo "Remove it from those commits (amend or rebase your own unpushed commits; a fix commit is not enough), then tell the user." >&2
+    exit 1
+  fi
+done
+exit 0

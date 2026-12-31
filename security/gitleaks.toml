@@ -1,0 +1,51 @@
+# Cycle secrets config: gitleaks' ~200 built-in rules (Anthropic/Claude, Google
+# and Gemini, AWS, OpenAI, Azure, Cloudflare, Hugging Face, GitHub, Slack,
+# private keys, JWTs, ...) plus rules for secrets with no fixed format.
+title = "doc_editor cycle"
+[extend]
+useDefault = true
+
+[[rules]]
+id = "s3-compatible-secret-key"
+description = "Secret key for an S3-compatible service (AWS, MinIO, R2, B2, Wasabi, DigitalOcean, Ceph...)"
+regex = '''(?i)(?:aws|s3|minio|r2|b2|wasabi|spaces|ceph|storage|bucket)[\w.-]{0,20}(?:secret[\w.-]{0,10}key|secret|password|token)["']?\s*(?:[:=]|=>)\s*["']?([A-Za-z0-9/+=._-]{16,})'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["secret", "password", "token"]
+
+[[rules]]
+id = "ai-provider-key-assignment"
+description = "An AI provider key in an env var or config (Claude, Gemini, OpenAI, Mistral, Groq, ...)"
+regex = '''(?i)(?:anthropic|claude|gemini|google|openai|mistral|groq|cohere|perplexity|xai|deepseek|together|openrouter)[\w.-]{0,15}(?:api[_-]?key|key|token|secret)["']?\s*(?:[:=]|=>)\s*["']?([A-Za-z0-9_\-]{20,})'''
+secretGroup = 1
+entropy = 3.2
+keywords = ["key", "token", "secret"]
+
+[[rules]]
+id = "env-secret-assignment"
+description = "A KEY/TOKEN/SECRET/PASSWORD environment variable with a value"
+regex = '''(?:^|\s|export\s+|["'])([A-Z][A-Z0-9_]*(?:API_KEY|_KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?))["']?\s*[:=]\s*["']?([^\s"'$<>{}]{12,})'''
+secretGroup = 2
+entropy = 3.3
+keywords = ["key", "token", "secret", "password", "passwd", "credential"]
+
+[[rules]]
+id = "password-in-url"
+description = "A password inside a URL (scheme://user:password@host)"
+regex = '''[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@"']+:([^\s/@"']{6,})@[^\s"']+'''
+secretGroup = 1
+entropy = 2.5
+keywords = ["://"]
+
+[[rules]]
+id = "bearer-token"
+description = "A bearer token in a header"
+regex = '''(?i)authorization["']?\s*[:=]\s*["']?bearer\s+([A-Za-z0-9._~+/=-]{20,})'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["bearer"]
+
+[allowlist]
+description = "Placeholders and test values"
+regexTarget = "match"
+regexes = ['''(?i)(example|placeholder|dummy|changeme|redacted|your[_-]?(api[_-]?)?key|xxxx|\*\*\*\*|<[^>]+>|\$\{?[A-Z_]+\}?)''']

@@ -40,3 +40,12 @@ storage (doc_storage) → markdown (doc_markdown, pure, NO I/O) → kernel (doc_
 
 ## Style
 - Match the surrounding code: doc comments on public items, small focused functions, user-facing strings in plain words.
+
+## Never publish secrets or personal data
+The repo is public. Anything pushed, or written to an issue, PR, comment, review or release, is public at once and stays in history.
+- Never put a secret in a commit, a branch, the log, or any GitHub text: no API keys or tokens of any provider (Claude/Anthropic, Gemini/Google, OpenAI, AWS or any S3-compatible service, GitHub, ...), passwords, private keys, session cookies, `.env` contents, or URLs with a password in them.
+- No personal data either: no email addresses (other than noreply ones), names, or home or machine paths beyond `/home/user/...`.
+- Tests and docs use placeholders that are obviously fake, such as `sk-test-PLACEHOLDER` or `<your-key>`. Never paste a real value to "show the format".
+- Before quoting command output, a log, an environment dump or a config file into an issue or PR, check it for secrets and redact them.
+- Every cycle clone has a gitleaks pre-push hook. If it blocks a push, remove the secret from the commits themselves (amend or rebase your own unpushed commits); a fix commit on top still publishes it. Never bypass the hook (`--no-verify`) and never edit it.
+- If you think a secret has already been published, stop and report it to the coordinating task. Don't try to clean it up yourself.

@@ -31,4 +31,12 @@ if ! rustup target list --toolchain 1.99.1 --installed | grep -q '^wasm32-unknow
   rustup target add --toolchain 1.99.1 wasm32-unknown-unknown
 fi
 
+# Secrets guard: gitleaks (pinned) and a pre-push hook in every cycle clone.
+if ! go version -m "$(command -v gitleaks 2>/dev/null || echo /nonexistent)" 2>/dev/null | grep -q 'v8\.30\.1'; then
+  (cd /tmp && GOBIN=/usr/local/bin go install github.com/zricethezav/gitleaks/v8@v8.30.1)
+fi
+for g in "$REPO" "$STATE"; do
+  install -m 755 "$STATE/security/pre-push" "$(git -C "$g" rev-parse --path-format=absolute --git-common-dir)/hooks/pre-push"
+done
+
 echo "ready: repo $REPO, state $STATE (log: $STATE/digest_log.md, rules: $STATE/agent_safety_rules.md), work files: /home/user/cycle_work"
