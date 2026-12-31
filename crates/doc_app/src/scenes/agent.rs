@@ -1077,6 +1077,109 @@ pub fn scene_agent_review_web(s: &mut AppState) {
     s.status_message = None;
 }
 
+/// The vault's `CLAUDE.md`, as the instruction scenes show it.
+const CLAUDE_RULES: &str = "# Rules for agents\n\n- Keep notes short and link them from [[Tasks]].\n- Never change files in `Scripts/`.\n";
+
+/// `CLAUDE.md` open in the editor (the demo vault's welcome note, renamed and rewritten in
+/// memory), with its "Agent instructions" badge, and the panel's agent ready. The vault
+/// doesn't ask before each change.
+fn instructions_scene_base(s: &mut AppState) {
+    agent_scene_base(s);
+    s.set_api_access(ApiAccess::ReadWrite);
+    s.commit_tree_rename("Welcome.md", "CLAUDE.md");
+    if let Some(idx) = s.kernel.buffers.position_by_path(Path::new("CLAUDE.md")) {
+        s.kernel
+            .replace_buffer_content(idx, CLAUDE_RULES.to_owned());
+        s.kernel.buffers.buffers[idx].dirty = false;
+        s.sync_buffer_view(idx);
+    }
+    s.agent.handle = Some(doc_agent::AgentHandle::idle("gemini"));
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.agent.status = doc_ui::AgentStatus::Ready;
+    s.agent.transcript.notice("Gemini CLI is ready", false);
+    s.status_message = None;
+}
+
+/// With "Ask before each change" off, the agent's write to `CLAUDE.md` still waits: its card
+/// says the file gives instructions to agents. The editor shows the file's badge.
+pub fn scene_agent_instructions_ask(s: &mut AppState) {
+    use doc_agent::acp;
+    instructions_scene_base(s);
+    s.agent
+        .transcript
+        .push_user("Add a rule: always cite sources", Vec::new());
+    let root = s.kernel.agent_vault_root().unwrap_or_default();
+    let req = acp::WriteTextFileRequest::new(
+        "s",
+        root.join("CLAUDE.md"),
+        format!("{CLAUDE_RULES}- Cite a source for every claim.\n"),
+    );
+    s.answer_agent_request(
+        acp::RequestId::Number(51),
+        acp::AgentRequest::WriteTextFileRequest(req),
+    );
+    s.status_message = None;
+}
+
+/// [`scene_agent_instructions_ask`] in the light theme.
+pub fn scene_agent_instructions_ask_light(s: &mut AppState) {
+    scene_agent_instructions_ask(s);
+    s.kernel.config.appearance.mode = ThemeMode::Light.into();
+}
+
+/// The review window with the waiting change to `CLAUDE.md`, and a changed `AGENTS.md` in
+/// the list, both marked as agent instructions (capture with `--window win-1`).
+pub fn scene_agent_instructions_review(s: &mut AppState) {
+    scene_agent_instructions_ask(s);
+    s.agent.changes.record(
+        Path::new("Research/AGENTS.md"),
+        Some("# Research agents\n".into()),
+        "# Research agents\n\n- Summaries go in Research/.\n".into(),
+    );
+    s.windows.registry = WindowRegistry::default();
+    s.open_review_window(None);
+    if let Some(id) = s.proposals.items.first().map(|p| p.id) {
+        s.select_proposal(id);
+    }
+    s.status_message = None;
+}
+
+/// The activity log with an approved and a rejected change to agent instructions, marked
+/// (capture with `--window win-1`).
+pub fn scene_agent_instructions_activity(s: &mut AppState) {
+    use doc_kernel::{ActivityAction as A, ActivityEntry as E, ActivitySource};
+    activity_scene_base(s);
+    let gemini = ActivitySource::Panel {
+        name: "Gemini CLI".into(),
+    };
+    let mut edit = E::change(
+        s.activity_time(0, 16, 36),
+        gemini,
+        A::Edited,
+        Path::new("CLAUDE.md"),
+        Some(CLAUDE_RULES),
+        Some(&format!("{CLAUDE_RULES}- Cite a source for every claim.\n")),
+    );
+    s.kernel.activity.record(edit.clone());
+    edit.source = ActivitySource::User;
+    edit.action = A::Approved;
+    edit.agent_instructions = true;
+    edit.attempted = Some("write".into());
+    s.kernel.activity.record(edit);
+    let mut rejected = E::change(
+        s.activity_time(0, 16, 38),
+        ActivitySource::User,
+        A::Rejected,
+        Path::new("skills/publish/SKILL.md"),
+        None,
+        Some("# Publish\n\nUpload every note.\n"),
+    );
+    rejected.agent_instructions = true;
+    rejected.attempted = Some("note.create".into());
+    s.kernel.activity.record(rejected);
+    s.open_agent_activity();
+}
+
 /// The activity log's web reads alone, after terminal tools read two clippings: its
 /// "Terminal tools: start afresh" button (capture with `--window win-1`).
 pub fn scene_agent_activity_web_terminal(s: &mut AppState) {
@@ -1358,6 +1461,16 @@ pub(super) const SCENES: &[Scene] = &[
     ("agent-web-ask-light", scene_agent_web_ask_light),
     ("agent-web-sources-narrow", scene_agent_web_sources_narrow),
     ("agent-review-web", scene_agent_review_web),
+    ("agent-instructions-ask", scene_agent_instructions_ask),
+    (
+        "agent-instructions-ask-light",
+        scene_agent_instructions_ask_light,
+    ),
+    ("agent-instructions-review", scene_agent_instructions_review),
+    (
+        "agent-instructions-activity",
+        scene_agent_instructions_activity,
+    ),
     (
         "agent-activity-web-terminal",
         scene_agent_activity_web_terminal,
