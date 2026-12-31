@@ -110,6 +110,24 @@ pub fn error(e: &RpcError) -> String {
     out
 }
 
+/// The `asks:` line when only some changes wait: the files `vault.info` lists as always
+/// asking (`always_asks`), or, from an editor too old to list them, a pointer to `doc guide`.
+fn always_asks_line(patterns: &Value) -> String {
+    let names: Vec<&str> = patterns
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if names.is_empty() {
+        "asks:   the user approves each change to agent instruction files (see `doc guide`)"
+            .to_owned()
+    } else {
+        format!(
+            "asks:   the user approves each change to agent instructions and config ({})",
+            names.join(", ")
+        )
+    }
+}
+
 /// `doc info`'s access line: the level, and where writes may go when folders limit them.
 fn access_line(access: &str, write_folders: &Value) -> String {
     let Some(folders) = write_folders.as_array() else {
@@ -234,11 +252,7 @@ pub fn write_with(
             if v["ask_before_changes"].as_bool() == Some(true) {
                 o!(out, "asks:   the user approves each change");
             } else if v["access"].as_str() == Some("read_write") {
-                o!(
-                    out,
-                    "asks:   the user approves each change to agent instructions (AGENTS.md, \
-                     CLAUDE.md, GEMINI.md, skills)"
-                );
+                o!(out, "{}", always_asks_line(&v["always_asks"]));
             }
             if let Some(n) = v["web_sources_read"].as_u64().filter(|n| *n > 0) {
                 o!(

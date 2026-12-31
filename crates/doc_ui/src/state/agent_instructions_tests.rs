@@ -597,3 +597,50 @@ fn top_level_links_to_skills_and_config_wait_whatever_their_case() {
     assert_eq!(s.proposals.len(), 2, "both wait");
     assert!(s.agent.answered_writes.is_empty());
 }
+
+/// One list: `vault.info` gives the files that always ask (storage's list), and the real
+/// `doc` command prints them in `doc info` and names every one in `doc guide`.
+#[test]
+fn doc_info_and_guide_list_exactly_the_files_that_always_ask() {
+    use std::process::{Command, Stdio};
+    let want = doc_storage::agent_config::protected_agent_patterns();
+    for name in ["AGENT.md", "CLAUDE.local.md", "opencode.json"] {
+        assert!(want.iter().any(|p| p == name), "{name} in {want:?}");
+    }
+    let (_dir, _logs, mut s) = not_asking(&[("Plan.md", "# Plan\n")]);
+    let (info, _) = drive(&mut s, Answer::Apply, |mut c| {
+        c.call("vault.info", json!({})).unwrap()
+    });
+    let listed: Vec<String> = serde_json::from_value(info["always_asks"].clone()).unwrap();
+    assert_eq!(listed, want);
+
+    let Some(doc) = built("doc") else {
+        return;
+    };
+    let guide = Command::new(&doc).arg("guide").output().unwrap();
+    let guide = String::from_utf8(guide.stdout).unwrap();
+    for p in &want {
+        assert!(guide.contains(p.as_str()), "`doc guide` names {p}");
+    }
+    assert!(guide.contains("@path"), "the import limit is said");
+
+    let (endpoint, token) = s.api_endpoint().unwrap();
+    let mut child = Command::new(&doc)
+        .arg("info")
+        .env(doc_api::ENV_ENDPOINT, &endpoint)
+        .env(doc_api::ENV_TOKEN, &token)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        s.poll_api();
+        assert!(Instant::now() < deadline, "doc didn't finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    let asks = out.lines().find(|l| l.starts_with("asks:")).unwrap();
+    assert!(asks.ends_with(&format!("({})", want.join(", "))), "{asks}");
+}
