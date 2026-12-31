@@ -1155,9 +1155,17 @@ mod tests {
         s.open_vault_path(dir.path().to_path_buf());
         s.open_note(Path::new("Projects/Spec.md"), None);
         s.commit_tree_rename("Projects/Plan.md", "Road map");
+        // The path is shown the platform's way, as every rename message is.
+        let renamed = Path::new("Projects").join("Road map.md");
         assert_eq!(
             s.status_message.as_ref().map(|(m, _)| m.as_str()),
-            Some("Renamed to Projects/Road map.md (links updated in 2 notes)")
+            Some(
+                format!(
+                    "Renamed to {} (links updated in 2 notes)",
+                    renamed.display()
+                )
+                .as_str()
+            )
         );
         // Notes open in tabs take it as an edit: saved here.
         s.kernel.flush_all_dirty();
