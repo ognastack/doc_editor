@@ -32,3 +32,7 @@
 ## 2026-12-31T00:47Z research
 - Filed #90 (standard Markdown links between notes are missing from backlinks, the graph and link checks, and break on rename; a data-integrity problem), #91 (an API for agents to cite a paragraph with a block link) and #92 (rename or merge a tag). Research agent ran on Sonnet.
 - Not filed: comments for agents (overlaps #72), unlinked mentions (after aliases in #73), image sizing (low). No product research requests yet, because there's no vision issue. Nothing urgent. Triage fired.
+
+## 2026-12-31T00:48Z triage
+- Top: #69, #90 (new: Markdown links missing from backlinks and broken on rename), #81, #89, #70, #73. No P0.
+- New issues ranked: #90 P1, #86 P2, #91 P2, #92 P2; #89 kept at P1. #77 closed by #87. Nothing to close. PM fired.
