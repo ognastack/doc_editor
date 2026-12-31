@@ -28,7 +28,30 @@ pub struct ExternalLink {
 
 /// Every web link in `source`, in order. See the module docs for what counts.
 pub fn parse_external_links(source: &str) -> Vec<ExternalLink> {
+    scan_links(source).0
+}
+
+/// A link destination that is not a web address: `[text](dest)` or `[ref]: dest`, found
+/// by the same scan as web links (so code, images and front matter are skipped the same
+/// way). [`crate::note_links`] decides which of these name notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocalDestination {
+    /// The link's text; `None` for a reference definition.
+    pub text: Option<String>,
+    /// Where the whole link (or definition) is in the source.
+    pub link_range: Range<usize>,
+    /// Where the address is, without angle brackets or a title.
+    pub dest_range: Range<usize>,
+    /// Whether the address was written in angle brackets (`<Other Note.md>`).
+    pub angle: bool,
+    /// 1-based line.
+    pub line: usize,
+}
+
+/// Web links and other link destinations in `source`, each in order.
+pub(crate) fn scan_links(source: &str) -> (Vec<ExternalLink>, Vec<LocalDestination>) {
     let mut out = Vec::new();
+    let mut local = Vec::new();
     let mut fences = FenceTracker::new();
     let body_start = frontmatter_end_offset(source);
     let mut offset = 0usize;
@@ -41,13 +64,28 @@ pub fn parse_external_links(source: &str) -> Vec<ExternalLink> {
         if line_start < body_start || fences.classify(line) != FenceLine::Outside {
             continue;
         }
-        if let Some(link) = reference_definition(line, line_start, line_no) {
-            out.push(link);
+        if let Some(def) = reference_definition(line, line_start) {
+            if is_web_url(def.url) {
+                out.push(ExternalLink {
+                    url: def.url.to_owned(),
+                    text: None,
+                    byte_range: def.link_range,
+                    line: line_no,
+                });
+            } else {
+                local.push(LocalDestination {
+                    text: None,
+                    link_range: def.link_range,
+                    dest_range: def.dest_range,
+                    angle: def.angle,
+                    line: line_no,
+                });
+            }
             continue;
         }
-        scan_line(line, line_start, line_no, &mut out);
+        scan_line(line, line_start, line_no, &mut out, &mut local);
     }
-    out
+    (out, local)
 }
 
 /// The site an address belongs to: its host, lowercase, without `www.` or a port.
@@ -94,9 +132,17 @@ fn is_web_url(url: &str) -> bool {
     url_site(url).is_some()
 }
 
-/// `[ref]: https://… "title"` (up to three spaces of indent): a label without brackets, the
+/// A reference definition's address and where it is.
+struct Definition<'a> {
+    url: &'a str,
+    link_range: Range<usize>,
+    dest_range: Range<usize>,
+    angle: bool,
+}
+
+/// `[ref]: address "title"` (up to three spaces of indent): a label without brackets, the
 /// address, and nothing after it but a title. Anything else is an ordinary line.
-fn reference_definition(line: &str, line_start: usize, line_no: usize) -> Option<ExternalLink> {
+fn reference_definition(line: &str, line_start: usize) -> Option<Definition<'_>> {
     let indent = line.len() - line.trim_start_matches(' ').len();
     if indent > 3 {
         return None;
@@ -112,6 +158,7 @@ fn reference_definition(line: &str, line_start: usize, line_no: usize) -> Option
         return None;
     }
     let dest = after_open[close + 1..].strip_prefix(':')?.trim_start();
+    let angle = dest.starts_with('<');
     let (url, after) = match dest.strip_prefix('<') {
         Some(d) => {
             let (u, after) = d.split_once('>')?;
@@ -127,14 +174,27 @@ fn reference_definition(line: &str, line_start: usize, line_no: usize) -> Option
         || [('"', '"'), ('\'', '\''), ('(', ')')]
             .iter()
             .any(|&(o, c)| after.len() >= 2 && after.starts_with(o) && after.ends_with(c));
-    (title_only && is_web_url(url)).then(|| ExternalLink {
-        url: url.to_owned(),
-        text: None,
-        byte_range: line_start + indent..line_start + line.len(),
-        line: line_no,
+    let at = line_start + offset_in(line, url);
+    (title_only && !url.is_empty()).then(|| Definition {
+        url,
+        link_range: line_start + indent..line_start + line.len(),
+        dest_range: at..at + url.len(),
+        angle,
     })
 }
-fn scan_line(line: &str, line_start: usize, line_no: usize, out: &mut Vec<ExternalLink>) {
+
+/// Where `part` (a slice of `whole`) starts in it.
+fn offset_in(whole: &str, part: &str) -> usize {
+    part.as_ptr() as usize - whole.as_ptr() as usize
+}
+
+fn scan_line(
+    line: &str,
+    line_start: usize,
+    line_no: usize,
+    out: &mut Vec<ExternalLink>,
+    local: &mut Vec<LocalDestination>,
+) {
     let bytes = line.as_bytes();
     let pairs = Pairs::of(line);
     let mut i = 0usize;
@@ -199,6 +259,15 @@ fn scan_line(line: &str, line_start: usize, line_no: usize, out: &mut Vec<Extern
                             url: url.to_owned(),
                             text: Some(text.trim().to_owned()),
                             byte_range: line_start + i..line_start + end,
+                            line: line_no,
+                        });
+                    } else if !url.is_empty() {
+                        let at = line_start + offset_in(line, url);
+                        local.push(LocalDestination {
+                            text: Some(text.trim().to_owned()),
+                            link_range: line_start + i..line_start + end,
+                            dest_range: at..at + url.len(),
+                            angle: dest.trim_start().starts_with('<'),
                             line: line_no,
                         });
                     }
