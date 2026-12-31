@@ -9,19 +9,17 @@
 //!
 //! No protocol or I/O beyond the vault lives here; the UI layer maps requests onto these.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use chrono::NaiveDateTime;
-use doc_markdown::note_edit::{
-    EditError, append_to_note, replace_exactly_once, retarget_wikilinks, wikilink_text,
-};
-use doc_markdown::parse_wikilinks;
+use doc_markdown::note_edit::{EditError, append_to_note, replace_exactly_once, wikilink_text};
+use doc_markdown::{LinkBase, note_link_destination, parse_markdown_note_links, parse_wikilinks};
 use doc_storage::{StorageError, content_hash, is_markdown_path, normalize_slash_path, note_title};
 
 use crate::agent_fs::AgentFsError;
+use crate::link_moves::{LinkFixes, LinkToFix, moved_path, retargeted_text};
 use crate::workspace::WorkspaceKernel;
 
 /// Why an API operation was refused.
@@ -325,7 +323,7 @@ struct RenamePlan {
     to: PathBuf,
     case_only: bool,
     new_stem: String,
-    retarget: Vec<(PathBuf, Vec<(Range<usize>, PathBuf)>)>,
+    retarget: LinkFixes,
 }
 
 /// Where a new note goes and what it holds, worked out before it is created.
@@ -410,8 +408,55 @@ impl WorkspaceKernel {
 
     /// The `[[links]]` in `content` that point at no note, or at one of several with the same
     /// name, with the links that may have been meant. Embeds of files that aren't notes
-    /// (images, PDFs) and links to a heading in the same note are not checked.
+    /// (images, PDFs) and links to a heading in the same note are not checked. Markdown
+    /// links to notes (`[text](Other.md)`) are counted from the vault's top: see
+    /// [`Self::lint_links_in`].
     pub fn lint_links(&self, content: &str) -> Vec<LinkIssue> {
+        self.lint_links_in(content, None)
+    }
+
+    /// [`Self::lint_links`] for the text of the note at `note`: its Markdown links to notes
+    /// (`[text](../Other.md)`) are counted from its folder, as clicking them is (from the
+    /// vault's top when `None`). One that goes to no note is reported, with links to notes
+    /// with a similar name, written the same way.
+    pub fn lint_links_in(&self, content: &str, note: Option<&Path>) -> Vec<LinkIssue> {
+        let mut issues = self.lint_wikilinks(content);
+        let from = note.unwrap_or(Path::new(""));
+        for link in parse_markdown_note_links(content) {
+            if issues.len() >= MAX_LINK_ISSUES {
+                break;
+            }
+            if self.index.resolve_markdown_link(from, &link.path).is_some() {
+                continue;
+            }
+            let suggestions =
+                if issues.len() >= MAX_SUGGESTED || link.path.len() > MAX_SUGGESTED_TARGET {
+                    Vec::new()
+                } else {
+                    self.similar_notes(&link.path, 3)
+                        .iter()
+                        .map(|p| {
+                            let dest = note_link_destination(&link, from, p, LinkBase::NoteFolder);
+                            let start = link.dest_range.start - link.byte_range.start;
+                            let end = link.dest_range.end - link.byte_range.start;
+                            format!("{}{dest}{}", &link.raw[..start], &link.raw[end..])
+                        })
+                        .collect()
+                };
+            issues.push(LinkIssue {
+                raw: link.raw.clone(),
+                target: link.path.clone(),
+                line: link.line,
+                problem: LinkProblem::Unresolved,
+                suggestions,
+            });
+        }
+        issues.sort_by_key(|i| i.line);
+        issues
+    }
+
+    /// The `[[link]]` half of [`Self::lint_links_in`].
+    fn lint_wikilinks(&self, content: &str) -> Vec<LinkIssue> {
         let mut issues = Vec::new();
         for link in parse_wikilinks(content) {
             let target = link.target.trim();
@@ -552,12 +597,13 @@ impl WorkspaceKernel {
         let root = self.api_root()?;
         let rel = self.agent_rel_path(&root.join(rel))?;
         let write = self.write_agent_text(rel, &content)?;
+        let link_issues = self.lint_links_in(&content, Some(&write.rel_path));
         Ok(NoteWrite {
             rel_path: write.rel_path,
             before: write.before,
             hash: text_hash(&content),
             buffer_index: write.buffer_index,
-            link_issues: self.lint_links(&content),
+            link_issues,
             after: content,
         })
     }
@@ -715,7 +761,7 @@ impl WorkspaceKernel {
         let after = self.api_read(&path)?;
         Ok(NoteWrite {
             hash: text_hash(&after),
-            link_issues: self.lint_links(&after),
+            link_issues: self.lint_links_in(&after, Some(&path)),
             buffer_index: self.buffers.position_by_path(&path),
             rel_path: path,
             before: None,
@@ -881,17 +927,18 @@ impl WorkspaceKernel {
 
         let mut updated = Vec::new();
         let mut failed = Vec::new();
+        let moves = [(from.clone(), to.clone())];
         for (source, links) in retarget {
-            let source = if source == from { to.clone() } else { source };
-            let Ok(text) = self.current_text(&source) else {
+            let source_now = moved_path(&moves, &source);
+            let Ok(text) = self.current_text(&source_now) else {
                 continue;
             };
-            let Some(next) = retargeted_text(&self.index, &text, &links, &from, &to) else {
+            let Some(next) = retargeted_text(&self.index, &source, &text, &links, &moves) else {
                 continue;
             };
-            match self.api_put(&source, next) {
+            match self.api_put(&source_now, next) {
                 Ok(w) => updated.push(w),
-                Err(e) => failed.push((source, e.to_string())),
+                Err(e) => failed.push((source_now, e.to_string())),
             }
         }
         Ok(NoteRename {
@@ -915,8 +962,9 @@ impl WorkspaceKernel {
                 if *source == plan.from {
                     continue;
                 }
+                let moves = [(plan.from.clone(), plan.to.clone())];
                 let changes = self.current_text(source).is_ok_and(|text| {
-                    retargeted_text(&moved, &text, links, &plan.from, &plan.to).is_some()
+                    retargeted_text(&moved, source, &text, links, &moves).is_some()
                 });
                 if changes {
                     links_in.push(source.clone());
@@ -977,59 +1025,14 @@ impl WorkspaceKernel {
             return Err(ApiError::Exists(existing));
         }
 
-        // Before the move: each link to the note, and each link to a note with the new name
-        // (which the moved note might take over), with the note it means.
+        // Before the move: each link to the note, each link to a note with the new name
+        // (which the moved note might take over), and the note's own Markdown links, with
+        // the note each means.
         let new_stem = note_title(&to);
-        let mut watched: BTreeSet<PathBuf> = self
-            .index
-            .notes_with_stem(&new_stem)
-            .iter()
-            .cloned()
-            .collect();
-        watched.insert(from.clone());
-        let mut sources: BTreeSet<PathBuf> = watched
-            .iter()
-            .flat_map(|w| self.index.backlinks_for(w))
-            .map(|b| b.source_path)
-            .collect();
-        // Backlinks leave out embeds (`![[Note]]`), which must follow the note too.
-        sources.extend(
-            self.index
-                .note_connections()
-                .filter(|c| {
-                    c.embeds.iter().any(|t| {
-                        self.index
-                            .resolve_wikilink(t)
-                            .is_some_and(|m| watched.contains(&m))
-                    })
-                })
-                .map(|c| c.rel_path.to_path_buf()),
-        );
-        sources.insert(from.clone());
-        let mut retarget: Vec<(PathBuf, Vec<(Range<usize>, PathBuf)>)> = Vec::new();
-        for source in &sources {
-            let Ok(text) = self.current_text(source) else {
-                continue;
-            };
-            let links: Vec<_> = parse_wikilinks(&text)
-                .into_iter()
-                .filter(|l| !l.target.trim().is_empty())
-                .filter_map(|l| {
-                    let meant = self.index.resolve_wikilink(&l.target)?;
-                    watched.contains(&meant).then_some((l.byte_range, meant))
-                })
-                .collect();
-            if links.is_empty() {
-                continue;
-            }
-            // A note that can't take the edit would leave its links broken: refuse now.
-            if let Some(idx) = self.buffers.position_by_path(source)
-                && self.buffers.buffers[idx].conflict_on_disk
-                && links.iter().any(|(_, m)| *m == from)
-            {
-                return Err(ApiError::DiskConflict(source.clone()));
-            }
-            retarget.push((source.clone(), links));
+        let (retarget, conflicts) = self.gather_link_fixes(&[(from.clone(), to.clone())]);
+        // A note that can't take the edit would leave its links broken: refuse now.
+        if let Some(source) = conflicts.into_iter().next() {
+            return Err(ApiError::DiskConflict(source));
         }
         self.refuse_link_updates_outside(&from, &to, &retarget)?;
         Ok(RenamePlan {
@@ -1051,12 +1054,12 @@ impl WorkspaceKernel {
         &self,
         from: &Path,
         to: &Path,
-        retarget: &[(PathBuf, Vec<(Range<usize>, PathBuf)>)],
+        retarget: &[(PathBuf, Vec<LinkToFix>)],
     ) -> Result<(), ApiError> {
         if !self.agent_writes_limited() {
             return Ok(());
         }
-        let outside: Vec<&(PathBuf, Vec<(Range<usize>, PathBuf)>)> = retarget
+        let outside: Vec<&(PathBuf, Vec<LinkToFix>)> = retarget
             .iter()
             .filter(|(source, _)| source != from && self.check_agent_write(source).is_err())
             .collect();
@@ -1068,8 +1071,10 @@ impl WorkspaceKernel {
         let notes: Vec<PathBuf> = outside
             .into_iter()
             .filter(|(source, links)| {
-                self.current_text(source)
-                    .is_ok_and(|text| retargeted_text(&moved, &text, links, from, to).is_some())
+                let moves = [(from.to_path_buf(), to.to_path_buf())];
+                self.current_text(source).is_ok_and(|text| {
+                    retargeted_text(&moved, source, &text, links, &moves).is_some()
+                })
             })
             .map(|(source, _)| source.clone())
             .collect();
@@ -1179,35 +1184,6 @@ fn edit_distance(a: &str, b: &str) -> usize {
         std::mem::swap(&mut prev, &mut row);
     }
     prev[b.len()]
-}
-
-/// `text` with its `links` (byte range, the note each meant before `from` moved to `to`)
-/// rewritten to keep meaning that note, resolved against `index` (with the move made); `None`
-/// if nothing in it changes.
-fn retargeted_text(
-    index: &crate::index::VaultIndex,
-    text: &str,
-    links: &[(Range<usize>, PathBuf)],
-    from: &Path,
-    to: &Path,
-) -> Option<String> {
-    let mut targets: HashMap<PathBuf, Option<String>> = HashMap::new();
-    for (_, meant) in links {
-        let meant = if meant == from { to } else { meant };
-        if !targets.contains_key(meant) {
-            targets.insert(meant.to_path_buf(), index.link_target_for(meant));
-        }
-    }
-    let (next, n) = retarget_wikilinks(text, |l| {
-        let (_, meant) = links.iter().find(|(r, _)| *r == l.byte_range)?;
-        let meant = if meant == from { to } else { meant };
-        // Still pointing where it meant to (a case-only rename, an untouched note).
-        if index.resolve_wikilink(&l.target).as_deref() == Some(meant) {
-            return None;
-        }
-        targets.get(meant).cloned().flatten()
-    });
-    (n > 0 && next != text).then_some(next)
 }
 
 #[cfg(test)]

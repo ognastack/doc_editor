@@ -1,13 +1,29 @@
-use doc_markdown::{parse_external_links, parse_note_metadata, parse_wikilinks};
+use doc_markdown::{
+    LinkBase, note_link_candidates, parse_external_links, parse_markdown_note_links,
+    parse_note_metadata, parse_wikilinks,
+};
 use doc_storage::{Result, VaultStore, normalize_slash_path, note_title};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// How a link between notes is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LinkKind {
+    /// `[[Other]]`: found by name, anywhere in the vault.
+    #[default]
+    Wiki,
+    /// `[text](Other.md)`: a path, beside the linking note first, then from the vault's top
+    /// (see [`doc_markdown::note_link_candidates`]).
+    Markdown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutgoingLink {
+    /// What the link names: a wikilink's target, or a Markdown link's path (decoded).
     pub raw_target: String,
+    pub kind: LinkKind,
     pub alias: Option<String>,
     pub heading: Option<String>,
     pub resolved_path: Option<PathBuf>,
@@ -73,15 +89,20 @@ pub struct NoteConnections<'a> {
 }
 
 impl<'a> NoteConnections<'a> {
-    /// The targets of the note's `[[links]]` (not embeds), as written.
-    pub fn link_targets(&self) -> impl Iterator<Item = &'a str> + 'a {
-        self.links.iter().map(|l| l.target.as_str())
+    /// The targets of the note's links to notes (not embeds), as written, each with how it
+    /// is written: a `[[link]]`'s target, or a Markdown link's decoded path.
+    pub fn link_targets(&self) -> impl Iterator<Item = (&'a str, LinkKind)> + 'a {
+        self.links.iter().map(|l| (l.target.as_str(), l.kind))
     }
 }
 
 #[derive(Debug, Clone)]
 struct RawLinkRef {
+    /// A wikilink's target, or a Markdown link's decoded path.
     target: String,
+    kind: LinkKind,
+    /// Where it starts in the note's text (orders the two kinds as written).
+    start: usize,
     alias: Option<String>,
     heading: Option<String>,
     line: usize,
@@ -598,6 +619,33 @@ impl VaultIndex {
             .cloned()
     }
 
+    /// The note a standard Markdown link with (decoded) `path` in the note at `source` goes
+    /// to: the first of [`doc_markdown::note_link_candidates`] that is a note (exact path
+    /// first, then ignoring case). Clicking the link follows the same rule.
+    pub fn resolve_markdown_link(&self, source: &Path, path: &str) -> Option<PathBuf> {
+        self.resolve_markdown_link_base(source, path)
+            .map(|(p, _)| p)
+    }
+
+    /// [`Self::resolve_markdown_link`], with what the path was counted from.
+    pub fn resolve_markdown_link_base(
+        &self,
+        source: &Path,
+        path: &str,
+    ) -> Option<(PathBuf, LinkBase)> {
+        note_link_candidates(source, path)
+            .into_iter()
+            .find_map(|(c, base)| self.find_note_ignoring_case(&c).map(|p| (p, base)))
+    }
+
+    /// Where the link `target` of `kind` in the note at `source` goes.
+    pub fn resolve_link(&self, source: &Path, target: &str, kind: LinkKind) -> Option<PathBuf> {
+        match kind {
+            LinkKind::Wiki => self.resolve_wikilink(target),
+            LinkKind::Markdown => self.resolve_markdown_link(source, target),
+        }
+    }
+
     /// Notes whose file name (without `.md`) is `stem`, ignoring case; shortest path first.
     pub fn notes_with_stem(&self, stem: &str) -> &[PathBuf] {
         self.by_stem_lower
@@ -701,7 +749,7 @@ impl VaultIndex {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for link in &entry.raw_links {
-            let resolved = self.resolve_wikilink(&link.target);
+            let resolved = self.resolve_link(rel_path, &link.target, link.kind);
             let dedup_key = (
                 link.target.to_lowercase(),
                 link.heading.as_deref().unwrap_or("").to_lowercase(),
@@ -710,6 +758,7 @@ impl VaultIndex {
             if seen.insert(dedup_key) {
                 out.push(OutgoingLink {
                     raw_target: link.target.clone(),
+                    kind: link.kind,
                     alias: link.alias.clone(),
                     heading: link.heading.clone(),
                     resolved_path: resolved,
@@ -737,24 +786,42 @@ impl VaultIndex {
                 line: l.line,
             })
             .collect();
-        let raw_links = parsed
+        let snippet = |line: usize| {
+            lines
+                .get(line.saturating_sub(1))
+                .map(|l| l.trim().to_string())
+                .unwrap_or_default()
+        };
+        let mut raw_links: Vec<RawLinkRef> = parsed
             .into_iter()
             .filter(|wl| !wl.is_embed && !wl.target.is_empty())
-            .map(|wl| {
-                let snippet = lines
-                    .get(wl.line.saturating_sub(1))
-                    .map(|l| l.trim().to_string())
-                    .unwrap_or_default();
-                RawLinkRef {
-                    target: wl.target,
-                    alias: wl.alias,
-                    heading: wl.heading,
-                    line: wl.line,
-                    snippet,
-                    raw: wl.raw,
-                }
+            .map(|wl| RawLinkRef {
+                snippet: snippet(wl.line),
+                target: wl.target,
+                kind: LinkKind::Wiki,
+                start: wl.byte_range.start,
+                alias: wl.alias,
+                heading: wl.heading,
+                line: wl.line,
+                raw: wl.raw,
             })
             .collect();
+        raw_links.extend(
+            parse_markdown_note_links(content)
+                .into_iter()
+                .map(|ml| RawLinkRef {
+                    snippet: snippet(ml.line),
+                    target: ml.path,
+                    kind: LinkKind::Markdown,
+                    start: ml.byte_range.start,
+                    alias: ml.text.filter(|t| !t.is_empty()),
+                    heading: ml.fragment,
+                    line: ml.line,
+                    raw: ml.raw,
+                }),
+        );
+        // In the order they are written.
+        raw_links.sort_by_key(|l| l.start);
 
         let metadata = parse_note_metadata(content);
         let tags: HashSet<String> = metadata.tags.into_iter().collect();
@@ -842,7 +909,7 @@ impl VaultIndex {
 
         let mut new_targets = HashSet::new();
         for link in raw_links {
-            if let Some(target_path) = self.resolve_wikilink(&link.target) {
+            if let Some(target_path) = self.resolve_link(source_path, &link.target, link.kind) {
                 if target_path == source_path {
                     continue;
                 }
@@ -944,6 +1011,7 @@ fn connection_signature(n: &NoteEntry) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for l in &n.raw_links {
         l.target.hash(&mut h);
+        l.kind.hash(&mut h);
     }
     0u8.hash(&mut h);
     n.embeds.hash(&mut h);

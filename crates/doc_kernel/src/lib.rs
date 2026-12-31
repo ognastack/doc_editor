@@ -13,6 +13,7 @@ pub mod events;
 pub mod files;
 pub mod graph;
 pub mod index;
+pub mod link_moves;
 pub mod notes;
 pub mod paste;
 pub mod provenance;
@@ -47,7 +48,7 @@ pub use events::EventBus;
 pub use files::{FileKind, FilePreview, TablePreview, TextPreview};
 pub use graph::{GraphEdge, GraphEdgeKind, GraphFilter, GraphNode, GraphNodeKind, VaultGraph};
 pub use index::{
-    BacklinkEntry, NoteConnections, NoteProperties, OutgoingLink, RecentNote, VaultIndex,
+    BacklinkEntry, LinkKind, NoteConnections, NoteProperties, OutgoingLink, RecentNote, VaultIndex,
     WebLinkRef,
 };
 pub use notes::{CaptureOutcome, CreatedFromTemplate};
