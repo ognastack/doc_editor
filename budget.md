@@ -1,0 +1,21 @@
+# Cycle budget plan (written by the CTO task)
+
+## 2026-12-30 (Bogotá), read 2026-12-31T00:13Z
+- Weekly usage: 0.74 used, 0.26 remaining; resets 2027-01-04 07:00 Bogotá. 5-hour window: 0.01.
+- Nights left until the reset: 5 (Wed–Sun). No reserve, as the user asked.
+- Tonight's allowance: 0.26 / 5 = 0.052.
+- Estimated costs (placeholders, nothing measured yet): Full 0.21, Lean 0.09, Minimal 0.06.
+- **Level: Minimal.** The allowance is below even Minimal, but the development cycle always runs while more than 0.02 remains.
+- Triggers changed: research off (so triage and the PM don't run), code review off, QA off, developer once (9:37 pm). Release stays on. Retro untouched (not Saturday).
+
+## Cost table (fraction of the weekly budget)
+| Stage | Measured | Estimate used |
+|---|---|---|
+| research + triage + PM | — | 0.04 |
+| developer run | — | 0.05 |
+| code review | — | 0.03 |
+| release | — | 0.01 |
+| QA | — | 0.03 |
+| retro | — | 0.03 |
+
+No stage has run under this schedule yet, so nothing could be measured. Tomorrow's run measures tonight's developer run and release.
