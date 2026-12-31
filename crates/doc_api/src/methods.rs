@@ -212,7 +212,8 @@ pub const METHODS: &[MethodSpec] = &[
     MethodSpec {
         name: "note.rename",
         command: "rename",
-        summary: "Rename or move a note, and update every link to it.",
+        summary: "Rename or move a note, and update every link to it ([[links]] and \
+             [text](Other.md) links, and the note's own relative links when it moves).",
         kind: MethodKind::Write,
         params: &[
             pos("note", Str, NOTE),
@@ -251,12 +252,25 @@ pub const METHODS: &[MethodSpec] = &[
         summary: "Links in a text that go nowhere or to one of several notes, with the links \
              probably meant.",
         kind: MethodKind::Read,
-        params: &[pos("text", Text, "Markdown text with [[links]].")],
+        params: &[
+            pos(
+                "text",
+                Text,
+                "Markdown text with [[links]] or [text](Other.md) links.",
+            ),
+            opt(
+                "note",
+                Str,
+                "The note the text is in: [text](../Other.md) links count from its folder \
+                 (default: the vault's top).",
+            ),
+        ],
     },
     MethodSpec {
         name: "links.out",
         command: "out",
-        summary: "The links in a note: where each goes, or that it goes nowhere.",
+        summary: "The links in a note ([[links]] and [text](Other.md) links): where each goes, \
+             or that it goes nowhere.",
         kind: MethodKind::Read,
         params: &[pos("note", Str, NOTE)],
     },

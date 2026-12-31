@@ -149,12 +149,19 @@ mod tests {
         disk(&mut s, vec![DiskEvent::Modified("Pricing.md".into())]);
         assert_eq!(body(&card(&s, "Brief.md")), "Rose 30%.");
 
-        // Renamed: the link names no note now; renamed back, the card shows it again.
+        // Renamed: the embed is rewritten to follow it, and the card still shows it; so
+        // when renamed back.
         s.commit_tree_rename("Pricing.md", "Plans.md");
         s.poll();
-        assert_eq!(card(&s, "Brief.md").status, EmbedStatus::MissingNote);
+        let brief = |s: &AppState| match s.kernel.buffers.position_by_path(Path::new("Brief.md")) {
+            Some(idx) => s.kernel.buffers.buffers[idx].content.clone(),
+            None => std::fs::read_to_string(dir.path().join("Brief.md")).unwrap(),
+        };
+        assert_eq!(brief(&s), "# Brief\n\n![[Plans#^q3]]\n");
+        assert_eq!(body(&card(&s, "Brief.md")), "Rose 30%.");
         s.commit_tree_rename("Plans.md", "Pricing.md");
         s.poll();
+        assert_eq!(brief(&s), "# Brief\n\n![[Pricing#^q3]]\n");
         assert_eq!(body(&card(&s, "Brief.md")), "Rose 30%.");
 
         // Deleted on disk: missing; created again: shown again.
