@@ -663,6 +663,10 @@ mod tests {
     #[test]
     fn rewrites_stay_one_link_in_tables_and_beside_code() {
         for name in ["a|b.md", "tick`s.md", "x & y.md", "a\\b.md", "[x].md"] {
+            // On Windows `\` separates folders, so no note can have it in its name.
+            if cfg!(windows) && name.contains('\\') {
+                continue;
+            }
             for src in [
                 "| [x](Old.md) | b |\n|---|---|\n| c | d |\n",
                 "[x](<Old.md>) and `code`\n",
