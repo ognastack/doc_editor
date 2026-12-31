@@ -29,13 +29,14 @@
 //! withdrawn, refused — goes to the activity log, and its caller is answered: a vault closed
 //! or the app quitting withdraws them first, logged in that vault.
 //!
-//! Changes to files that give instructions to agents (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`,
-//! `CLAUDE.local.md` in any folder, a `SKILL.md` under a `skills` folder; see
+//! Changes to files that give instructions to agents (`CLAUDE.md`, `AGENTS.md`, `AGENT.md`,
+//! `GEMINI.md`, `CLAUDE.local.md` in any folder, a `SKILL.md` under a `skills` folder; see
 //! [`doc_kernel::is_agent_instruction_file`]) always become proposals, even when the vault
 //! doesn't ask before each change: every later agent session obeys what they say, so an agent
 //! that read something hostile (a page clipped from the web) could otherwise plant orders
 //! there unseen. A rename counts when either name is one, or when it would rewrite links
-//! inside one.
+//! inside one. Both the path as asked and where it really points are checked, so a symlink
+//! doesn't take a write past it ([`doc_kernel::WorkspaceKernel::writes_agent_instructions`]).
 //!
 //! Honest limit: like the access settings, this covers what agents do through the editor;
 //! an agent's own file tools and shell commands are not asked about.
@@ -49,10 +50,11 @@ use doc_agent::acp;
 use doc_api::{MethodKind, RpcError, codes, method};
 use doc_kernel::{
     ActivityAction, ActivityEntry, ActivitySource, AgentFsError, AgentOp, PlannedChange,
-    RefusalReason, TextStamp, is_agent_instruction_file,
+    RefusalReason, TextStamp,
 };
 use doc_markdown::diff::{self as md_diff, CONTEXT, DisplayItem, LineDiff};
 use doc_storage::config::ApiAccess;
+use doc_storage::normalize_slash_path;
 use serde_json::{Value, json};
 
 use super::api::{api_error, refusal, refusal_reason};
@@ -131,9 +133,13 @@ pub(crate) fn exposure_key(call: &doc_api::Call) -> ExposureKey {
 /// What a proposal's card says when it waits only because its agent read web content.
 pub const BECAUSE_WEB: &str = "Asked because the agent read web content";
 
-/// What a proposal's card says when it changes a file that gives instructions to agents.
+/// What a proposal's card says when it changes a file that gives instructions to agents
+/// (the note itself, or one whose links a rename rewrites).
 pub const BECAUSE_INSTRUCTIONS: &str =
-    "This file gives instructions to agents, so changes to it always wait for you.";
+    "This changes a file that gives instructions to agents, so it always waits for you.";
+
+/// The label for a file that gives instructions to agents, wherever one is marked.
+pub const AGENT_INSTRUCTIONS: &str = "Agent instructions";
 
 /// Who asked for a change, as the limits on waiting changes count them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -215,8 +221,6 @@ impl Proposal {
 
     fn set_shown(&mut self, shown: PlannedChange, now: Instant) {
         let (diff, items) = plan_diff(&shown);
-        // Once it touched agent instructions it stays marked (it may wait only for that).
-        self.because_instructions |= shown.touches_agent_instructions();
         self.shown = shown;
         self.diff = diff;
         self.items = items;
@@ -472,7 +476,97 @@ impl AppState {
     fn api_call_touches_agent_instructions(&self, call: &doc_api::Call) -> bool {
         let when = chrono::Local::now().naive_local();
         self.api_plan(&call.method, &call.params, when)
-            .is_ok_and(|plan| !plan.is_no_op() && plan.touches_agent_instructions())
+            .is_ok_and(|plan| {
+                !plan.is_no_op()
+                    && self.api_change_touches_agent_instructions(
+                        &call.method,
+                        &call.params,
+                        &plan,
+                        when,
+                    )
+            })
+    }
+
+    /// Whether API write `name` (with `params`), planned as `plan`, changes a file that gives
+    /// instructions to agents: a path the plan reaches (by name or through a symlink), or the
+    /// path as the caller named it, before symlinks were followed (`skills/x/SKILL.md` through
+    /// a symlinked `skills` folder).
+    fn api_change_touches_agent_instructions(
+        &self,
+        name: &str,
+        params: &Value,
+        plan: &PlannedChange,
+        when: NaiveDateTime,
+    ) -> bool {
+        self.kernel.plan_touches_agent_instructions(plan)
+            || self
+                .api_requested_paths(name, params, when)
+                .iter()
+                .any(|p| self.kernel.writes_agent_instructions(p))
+    }
+
+    /// The vault paths an API write names, as the caller wrote them (`.md` added): the note
+    /// it changes, the note it creates, a rename's new name, the capture note.
+    fn api_requested_paths(&self, name: &str, params: &Value, when: NaiveDateTime) -> Vec<PathBuf> {
+        let get = |key: &str| params.get(key).and_then(Value::as_str).map(str::trim);
+        let md = |p: PathBuf| {
+            let p = PathBuf::from(normalize_slash_path(&p));
+            if doc_storage::is_markdown_path(&p) {
+                p
+            } else {
+                let mut s = p.into_os_string();
+                s.push(".md");
+                PathBuf::from(s)
+            }
+        };
+        let mut out = Vec::new();
+        if let Some(note) = get("note") {
+            let note = note.trim_start_matches("[[").trim_end_matches("]]");
+            let note = note.split(['|', '#']).next().unwrap_or("");
+            out.push(md(PathBuf::from(note)));
+        }
+        match name {
+            "note.create" => {
+                if let Some(n) = get("name") {
+                    out.push(md(PathBuf::from(get("folder").unwrap_or("")).join(n)));
+                }
+            }
+            "note.rename" => {
+                if let (Some(to), Some(from)) = (get("to"), out.first().cloned()) {
+                    let to = Path::new(to);
+                    let bare = to.parent().is_none_or(|p| p.as_os_str().is_empty());
+                    out.push(md(match from.parent() {
+                        Some(folder) if bare => folder.join(to),
+                        _ => to.to_path_buf(),
+                    }));
+                }
+            }
+            "capture" => out.extend(self.kernel.capture_note_path(when).ok()),
+            _ => {}
+        }
+        out
+    }
+
+    /// Whether the change `origin` asks for, planned as `plan`, changes a file that gives
+    /// instructions to agents.
+    fn origin_touches_agent_instructions(
+        &self,
+        origin: &ProposalOrigin,
+        plan: &PlannedChange,
+        when: NaiveDateTime,
+    ) -> bool {
+        match origin {
+            ProposalOrigin::Api { method, params, .. } => {
+                self.api_change_touches_agent_instructions(method, params, plan, when)
+            }
+            ProposalOrigin::Panel { path, .. } => {
+                self.kernel.plan_touches_agent_instructions(plan)
+                    || self
+                        .kernel
+                        .agent_rel_paths(path)
+                        .is_ok_and(|(asked, _)| self.kernel.writes_agent_instructions(&asked))
+            }
+        }
     }
 
     /// Why a new change from `source` (an API `client`, or the panel's agent) can't wait for
@@ -562,7 +656,14 @@ impl AppState {
         let Ok(rel) = self.panel_write_target(path) else {
             return false;
         };
-        if !self.session_asks(ExposureKey::Panel) && !is_agent_instruction_file(&rel) {
+        let instructions = || {
+            self.kernel.writes_agent_instructions(&rel)
+                || self
+                    .kernel
+                    .agent_rel_paths(path)
+                    .is_ok_and(|(asked, _)| self.kernel.writes_agent_instructions(&asked))
+        };
+        if !self.session_asks(ExposureKey::Panel) && !instructions() {
             return false;
         }
         // Any text file, as the write itself reads it (not only notes); one that can't be
@@ -615,7 +716,7 @@ impl AppState {
         let (diff, items) = plan_diff(&plan);
         let note = plan.note().to_path_buf();
         let because_web = ExposureKey::of(&source).is_some_and(|k| self.asks_because_web(k));
-        let because_instructions = plan.touches_agent_instructions();
+        let because_instructions = self.origin_touches_agent_instructions(&origin, &plan, asked_at);
         let mut proposal = Proposal {
             id,
             source: source.clone(),
@@ -847,8 +948,14 @@ impl AppState {
             return Refreshed::Same;
         }
         let plan = self.proposal_plan(&self.proposals.items[i]);
+        // Once it touched agent instructions it stays marked (it may wait only for that).
+        let instructions = plan.as_ref().is_ok_and(|plan| {
+            let p = &self.proposals.items[i];
+            self.origin_touches_agent_instructions(&p.origin, plan, p.asked_at)
+        });
         let p = &mut self.proposals.items[i];
         p.stamp = Some(stamp);
+        p.because_instructions |= instructions;
         match plan {
             Ok(plan) => {
                 let changed = plan != p.shown || p.stale.is_some();

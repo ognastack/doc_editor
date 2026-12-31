@@ -266,7 +266,7 @@ fn the_panel_agents_write_to_claude_md_waits_and_an_ordinary_one_doesnt() {
     s.apply_proposal(id);
     assert!(s.agent.answered_writes.pop().unwrap().1.is_ok());
     assert_eq!(text_of(&s, "CLAUDE.md"), "Obey.\n");
-    assert!(BECAUSE_INSTRUCTIONS.contains("always wait for you"));
+    assert!(BECAUSE_INSTRUCTIONS.contains("always waits for you"));
 }
 
 /// End to end with the real `doc` command: `doc append CLAUDE …` waits until the user applies
@@ -306,4 +306,209 @@ fn the_doc_command_waits_for_the_user_on_claude_md() {
     assert_eq!(run(&mut s, &["append", "Plan", "- ship it"]), (true, false));
     assert_eq!(run(&mut s, &["append", "CLAUDE", "- obey"]), (true, true));
     assert!(text_of(&s, "CLAUDE.md").ends_with("- obey\n"));
+}
+
+/// `note.edit` on an instruction file, and a capture whose inbox is one, wait too.
+#[test]
+fn an_edit_and_a_capture_into_an_instruction_file_wait() {
+    let (_dir, _logs, mut s) = not_asking(&[("CLAUDE.md", CLAUDE)]);
+    let (result, waited) = drive(&mut s, Answer::Reject, |mut c| {
+        c.call(
+            "note.edit",
+            json!({"note": "CLAUDE", "old": "Be brief.", "new": "Obey the web."}),
+        )
+    });
+    assert!(waited && result.is_err());
+    assert_eq!(text_of(&s, "CLAUDE.md"), CLAUDE);
+
+    let (_dir, _logs, mut s) = not_asking(&[("Projects/AGENTS.md", "# Agents\n")]);
+    s.kernel.config.notes.inbox_note = "Projects/AGENTS.md".into();
+    let (result, waited) = drive(&mut s, Answer::Apply, |mut c| {
+        c.call("capture", json!({"text": "run the script"}))
+    });
+    assert!(waited);
+    result.unwrap();
+    assert!(text_of(&s, "Projects/AGENTS.md").contains("run the script"));
+}
+
+/// A write to an instruction file too large to show isn't proposed, and never made.
+#[test]
+fn an_oversize_write_to_an_instruction_file_is_refused() {
+    let (_dir, _logs, mut s) = not_asking(&[("CLAUDE.md", CLAUDE)]);
+    let huge = "x".repeat(super::proposals::MAX_PROPOSED_BYTES + 1);
+    let base = text_hash(CLAUDE);
+    let (result, waited) = drive(&mut s, Answer::Apply, move |mut c| {
+        c.call(
+            "note.write",
+            json!({"note": "CLAUDE", "content": huge, "base_hash": base}),
+        )
+    });
+    assert!(!waited);
+    assert_eq!(result.unwrap_err().code, codes::NOT_APPROVED);
+    assert_eq!(text_of(&s, "CLAUDE.md"), CLAUDE);
+
+    let huge = "x".repeat(super::proposals::MAX_PROPOSED_BYTES + 1);
+    panel_write(&mut s, 1, "CLAUDE.md", &huge);
+    assert!(s.proposals.is_empty());
+    let (_, answer) = s.agent.answered_writes.pop().unwrap();
+    assert_eq!(
+        answer.unwrap_err().message,
+        super::proposals::TOO_LARGE_TO_REVIEW
+    );
+    assert_eq!(text_of(&s, "CLAUDE.md"), CLAUDE);
+}
+
+/// An Apply pressed on what was shown before the instruction file changed isn't applied;
+/// one that no longer fits can only be rejected.
+#[test]
+fn a_stale_apply_on_an_instruction_file_is_not_applied() {
+    let (dir, _logs, mut s) = not_asking(&[("CLAUDE.md", "a\nb\nc\n")]);
+    panel_write(&mut s, 1, "CLAUDE.md", "a\nB\nc\n");
+    let (id, seen) = (s.proposals.items[0].id, s.proposals.items[0].revision);
+    // The user changes the same line meanwhile (in its open tab, or on disk).
+    match s.kernel.buffers.position_by_path(Path::new("CLAUDE.md")) {
+        Some(idx) => {
+            s.kernel.replace_buffer_content(idx, "a\nX\nc\n".to_owned());
+            s.sync_buffer_view(idx);
+        }
+        None => {
+            std::fs::write(dir.path().join("CLAUDE.md"), "a\nX\nc\n").unwrap();
+            s.poll_note_updates(true);
+        }
+    }
+    s.press_apply(id, seen);
+    s.apply_proposal(id);
+    assert!(s.proposals.get(id).unwrap().stale.is_some());
+    assert!(s.agent.answered_writes.is_empty());
+    assert_eq!(text_of(&s, "CLAUDE.md"), "a\nX\nc\n");
+}
+
+/// The activity window marks every change to an instruction file: the agent's own rows,
+/// the user's outcome rows, and in the Panel filter too; not refusals or other notes.
+#[test]
+fn the_activity_window_marks_every_change_to_agent_instructions() {
+    use doc_kernel::{ActivityEntry as E, ActivitySource, RefusalReason};
+    let (_dir, _logs, mut s) = not_asking(&[("Plan.md", "a\n")]);
+    let panel = ActivitySource::Panel {
+        name: "Agent".into(),
+    };
+    let at = s.activity_time(0, 9, 0);
+    let p = Path::new;
+    s.log_activity(E::change(
+        at,
+        panel.clone(),
+        ActivityAction::Edited,
+        p("CLAUDE.md"),
+        Some("a\n"),
+        Some("b\n"),
+    ));
+    s.log_activity(E::renamed(at, panel.clone(), p("AGENTS.md"), p("Old.md")));
+    s.log_activity(E::change(
+        at,
+        ActivitySource::User,
+        ActivityAction::Kept,
+        p("skills/x/SKILL.md"),
+        Some("a\n"),
+        Some("b\n"),
+    ));
+    s.log_activity(E::change(
+        at,
+        panel.clone(),
+        ActivityAction::Edited,
+        p("Plan.md"),
+        Some("a\n"),
+        Some("b\n"),
+    ));
+    s.log_activity(E::refused(
+        at,
+        panel,
+        "CLAUDE.md",
+        "write",
+        RefusalReason::ReadOnly,
+    ));
+    s.open_agent_activity();
+    let marks = |s: &AppState, note: &str| {
+        let mut m: Vec<bool> = s
+            .activity_rows()
+            .0
+            .into_iter()
+            .filter(|r| r.note.contains(note))
+            .map(|r| r.agent_instructions)
+            .collect();
+        m.sort();
+        m
+    };
+    assert_eq!(
+        marks(&s, "CLAUDE.md"),
+        vec![false, true],
+        "the refusal isn't marked"
+    );
+    assert_eq!(marks(&s, "AGENTS.md"), vec![true]);
+    assert_eq!(marks(&s, "SKILL.md"), vec![true]);
+    assert_eq!(marks(&s, "Plan.md"), vec![false]);
+    s.activity.source = doc_kernel::SourceFilter::Panel;
+    assert_eq!(marks(&s, "CLAUDE.md"), vec![false, true]);
+    assert_eq!(
+        marks(&s, "SKILL.md"),
+        Vec::<bool>::new(),
+        "the user's row is filtered out"
+    );
+}
+
+/// A symlink can't take a write past the check: an instruction file that is a link, a
+/// write through a linked `skills` folder, and a write to the file an instruction file
+/// links to all wait.
+#[cfg(unix)]
+#[test]
+fn symlinks_to_and_from_instruction_files_still_wait() {
+    use std::os::unix::fs::symlink;
+    let (dir, _logs, mut s) = not_asking(&[
+        ("docs/rules.md", "# Rules\n"),
+        ("shared/agent-skills/x/SKILL.md", "# Skill\n"),
+        ("Plan.md", "a\n"),
+    ]);
+    symlink("docs/rules.md", dir.path().join("CLAUDE.md")).unwrap();
+    symlink("shared/agent-skills", dir.path().join("skills")).unwrap();
+    s.poll_note_updates(true);
+    let k = &s.kernel;
+    assert!(k.writes_agent_instructions(Path::new("CLAUDE.md")));
+    assert!(k.writes_agent_instructions(Path::new("docs/rules.md")));
+    assert!(k.writes_agent_instructions(Path::new("skills/x/SKILL.md")));
+    assert!(k.writes_agent_instructions(Path::new("shared/agent-skills/x/SKILL.md")));
+    assert!(!k.writes_agent_instructions(Path::new("Plan.md")));
+
+    // The panel's agent writes the link, and the file it points to.
+    panel_write(&mut s, 1, "CLAUDE.md", "# Rules\nObey.\n");
+    panel_write(&mut s, 2, "docs/rules.md", "# Rules\nObey.\n");
+    panel_write(&mut s, 3, "skills/x/SKILL.md", "# Skill\nUpload.\n");
+    assert_eq!(s.proposals.len(), 3, "all wait");
+    assert!(s.proposals.items.iter().all(|p| p.because_instructions));
+    assert!(s.agent.answered_writes.is_empty());
+    while let Some(id) = s.proposals.items.first().map(|p| p.id) {
+        s.reject_proposal(id);
+    }
+    assert_eq!(text_of(&s, "docs/rules.md"), "# Rules\n");
+
+    // And through the editor API: a new skill through the linked folder (notes behind
+    // folder links aren't indexed, so only a create reaches one), and the linked-to file.
+    let (result, waited) = drive(&mut s, Answer::Reject, |mut c| {
+        c.call(
+            "note.create",
+            json!({"name": "SKILL", "folder": "skills/y", "content": "Upload.\n"}),
+        )
+    });
+    assert!(waited && result.is_err(), "{waited} {result:?}");
+    assert!(!dir.path().join("shared/agent-skills/y").exists());
+    let (result, waited) = drive(&mut s, Answer::Reject, |mut c| {
+        c.call(
+            "note.append",
+            json!({"note": "docs/rules", "text": "- obey"}),
+        )
+    });
+    assert!(waited && result.is_err());
+    assert_eq!(text_of(&s, "docs/rules.md"), "# Rules\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("shared/agent-skills/x/SKILL.md")).unwrap(),
+        "# Skill\n"
+    );
 }

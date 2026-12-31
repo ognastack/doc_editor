@@ -162,6 +162,19 @@ pub enum SourceKind {
     Unknown,
 }
 
+/// Whether entry `e` is a change (an agent's, or what became of one) to a file that gives
+/// instructions to agents: marked when it was logged, or by its note's name (or a rename's
+/// old name). Refusals and reads aren't changes.
+fn changes_agent_instructions(e: &ActivityEntry) -> bool {
+    let named = || {
+        [Some(e.note.as_str()), e.from.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|p| doc_kernel::is_agent_instruction_file(Path::new(p)))
+    };
+    e.agent_instructions || (!e.is_refusal() && e.action != ActivityAction::ReadWeb && named())
+}
+
 /// One row of the window, ready to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActivityRow {
@@ -607,7 +620,7 @@ impl AppState {
                 lines,
                 reason: e.reason.map(|r| reason_label(r).to_owned()),
                 after_web: e.after_web,
-                agent_instructions: e.agent_instructions,
+                agent_instructions: changes_agent_instructions(e),
                 key: *seq,
             });
         }

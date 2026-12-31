@@ -639,6 +639,7 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
                 .gap(t.toolbar.header_icon_gap)
                 .center_y()
                 .shrink()
+                .min_w(0.0)
                 .child(icon(&icons::FILE_TEXT, t.toolbar.header_icon).color(c.icon_faint))
                 .child(
                     text(breadcrumb)
@@ -657,14 +658,22 @@ fn note_toolbar_view(s: &AppState, theme: &EditorTheme) -> El {
 fn agent_instructions_badge(theme: &EditorTheme) -> El {
     let k = &theme.kit;
     let c = &k.c;
+    // In a narrow editor the words are cut short before the path is; the shield stays.
     row()
         .key("note-agent-instructions")
         .chip(&theme.t.chip)
+        .gap(theme.t.statusbar.chip.gap)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
         .fill(c.warning.bg)
+        .child(icon(&icons::SHIELD, theme.t.statusbar.chip.icon).color(c.warning.fg))
         .child(
-            text("Agent instructions")
+            text(crate::state::proposals::AGENT_INSTRUCTIONS)
                 .font(k.ty.small)
-                .color(c.warning.fg),
+                .color(c.warning.fg)
+                .truncate()
+                .min_w(0.0),
         )
         .help(
             "This note gives instructions to agents: their changes to it always wait for you \

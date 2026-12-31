@@ -375,14 +375,11 @@ fn entry_row(theme: &EditorTheme, r: &ActivityRow) -> El {
                 .chip(&t.chip)
                 .fill(c.warning.bg)
                 .child(
-                    text("agent instructions")
+                    text(crate::state::proposals::AGENT_INSTRUCTIONS)
                         .font(k.ty.small)
                         .color(c.warning.fg),
                 )
-                .help(
-                    "This file gives instructions to agents, so changes to it always waited \
-                     for you",
-                ),
+                .help("A change to a file that gives instructions to agents"),
         );
     }
     let mut line = row()
