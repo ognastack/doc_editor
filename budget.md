@@ -21,9 +21,14 @@
 | release | — | 0.01 |
 | QA | — | 0.03 |
 | retro | — | 0.03 |
+| UI/UX (Tue, Sat; + triage and PM when it files) | — | 0.04 |
 
 No stage has run under this schedule yet, so nothing could be measured. Tomorrow's run measures tonight's developer run and release.
 
 ## Security stage (added 2026-12-30 at the user's request)
 - `trig_018h5fVGupdD9bYBN3U7pPcn`, daily at 6:41 am Bogotá: secrets and personal-data leak scan. Placeholder cost: 0.01 a night.
 - **Always on, at every level including Hold.** The CTO never disables it; count its 0.01 before planning the other stages.
+
+## UI/UX stage (added 2026-12-31 at the user's request)
+- `trig_013pnBPdZvdBfYUamj6zGDDZ`, Tuesdays and Saturdays at 7:43 pm Bogotá: designs the user experience (themes, flows, buttons, wording, accessibility) and files `ux` issues. It fires triage, and so the PM, only when it files issues. Placeholder cost: 0.04 a run, including that triage and PM.
+- The CTO may toggle its `enabled` flag like the other optional stages: off at Minimal and Hold, on at Lean and Full.
