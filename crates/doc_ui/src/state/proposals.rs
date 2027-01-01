@@ -1286,6 +1286,7 @@ impl AppState {
         }
         // The next change isn't put under the pointer (a double click would answer it too):
         // the window says what was done, and how many are left.
+        self.review.rename_links_expanded.remove(&id);
         if self.proposals.selected == Some(id) {
             self.proposals.selected = None;
         }

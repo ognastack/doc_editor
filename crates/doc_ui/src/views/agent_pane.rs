@@ -10,6 +10,7 @@ use rune_kit::{
 };
 
 use crate::icons;
+use crate::state::agent::CARD_DIFF_ROWS;
 use crate::state::agent_access::access_label;
 use crate::state::web_exposure::ExposureKey;
 use crate::state::{AgentStatus, AppState, CUSTOM_PRESET, NoteJump};
@@ -21,9 +22,6 @@ use crate::views::review_window::{
     proposal_buttons, proposal_summary, request_words, stale_notice,
 };
 use doc_theme::{IconSize, Space};
-
-/// Most diff rows a card in the conversation draws (the review window shows all).
-const CARD_DIFF_ROWS: usize = 40;
 
 const MAX_THOUGHT_CHARS: usize = 600;
 const MAX_LOG_LINES_SHOWN: usize = 80;
@@ -1497,11 +1495,12 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
             );
         }
     }
+    let truncated = s.permission_diff_truncated(&p.request_id);
     match &p.resolved {
         Some(label) => {
             entry = entry.child(text(label.clone()).font(k.ty.small).color(c.text_faint));
         }
-        None => entry = entry.child(permission_choices(theme, idx, p)),
+        None => entry = entry.child(permission_choices(theme, idx, p, truncated)),
     }
     entry
 }
@@ -1537,14 +1536,37 @@ pub(crate) fn choice_resolved(kind: acp::PermissionOptionKind) -> &'static str {
     }
 }
 
+fn is_allow_kind(kind: acp::PermissionOptionKind) -> bool {
+    matches!(
+        kind,
+        acp::PermissionOptionKind::AllowOnce | acp::PermissionOptionKind::AllowAlways
+    )
+}
+
 /// The answers to a permission request: labelled by what they do, Always allow marked as
-/// lasting, and the agent's names for them below.
-fn permission_choices(theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> El {
+/// lasting, and the agent's names for them below. While any diff is truncated (`truncated`),
+/// Allow choices are replaced by **Review…** so nothing is approved unseen (#119).
+fn permission_choices(theme: &EditorTheme, idx: usize, p: &PermissionEntry, truncated: bool) -> El {
     let k = &theme.kit;
     let c = &k.c;
     let mut buttons = row().w_full().gap(theme.sp(Space::S3)).flex_wrap();
     let mut always = false;
+    if truncated {
+        let request_id = p.request_id.clone();
+        buttons = buttons.child(
+            Button::new("Review…")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .help("Show the full diff before allowing this")
+                .on_press(move |s: &mut AppState| s.agent_toggle_permission_diff(&request_id))
+                .build(k)
+                .key(format!("agent-perm-{idx}-review")),
+        );
+    }
     for (i, choice) in p.choices.iter().enumerate() {
+        if truncated && is_allow_kind(choice.kind) {
+            continue;
+        }
         let (label, variant) = choice_label(choice.kind);
         always |= choice.kind == acp::PermissionOptionKind::AllowAlways;
         let request_id = p.request_id.clone();
@@ -1565,6 +1587,7 @@ fn permission_choices(theme: &EditorTheme, idx: usize, p: &PermissionEntry) -> E
     let names: Vec<String> = p
         .choices
         .iter()
+        .filter(|ch| !(truncated && is_allow_kind(ch.kind)))
         .filter(|ch| !ch.name.eq_ignore_ascii_case(choice_label(ch.kind).0))
         .map(|ch| format!("“{}”", ch.name))
         .collect();
@@ -1607,7 +1630,7 @@ fn tool_kind_label(kind: acp::ToolKind) -> &'static str {
     }
 }
 
-/// A permission's proposed edit, as a small diff.
+/// A permission's proposed edit, as a small diff (or in full once the user chooses Review…).
 fn permission_diff(
     s: &AppState,
     theme: &EditorTheme,
@@ -1642,14 +1665,20 @@ fn permission_diff(
                         .color(c.text_base)
                         .shrink()
                         .min_w(0.0)
-                        .truncate(),
+                        .wrap_anywhere(),
                 )
                 .child(row().grow(1.0).min_w(0.0))
                 .child(text(stats).font(k.ty.mono).color(c.text_faint)),
         );
     match s.agent_permission_diff(&p.request_id, d) {
         Some(rows) => {
-            let shown = rows.items.len().min(CARD_DIFF_ROWS);
+            let expanded = s.agent.permission_diff_expanded.contains(&p.request_id);
+            let total = rows.items.len();
+            let shown = if expanded {
+                total
+            } else {
+                total.min(CARD_DIFF_ROWS)
+            };
             let lines = DiffLines {
                 id: format!("perm:{}:{d}", p.request_id),
                 full: &s.review.full_lines,
@@ -1663,12 +1692,65 @@ fn permission_diff(
                 &|_| false,
                 &format!("agent-perm-{idx}-diff-{d}"),
             ));
-            if shown < rows.items.len() {
-                out = out.child(
-                    text(format!("… {} more rows", rows.items.len() - shown))
+            if shown < total {
+                let request_id = p.request_id.clone();
+                if p.resolved.is_none() {
+                    out = out.child(
+                        text(format!(
+                            "Showing {shown} of {total} rows: Review… shows the full diff"
+                        ))
+                        .wrap()
                         .font(k.ty.small)
                         .color(c.warning.fg)
-                        .px(theme.sp(Space::S4)),
+                        .px(theme.sp(Space::S4))
+                        .pt(theme.sp(Space::S2))
+                        .key(format!("agent-perm-{idx}-diff-{d}-showing")),
+                    );
+                } else {
+                    out = out.child(
+                        row()
+                            .w_full()
+                            .px(theme.sp(Space::S4))
+                            .pt(theme.sp(Space::S2))
+                            .gap(theme.sp(Space::S3))
+                            .flex_wrap()
+                            .center_y()
+                            .child(
+                                text(format!("Showing {shown} of {total} rows"))
+                                    .font(k.ty.small)
+                                    .color(c.text_faint)
+                                    .key(format!("agent-perm-{idx}-diff-{d}-showing")),
+                            )
+                            .child(
+                                Button::new("Show all")
+                                    .variant(ButtonVariant::GhostMuted)
+                                    .control_size(ControlSize::Small)
+                                    .on_press(move |s: &mut AppState| {
+                                        s.agent_toggle_permission_diff(&request_id)
+                                    })
+                                    .build(k)
+                                    .key(format!("agent-perm-{idx}-diff-{d}-all")),
+                            ),
+                    );
+                }
+            } else if expanded && total > CARD_DIFF_ROWS {
+                let request_id = p.request_id.clone();
+                out = out.child(
+                    row()
+                        .w_full()
+                        .px(theme.sp(Space::S4))
+                        .pt(theme.sp(Space::S2))
+                        .child(
+                            Button::new("Show less")
+                                .variant(ButtonVariant::GhostMuted)
+                                .control_size(ControlSize::Small)
+                                .help("Show only the first 40 rows")
+                                .on_press(move |s: &mut AppState| {
+                                    s.agent_toggle_permission_diff(&request_id)
+                                })
+                                .build(k)
+                                .key(format!("agent-perm-{idx}-diff-{d}-less")),
+                        ),
                 );
             }
         }

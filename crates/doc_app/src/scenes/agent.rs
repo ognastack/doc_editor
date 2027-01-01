@@ -651,6 +651,80 @@ pub fn scene_agent_ask_rename(s: &mut AppState) {
     s.status_message = None;
 }
 
+/// A rename affecting 60 linking notes (including an instruction file and a long path with
+/// no spaces), collapsed at 50 notes in the review window (capture with `--window win-1`).
+pub fn scene_agent_ask_rename_many(s: &mut AppState) {
+    scene_agent_ask_rename(s);
+    if let Some(p) = s
+        .proposals
+        .items
+        .iter_mut()
+        .find(|p| matches!(p.shown, doc_kernel::PlannedChange::Rename { .. }))
+        && let doc_kernel::PlannedChange::Rename { links_in, .. } = &mut p.shown
+    {
+        *links_in = (1..=60)
+            .map(|i| match i {
+                1 => PathBuf::from("AGENTS.md"),
+                2 => PathBuf::from(
+                    "Research/VeryLongFolderNameWithNoSpaces/QuarterlyMarketReviewAndCompetitiveAnalysisNote2027.md",
+                ),
+                _ => PathBuf::from(format!("Research/Note {i:02} — links to Renderer.md")),
+            })
+            .collect();
+        s.select_proposal(p.id);
+    }
+    s.status_message = None;
+}
+
+/// [`scene_agent_ask_rename_many`] after expanding all 60 linking notes (capture with
+/// `--window win-1`).
+pub fn scene_agent_ask_rename_many_expanded(s: &mut AppState) {
+    scene_agent_ask_rename_many(s);
+    if let Some(id) = s.proposals.selected {
+        s.review_toggle_rename_links(id);
+    }
+}
+
+/// A permission request with a 100-row diff (99 lines added + hunk header = 100 rows):
+/// Allow buttons are replaced by **Review…** until expanded (#119).
+fn push_long_permission_card(s: &mut AppState) {
+    use doc_agent::acp::{self, PermissionOptionKind as K, ToolKind};
+    agent_scene_base(s);
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.agent.status = doc_ui::AgentStatus::Working;
+    s.agent.transcript.notice("Gemini CLI is ready", false);
+    s.agent
+        .transcript
+        .push_user("Draft the 99-item launch checklist", vec![]);
+    let root = s.kernel.agent_vault_root().unwrap_or_default();
+    let path = root.join("LaunchChecklistWithALongFileNameForWrappingChecks.md");
+    let new: String = (1..=99).map(|i| format!("- [ ] Step {i:02}\n")).collect();
+    push_permission_card(
+        s,
+        51,
+        "Create LaunchChecklistWithALongFileNameForWrappingChecks.md",
+        ToolKind::Edit,
+        Some(path.clone()),
+        vec![acp::ToolCallContent::Diff(acp::Diff::new(path, new))],
+        &[
+            ("once", "Allow once", K::AllowOnce),
+            ("always", "Always allow", K::AllowAlways),
+            ("no", "Reject", K::RejectOnce),
+        ],
+    );
+    s.layout.backlinks_ratio = 0.55;
+    s.status_message = None;
+}
+
+pub fn scene_agent_permission_long(s: &mut AppState) {
+    push_long_permission_card(s);
+}
+
+pub fn scene_agent_permission_long_expanded(s: &mut AppState) {
+    push_long_permission_card(s);
+    s.agent_toggle_permission_diff(&doc_agent::acp::RequestId::Number(51));
+}
+
 /// A permission card that says what the tool will do: its kind, where, a diff of the edit,
 /// and the tool's input, shown.
 pub fn scene_agent_permission_card(s: &mut AppState) {
@@ -1463,8 +1537,18 @@ pub(super) const SCENES: &[Scene] = &[
     ("agent-ask-pending", scene_agent_ask_pending),
     ("agent-ask-long-word", scene_agent_ask_long_word),
     ("agent-ask-rename", scene_agent_ask_rename),
+    ("agent-ask-rename-many", scene_agent_ask_rename_many),
+    (
+        "agent-ask-rename-many-expanded",
+        scene_agent_ask_rename_many_expanded,
+    ),
     ("agent-permission-card", scene_agent_permission_card),
     ("agent-permission-kinds", scene_agent_permission_kinds),
+    ("agent-permission-long", scene_agent_permission_long),
+    (
+        "agent-permission-long-expanded",
+        scene_agent_permission_long_expanded,
+    ),
     ("agent-ask-several", scene_agent_ask_several),
     ("agent-ask-changed", scene_agent_ask_changed),
     ("agent-review-hidden", scene_agent_review_hidden),
