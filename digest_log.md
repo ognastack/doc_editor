@@ -54,3 +54,9 @@ Retro trims entries older than 30 days into `digest_log_archive.md`.
 - Fallback redacted scan (`gitleaks` v8.30.1 unavailable; `release-assets.githubusercontent.com` and `proxy.golang.org` blocked, so `pre-push` hook skipped): 0 secret findings and 0 sensitive filenames across 518 commits (474,994 diff lines + commit messages), 160 GitHub items since `2027-01-01T12:03:10Z`, and `cycle_state`.
 - Counts: `scan.sh` `emails.txt`/`paths.txt` 0/0; full-history fallback 7 unique non-noreply email strings (0 new since `2027-01-01T12:03:10Z`) and 6 unique path prefixes (0 new).
 - Guards & watermark: 0 `--no-verify` mentions in `digest_log.md`, commits, merged PRs, or GitHub items; CI gitleaks job absent on `origin/main` and already tracked by #107 (no duplicate filed). Left `security/last_scan` at `2027-01-01T12:03:10Z` so the next `gitleaks`-capable run re-scans this window; no baseline edits. Stage 9/9 final — no trigger scheduled.
+
+## 2027-01-01T17:20Z triage
+- Re-triaged all 63 open issues against `origin/main` (`d01061e`): 4 tracking (#85, #93, #110, #129), 1 P0 (#119), 17 P1, 29 P2, 12 P3 (9 waiting roadmap steps: 5 `roadmap:s3-vaults`, 4 `roadmap:plugin-hosting`).
+- Classified 9 newly unlabelled issues: #140 (P1, `review_window.rs` >400-row Apply + `agent_pane.rs:1645` `.truncate()`), #138 (P1, `too_large()` AllowAlways), #127 (P1, multi-word Vault Search & filters; fixes `methods.rs:311` mismatch), #128, #135, #136 (priority added), #139, #141, #142 (P2).
+- No priority changes on existing issues; all `pm-set` priorities (#91, #111–#116, #130–#134) kept. Confirmed PR #137 (#119) CI failure root cause (`E0603` at `agent_pane.rs:13`, private `mod agent;` in `state/mod.rs:2,30`) and partial overlap with #140 item 2.
+- Rewrote #85 ("Triage: what to fix next"). Verified all 59 non-tracking open issues have exactly 1 managed label per set and tracking issues have none.
