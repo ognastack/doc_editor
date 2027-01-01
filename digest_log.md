@@ -79,3 +79,7 @@ Retro trims entries older than 30 days into `digest_log_archive.md`.
 - Dependencies: `cargo-audit` / `gitleaks` unavailable (egress blocked; Dependabot alerts HTTP 403). Audited all 378 `Cargo.lock` packages (361 unique crates) via shallow-cloned `rustsec/advisory-db` (`4aa6f0f`, 2027-01-01T21:21+01:00, through `RUSTSEC-2027-0001`), 1,659 active Rust GHSAs, and 33 Rust malware GHSAs: **0 vulnerable / unsound / malware matches**, **2 unmaintained** already tracked in #98 (`chrono 0.4.46` / `RUSTSEC-2026-0543`, `ttf-parser 0.25.1` / `RUSTSEC-2026-0192`). Crates.io yank status unverified (`index.crates.io` DNS-blocked). Today is Friday in `America/Bogota`, so Saturday's weekly `cargo update` is not due.
 - Issues filed: none (0 new findings; #98 current).
 - Main CI health: `d01061e` green — CI `53082600622` (5/5 jobs pass: Linux, Windows, macOS, Format, Wasm) and Release `53117895150` success. Repo working tree clean.
+
+## 2027-01-01T22:14Z release
+- no changes, no release (`origin/main` is still at `d01061e`, matching latest prerelease `v0.10.0-nightly.20270101`, CI run `53082600622` green).
+- QA handoff not fired.
