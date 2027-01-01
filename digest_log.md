@@ -60,3 +60,8 @@ Retro trims entries older than 30 days into `digest_log_archive.md`.
 - Classified 9 newly unlabelled issues: #140 (P1, `review_window.rs` >400-row Apply + `agent_pane.rs:1645` `.truncate()`), #138 (P1, `too_large()` AllowAlways), #127 (P1, multi-word Vault Search & filters; fixes `methods.rs:311` mismatch), #128, #135, #136 (priority added), #139, #141, #142 (P2).
 - No priority changes on existing issues; all `pm-set` priorities (#91, #111–#116, #130–#134) kept. Confirmed PR #137 (#119) CI failure root cause (`E0603` at `agent_pane.rs:13`, private `mod agent;` in `state/mod.rs:2,30`) and partial overlap with #140 item 2.
 - Rewrote #85 ("Triage: what to fix next"). Verified all 59 non-tracking open issues have exactly 1 managed label per set and tracking issues have none.
+
+## 2027-01-01T17:27Z schedule
+- Paused Stage 5 (Developer) per owner instruction: all other autonomous stages continue running normally.
+- Added an owner pause guard at the top of `stages/developer.md` and updated `stages/README.md` so scheduled Developer wakeups exit immediately with no GitHub writes, code changes, or `digest_log.md` noise.
+- Note: cron trigger `bd844d6f-8bbc-5b88-b19e-01e9934d1ab3` (`37 0,7,10,13,17,21 * * *` `America/Bogota`) cannot be paused from autonomous mode (requires confirmation); it can optionally be paused in the Scheduled Tasks UI to save 6 no-op wakeups/day.
