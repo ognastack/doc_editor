@@ -93,3 +93,7 @@
 - First plugin idea: #117 (Sources block for research notes), plus its plugin API gap #118 (read the vault index).
 - Acceptance criteria written on #101 (the P0) and #103. No priority calls needed beyond triage's; nothing closed. No new research or retro findings.
 - Audited theme 2 (agents working safely): #69, #95 and #99 shipped. Still missing: #94, #81, #70, #86, #78 and `@path` imports.
+
+## 2027-01-01T00:14Z cto
+- Weekly usage 0.92 (resets 2027-01-04 07:00 Bogotá, 4 nights left), 5-hour 0.03. Allowance 0.02 a night: **Minimal**.
+- Research, code review, QA and UI/UX off; developer once (9:37 pm); release and security on.
