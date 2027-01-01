@@ -1738,7 +1738,7 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
                     .color(c.text_base)
                     .shrink()
                     .min_w(0.0)
-                    .wrap(),
+                    .wrap_anywhere(),
                 )
                 .child(row().grow(1.0).min_w(0.0))
                 .child(text(lines).font(k.ty.mono).color(c.text_faint)),
@@ -1782,9 +1782,11 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
     if shown.end < p.items.len() {
         diff = diff.child(
             text(format!(
-                "… {} more rows: Review shows the whole change",
-                p.items.len() - shown.end
+                "Showing {} of {} rows: Review to apply shows the whole change",
+                shown.end,
+                p.items.len()
             ))
+            .wrap()
             .font(k.ty.small)
             .color(c.warning.fg)
             .px(theme.sp(Space::S7))
