@@ -24,3 +24,10 @@ Retro trims entries older than 30 days into `digest_log_archive.md`.
 - Classified 9 newly unlabelled issues: #119 (P0, same approval-card truncation flaw as #101 in `agent_pane.rs:26,1652,1769`), #123/#124/#125 (P1), #117/#118/#121/#122/#126 (P2).
 - Bumped #76 P3 → P2 (commented) after #108, #124, and #125 all slipped past per-theme AA checks; verified `unicode-normalization` is already in `Cargo.lock:3276` (#122 `effort:S`) and `doc guide` is partly shipped (#89).
 - Rewrote #85 ("Triage: what to fix next"). Verified every non-tracking issue has exactly 1 managed label per set.
+
+## 2027-01-01T13:06Z product
+- Market alignment: posted **Product fit** comments on #121, #122, #123, and #73 (Harper `harper-core`); updated #93 Market signals (also marked #90 done in #97, #92 confirmed in Obsidian 1.16.2) and answered both #93 research requests (added a new Theme 3 request for unlinked mentions & search filters).
+- Issue checks & acceptance: reviewed top 5 (#119 P0, #103/#107/#94/#91 P1) and newly triaged issues (#123/#124/#125 P1, #117/#118/#121/#122/#126/#76 P2) — agreed with all priorities (no churn). Appended `<!-- pm acceptance -->` to #119 and #107 (next 2 lacking one in #85 order). No Retro findings, `needs-decision`, or issues to close.
+- Audited Theme 3 (daily research and notes flow) against `origin/main` (`d01061e`), rotated next to Theme 4. Filed 2 gap issues (no priority): #127 (multi-word queries & filters in Vault Search / `doc search`; `methods.rs:311` vs `search.rs:222-270`) and #128 (unlinked mentions in Backlinks pane).
+- Created owner-requested roadmap #129 ("Roadmap: Host and install plugins", 5 linked sub-issues: #130 at P1 `pm-set`, CI artifact testable without Pages; #131–#134 waiting at P3 `pm-set`). Active #110 remains 0/6 (#111 open at P2).
+- Filed plugin idea #136 ("Task Rollup") + linked API gap #135 (`UiNode` checkbox/text-input controls; also uses #118 `index:read`). Updated #93 throughout; handing off Stage 5/9 (`developer`).
