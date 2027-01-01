@@ -83,3 +83,9 @@ Retro trims entries older than 30 days into `digest_log_archive.md`.
 ## 2027-01-01T22:14Z release
 - no changes, no release (`origin/main` is still at `d01061e`, matching latest prerelease `v0.10.0-nightly.20270101`, CI run `53082600622` green).
 - QA handoff not fired.
+
+## 2027-01-01T23:11Z developer
+- Shipped P0 security issue #119 (permission card full-diff/cut-line gating and >50-link rename full view) in PR #137 (`4b18f85`, merged into `main` at `ab787bb`).
+- Addressed all 9 review threads from `6584820293` (`E0603` re-exports, monotonic `PermissionEntry::card_id` isolating reused/variant-colliding `RequestId`s, `state::review` line-key helpers, single-pass `PermissionGate`, `refresh_proposal` clearing `rename_links_expanded`, deduplicated `agent_instructions_badge`, `README.md`), added 12 `parity_digests.txt` lines (zero existing scene regressions), and resolved all threads.
+- Independent adversarial verification on `4b18f85`: Adversarial Reviewer (`6586126354`) **PASS** (`0H/0M/0L/2N`, Nit `5118963464` answered & resolved); Adversarial Tester (`6586576466`) **PASS** (`0` findings across 12 break-test probes, 1,465/1,465 workspace tests incl. `scene_parity`, and 24 inspected PNGs).
+- PR CI (`53200444363`) and `main` CI (`53213029037`) green across Format, Wasm, Linux x86_64, Windows x86_64, and macOS ARM64; closed #119 (removed `in-progress`) and updated #85. Follow-ups #138, #139, and #140 remain separate per Product decision.
