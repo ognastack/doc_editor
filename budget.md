@@ -1,5 +1,12 @@
 # Cycle budget plan (written by the CTO task)
 
+## 2026-12-31 (Bogotá), read 2027-01-01T00:13Z
+- Weekly usage: 0.92 used, 0.08 remaining; resets 2027-01-04 07:00 Bogotá. 5-hour window: 0.03.
+- Nights left until the reset: 4 (Thu–Sun). Tonight's allowance: 0.08 / 4 = 0.02.
+- Measured: last night's Full cycle, plus the day's requested work (the UX stage's first run, the PM run and interactive changes), went from 0.74 to 0.91, about 0.17. Stage-by-stage split not measurable (too few rate-limit events).
+- **Level: Minimal.** The allowance is below even Minimal (0.06 + 0.01 security), but the development cycle always runs while more than 0.02 remains. Expect Hold on Saturday or Sunday once the budget reaches 0.02.
+- Triggers changed: research off (so triage and the PM don't run), code review off, QA off, UI/UX off, developer once (9:37 pm). Release and security stay on. Retro untouched (not Saturday).
+
 ## 2026-12-30 (Bogotá), read 2026-12-31T00:13Z
 - Weekly usage: 0.74 used, 0.26 remaining; resets 2027-01-04 07:00 Bogotá. 5-hour window: 0.01.
 - Nights left until the reset: 5 (Wed–Sun). No reserve, as the user asked.
@@ -15,6 +22,7 @@
 ## Cost table (fraction of the weekly budget)
 | Stage | Measured | Estimate used |
 |---|---|---|
+| whole Full night (incl. daytime work) | ~0.17 (2026-12-30) | 0.21 |
 | research + triage + PM | — | 0.04 |
 | developer run | — | 0.05 |
 | code review | — | 0.03 |
