@@ -65,3 +65,10 @@ Retro trims entries older than 30 days into `digest_log_archive.md`.
 - Paused Stage 5 (Developer) per owner instruction: all other autonomous stages continue running normally.
 - Added an owner pause guard at the top of `stages/developer.md` and updated `stages/README.md` so scheduled Developer wakeups exit immediately with no GitHub writes, code changes, or `digest_log.md` noise.
 - Note: cron trigger `bd844d6f-8bbc-5b88-b19e-01e9934d1ab3` (`37 0,7,10,13,17,21 * * *` `America/Bogota`) cannot be paused from autonomous mode (requires confirmation); it can optionally be paused in the Scheduled Tasks UI to save 6 no-op wakeups/day.
+
+## 2027-01-01T17:35Z product
+- Market & Retro: 0 new/updated `research` issues since `2027-01-01T13:06Z` (last product run already posted Product fit on #73/#121/#122/#123 and updated Market signals); 0 open Retro findings; 0 issues closed.
+- Issue checks & acceptance: reviewed top 5 in #85 (#119 P0, #140/#138/#103/#107 P1) and 9 newly triaged issues (#127 P1, #128/#135/#136/#139/#141/#142 P2) — all priorities kept (no churn). Appended `<!-- pm acceptance -->` to #140 and #138 (next 2 lacking one in #85 order; #119/#103/#107 already had it).
+- Resolved `needs-decision` on #119: not owner-reserved; removed label, kept PR #137 scoped to #119's technical blockers (`E0603`, review `6584820293`, `parity_digests.txt`) with #140/#138/#139 as separate follow-ups, and recorded `(product)` decision in #93.
+- Audited Theme 4 (writing and editing comfort) against `origin/main` (`d01061e`), rotated next to Theme 5. Filed 2 gap issues (no priority): #143 (Find & Replace in extra editor windows; `README.md:109`, `window.rs:556`, `windows.rs:91-95`) and #144 (prose-aware word count, selection count, and reading time; `vault.rs:880-884`, `shell.rs:915`).
+- Filed plugin idea #146 (*Glossary & Terminology Checker*) + linked API gap #145 (inline editor diagnostics and jump-to-range; no priority). Active roadmaps unchanged (#110 0/6 at P2, #129 0/5 at P1). Updated #93 throughout; no downstream handoff trigger per `CYCLE.md` (Developer is currently paused by owner).
