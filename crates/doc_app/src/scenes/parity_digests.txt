@@ -57,6 +57,14 @@ agent-ask-rename dark main: 2637 da40aa3489959ade
 agent-ask-rename dark win-1: 430 a88d0ff5e83227a6
 agent-ask-rename light main: 2637 3c323efea10d9a3d
 agent-ask-rename light win-1: 430 f52a51eff42eed8d
+agent-ask-rename-many dark main: 2637 da40aa3489959ade
+agent-ask-rename-many dark win-1: 1456 662bd239e8508fc7
+agent-ask-rename-many light main: 2637 3c323efea10d9a3d
+agent-ask-rename-many light win-1: 1456 485dfd0a8e769a63
+agent-ask-rename-many-expanded dark main: 2637 da40aa3489959ade
+agent-ask-rename-many-expanded dark win-1: 1445 135427fc0ab33820
+agent-ask-rename-many-expanded light main: 2637 3c323efea10d9a3d
+agent-ask-rename-many-expanded light win-1: 1445 5868898a0fc6cc0d
 agent-ask-several dark main: 1966 fc0b03163384780a
 agent-ask-several light main: 1966 b96ca844acdefeba
 agent-changes dark main: 1898 e7c397226ed9e24d
@@ -109,6 +117,10 @@ agent-permission-card dark main: 2343 5439a522246be128
 agent-permission-card light main: 2343 95995d21479c9e20
 agent-permission-kinds dark main: 2782 160098b62f018972
 agent-permission-kinds light main: 2782 f4c62fe29e19c74f
+agent-permission-long dark main: 2119 9abe61aa156bfc6c
+agent-permission-long light main: 2119 6e029b0d428e380a
+agent-permission-long-expanded dark main: 2194 06a9283057139c1e
+agent-permission-long-expanded light main: 2194 f367d0e643743f9f
 agent-refused-write dark main: 2132 b985d77313a78cb2
 agent-refused-write light main: 2132 628f6c64d4d327bd
 agent-review dark main: 2602 812edbd0a4b1ae4f

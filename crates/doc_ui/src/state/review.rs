@@ -35,6 +35,30 @@ use doc_markdown::diff::{
 use super::AppState;
 use crate::windows::{WindowContent, WindowEvent};
 
+/// Most characters of a diff line drawn unless the user asks for the whole line.
+pub const MAX_LINE_CHARS: usize = 400;
+
+/// Prefix for `ReviewWindow::full_lines` keys belonging to agent permission-card diffs.
+pub(crate) const PERM_LINE_PREFIX: &str = "perm:";
+
+/// Stable diff identifier for permission card `card_id` and its `diff_index`th diff.
+pub(crate) fn permission_diff_id(card_id: u64, diff_index: usize) -> String {
+    format!("{PERM_LINE_PREFIX}{card_id}:{diff_index}")
+}
+
+/// Stable `ReviewWindow::full_lines` key for one diff row under `diff_id`.
+pub(crate) fn diff_line_key(diff_id: &str, old_no: Option<usize>, new_no: Option<usize>) -> String {
+    format!("{diff_id}:{old_no:?}:{new_no:?}")
+}
+
+/// Extract the permission `card_id` from a `ReviewWindow::full_lines` key, if it belongs to a
+/// permission-card diff.
+pub(crate) fn permission_line_card_id(key: &str) -> Option<u64> {
+    let rest = key.strip_prefix(PERM_LINE_PREFIX)?;
+    let (card, _) = rest.split_once(':')?;
+    card.parse().ok()
+}
+
 /// Rows of a file's diff drawn at once; a longer diff is drawn in windows of this many
 /// around the selected part (with "Show earlier" / "Show later").
 pub const MAX_DRAWN_ROWS: usize = 400;

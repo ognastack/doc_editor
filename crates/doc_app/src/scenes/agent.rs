@@ -730,7 +730,21 @@ pub fn scene_agent_permission_long(s: &mut AppState) {
 
 pub fn scene_agent_permission_long_expanded(s: &mut AppState) {
     push_long_permission_card(s);
-    s.agent_toggle_permission_diff(&doc_agent::acp::RequestId::Number(51));
+    if let Some(card_id) = latest_permission_card_id(s) {
+        s.agent_toggle_permission_diff(card_id);
+    }
+}
+
+fn latest_permission_card_id(s: &AppState) -> Option<u64> {
+    s.agent
+        .transcript
+        .items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            doc_agent::TranscriptItem::Permission(p) => Some(p.card_id),
+            _ => None,
+        })
 }
 
 /// A permission card that says what the tool will do: its kind, where, a diff of the edit,
@@ -784,7 +798,9 @@ pub fn scene_agent_permission_card(s: &mut AppState) {
         acp::RequestId::Number(3),
         acp::AgentRequest::RequestPermissionRequest(perm),
     );
-    s.agent_toggle_raw_input(&acp::RequestId::Number(3));
+    if let Some(card_id) = latest_permission_card_id(s) {
+        s.agent_toggle_raw_input(card_id);
+    }
     s.layout.backlinks_ratio = 0.55;
 }
 

@@ -337,23 +337,28 @@ fn proposal_list_item(theme: &EditorTheme, p: &Proposal, selected: bool) -> El {
     k.interactive(item)
 }
 
+fn agent_instructions_badge(theme: &EditorTheme, truncate: bool) -> El {
+    let label = text(crate::state::proposals::AGENT_INSTRUCTIONS)
+        .font(theme.kit.ty.small)
+        .color(theme.kit.c.warning.fg)
+        .min_w(0.0)
+        .help("This file gives instructions to agents");
+    if truncate {
+        label.truncate()
+    } else {
+        label.wrap()
+    }
+}
+
 /// "Agent instructions", on a line of its own in a list row or beside a path: the file gives
 /// instructions to agents.
 fn agent_instructions_label(theme: &EditorTheme) -> El {
-    text(crate::state::proposals::AGENT_INSTRUCTIONS)
-        .font(theme.kit.ty.small)
-        .color(theme.kit.c.warning.fg)
-        .truncate()
-        .min_w(0.0)
-        .help("This file gives instructions to agents")
+    agent_instructions_badge(theme, true)
 }
 
-/// Untruncated variant for `flex_wrap` rows so the badge wraps intact instead of clipping.
+/// Wrapped variant for `flex_wrap` rows so the badge wraps intact instead of clipping.
 fn agent_instructions_label_wrapped(theme: &EditorTheme) -> El {
-    text(crate::state::proposals::AGENT_INSTRUCTIONS)
-        .font(theme.kit.ty.small)
-        .color(theme.kit.c.warning.fg)
-        .help("This file gives instructions to agents")
+    agent_instructions_badge(theme, false)
 }
 
 /// A proposal's one-line title (as it is: draw it with [`exact_text`], which shows its
@@ -837,7 +842,7 @@ pub(crate) struct DiffLines<'a> {
 
 impl DiffLines<'_> {
     fn key(&self, r: &DiffRow) -> String {
-        format!("{}:{:?}:{:?}", self.id, r.old_no, r.new_no)
+        crate::state::review::diff_line_key(&self.id, r.old_no, r.new_no)
     }
 }
 
@@ -1260,15 +1265,13 @@ pub(crate) fn proposal_body(
                     .color(c.text_muted)
                     .pt(theme.sp(Space::S2)),
                 );
-            // A rename has no diff rows: `range` empty means as many as fit
-            // (MAX_RENAME_LINKS_SHOWN), unless the user expanded all linking notes.
+            // A rename has no diff rows; `shown_whole` checks `MAX_RENAME_LINKS_SHOWN`.
+            debug_assert!(range.is_empty(), "rename proposals have no diff rows");
             let expanded = s.review.rename_links_expanded.contains(&p.id);
             let limit = if expanded {
                 links_in.len()
-            } else if range.is_empty() {
-                MAX_RENAME_LINKS_SHOWN
             } else {
-                (range.end - range.start).min(MAX_RENAME_LINKS_SHOWN)
+                MAX_RENAME_LINKS_SHOWN
             };
             // Agent instruction files come first, marked, and are never cut off.
             let (instructions, others): (Vec<&PathBuf>, Vec<&PathBuf>) =

@@ -10,10 +10,11 @@ use rune_kit::{
 };
 
 use crate::icons;
-use crate::state::agent::{CARD_DIFF_ROWS, is_reject_kind};
 use crate::state::agent_access::access_label;
 use crate::state::web_exposure::ExposureKey;
-use crate::state::{AgentStatus, AppState, CUSTOM_PRESET, NoteJump};
+use crate::state::{
+    AgentStatus, AppState, CARD_DIFF_ROWS, CUSTOM_PRESET, NoteJump, PermissionGate, is_reject_kind,
+};
 use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use crate::views::exact_text::{exact_text, markers_in, revealed_text};
@@ -1463,15 +1464,15 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
         entry = entry.child(permission_diff(s, theme, idx, p, d, diff));
     }
     if let Some(raw) = &p.raw_input {
-        let open = s.agent.raw_input_open.contains(&p.request_id);
-        let request_id = p.request_id.clone();
+        let card_id = p.card_id;
+        let open = s.agent.raw_input_open.contains(&card_id);
         entry = entry.child(
             row().w_full().child(
                 Button::new(if open { "Hide details" } else { "Show details" })
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
                     .help("What the agent sent for this tool, as it sent it")
-                    .on_press(move |s: &mut AppState| s.agent_toggle_raw_input(&request_id))
+                    .on_press(move |s: &mut AppState| s.agent_toggle_raw_input(card_id))
                     .build(k)
                     .key(format!("agent-perm-{idx}-details")),
             ),
@@ -1495,17 +1496,13 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
             );
         }
     }
-    let collapsed = s.permission_diff_collapsed(&p.request_id);
-    let cut_line = s.permission_has_cut_line(&p.request_id);
-    let hidden = s.permission_diff_hidden(&p.request_id);
     match &p.resolved {
         Some(label) => {
             entry = entry.child(text(label.clone()).font(k.ty.small).color(c.text_faint));
         }
         None => {
-            entry = entry.child(permission_choices(
-                theme, idx, p, collapsed, cut_line, hidden,
-            ))
+            let gate = s.permission_gate(p.card_id);
+            entry = entry.child(permission_choices(theme, idx, p, gate));
         }
     }
     entry
@@ -1543,34 +1540,32 @@ pub(crate) fn choice_resolved(kind: acp::PermissionOptionKind) -> &'static str {
 }
 
 /// The answers to a permission request: labelled by what they do, Always allow marked as
-/// lasting, and the agent's names for them below. While any diff content is hidden (`hidden`),
-/// only explicit Reject choices stay enabled; collapsed diffs offer **Review…**, and cut lines
-/// prompt the user to click **Show full line** (#119).
+/// lasting, and the agent's names for them below. While any diff content is hidden
+/// (`gate.hidden`), only explicit Reject choices stay enabled; collapsed diffs offer
+/// **Review…**, and cut lines prompt the user to click **Show full line** (#119).
 fn permission_choices(
     theme: &EditorTheme,
     idx: usize,
     p: &PermissionEntry,
-    collapsed: bool,
-    cut_line: bool,
-    hidden: bool,
+    gate: PermissionGate,
 ) -> El {
     let k = &theme.kit;
     let c = &k.c;
     let mut buttons = row().w_full().gap(theme.sp(Space::S3)).flex_wrap();
     let mut always = false;
-    if collapsed {
-        let request_id = p.request_id.clone();
+    if gate.collapsed {
+        let card_id = p.card_id;
         buttons = buttons.child(
             Button::new("Review…")
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .help("Show the full diff before allowing this")
-                .on_press(move |s: &mut AppState| s.agent_toggle_permission_diff(&request_id))
+                .on_press(move |s: &mut AppState| s.agent_toggle_permission_diff(card_id))
                 .build(k)
                 .key(format!("agent-perm-{idx}-review")),
         );
-    } else if hidden {
-        let msg = if cut_line {
+    } else if gate.hidden {
+        let msg = if gate.cut_line {
             "Show every line to allow"
         } else {
             "Diff unavailable"
@@ -1583,7 +1578,7 @@ fn permission_choices(
         );
     }
     for (i, choice) in p.choices.iter().enumerate() {
-        if hidden && !is_reject_kind(choice.kind) {
+        if gate.hidden && !is_reject_kind(choice.kind) {
             continue;
         }
         let (label, variant) = choice_label(choice.kind);
@@ -1606,7 +1601,7 @@ fn permission_choices(
     let names: Vec<String> = p
         .choices
         .iter()
-        .filter(|ch| !(hidden && !is_reject_kind(ch.kind)))
+        .filter(|ch| !(gate.hidden && !is_reject_kind(ch.kind)))
         .filter(|ch| !ch.name.eq_ignore_ascii_case(choice_label(ch.kind).0))
         .map(|ch| format!("“{}”", ch.name))
         .collect();
@@ -1689,9 +1684,10 @@ fn permission_diff(
                 .child(row().grow(1.0).min_w(0.0))
                 .child(text(stats).font(k.ty.mono).color(c.text_faint)),
         );
-    match s.agent_permission_diff(&p.request_id, d) {
+    let card_id = p.card_id;
+    match s.agent_permission_diff(card_id, d) {
         Some(rows) => {
-            let expanded = s.agent.permission_diff_expanded.contains(&p.request_id);
+            let expanded = s.agent.permission_diff_expanded.contains(&card_id);
             let total = rows.items.len();
             let shown = if expanded {
                 total
@@ -1699,7 +1695,7 @@ fn permission_diff(
                 total.min(CARD_DIFF_ROWS)
             };
             let lines = DiffLines {
-                id: format!("perm:{}:{d}", p.request_id),
+                id: crate::state::review::permission_diff_id(card_id, d),
                 full: &s.review.full_lines,
             };
             out = out.child(diff_rows(
@@ -1712,7 +1708,6 @@ fn permission_diff(
                 &format!("agent-perm-{idx}-diff-{d}"),
             ));
             if shown < total {
-                let request_id = p.request_id.clone();
                 if p.resolved.is_none() {
                     out = out.child(
                         text(format!(
@@ -1745,7 +1740,7 @@ fn permission_diff(
                                     .variant(ButtonVariant::GhostMuted)
                                     .control_size(ControlSize::Small)
                                     .on_press(move |s: &mut AppState| {
-                                        s.agent_toggle_permission_diff(&request_id)
+                                        s.agent_toggle_permission_diff(card_id)
                                     })
                                     .build(k)
                                     .key(format!("agent-perm-{idx}-diff-{d}-toggle")),
@@ -1753,7 +1748,6 @@ fn permission_diff(
                     );
                 }
             } else if expanded && total > CARD_DIFF_ROWS {
-                let request_id = p.request_id.clone();
                 out = out.child(
                     row()
                         .w_full()
@@ -1765,7 +1759,7 @@ fn permission_diff(
                                 .control_size(ControlSize::Small)
                                 .help(format!("Show only the first {CARD_DIFF_ROWS} rows"))
                                 .on_press(move |s: &mut AppState| {
-                                    s.agent_toggle_permission_diff(&request_id)
+                                    s.agent_toggle_permission_diff(card_id)
                                 })
                                 .build(k)
                                 .key(format!("agent-perm-{idx}-diff-{d}-toggle")),

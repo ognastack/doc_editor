@@ -961,7 +961,9 @@ impl AppState {
             Ok(plan) => {
                 let changed = plan != p.shown || p.stale.is_some();
                 if plan != p.shown {
+                    let id = p.id;
                     p.set_shown(plan, now);
+                    self.review.rename_links_expanded.remove(&id);
                 }
                 p.stale = None;
                 if changed {
@@ -2042,5 +2044,44 @@ mod tests {
             panic!();
         };
         assert_eq!(after, "z\na\nb\n");
+    }
+
+    #[test]
+    fn refresh_proposal_clears_rename_links_expanded_when_links_change() {
+        let mut files: Vec<(String, String)> = vec![("Plan.md".into(), "# Plan\n".into())];
+        for i in 1..=55 {
+            files.push((format!("N{i:02}.md"), "See [[Plan]].\n".into()));
+        }
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (dir, _logs, mut s) = asking_vault(&refs);
+        assert!(s.propose_api_change_for_scene("note.rename", r#"{"note": "Plan", "to": "Done"}"#));
+        let id = s.proposals.items[0].id;
+        // Expand all 55 linking notes.
+        s.review_toggle_rename_links(id);
+        assert!(s.review.rename_links_expanded.contains(&id));
+
+        // While the proposal waits, a new note linking to Plan.md appears and is indexed.
+        let new_note = "Also [[Plan]].\n";
+        std::fs::write(dir.path().join("N56.md"), new_note).unwrap();
+        s.kernel
+            .index
+            .upsert_note(PathBuf::from("N56.md"), new_note);
+        s.proposals.items[0].checked_at = Instant::now() - REFRESH_EVERY * 2;
+        assert!(s.poll_proposals());
+
+        // The refresh updated the plan and must clear expansion so Apply waits until re-expanded.
+        assert!(!s.review.rename_links_expanded.contains(&id));
+        match &s.proposals.items[0].shown {
+            PlannedChange::Rename { links_in, .. } => assert_eq!(links_in.len(), 56),
+            other => panic!("expected rename proposal, got {other:?}"),
+        }
+        s.apply_proposal(id);
+        assert!(
+            s.proposals.get(id).is_some(),
+            "apply_proposal must refuse until the refreshed rename links are re-expanded"
+        );
     }
 }

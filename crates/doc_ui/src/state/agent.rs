@@ -102,13 +102,14 @@ pub struct AgentPanel {
     pub folder_error: Option<String>,
     /// The vault's folders when the settings were opened, for the field's suggestions.
     pub vault_folders: Vec<String>,
-    /// Permission cards (by request) whose tool input is shown.
-    pub raw_input_open: std::collections::HashSet<acp::RequestId>,
-    /// Permission cards (by request) whose diffs are expanded past [`CARD_DIFF_ROWS`].
-    pub permission_diff_expanded: std::collections::HashSet<acp::RequestId>,
-    /// The diffs permission cards show, worked out once per card: by request, then by the
+    /// Permission cards (by [`doc_agent::transcript::PermissionEntry::card_id`]) whose tool
+    /// input is shown.
+    pub raw_input_open: std::collections::HashSet<u64>,
+    /// Permission cards (by `card_id`) whose diffs are expanded past [`CARD_DIFF_ROWS`].
+    pub permission_diff_expanded: std::collections::HashSet<u64>,
+    /// The diffs permission cards show, worked out once per card: by `card_id`, then by the
     /// card's diff (see [`AppState::agent_permission_diff`]).
-    pub permission_diffs: HashMap<acp::RequestId, Vec<Option<Arc<PermissionDiffRows>>>>,
+    pub permission_diffs: HashMap<u64, Vec<Option<Arc<PermissionDiffRows>>>>,
     /// The `doc` command the app ships beside itself, as the app found it at launch: the
     /// editor's tools for the agent are `doc mcp`. `None`: the agent starts without them.
     pub doc_command: Option<PathBuf>,
@@ -171,6 +172,14 @@ impl Default for AgentPanel {
 
 /// Most diff rows a card in the conversation draws before requiring expansion or review.
 pub const CARD_DIFF_ROWS: usize = 40;
+
+/// Summary of whether a permission card has hidden diff rows or cut lines (#119).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PermissionGate {
+    pub collapsed: bool,
+    pub cut_line: bool,
+    pub hidden: bool,
+}
 
 /// A permission card's change as diff rows.
 pub struct PermissionDiffRows {
@@ -567,7 +576,9 @@ impl AppState {
         self.agent.raw_input_open.clear();
         self.agent.permission_diff_expanded.clear();
         self.agent.permission_diffs.clear();
-        self.review.full_lines.retain(|k| !k.starts_with("perm:"));
+        self.review
+            .full_lines
+            .retain(|k| !k.starts_with(crate::state::review::PERM_LINE_PREFIX));
         self.agent.changes.clear();
         self.agent.log.clear();
         self.web_exposure.clear(ExposureKey::Panel);
@@ -748,32 +759,37 @@ impl AppState {
         option_id: &str,
         label: &str,
     ) {
-        let Some(handle) = &self.agent.handle else {
+        if self.agent.handle.is_none() {
+            return;
+        }
+        let mut matching = self
+            .agent
+            .transcript
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::Permission(p)
+                    if &p.request_id == request_id && p.resolved.is_none() =>
+                {
+                    Some(p)
+                }
+                _ => None,
+            });
+        let Some(entry) = matching.next() else {
             return;
         };
-        if self.permission_diff_hidden(request_id) {
-            let is_explicit_reject =
-                self.agent
-                    .transcript
-                    .items
-                    .iter()
-                    .find_map(|item| match item {
-                        TranscriptItem::Permission(p)
-                            if &p.request_id == request_id && p.resolved.is_none() =>
-                        {
-                            Some(
-                                p.choices
-                                    .iter()
-                                    .any(|c| c.id == option_id && is_reject_kind(c.kind)),
-                            )
-                        }
-                        _ => None,
-                    });
-            if is_explicit_reject != Some(true) {
-                return;
-            }
+        let duplicate_unresolved = matching.next().is_some();
+        let card_id = entry.card_id;
+        let is_explicit_reject = entry
+            .choices
+            .iter()
+            .any(|c| c.id == option_id && is_reject_kind(c.kind));
+        if !is_explicit_reject && (duplicate_unresolved || self.permission_gate(card_id).hidden) {
+            return;
         }
-        if self.agent.transcript.resolve_permission(request_id, label) {
+        if self.agent.transcript.resolve_permission(request_id, label)
+            && let Some(handle) = &self.agent.handle
+        {
             handle.respond_permission(
                 request_id.clone(),
                 Some(acp::PermissionOptionId::new(option_id.to_string())),
@@ -1015,11 +1031,8 @@ impl AppState {
                     }
                     return;
                 }
-                self.agent.permission_diff_expanded.remove(&id);
-                let prefix = format!("perm:{id}:");
-                self.review.full_lines.retain(|k| !k.starts_with(&prefix));
-                self.agent.transcript.push_permission(id.clone(), &req);
-                self.cache_permission_diffs(&id);
+                let card_id = self.agent.transcript.push_permission(id.clone(), &req);
+                self.cache_permission_diffs(card_id);
                 // The prompt is in the conversation, which the access settings would hide.
                 self.agent.settings_open = false;
                 if self.agent.cancel_requested {
@@ -1189,50 +1202,70 @@ impl AppState {
         }
     }
 
-    /// Show or hide a permission card's tool input.
-    pub fn agent_toggle_raw_input(&mut self, request_id: &acp::RequestId) {
-        if !self.agent.raw_input_open.remove(request_id) {
-            self.agent.raw_input_open.insert(request_id.clone());
+    /// Show or hide permission card `card_id`'s tool input.
+    pub fn agent_toggle_raw_input(&mut self, card_id: u64) {
+        if !self.agent.raw_input_open.remove(&card_id) {
+            self.agent.raw_input_open.insert(card_id);
         }
     }
 
-    /// Show every row of permission card `request_id`'s diffs, or collapse back to
+    /// Show every row of permission card `card_id`'s diffs, or collapse back to
     /// [`CARD_DIFF_ROWS`].
-    pub fn agent_toggle_permission_diff(&mut self, request_id: &acp::RequestId) {
-        if !self.agent.permission_diff_expanded.remove(request_id) {
-            self.agent
-                .permission_diff_expanded
-                .insert(request_id.clone());
+    pub fn agent_toggle_permission_diff(&mut self, card_id: u64) {
+        if !self.agent.permission_diff_expanded.remove(&card_id) {
+            self.agent.permission_diff_expanded.insert(card_id);
         }
     }
 
-    /// Whether any cached diff of permission card `request_id` exceeds [`CARD_DIFF_ROWS`]
-    /// and the user has not expanded the card to show all rows.
-    pub fn permission_diff_collapsed(&self, request_id: &acp::RequestId) -> bool {
-        if self.agent.permission_diff_expanded.contains(request_id) {
-            return false;
-        }
-        self.agent
-            .permission_diffs
-            .get(request_id)
-            .is_some_and(|diffs| {
-                diffs
-                    .iter()
-                    .flatten()
-                    .any(|r| r.items.len() > CARD_DIFF_ROWS)
-            })
-    }
-
-    /// Whether any drawn line in permission card `request_id`'s cached diffs exceeds
-    /// [`crate::views::exact_text::MAX_LINE_CHARS`] without being expanded in
-    /// `self.review.full_lines`.
-    pub fn permission_has_cut_line(&self, request_id: &acp::RequestId) -> bool {
-        let Some(diffs) = self.agent.permission_diffs.get(request_id) else {
-            return false;
+    /// Compute the full visibility gate for permission card `card_id` in one pass: whether
+    /// any diff exceeds [`CARD_DIFF_ROWS`] while unexpanded, whether any drawn line exceeds
+    /// [`crate::state::review::MAX_LINE_CHARS`] without being expanded in
+    /// `self.review.full_lines`, and whether any diff content is hidden or uncached (failing
+    /// closed when an unknown card or a card with diffs has no matching cache entry).
+    pub(crate) fn permission_gate(&self, card_id: u64) -> PermissionGate {
+        let entry_diffs_len = self
+            .agent
+            .transcript
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::Permission(p) if p.card_id == card_id => Some(p.diffs.len()),
+                _ => None,
+            });
+        let Some(len) = entry_diffs_len else {
+            return PermissionGate {
+                collapsed: false,
+                cut_line: false,
+                hidden: true,
+            };
         };
-        let collapsed = self.permission_diff_collapsed(request_id);
-        let max_len = crate::views::exact_text::MAX_LINE_CHARS;
-        for (d, rows) in diffs.iter().enumerate() {
+        if len == 0 {
+            return PermissionGate {
+                collapsed: false,
+                cut_line: false,
+                hidden: false,
+            };
+        }
+        let Some(diffs) = self
+            .agent
+            .permission_diffs
+            .get(&card_id)
+            .filter(|cached| cached.len() == len)
+        else {
+            return PermissionGate {
+                collapsed: false,
+                cut_line: false,
+                hidden: true,
+            };
+        };
+        let collapsed = !self.agent.permission_diff_expanded.contains(&card_id)
+            && diffs
+                .iter()
+                .flatten()
+                .any(|r| r.items.len() > CARD_DIFF_ROWS);
+        let max_len = crate::state::review::MAX_LINE_CHARS;
+        let mut cut_line = false;
+        'outer: for (d, rows) in diffs.iter().enumerate() {
             let Some(rows) = rows else {
                 continue;
             };
@@ -1241,78 +1274,73 @@ impl AppState {
             } else {
                 rows.items.len()
             };
+            let diff_id = crate::state::review::permission_diff_id(card_id, d);
             for item in &rows.items[..shown] {
                 if let doc_markdown::diff::DisplayItem::Line(r) = item {
-                    let key = format!("perm:{request_id}:{d}:{:?}:{:?}", r.old_no, r.new_no);
+                    let key = crate::state::review::diff_line_key(&diff_id, r.old_no, r.new_no);
                     if !self.review.full_lines.contains(&key) && r.text.chars().count() > max_len {
-                        return true;
+                        cut_line = true;
+                        break 'outer;
                     }
                 }
             }
         }
-        false
-    }
-
-    /// Whether any diff content of permission card `request_id` is hidden or missing from the
-    /// cache (fail closed when a matching entry has diffs without a matching cache entry).
-    pub fn permission_diff_hidden(&self, request_id: &acp::RequestId) -> bool {
-        let entry_diffs_len = self
-            .agent
-            .transcript
-            .items
-            .iter()
-            .find_map(|item| match item {
-                TranscriptItem::Permission(p)
-                    if &p.request_id == request_id && p.resolved.is_none() =>
-                {
-                    Some(p.diffs.len())
-                }
-                _ => None,
-            });
-        if let Some(len) = entry_diffs_len
-            && len > 0
-        {
-            match self.agent.permission_diffs.get(request_id) {
-                Some(cached) if cached.len() == len => {}
-                _ => return true,
-            }
+        PermissionGate {
+            collapsed,
+            cut_line,
+            hidden: collapsed || cut_line,
         }
-        self.permission_diff_collapsed(request_id) || self.permission_has_cut_line(request_id)
     }
 
-    /// The diff permission card `request_id` shows as its `d`th change, if its texts were
+    /// Whether any cached diff of permission card `card_id` exceeds [`CARD_DIFF_ROWS`]
+    /// and the user has not expanded the card to show all rows.
+    pub fn permission_diff_collapsed(&self, card_id: u64) -> bool {
+        self.permission_gate(card_id).collapsed
+    }
+
+    /// Whether any drawn line in permission card `card_id`'s cached diffs exceeds
+    /// [`crate::state::review::MAX_LINE_CHARS`] without being expanded in
+    /// `self.review.full_lines`.
+    pub fn permission_has_cut_line(&self, card_id: u64) -> bool {
+        self.permission_gate(card_id).cut_line
+    }
+
+    /// Whether any diff content of permission card `card_id` is hidden or missing from the
+    /// cache (fail closed when a matching entry has diffs without a matching cache entry).
+    pub fn permission_diff_hidden(&self, card_id: u64) -> bool {
+        self.permission_gate(card_id).hidden
+    }
+
+    /// The diff permission card `card_id` shows as its `d`th change, if its texts were
     /// kept (worked out when the request came, not each frame).
-    pub fn agent_permission_diff(
-        &self,
-        request_id: &acp::RequestId,
-        d: usize,
-    ) -> Option<Arc<PermissionDiffRows>> {
-        self.agent.permission_diffs.get(request_id)?.get(d)?.clone()
+    pub fn agent_permission_diff(&self, card_id: u64, d: usize) -> Option<Arc<PermissionDiffRows>> {
+        self.agent.permission_diffs.get(&card_id)?.get(d)?.clone()
     }
 
-    /// Work out the diffs of the permission card just added for `request_id`, and forget
+    /// Work out the diffs of the permission card just added for `card_id`, and forget
     /// those of cards no longer in the conversation.
-    fn cache_permission_diffs(&mut self, request_id: &acp::RequestId) {
+    fn cache_permission_diffs(&mut self, card_id: u64) {
         let mut live = std::collections::HashSet::new();
-        let mut rows = Vec::new();
+        let mut found = None;
         for item in &self.agent.transcript.items {
             if let TranscriptItem::Permission(p) = item {
-                live.insert(p.request_id.clone());
-                if &p.request_id == request_id {
-                    rows = p
-                        .diffs
-                        .iter()
-                        .map(|d| {
-                            let new = d.new.as_deref()?;
-                            if d.too_large() {
-                                return None;
-                            }
-                            let diff =
-                                doc_markdown::diff::diff(d.old.as_deref().unwrap_or(""), new);
-                            let items = doc_markdown::diff::display(&diff, 1);
-                            Some(Arc::new(PermissionDiffRows { diff, items }))
-                        })
-                        .collect();
+                live.insert(p.card_id);
+                if p.card_id == card_id {
+                    found = Some(
+                        p.diffs
+                            .iter()
+                            .map(|d| {
+                                let new = d.new.as_deref()?;
+                                if d.too_large() {
+                                    return None;
+                                }
+                                let diff =
+                                    doc_markdown::diff::diff(d.old.as_deref().unwrap_or(""), new);
+                                let items = doc_markdown::diff::display(&diff, 1);
+                                Some(Arc::new(PermissionDiffRows { diff, items }))
+                            })
+                            .collect(),
+                    );
                 }
             }
         }
@@ -1323,7 +1351,12 @@ impl AppState {
         self.agent
             .permission_diff_expanded
             .retain(|id| live.contains(id));
-        self.agent.permission_diffs.insert(request_id.clone(), rows);
+        self.review.full_lines.retain(|k| {
+            crate::state::review::permission_line_card_id(k).is_none_or(|id| live.contains(&id))
+        });
+        if let Some(rows) = found {
+            self.agent.permission_diffs.insert(card_id, rows);
+        }
     }
 
     /// Answer the agent's `fs/write_text_file` (now, or once the user answered a proposal).
@@ -1505,10 +1538,22 @@ mod tests {
                 acp::AgentRequest::RequestPermissionRequest(perm),
             );
         };
+        let latest_card_id = |s: &AppState| {
+            s.agent
+                .transcript
+                .items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    TranscriptItem::Permission(p) => Some(p.card_id),
+                    _ => None,
+                })
+                .unwrap()
+        };
         ask(&mut s, 1, "a\nb\n");
-        let first = acp::RequestId::Number(1);
-        s.agent_toggle_raw_input(&first);
-        let rows = s.agent_permission_diff(&first, 0).expect("worked out once");
+        let first = latest_card_id(&s);
+        s.agent_toggle_raw_input(first);
+        let rows = s.agent_permission_diff(first, 0).expect("worked out once");
         assert_eq!(rows.diff.stats(), (1, 0));
         // A notice before it shifts the cards' places, not what is open.
         s.agent.transcript.items.insert(
@@ -1519,17 +1564,16 @@ mod tests {
             },
         );
         ask(&mut s, 2, "x\n");
+        let second = latest_card_id(&s);
+        assert_ne!(first, second);
         assert!(s.agent.raw_input_open.contains(&first));
-        assert!(!s.agent.raw_input_open.contains(&acp::RequestId::Number(2)));
+        assert!(!s.agent.raw_input_open.contains(&second));
         assert!(Arc::ptr_eq(
             &rows,
-            &s.agent_permission_diff(&first, 0).unwrap()
+            &s.agent_permission_diff(first, 0).unwrap()
         ));
         assert_eq!(
-            s.agent_permission_diff(&acp::RequestId::Number(2), 0)
-                .unwrap()
-                .diff
-                .stats(),
+            s.agent_permission_diff(second, 0).unwrap().diff.stats(),
             (1, 1)
         );
     }
@@ -1768,6 +1812,57 @@ mod tests {
         assert_eq!(entries[7].added, 1);
     }
 
+    fn make_test_permission(
+        id: i64,
+        diffs: Vec<acp::ToolCallContent>,
+    ) -> acp::RequestPermissionRequest {
+        acp::RequestPermissionRequest::new(
+            "s",
+            acp::ToolCallUpdate::new(
+                format!("t{id}"),
+                acp::ToolCallUpdateFields::new().content(diffs),
+            ),
+            vec![
+                acp::PermissionOption::new(
+                    "once",
+                    "Allow once",
+                    acp::PermissionOptionKind::AllowOnce,
+                ),
+                acp::PermissionOption::new(
+                    "always",
+                    "Always allow",
+                    acp::PermissionOptionKind::AllowAlways,
+                ),
+                acp::PermissionOption::new("no", "Reject", acp::PermissionOptionKind::RejectOnce),
+            ],
+        )
+    }
+
+    fn latest_permission_card(s: &AppState) -> u64 {
+        s.agent
+            .transcript
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                TranscriptItem::Permission(p) => Some(p.card_id),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn permission_resolved_by_card(s: &AppState, card_id: u64) -> Option<String> {
+        s.agent
+            .transcript
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::Permission(p) if p.card_id == card_id => Some(p.resolved.clone()),
+                _ => None,
+            })
+            .flatten()
+    }
+
     #[test]
     fn permission_diff_over_40_rows_blocks_allow_until_expanded() {
         let mut s = AppState::with_config(
@@ -1777,51 +1872,12 @@ mod tests {
         s.persist_enabled = false;
         s.agent.handle = Some(doc_agent::AgentHandle::idle("fake"));
         let long_new: String = (1..=100).map(|i| format!("line {i}\n")).collect();
-        let make_perm = |id: i64, diffs: Vec<acp::ToolCallContent>| {
-            acp::RequestPermissionRequest::new(
-                "s",
-                acp::ToolCallUpdate::new(
-                    format!("t{id}"),
-                    acp::ToolCallUpdateFields::new().content(diffs),
-                ),
-                vec![
-                    acp::PermissionOption::new(
-                        "once",
-                        "Allow once",
-                        acp::PermissionOptionKind::AllowOnce,
-                    ),
-                    acp::PermissionOption::new(
-                        "always",
-                        "Always allow",
-                        acp::PermissionOptionKind::AllowAlways,
-                    ),
-                    acp::PermissionOption::new(
-                        "no",
-                        "Reject",
-                        acp::PermissionOptionKind::RejectOnce,
-                    ),
-                ],
-            )
-        };
-        let is_resolved = |s: &AppState, id: &acp::RequestId| {
-            s.agent
-                .transcript
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    TranscriptItem::Permission(p) if &p.request_id == id => {
-                        Some(p.resolved.clone())
-                    }
-                    _ => None,
-                })
-                .flatten()
-        };
 
         // 100-row diff on request 1: AllowOnce and AllowAlways blocked until expanded.
         let id1 = acp::RequestId::Number(1);
         s.answer_agent_request(
             id1.clone(),
-            acp::AgentRequest::RequestPermissionRequest(make_perm(
+            acp::AgentRequest::RequestPermissionRequest(make_test_permission(
                 1,
                 vec![acp::ToolCallContent::Diff(acp::Diff::new(
                     "/v/Long.md",
@@ -1829,19 +1885,20 @@ mod tests {
                 ))],
             )),
         );
-        assert!(s.agent_permission_diff(&id1, 0).unwrap().items.len() >= 100);
-        assert!(s.permission_diff_collapsed(&id1));
-        assert!(s.permission_diff_hidden(&id1));
+        let c1 = latest_permission_card(&s);
+        assert!(s.agent_permission_diff(c1, 0).unwrap().items.len() >= 100);
+        assert!(s.permission_diff_collapsed(c1));
+        assert!(s.permission_diff_hidden(c1));
         s.agent_answer_permission(&id1, "once", "Allowed once");
         s.agent_answer_permission(&id1, "always", "Always allowed");
         // Unknown option_id must also fail closed while hidden.
         s.agent_answer_permission(&id1, "unknown", "Allowed");
-        assert_eq!(is_resolved(&s, &id1), None);
+        assert_eq!(permission_resolved_by_card(&s, c1), None);
 
         // Duplicate unresolved RequestId must not overwrite the pending 100-row diff.
         s.answer_agent_request(
             id1.clone(),
-            acp::AgentRequest::RequestPermissionRequest(make_perm(
+            acp::AgentRequest::RequestPermissionRequest(make_test_permission(
                 99,
                 vec![acp::ToolCallContent::Diff(acp::Diff::new(
                     "/v/Benign.md",
@@ -1849,25 +1906,29 @@ mod tests {
                 ))],
             )),
         );
-        assert!(s.agent_permission_diff(&id1, 0).unwrap().items.len() >= 100);
-        assert!(s.permission_diff_collapsed(&id1));
+        assert_eq!(latest_permission_card(&s), c1);
+        assert!(s.agent_permission_diff(c1, 0).unwrap().items.len() >= 100);
+        assert!(s.permission_diff_collapsed(c1));
 
         // Expanding enables Allow; collapsing blocks it again.
-        s.agent_toggle_permission_diff(&id1);
-        assert!(!s.permission_diff_collapsed(&id1));
-        assert!(!s.permission_diff_hidden(&id1));
-        s.agent_toggle_permission_diff(&id1);
-        assert!(s.permission_diff_collapsed(&id1));
-        s.agent_toggle_permission_diff(&id1);
+        s.agent_toggle_permission_diff(c1);
+        assert!(!s.permission_diff_collapsed(c1));
+        assert!(!s.permission_diff_hidden(c1));
+        s.agent_toggle_permission_diff(c1);
+        assert!(s.permission_diff_collapsed(c1));
+        s.agent_toggle_permission_diff(c1);
         s.agent_answer_permission(&id1, "once", "Allowed once");
-        assert_eq!(is_resolved(&s, &id1).as_deref(), Some("Allowed once"));
+        assert_eq!(
+            permission_resolved_by_card(&s, c1).as_deref(),
+            Some("Allowed once")
+        );
 
         // Request 2: multi-diff where only the second diff exceeds 40 rows; Reject still works
         // while collapsed.
         let id2 = acp::RequestId::Number(2);
         s.answer_agent_request(
             id2.clone(),
-            acp::AgentRequest::RequestPermissionRequest(make_perm(
+            acp::AgentRequest::RequestPermissionRequest(make_test_permission(
                 2,
                 vec![
                     acp::ToolCallContent::Diff(
@@ -1877,34 +1938,50 @@ mod tests {
                 ],
             )),
         );
-        assert!(s.permission_diff_hidden(&id2));
+        let c2 = latest_permission_card(&s);
+        assert!(s.permission_diff_hidden(c2));
         s.agent_answer_permission(&id2, "once", "Allowed once");
-        assert_eq!(is_resolved(&s, &id2), None);
+        assert_eq!(permission_resolved_by_card(&s, c2), None);
         s.agent_answer_permission(&id2, "no", "Rejected");
-        assert_eq!(is_resolved(&s, &id2).as_deref(), Some("Rejected"));
+        assert_eq!(
+            permission_resolved_by_card(&s, c2).as_deref(),
+            Some("Rejected")
+        );
 
-        // Evicting request 1 from the transcript prunes permission_diff_expanded.
+        // Evicting card c1 from the transcript prunes permission_diff_expanded and its perm:
+        // full_lines keys while keeping live cards' keys.
+        let c1_line_key = crate::state::review::diff_line_key(
+            &crate::state::review::permission_diff_id(c1, 0),
+            None,
+            Some(1),
+        );
+        let c2_line_key = crate::state::review::diff_line_key(
+            &crate::state::review::permission_diff_id(c2, 0),
+            None,
+            Some(1),
+        );
+        s.review.full_lines.insert(c1_line_key.clone());
+        s.review.full_lines.insert(c2_line_key.clone());
         s.agent
             .transcript
             .items
-            .retain(|item| !matches!(item, TranscriptItem::Permission(p) if p.request_id == id1));
-        assert!(s.agent.permission_diff_expanded.contains(&id1));
-        s.cache_permission_diffs(&id2);
-        assert!(!s.agent.permission_diff_expanded.contains(&id1));
+            .retain(|item| !matches!(item, TranscriptItem::Permission(p) if p.card_id == c1));
+        assert!(s.agent.permission_diff_expanded.contains(&c1));
+        s.cache_permission_diffs(c2);
+        assert!(!s.agent.permission_diff_expanded.contains(&c1));
+        assert!(!s.review.full_lines.contains(&c1_line_key));
+        assert!(s.review.full_lines.contains(&c2_line_key));
 
         // Resetting clears permission_diff_expanded and perm: full_lines so a reused RequestId
-        // in a new conversation starts collapsed with Allow blocked.
-        s.agent.permission_diff_expanded.insert(id1.clone());
-        s.review
-            .full_lines
-            .insert(format!("perm:{id1}:0:None:Some(1)"));
+        // in a new conversation gets a fresh card_id and starts collapsed with Allow blocked.
+        s.agent.permission_diff_expanded.insert(c2);
         s.agent_reset();
         s.agent.handle = Some(doc_agent::AgentHandle::idle("fake"));
-        assert!(!s.agent.permission_diff_expanded.contains(&id1));
+        assert!(!s.agent.permission_diff_expanded.contains(&c2));
         assert!(s.review.full_lines.is_empty());
         s.answer_agent_request(
             id1.clone(),
-            acp::AgentRequest::RequestPermissionRequest(make_perm(
+            acp::AgentRequest::RequestPermissionRequest(make_test_permission(
                 1,
                 vec![acp::ToolCallContent::Diff(acp::Diff::new(
                     "/v/LongAgain.md",
@@ -1912,22 +1989,24 @@ mod tests {
                 ))],
             )),
         );
-        assert!(s.permission_diff_collapsed(&id1));
-        assert!(s.permission_diff_hidden(&id1));
+        let c3 = latest_permission_card(&s);
+        assert!(c3 > c2);
+        assert!(s.permission_diff_collapsed(c3));
+        assert!(s.permission_diff_hidden(c3));
 
         // Missing cache entry fails closed.
-        s.agent.permission_diffs.remove(&id1);
-        assert!(s.permission_diff_hidden(&id1));
+        s.agent.permission_diffs.remove(&c3);
+        assert!(s.permission_diff_hidden(c3));
 
         // Long line (> MAX_LINE_CHARS) in a small diff blocks Allow until expanded in full_lines.
         let id3 = acp::RequestId::Number(3);
         let wide = format!(
             "{}\n",
-            "x".repeat(crate::views::exact_text::MAX_LINE_CHARS + 50)
+            "x".repeat(crate::state::review::MAX_LINE_CHARS + 50)
         );
         s.answer_agent_request(
             id3.clone(),
-            acp::AgentRequest::RequestPermissionRequest(make_perm(
+            acp::AgentRequest::RequestPermissionRequest(make_test_permission(
                 3,
                 vec![acp::ToolCallContent::Diff(acp::Diff::new(
                     "/v/Wide.md",
@@ -1935,15 +2014,191 @@ mod tests {
                 ))],
             )),
         );
-        assert!(!s.permission_diff_collapsed(&id3));
-        assert!(s.permission_has_cut_line(&id3));
-        assert!(s.permission_diff_hidden(&id3));
+        let c4 = latest_permission_card(&s);
+        assert!(!s.permission_diff_collapsed(c4));
+        assert!(s.permission_has_cut_line(c4));
+        assert!(s.permission_diff_hidden(c4));
         s.agent_answer_permission(&id3, "once", "Allowed once");
-        assert_eq!(is_resolved(&s, &id3), None);
-        s.review_toggle_full_line(&format!("perm:{id3}:0:None:Some(1)"));
-        assert!(!s.permission_has_cut_line(&id3));
-        assert!(!s.permission_diff_hidden(&id3));
+        assert_eq!(permission_resolved_by_card(&s, c4), None);
+        let wide_key = crate::state::review::diff_line_key(
+            &crate::state::review::permission_diff_id(c4, 0),
+            None,
+            Some(1),
+        );
+        s.review_toggle_full_line(&wide_key);
+        assert!(!s.permission_has_cut_line(c4));
+        assert!(!s.permission_diff_hidden(c4));
         s.agent_answer_permission(&id3, "once", "Allowed once");
-        assert_eq!(is_resolved(&s, &id3).as_deref(), Some("Allowed once"));
+        assert_eq!(
+            permission_resolved_by_card(&s, c4).as_deref(),
+            Some("Allowed once")
+        );
+    }
+
+    #[test]
+    fn reusing_resolved_request_id_keeps_cards_isolated() {
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.agent.handle = Some(doc_agent::AgentHandle::idle("fake"));
+        let id = acp::RequestId::Number(1);
+        let wide = format!(
+            "{}\n",
+            "w".repeat(crate::state::review::MAX_LINE_CHARS + 40)
+        );
+        let long_new: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+
+        // Card 1 with RequestId(1) and a long line: expand and resolve it.
+        s.answer_agent_request(
+            id.clone(),
+            acp::AgentRequest::RequestPermissionRequest(make_test_permission(
+                1,
+                vec![acp::ToolCallContent::Diff(acp::Diff::new(
+                    "/v/First.md",
+                    wide,
+                ))],
+            )),
+        );
+        let c1 = latest_permission_card(&s);
+        let c1_key = crate::state::review::diff_line_key(
+            &crate::state::review::permission_diff_id(c1, 0),
+            None,
+            Some(1),
+        );
+        s.review_toggle_full_line(&c1_key);
+        s.agent_answer_permission(&id, "once", "Allowed once");
+        assert_eq!(
+            permission_resolved_by_card(&s, c1).as_deref(),
+            Some("Allowed once")
+        );
+
+        // Card 2 reuses RequestId(1) with a 100-row diff.
+        s.answer_agent_request(
+            id.clone(),
+            acp::AgentRequest::RequestPermissionRequest(make_test_permission(
+                2,
+                vec![acp::ToolCallContent::Diff(acp::Diff::new(
+                    "/v/Second.md",
+                    long_new,
+                ))],
+            )),
+        );
+        let c2 = latest_permission_card(&s);
+        assert_ne!(c1, c2);
+        // Old card retains its cached diff and full_lines key.
+        assert_eq!(s.agent_permission_diff(c1, 0).unwrap().diff.stats(), (1, 0));
+        assert!(s.review.full_lines.contains(&c1_key));
+        // Expanding the old resolved card must NOT unblock the new pending card.
+        s.agent_toggle_permission_diff(c1);
+        assert!(s.permission_diff_collapsed(c2));
+        assert!(s.permission_diff_hidden(c2));
+        s.agent_answer_permission(&id, "once", "Allowed once");
+        assert_eq!(permission_resolved_by_card(&s, c2), None);
+        // Expanding card 2 itself enables Allow for card 2.
+        s.agent_toggle_permission_diff(c2);
+        assert!(!s.permission_diff_hidden(c2));
+        s.agent_answer_permission(&id, "once", "Allowed once");
+        assert_eq!(
+            permission_resolved_by_card(&s, c2).as_deref(),
+            Some("Allowed once")
+        );
+    }
+
+    #[test]
+    fn request_id_variant_and_prefix_collisions_stay_isolated() {
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.agent.handle = Some(doc_agent::AgentHandle::idle("fake"));
+        let wide = format!(
+            "{}\n",
+            "z".repeat(crate::state::review::MAX_LINE_CHARS + 30)
+        );
+        let ids = [
+            acp::RequestId::Number(1),
+            acp::RequestId::Str("1".into()),
+            acp::RequestId::Str("1:0".into()),
+        ];
+        let mut cards = Vec::new();
+        for (idx, req_id) in ids.iter().enumerate() {
+            s.answer_agent_request(
+                req_id.clone(),
+                acp::AgentRequest::RequestPermissionRequest(make_test_permission(
+                    idx as i64 + 1,
+                    vec![acp::ToolCallContent::Diff(acp::Diff::new(
+                        format!("/v/Note{idx}.md"),
+                        wide.clone(),
+                    ))],
+                )),
+            );
+            cards.push(latest_permission_card(&s));
+        }
+        assert_ne!(cards[0], cards[1]);
+        assert_ne!(cards[1], cards[2]);
+        // Expanding the cut line on Number(1) must not affect Str("1") or Str("1:0").
+        let key0 = crate::state::review::diff_line_key(
+            &crate::state::review::permission_diff_id(cards[0], 0),
+            None,
+            Some(1),
+        );
+        s.review_toggle_full_line(&key0);
+        assert!(!s.permission_has_cut_line(cards[0]));
+        assert!(s.permission_has_cut_line(cards[1]));
+        assert!(s.permission_has_cut_line(cards[2]));
+        // Answering Str("1") or Str("1:0") with Allow must still be blocked.
+        s.agent_answer_permission(&ids[1], "once", "Allowed once");
+        s.agent_answer_permission(&ids[2], "once", "Allowed once");
+        assert_eq!(permission_resolved_by_card(&s, cards[1]), None);
+        assert_eq!(permission_resolved_by_card(&s, cards[2]), None);
+    }
+
+    #[test]
+    fn duplicate_unresolved_request_ids_fail_closed_for_allow() {
+        let mut s = AppState::with_config(
+            doc_storage::config::AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.agent.handle = Some(doc_agent::AgentHandle::idle("fake"));
+        let id = acp::RequestId::Number(7);
+        // Simulate two unresolved entries sharing the same RequestId in the transcript.
+        let c1 = s.agent.transcript.push_permission(
+            id.clone(),
+            &make_test_permission(
+                1,
+                vec![acp::ToolCallContent::Diff(acp::Diff::new(
+                    "/v/Short.md",
+                    "ok\n",
+                ))],
+            ),
+        );
+        s.cache_permission_diffs(c1);
+        let c2 = s.agent.transcript.push_permission(
+            id.clone(),
+            &make_test_permission(
+                2,
+                vec![acp::ToolCallContent::Diff(acp::Diff::new(
+                    "/v/Short2.md",
+                    "ok2\n",
+                ))],
+            ),
+        );
+        s.cache_permission_diffs(c2);
+        // Non-reject choices must fail closed while duplicate unresolved entries share RequestId.
+        s.agent_answer_permission(&id, "once", "Allowed once");
+        s.agent_answer_permission(&id, "always", "Always allowed");
+        assert_eq!(permission_resolved_by_card(&s, c1), None);
+        assert_eq!(permission_resolved_by_card(&s, c2), None);
+        // Explicit reject still resolves the first matching entry.
+        s.agent_answer_permission(&id, "no", "Rejected");
+        assert_eq!(
+            permission_resolved_by_card(&s, c1).as_deref(),
+            Some("Rejected")
+        );
+        assert_eq!(permission_resolved_by_card(&s, c2), None);
     }
 }
