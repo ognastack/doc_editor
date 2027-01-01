@@ -73,7 +73,13 @@ Key files on `cycle-state`:
   - `fire_time: "$FIRE_TIME"`
   - `model_tier: "pro"`
   - `resume_current_conversation: false`
-  - `prompt`: a self-contained note starting with `"Scheduled handoff from <your stage>:"` instructing the target stage to bootstrap `cycle-state`, read `CYCLE.md` and `stages/<target>.md`, and include your concise handoff note.
+  - `prompt`: use this exact self-contained structure (pass `--rust` to `bootstrap.sh` for `qa`; omit flags for `triage` and `product`):
+    > Scheduled handoff for ognastack/doc_editor (<target stage>) triggered by <your stage> on <UTC date>:
+    > 1. Run `gh auth status >/dev/null` and sync the state branch:
+    >    `[ -d "$HOME/cycle_state/.git" ] && (git -C "$HOME/cycle_state" fetch -q origin cycle-state && git -C "$HOME/cycle_state" reset -q --hard origin/cycle-state) || git clone -q --single-branch -b cycle-state https://github.com/ognastack/doc_editor.git "$HOME/cycle_state"`
+    > 2. Run `bash "$HOME/cycle_state/bootstrap.sh"` (add `--rust` for `qa`).
+    > 3. Read `/home/antigravity/cycle_state/CYCLE.md` and `/home/antigravity/cycle_state/stages/<target>.md`, then execute the stage end to end.
+    > 4. Context from <your stage>: <concise handoff note>
   Never re-schedule your own stage.
 - **Read-only PR reviewer subagents** (Developer & Code Review):
   Invoke a separate `self` subagent via `invoke_subagent` (`TypeName: "self"`, `Model: "inherit"`) using the exact rules in `stages/reviewer.md`, passing the PR number, focus area, and output file path in `$CYCLE_WORK`.
