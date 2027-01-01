@@ -1,0 +1,60 @@
+title = "doc_editor autonomous cycle gitleaks rules"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "google-ai-api-key"
+description = "Google / Gemini API key"
+regex = '''AIza[0-9A-Za-z_-]{35}'''
+keywords = ["AIza"]
+
+[[rules]]
+id = "anthropic-api-key"
+description = "Anthropic API key"
+regex = '''sk-ant-(?:api03|admin01)-[0-9A-Za-z_-]{20,}'''
+keywords = ["sk-ant-"]
+
+[[rules]]
+id = "openai-api-key"
+description = "OpenAI API key"
+regex = '''sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{24,}'''
+keywords = ["sk-"]
+[rules.allowlist]
+regexes = [
+  '''sk-test-[A-Za-z0-9_-]+''',
+  '''sk-proj-PLACEHOLDER''',
+  '''sk-PLACEHOLDER''',
+  '''sk-ant-PLACEHOLDER''',
+]
+
+[[rules]]
+id = "s3-compatible-secret-key"
+description = "AWS or S3-compatible secret access key assignment"
+regex = '''(?i)(?:aws_secret_access_key|s3_secret(?:_access)?_key|secret_access_key)\s*[:=]\s*["']?([A-Za-z0-9/+=]{32,})["']?'''
+secretGroup = 1
+keywords = ["secret_access_key", "s3_secret"]
+
+[[rules]]
+id = "generic-secret-env-assignment"
+description = "Potential credential assigned to *_KEY, *_TOKEN, *_SECRET, or *_PASSWORD"
+regex = '''(?i)\b[A-Z0-9_]*(?:API_KEY|ACCESS_KEY|SECRET_KEY|AUTH_TOKEN|ACCESS_TOKEN|PRIVATE_KEY|PASSWORD|SECRET)\s*[:=]\s*["']?([A-Za-z0-9_./+=-]{20,})["']?'''
+secretGroup = 1
+entropy = 3.5
+[rules.allowlist]
+regexes = [
+  '''(?i)(?:placeholder|example|dummy|fake|sample|test|changeme|redacted|your[-_])''',
+  '''^[0-9a-f]{40}$''',
+  '''^[0-9a-f]{64}$''',
+]
+
+[allowlist]
+description = "Obvious placeholders and verified synthetic test fixtures"
+regexes = [
+  '''(?i)PLACEHOLDER''',
+  '''(?i)EXAMPLE[-_]?KEY''',
+  '''(?i)DUMMY[-_]?SECRET''',
+  '''\[redacted by security review\]''',
+  '''0123456789abcdef0123456789abcdef''',
+  '''palette\.brand-2''',
+]

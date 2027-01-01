@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Blocks pushes whose new commits contain a secret.
+# Installed into repo and cycle-state clones by bootstrap.sh.
+set -u
+
+STATE="${CYCLE_STATE:-$HOME/cycle_state}"
+BIN_DIR="${CYCLE_BIN:-$HOME/.local/bin}"
+export PATH="$BIN_DIR:$PATH"
+
+CFG="$STATE/security/gitleaks.toml"
+BASE="$STATE/security/gitleaks_baseline.json"
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-push: gitleaks is missing; run bootstrap.sh first. Push blocked." >&2
+  exit 1
+fi
+
+if [ ! -f "$CFG" ]; then
+  echo "pre-push: gitleaks config missing at $CFG. Push blocked." >&2
+  exit 1
+fi
+
+base_args=()
+if [ -f "$BASE" ]; then
+  base_args=(--baseline-path "$BASE")
+fi
+
+zero="0000000000000000000000000000000000000000"
+while read -r lref lsha rref rsha; do
+  [ "${lsha:-}" = "$zero" ] && continue
+  [ -z "${lsha:-}" ] && continue
+  if [ "$rsha" = "$zero" ]; then
+    range="$lsha --not --remotes=origin"
+  else
+    range="$rsha..$lsha"
+  fi
+  if ! gitleaks git . -c "$CFG" --log-opts="$range" --redact --no-banner -l warn "${base_args[@]}"; then
+    echo "pre-push: possible secret detected in commits being pushed to $rref. Push blocked." >&2
+    echo "Remove the secret from the unpushed commits themselves (amend or rebase); never bypass this hook." >&2
+    exit 1
+  fi
+done
+exit 0
