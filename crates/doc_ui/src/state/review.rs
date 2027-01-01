@@ -42,6 +42,17 @@ pub const MAX_DRAWN_ROWS: usize = 400;
 /// Linking notes listed for a rename before showing "and N more" with a toggle to show all.
 pub const MAX_RENAME_LINKS_SHOWN: usize = 50;
 
+/// How many linking notes of a rename stay hidden behind a cap of `max` (agent instruction
+/// files are always shown and never counted as hidden).
+pub fn rename_hidden_count(links_in: &[PathBuf], max: usize) -> usize {
+    let instructions = links_in
+        .iter()
+        .filter(|n| doc_kernel::is_agent_instruction_file(n))
+        .count();
+    let others = links_in.len() - instructions;
+    others.saturating_sub(max.saturating_sub(instructions))
+}
+
 /// A file's change as the window shows it, computed once per version.
 #[derive(Debug, Clone)]
 pub struct CachedDiff {

@@ -655,7 +655,7 @@ pub fn scene_agent_ask_rename(s: &mut AppState) {
 /// no spaces), collapsed at 50 notes in the review window (capture with `--window win-1`).
 pub fn scene_agent_ask_rename_many(s: &mut AppState) {
     scene_agent_ask_rename(s);
-    if let Some(p) = s
+    let selected = if let Some(p) = s
         .proposals
         .items
         .iter_mut()
@@ -671,7 +671,15 @@ pub fn scene_agent_ask_rename_many(s: &mut AppState) {
                 _ => PathBuf::from(format!("Research/Note {i:02} — links to Renderer.md")),
             })
             .collect();
-        s.select_proposal(p.id);
+        p.because_instructions = links_in
+            .iter()
+            .any(|n| doc_kernel::is_agent_instruction_file(n));
+        Some(p.id)
+    } else {
+        None
+    };
+    if let Some(id) = selected {
+        s.select_proposal(id);
     }
     s.status_message = None;
 }

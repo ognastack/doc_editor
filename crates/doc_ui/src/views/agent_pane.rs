@@ -10,7 +10,7 @@ use rune_kit::{
 };
 
 use crate::icons;
-use crate::state::agent::CARD_DIFF_ROWS;
+use crate::state::agent::{CARD_DIFF_ROWS, is_reject_kind};
 use crate::state::agent_access::access_label;
 use crate::state::web_exposure::ExposureKey;
 use crate::state::{AgentStatus, AppState, CUSTOM_PRESET, NoteJump};
@@ -1495,12 +1495,18 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
             );
         }
     }
-    let truncated = s.permission_diff_truncated(&p.request_id);
+    let collapsed = s.permission_diff_collapsed(&p.request_id);
+    let cut_line = s.permission_has_cut_line(&p.request_id);
+    let hidden = s.permission_diff_hidden(&p.request_id);
     match &p.resolved {
         Some(label) => {
             entry = entry.child(text(label.clone()).font(k.ty.small).color(c.text_faint));
         }
-        None => entry = entry.child(permission_choices(theme, idx, p, truncated)),
+        None => {
+            entry = entry.child(permission_choices(
+                theme, idx, p, collapsed, cut_line, hidden,
+            ))
+        }
     }
     entry
 }
@@ -1536,22 +1542,23 @@ pub(crate) fn choice_resolved(kind: acp::PermissionOptionKind) -> &'static str {
     }
 }
 
-fn is_allow_kind(kind: acp::PermissionOptionKind) -> bool {
-    matches!(
-        kind,
-        acp::PermissionOptionKind::AllowOnce | acp::PermissionOptionKind::AllowAlways
-    )
-}
-
 /// The answers to a permission request: labelled by what they do, Always allow marked as
-/// lasting, and the agent's names for them below. While any diff is truncated (`truncated`),
-/// Allow choices are replaced by **Review…** so nothing is approved unseen (#119).
-fn permission_choices(theme: &EditorTheme, idx: usize, p: &PermissionEntry, truncated: bool) -> El {
+/// lasting, and the agent's names for them below. While any diff content is hidden (`hidden`),
+/// only explicit Reject choices stay enabled; collapsed diffs offer **Review…**, and cut lines
+/// prompt the user to click **Show full line** (#119).
+fn permission_choices(
+    theme: &EditorTheme,
+    idx: usize,
+    p: &PermissionEntry,
+    collapsed: bool,
+    cut_line: bool,
+    hidden: bool,
+) -> El {
     let k = &theme.kit;
     let c = &k.c;
     let mut buttons = row().w_full().gap(theme.sp(Space::S3)).flex_wrap();
     let mut always = false;
-    if truncated {
+    if collapsed {
         let request_id = p.request_id.clone();
         buttons = buttons.child(
             Button::new("Review…")
@@ -1562,9 +1569,21 @@ fn permission_choices(theme: &EditorTheme, idx: usize, p: &PermissionEntry, trun
                 .build(k)
                 .key(format!("agent-perm-{idx}-review")),
         );
+    } else if hidden {
+        let msg = if cut_line {
+            "Show every line to allow"
+        } else {
+            "Diff unavailable"
+        };
+        buttons = buttons.child(
+            text(msg)
+                .font(k.ty.small)
+                .color(c.warning.fg)
+                .key(format!("agent-perm-{idx}-hidden")),
+        );
     }
     for (i, choice) in p.choices.iter().enumerate() {
-        if truncated && is_allow_kind(choice.kind) {
+        if hidden && !is_reject_kind(choice.kind) {
             continue;
         }
         let (label, variant) = choice_label(choice.kind);
@@ -1587,7 +1606,7 @@ fn permission_choices(theme: &EditorTheme, idx: usize, p: &PermissionEntry, trun
     let names: Vec<String> = p
         .choices
         .iter()
-        .filter(|ch| !(truncated && is_allow_kind(ch.kind)))
+        .filter(|ch| !(hidden && !is_reject_kind(ch.kind)))
         .filter(|ch| !ch.name.eq_ignore_ascii_case(choice_label(ch.kind).0))
         .map(|ch| format!("“{}”", ch.name))
         .collect();
@@ -1729,7 +1748,7 @@ fn permission_diff(
                                         s.agent_toggle_permission_diff(&request_id)
                                     })
                                     .build(k)
-                                    .key(format!("agent-perm-{idx}-diff-{d}-all")),
+                                    .key(format!("agent-perm-{idx}-diff-{d}-toggle")),
                             ),
                     );
                 }
@@ -1744,12 +1763,12 @@ fn permission_diff(
                             Button::new("Show less")
                                 .variant(ButtonVariant::GhostMuted)
                                 .control_size(ControlSize::Small)
-                                .help("Show only the first 40 rows")
+                                .help(format!("Show only the first {CARD_DIFF_ROWS} rows"))
                                 .on_press(move |s: &mut AppState| {
                                     s.agent_toggle_permission_diff(&request_id)
                                 })
                                 .build(k)
-                                .key(format!("agent-perm-{idx}-diff-{d}-less")),
+                                .key(format!("agent-perm-{idx}-diff-{d}-toggle")),
                         ),
                 );
             }
@@ -1879,6 +1898,7 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
         row()
             .w_full()
             .gap(theme.sp(Space::S3))
+            .flex_wrap()
             .center_y()
             .child(proposal_buttons(s, theme, p, "agent-proposal", whole))
             .child(

@@ -565,7 +565,9 @@ impl AppState {
         self.agent_stop();
         self.agent.transcript.clear();
         self.agent.raw_input_open.clear();
+        self.agent.permission_diff_expanded.clear();
         self.agent.permission_diffs.clear();
+        self.review.full_lines.retain(|k| !k.starts_with("perm:"));
         self.agent.changes.clear();
         self.agent.log.clear();
         self.web_exposure.clear(ExposureKey::Panel);
@@ -749,23 +751,27 @@ impl AppState {
         let Some(handle) = &self.agent.handle else {
             return;
         };
-        let is_allow = self.agent.transcript.items.iter().any(|item| {
-            matches!(
-                item,
-                TranscriptItem::Permission(p)
-                    if &p.request_id == request_id
-                        && p.choices.iter().any(|c| {
-                            c.id == option_id
-                                && matches!(
-                                    c.kind,
-                                    acp::PermissionOptionKind::AllowOnce
-                                        | acp::PermissionOptionKind::AllowAlways
-                                )
-                        })
-            )
-        });
-        if is_allow && self.permission_diff_truncated(request_id) {
-            return;
+        if self.permission_diff_hidden(request_id) {
+            let is_explicit_reject =
+                self.agent
+                    .transcript
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        TranscriptItem::Permission(p)
+                            if &p.request_id == request_id && p.resolved.is_none() =>
+                        {
+                            Some(
+                                p.choices
+                                    .iter()
+                                    .any(|c| c.id == option_id && is_reject_kind(c.kind)),
+                            )
+                        }
+                        _ => None,
+                    });
+            if is_explicit_reject != Some(true) {
+                return;
+            }
         }
         if self.agent.transcript.resolve_permission(request_id, label) {
             handle.respond_permission(
@@ -995,6 +1001,23 @@ impl AppState {
                 self.respond_agent_write(id, result);
             }
             acp::AgentRequest::RequestPermissionRequest(req) => {
+                // Reject duplicate unresolved request IDs so an agent cannot shadow a pending
+                // large diff with a benign one sharing the same ID (#119).
+                if self
+                    .agent
+                    .transcript
+                    .pending_permissions()
+                    .iter()
+                    .any(|pending| pending == &id)
+                {
+                    if let Some(h) = &self.agent.handle {
+                        h.respond_permission(id, None);
+                    }
+                    return;
+                }
+                self.agent.permission_diff_expanded.remove(&id);
+                let prefix = format!("perm:{id}:");
+                self.review.full_lines.retain(|k| !k.starts_with(&prefix));
                 self.agent.transcript.push_permission(id.clone(), &req);
                 self.cache_permission_diffs(&id);
                 // The prompt is in the conversation, which the access settings would hide.
@@ -1116,6 +1139,15 @@ impl AppState {
 /// The `_meta` key of `fs/read_text_file` answers saying where the text came from.
 pub const PROVENANCE_META: &str = "docEditor/provenance";
 
+/// Whether `kind` is an explicit reject choice that stays allowed even when diff content is
+/// hidden or truncated (#119).
+pub(crate) fn is_reject_kind(kind: acp::PermissionOptionKind) -> bool {
+    matches!(
+        kind,
+        acp::PermissionOptionKind::RejectOnce | acp::PermissionOptionKind::RejectAlways
+    )
+}
+
 impl AppState {
     /// Serve the panel agent's `fs/read_text_file`: the text as it is, and in `_meta` where it
     /// came from (`{"docEditor/provenance": {"kind": "web", …}}`), worked out from the whole
@@ -1175,8 +1207,8 @@ impl AppState {
     }
 
     /// Whether any cached diff of permission card `request_id` exceeds [`CARD_DIFF_ROWS`]
-    /// and the user has not expanded the card to show it in full.
-    pub fn permission_diff_truncated(&self, request_id: &acp::RequestId) -> bool {
+    /// and the user has not expanded the card to show all rows.
+    pub fn permission_diff_collapsed(&self, request_id: &acp::RequestId) -> bool {
         if self.agent.permission_diff_expanded.contains(request_id) {
             return false;
         }
@@ -1189,6 +1221,63 @@ impl AppState {
                     .flatten()
                     .any(|r| r.items.len() > CARD_DIFF_ROWS)
             })
+    }
+
+    /// Whether any drawn line in permission card `request_id`'s cached diffs exceeds
+    /// [`crate::views::exact_text::MAX_LINE_CHARS`] without being expanded in
+    /// `self.review.full_lines`.
+    pub fn permission_has_cut_line(&self, request_id: &acp::RequestId) -> bool {
+        let Some(diffs) = self.agent.permission_diffs.get(request_id) else {
+            return false;
+        };
+        let collapsed = self.permission_diff_collapsed(request_id);
+        let max_len = crate::views::exact_text::MAX_LINE_CHARS;
+        for (d, rows) in diffs.iter().enumerate() {
+            let Some(rows) = rows else {
+                continue;
+            };
+            let shown = if collapsed {
+                rows.items.len().min(CARD_DIFF_ROWS)
+            } else {
+                rows.items.len()
+            };
+            for item in &rows.items[..shown] {
+                if let doc_markdown::diff::DisplayItem::Line(r) = item {
+                    let key = format!("perm:{request_id}:{d}:{:?}:{:?}", r.old_no, r.new_no);
+                    if !self.review.full_lines.contains(&key) && r.text.chars().count() > max_len {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether any diff content of permission card `request_id` is hidden or missing from the
+    /// cache (fail closed when a matching entry has diffs without a matching cache entry).
+    pub fn permission_diff_hidden(&self, request_id: &acp::RequestId) -> bool {
+        let entry_diffs_len = self
+            .agent
+            .transcript
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::Permission(p)
+                    if &p.request_id == request_id && p.resolved.is_none() =>
+                {
+                    Some(p.diffs.len())
+                }
+                _ => None,
+            });
+        if let Some(len) = entry_diffs_len
+            && len > 0
+        {
+            match self.agent.permission_diffs.get(request_id) {
+                Some(cached) if cached.len() == len => {}
+                _ => return true,
+            }
+        }
+        self.permission_diff_collapsed(request_id) || self.permission_has_cut_line(request_id)
     }
 
     /// The diff permission card `request_id` shows as its `d`th change, if its texts were
@@ -1741,16 +1830,34 @@ mod tests {
             )),
         );
         assert!(s.agent_permission_diff(&id1, 0).unwrap().items.len() >= 100);
-        assert!(s.permission_diff_truncated(&id1));
+        assert!(s.permission_diff_collapsed(&id1));
+        assert!(s.permission_diff_hidden(&id1));
         s.agent_answer_permission(&id1, "once", "Allowed once");
         s.agent_answer_permission(&id1, "always", "Always allowed");
+        // Unknown option_id must also fail closed while hidden.
+        s.agent_answer_permission(&id1, "unknown", "Allowed");
         assert_eq!(is_resolved(&s, &id1), None);
+
+        // Duplicate unresolved RequestId must not overwrite the pending 100-row diff.
+        s.answer_agent_request(
+            id1.clone(),
+            acp::AgentRequest::RequestPermissionRequest(make_perm(
+                99,
+                vec![acp::ToolCallContent::Diff(acp::Diff::new(
+                    "/v/Benign.md",
+                    "ok\n",
+                ))],
+            )),
+        );
+        assert!(s.agent_permission_diff(&id1, 0).unwrap().items.len() >= 100);
+        assert!(s.permission_diff_collapsed(&id1));
 
         // Expanding enables Allow; collapsing blocks it again.
         s.agent_toggle_permission_diff(&id1);
-        assert!(!s.permission_diff_truncated(&id1));
+        assert!(!s.permission_diff_collapsed(&id1));
+        assert!(!s.permission_diff_hidden(&id1));
         s.agent_toggle_permission_diff(&id1);
-        assert!(s.permission_diff_truncated(&id1));
+        assert!(s.permission_diff_collapsed(&id1));
         s.agent_toggle_permission_diff(&id1);
         s.agent_answer_permission(&id1, "once", "Allowed once");
         assert_eq!(is_resolved(&s, &id1).as_deref(), Some("Allowed once"));
@@ -1766,11 +1873,11 @@ mod tests {
                     acp::ToolCallContent::Diff(
                         acp::Diff::new("/v/Short.md", "a\nb\n").old_text("a\n".to_string()),
                     ),
-                    acp::ToolCallContent::Diff(acp::Diff::new("/v/Long2.md", long_new)),
+                    acp::ToolCallContent::Diff(acp::Diff::new("/v/Long2.md", long_new.clone())),
                 ],
             )),
         );
-        assert!(s.permission_diff_truncated(&id2));
+        assert!(s.permission_diff_hidden(&id2));
         s.agent_answer_permission(&id2, "once", "Allowed once");
         assert_eq!(is_resolved(&s, &id2), None);
         s.agent_answer_permission(&id2, "no", "Rejected");
@@ -1784,5 +1891,59 @@ mod tests {
         assert!(s.agent.permission_diff_expanded.contains(&id1));
         s.cache_permission_diffs(&id2);
         assert!(!s.agent.permission_diff_expanded.contains(&id1));
+
+        // Resetting clears permission_diff_expanded and perm: full_lines so a reused RequestId
+        // in a new conversation starts collapsed with Allow blocked.
+        s.agent.permission_diff_expanded.insert(id1.clone());
+        s.review
+            .full_lines
+            .insert(format!("perm:{id1}:0:None:Some(1)"));
+        s.agent_reset();
+        s.agent.handle = Some(doc_agent::AgentHandle::idle("fake"));
+        assert!(!s.agent.permission_diff_expanded.contains(&id1));
+        assert!(s.review.full_lines.is_empty());
+        s.answer_agent_request(
+            id1.clone(),
+            acp::AgentRequest::RequestPermissionRequest(make_perm(
+                1,
+                vec![acp::ToolCallContent::Diff(acp::Diff::new(
+                    "/v/LongAgain.md",
+                    long_new,
+                ))],
+            )),
+        );
+        assert!(s.permission_diff_collapsed(&id1));
+        assert!(s.permission_diff_hidden(&id1));
+
+        // Missing cache entry fails closed.
+        s.agent.permission_diffs.remove(&id1);
+        assert!(s.permission_diff_hidden(&id1));
+
+        // Long line (> MAX_LINE_CHARS) in a small diff blocks Allow until expanded in full_lines.
+        let id3 = acp::RequestId::Number(3);
+        let wide = format!(
+            "{}\n",
+            "x".repeat(crate::views::exact_text::MAX_LINE_CHARS + 50)
+        );
+        s.answer_agent_request(
+            id3.clone(),
+            acp::AgentRequest::RequestPermissionRequest(make_perm(
+                3,
+                vec![acp::ToolCallContent::Diff(acp::Diff::new(
+                    "/v/Wide.md",
+                    wide,
+                ))],
+            )),
+        );
+        assert!(!s.permission_diff_collapsed(&id3));
+        assert!(s.permission_has_cut_line(&id3));
+        assert!(s.permission_diff_hidden(&id3));
+        s.agent_answer_permission(&id3, "once", "Allowed once");
+        assert_eq!(is_resolved(&s, &id3), None);
+        s.review_toggle_full_line(&format!("perm:{id3}:0:None:Some(1)"));
+        assert!(!s.permission_has_cut_line(&id3));
+        assert!(!s.permission_diff_hidden(&id3));
+        s.agent_answer_permission(&id3, "once", "Allowed once");
+        assert_eq!(is_resolved(&s, &id3).as_deref(), Some("Allowed once"));
     }
 }

@@ -17,7 +17,9 @@ use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::state::AppState;
 use crate::state::proposals::{Proposal, asker_label};
-use crate::state::review::{FileStatus, MAX_DRAWN_ROWS, MAX_RENAME_LINKS_SHOWN};
+use crate::state::review::{
+    FileStatus, MAX_DRAWN_ROWS, MAX_RENAME_LINKS_SHOWN, rename_hidden_count,
+};
 use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use crate::views::exact_text::{
@@ -343,6 +345,14 @@ fn agent_instructions_label(theme: &EditorTheme) -> El {
         .color(theme.kit.c.warning.fg)
         .truncate()
         .min_w(0.0)
+        .help("This file gives instructions to agents")
+}
+
+/// Untruncated variant for `flex_wrap` rows so the badge wraps intact instead of clipping.
+fn agent_instructions_label_wrapped(theme: &EditorTheme) -> El {
+    text(crate::state::proposals::AGENT_INSTRUCTIONS)
+        .font(theme.kit.ty.small)
+        .color(theme.kit.c.warning.fg)
         .help("This file gives instructions to agents")
 }
 
@@ -1047,17 +1057,6 @@ pub(crate) fn request_words(request: &str) -> &'static str {
     }
 }
 
-/// How many linking notes of a rename stay hidden behind a cap of `max` (agent instruction
-/// files are always shown and never counted as hidden).
-pub(crate) fn rename_hidden_count(links_in: &[PathBuf], max: usize) -> usize {
-    let instructions = links_in
-        .iter()
-        .filter(|n| is_agent_instruction_file(n))
-        .count();
-    let others = links_in.len() - instructions;
-    others.saturating_sub(max.saturating_sub(instructions))
-}
-
 /// Whether every row (or linking note, for a rename) of `p` is drawn whole when rows `range`
 /// are: Apply is offered only where the whole change can be seen.
 fn shown_whole(s: &AppState, p: &Proposal, range: std::ops::Range<usize>) -> bool {
@@ -1282,7 +1281,7 @@ pub(crate) fn proposal_body(
                         .flex_wrap()
                         .center_y()
                         .child(show(note).font(k.ty.text_small).color(c.text_base))
-                        .child(agent_instructions_label(theme)),
+                        .child(agent_instructions_label_wrapped(theme)),
                 );
             }
             let most = limit.saturating_sub(instructions.len());
@@ -1352,6 +1351,10 @@ mod tests {
         s.set_asks_before_changes(true);
         assert!(s.propose_api_change_for_scene("note.rename", r#"{"note": "Old", "to": "New"}"#));
         let id = s.proposals.items[0].id;
+        match &s.proposals.items[0].shown {
+            PlannedChange::Rename { links_in, .. } => assert_eq!(links_in.len(), link_count),
+            other => panic!("expected rename proposal, got {other:?}"),
+        }
         (dir, s, id)
     }
 
@@ -1389,6 +1392,9 @@ mod tests {
 
         let (_dir60, mut s60, id60) = state_with_rename(60);
         assert!(!shown_whole(&s60, s60.proposals.get(id60).unwrap(), 0..0));
+        // Direct apply_proposal must also refuse while hidden.
+        s60.apply_proposal(id60);
+        assert!(s60.proposals.get(id60).is_some());
         s60.review_toggle_rename_links(id60);
         assert!(shown_whole(&s60, s60.proposals.get(id60).unwrap(), 0..0));
         s60.review_toggle_rename_links(id60);

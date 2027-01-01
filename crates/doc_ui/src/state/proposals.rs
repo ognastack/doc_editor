@@ -1041,6 +1041,7 @@ impl AppState {
                 self.proposals.items[i].stale = Some(message);
             }
             Ok(plan) if plan != self.proposals.items[i].shown => {
+                self.review.rename_links_expanded.remove(&id);
                 let p = &mut self.proposals.items[i];
                 p.set_shown(plan, Instant::now());
                 p.stale = None;
@@ -1048,6 +1049,16 @@ impl AppState {
                 self.set_status("The note changed since: check the change again, then apply it");
             }
             Ok(_) => {
+                if let PlannedChange::Rename { links_in, .. } = &self.proposals.items[i].shown
+                    && !self.review.rename_links_expanded.contains(&id)
+                    && crate::state::review::rename_hidden_count(
+                        links_in,
+                        crate::state::review::MAX_RENAME_LINKS_SHOWN,
+                    ) > 0
+                {
+                    self.set_status("Show all linking notes before applying this rename");
+                    return;
+                }
                 let p = self.proposals.items.remove(i);
                 self.finish_proposal(p, Outcome::Applied);
             }
