@@ -49,3 +49,8 @@ Retro trims entries older than 30 days into `digest_log_archive.md`.
 - no changes, no release: `origin/main` (`d01061e`) matches latest prerelease `v0.10.0-nightly.20270101` (0 new commits; published `2027-01-01T09:32:01Z`, Release run `53117895150` success, `main` CI run `53082600622` success).
 - Only open PR is draft `#137` (`dev/119-permission-rename-full-view`, CI `53144597809` failing; no open `Revert` PR). Existing `v0.10.0-nightly.20270101` release body left untouched (still auto-generated; no QA run dispatched).
 - Sequential full-cycle handoff: skipping Stage 8/9 (`qa`) and firing Stage 9/9 (`security`) directly as the final stage.
+
+## 2027-01-01T17:12Z security
+- Fallback redacted scan (`gitleaks` v8.30.1 unavailable; `release-assets.githubusercontent.com` and `proxy.golang.org` blocked, so `pre-push` hook skipped): 0 secret findings and 0 sensitive filenames across 518 commits (474,994 diff lines + commit messages), 160 GitHub items since `2027-01-01T12:03:10Z`, and `cycle_state`.
+- Counts: `scan.sh` `emails.txt`/`paths.txt` 0/0; full-history fallback 7 unique non-noreply email strings (0 new since `2027-01-01T12:03:10Z`) and 6 unique path prefixes (0 new).
+- Guards & watermark: 0 `--no-verify` mentions in `digest_log.md`, commits, merged PRs, or GitHub items; CI gitleaks job absent on `origin/main` and already tracked by #107 (no duplicate filed). Left `security/last_scan` at `2027-01-01T12:03:10Z` so the next `gitleaks`-capable run re-scans this window; no baseline edits. Stage 9/9 final — no trigger scheduled.
