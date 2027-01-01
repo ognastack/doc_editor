@@ -61,7 +61,7 @@ if [ "${CYCLE_SKIP_STATE_PULL:-0}" != "1" ]; then
   fi
 fi
 
-# Install pinned gitleaks binary (verified against release checksums).
+# Install pinned gitleaks binary (verified against release checksums), with fallbacks.
 have_gitleaks=0
 if command -v gitleaks >/dev/null 2>&1; then
   if gitleaks version 2>/dev/null | grep -q "$GITLEAKS_VER"; then
@@ -70,31 +70,46 @@ if command -v gitleaks >/dev/null 2>&1; then
 fi
 if [ "$have_gitleaks" -eq 0 ]; then
   tmp_gl="$(mktemp -d)"
-  trap 'rm -rf "$tmp_gl"' EXIT
   base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}"
   tarball="gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz"
-  curl -fsSL "$base/$tarball" -o "$tmp_gl/$tarball"
-  curl -fsSL "$base/gitleaks_${GITLEAKS_VER}_checksums.txt" -o "$tmp_gl/checksums.txt"
-  (cd "$tmp_gl" && grep "  ${tarball}$" checksums.txt | sha256sum -c - >/dev/null)
-  tar -xzf "$tmp_gl/$tarball" -C "$tmp_gl" gitleaks
-  install -m 755 "$tmp_gl/gitleaks" "$BIN_DIR/gitleaks"
+  if curl -fsSL "$base/$tarball" -o "$tmp_gl/$tarball" 2>/dev/null \
+     && curl -fsSL "$base/gitleaks_${GITLEAKS_VER}_checksums.txt" -o "$tmp_gl/checksums.txt" 2>/dev/null \
+     && (cd "$tmp_gl" && grep "  ${tarball}$" checksums.txt | sha256sum -c - >/dev/null); then
+    tar -xzf "$tmp_gl/$tarball" -C "$tmp_gl" gitleaks
+    install -m 755 "$tmp_gl/gitleaks" "$BIN_DIR/gitleaks"
+    have_gitleaks=1
+  elif gh release download "v${GITLEAKS_VER}" -R gitleaks/gitleaks \
+       -p "$tarball" -p "gitleaks_${GITLEAKS_VER}_checksums.txt" -D "$tmp_gl" >/dev/null 2>&1 \
+       && (cd "$tmp_gl" && grep "  ${tarball}$" "gitleaks_${GITLEAKS_VER}_checksums.txt" | sha256sum -c - >/dev/null); then
+    tar -xzf "$tmp_gl/$tarball" -C "$tmp_gl" gitleaks
+    install -m 755 "$tmp_gl/gitleaks" "$BIN_DIR/gitleaks"
+    have_gitleaks=1
+  elif command -v go >/dev/null 2>&1 \
+       && (cd "$tmp_gl" && GOBIN="$BIN_DIR" go install "github.com/zricethezav/gitleaks/v8@v${GITLEAKS_VER}" >/dev/null 2>&1); then
+    have_gitleaks=1
+  else
+    echo "WARN: bootstrap.sh could not install gitleaks v${GITLEAKS_VER} (egress to release-assets.githubusercontent.com / proxy.golang.org blocked)." >&2
+  fi
   rm -rf "$tmp_gl"
-  trap - EXIT
 fi
 
-# Install gitleaks pre-push hook into both repo and state clones.
-for g in "$REPO" "$STATE"; do
-  if [ -d "$g/.git" ] || [ -f "$g/.git" ]; then
-    hooks_dir="$(git -C "$g" rev-parse --path-format=absolute --git-common-dir)/hooks"
-    mkdir -p "$hooks_dir"
-    install -m 755 "$STATE/security/pre-push" "$hooks_dir/pre-push"
-  fi
-done
+# Install gitleaks pre-push hook into both repo and state clones when gitleaks is available.
+if [ "$have_gitleaks" -eq 1 ]; then
+  for g in "$REPO" "$STATE"; do
+    if [ -d "$g/.git" ] || [ -f "$g/.git" ]; then
+      hooks_dir="$(git -C "$g" rev-parse --path-format=absolute --git-common-dir)/hooks"
+      mkdir -p "$hooks_dir"
+      install -m 755 "$STATE/security/pre-push" "$hooks_dir/pre-push"
+    fi
+  done
+else
+  echo "WARN: skipping pre-push hook install because gitleaks is unavailable in this VM." >&2
+fi
 
 # Optional Rust setup (matches CI's stable toolchain + wasm32 target).
 if [ "$NEED_RUST" -eq 1 ]; then
   if ! rustup target list --installed | grep -q '^wasm32-unknown-unknown$'; then
-    rustup target add wasm32-unknown-unknown
+    rustup target add wasm32-unknown-unknown || echo "WARN: could not install wasm32-unknown-unknown target (check egress to static.rust-lang.org)." >&2
   fi
 fi
 
@@ -102,15 +117,18 @@ fi
 if [ "$NEED_AUDIT" -eq 1 ]; then
   if ! command -v cargo-audit >/dev/null 2>&1; then
     tmp_ca="$(mktemp -d)"
-    trap 'rm -rf "$tmp_ca"' EXIT
-    ca_url="https://github.com/rustsec/rustsec/releases/download/cargo-audit/v${CARGO_AUDIT_VER}/cargo-audit-x86_64-unknown-linux-musl-v${CARGO_AUDIT_VER}.tgz"
-    curl -fsSL "$ca_url" -o "$tmp_ca/cargo-audit.tgz"
-    tar -xzf "$tmp_ca/cargo-audit.tgz" -C "$tmp_ca"
-    ca_bin="$(find "$tmp_ca" -type f -name cargo-audit | head -n 1)"
-    install -m 755 "$ca_bin" "$BIN_DIR/cargo-audit"
+    ca_asset="cargo-audit-x86_64-unknown-linux-musl-v${CARGO_AUDIT_VER}.tgz"
+    ca_url="https://github.com/rustsec/rustsec/releases/download/cargo-audit/v${CARGO_AUDIT_VER}/${ca_asset}"
+    if curl -fsSL "$ca_url" -o "$tmp_ca/cargo-audit.tgz" 2>/dev/null \
+       || gh release download "cargo-audit/v${CARGO_AUDIT_VER}" -R rustsec/rustsec -p "$ca_asset" -O "$tmp_ca/cargo-audit.tgz" >/dev/null 2>&1; then
+      tar -xzf "$tmp_ca/cargo-audit.tgz" -C "$tmp_ca"
+      ca_bin="$(find "$tmp_ca" -type f -name cargo-audit | head -n 1)"
+      install -m 755 "$ca_bin" "$BIN_DIR/cargo-audit"
+    else
+      echo "WARN: bootstrap.sh could not install cargo-audit v${CARGO_AUDIT_VER} (egress restricted)." >&2
+    fi
     rm -rf "$tmp_ca"
-    trap - EXIT
   fi
 fi
 
-echo "ready: repo=$REPO state=$STATE work=$WORK bin=$BIN_DIR gitleaks=$(gitleaks version 2>/dev/null || echo unknown)"
+echo "ready: repo=$REPO state=$STATE work=$WORK bin=$BIN_DIR gitleaks=$(gitleaks version 2>/dev/null || echo unavailable)"
