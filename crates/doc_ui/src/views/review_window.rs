@@ -957,7 +957,7 @@ fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
                     proposal_title(theme, p)
                         .font(k.ty.ui_medium)
                         .color(c.text_base)
-                        .truncate()
+                        .wrap_anywhere()
                         .min_w(0.0),
                 )
                 .child(
@@ -1216,7 +1216,13 @@ pub(crate) fn proposal_body(
             ))
         }
         PlannedChange::Rename { from, to, links_in } => {
-            let show = |p: &Path| exact_text(theme, &p.to_string_lossy(), true);
+            // Both paths in full, broken inside long names if need be: Apply is offered (#101).
+            let show = |p: &Path| {
+                exact_text(theme, &p.to_string_lossy(), true)
+                    .wrap_anywhere()
+                    .shrink()
+                    .min_w(0.0)
+            };
             let mut out = col()
                 .w_full()
                 .px(theme.sp(Space::S7))
@@ -1224,6 +1230,7 @@ pub(crate) fn proposal_body(
                 .gap(theme.sp(Space::S2))
                 .child(
                     row()
+                        .w_full()
                         .gap(theme.sp(Space::S3))
                         .flex_wrap()
                         .child(show(from).font(k.ty.mono).color(c.text_base))

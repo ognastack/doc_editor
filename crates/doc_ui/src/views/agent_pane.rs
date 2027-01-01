@@ -1422,7 +1422,7 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
             revealed_text(theme, markers_in(&p.title))
                 .font(k.ty.text_small)
                 .color(c.text_base)
-                .wrap(),
+                .wrap_anywhere(),
         );
     if p.kind.is_some_and(bypasses_settings) && p.resolved.is_none() {
         entry = entry.child(
@@ -1455,7 +1455,7 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
                 exact_text(theme, &s.agent_display_path(loc), true)
                     .font(k.ty.mono)
                     .color(c.text_muted)
-                    .truncate()
+                    .wrap_anywhere()
                     .min_w(0.0),
             );
         }
@@ -1492,7 +1492,7 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
                         revealed_text(theme, markers_in(raw))
                             .font(k.ty.mono)
                             .color(c.text_muted)
-                            .wrap(),
+                            .wrap_anywhere(),
                     ),
             );
         }
