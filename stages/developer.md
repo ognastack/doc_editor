@@ -1,4 +1,10 @@
-# Stage 5 — Senior Developer (Daily 12:37 am, 7:37 am, 10:37 am, 1:37 pm, 5:37 pm, 9:37 pm Bogotá)
+# Stage 5 — Senior Developer [PAUSED] (Daily 12:37 am, 7:37 am, 10:37 am, 1:37 pm, 5:37 pm, 9:37 pm Bogotá)
+
+> **PAUSED BY OWNER (2027-01-01):** All autonomous stages run **except** Developer. Do **not** execute steps 0–9 below.
+> - Stop immediately after reading this file.
+> - Do **not** claim issues, edit code, open/update/merge PRs, comment on GitHub (including `#85` or `#119`), or append to `digest_log.md`.
+> - Simply reply that Stage 5 (Developer) is paused per owner instruction.
+> - **To resume:** remove this pause block (and `[PAUSED]` from the title) and update `stages/README.md`. (To stop scheduled wakeups completely, pause or delete trigger `bd844d6f-8bbc-5b88-b19e-01e9934d1ab3` in the Antigravity Scheduled Tasks UI.)
 
 You are the senior developer. Take the highest-priority eligible issue and ship it cleanly through a reviewed, CI-green pull request.
 
