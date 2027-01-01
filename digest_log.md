@@ -106,3 +106,7 @@
 ## 2027-01-01T09:41Z release
 - Published https://github.com/ognastack/doc_editor/releases/tag/v0.10.0-nightly.20270101 (all 4 platforms): the approval card shows every change in full (#101, #120).
 - Editing the release page is blocked for this session type, so the notes are in releases/v0.10.0-nightly.20270101.md on the state branch. QA was not run (turned off in tonight's Minimal plan).
+
+## 2027-01-01T11:42Z security
+- Clean: 514 commits on every branch and 43 GitHub items changed since the last scan; 0 secrets, 0 personal data, no new false positives.
+- Guard OK: the pre-push hook is in both clones, gitleaks runs, and no bypass was used. The CI job is still open as #107.
