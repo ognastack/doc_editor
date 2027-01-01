@@ -17,7 +17,9 @@ use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::state::AppState;
 use crate::state::proposals::{Proposal, asker_label};
-use crate::state::review::{FileStatus, MAX_DRAWN_ROWS};
+use crate::state::review::{
+    FileStatus, MAX_DRAWN_ROWS, MAX_RENAME_LINKS_SHOWN, rename_hidden_count,
+};
 use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use crate::views::exact_text::{
@@ -335,15 +337,28 @@ fn proposal_list_item(theme: &EditorTheme, p: &Proposal, selected: bool) -> El {
     k.interactive(item)
 }
 
+fn agent_instructions_badge(theme: &EditorTheme, truncate: bool) -> El {
+    let label = text(crate::state::proposals::AGENT_INSTRUCTIONS)
+        .font(theme.kit.ty.small)
+        .color(theme.kit.c.warning.fg)
+        .min_w(0.0)
+        .help("This file gives instructions to agents");
+    if truncate {
+        label.truncate()
+    } else {
+        label.wrap()
+    }
+}
+
 /// "Agent instructions", on a line of its own in a list row or beside a path: the file gives
 /// instructions to agents.
 fn agent_instructions_label(theme: &EditorTheme) -> El {
-    text(crate::state::proposals::AGENT_INSTRUCTIONS)
-        .font(theme.kit.ty.small)
-        .color(theme.kit.c.warning.fg)
-        .truncate()
-        .min_w(0.0)
-        .help("This file gives instructions to agents")
+    agent_instructions_badge(theme, true)
+}
+
+/// Wrapped variant for `flex_wrap` rows so the badge wraps intact instead of clipping.
+fn agent_instructions_label_wrapped(theme: &EditorTheme) -> El {
+    agent_instructions_badge(theme, false)
 }
 
 /// A proposal's one-line title (as it is: draw it with [`exact_text`], which shows its
@@ -827,7 +842,7 @@ pub(crate) struct DiffLines<'a> {
 
 impl DiffLines<'_> {
     fn key(&self, r: &DiffRow) -> String {
-        format!("{}:{:?}:{:?}", self.id, r.old_no, r.new_no)
+        crate::state::review::diff_line_key(&self.id, r.old_no, r.new_no)
     }
 }
 
@@ -1047,11 +1062,14 @@ pub(crate) fn request_words(request: &str) -> &'static str {
     }
 }
 
-/// Whether every row of `p` is drawn whole when rows `range` are: Apply is offered only
-/// where the whole change can be seen.
+/// Whether every row (or linking note, for a rename) of `p` is drawn whole when rows `range`
+/// are: Apply is offered only where the whole change can be seen.
 fn shown_whole(s: &AppState, p: &Proposal, range: std::ops::Range<usize>) -> bool {
     match &p.shown {
-        PlannedChange::Rename { .. } => true,
+        PlannedChange::Rename { links_in, .. } => {
+            s.review.rename_links_expanded.contains(&p.id)
+                || rename_hidden_count(links_in, MAX_RENAME_LINKS_SHOWN) == 0
+        }
         PlannedChange::Write { .. } => {
             let lines = proposal_lines(s, p);
             range.start == 0
@@ -1081,9 +1099,9 @@ fn proposal_lines<'a>(s: &'a AppState, p: &Proposal) -> DiffLines<'a> {
 }
 
 /// Apply and Reject (only Reject when the change no longer fits the note). Where the change
-/// isn't all on screen (`whole` is false: a card, a long diff, a cut line), Apply is
-/// replaced by a word saying where to see all of it. Apply waits a moment after the change
-/// was worked out anew, and its press names the change it was pressed on.
+/// isn't all on screen (`whole` is false: a card, a long diff, a cut line, hidden rename
+/// links), Apply is replaced by a word saying where to see all of it. Apply waits a moment
+/// after the change was worked out anew, and its press names the change it was pressed on.
 pub(crate) fn proposal_buttons(
     s: &AppState,
     theme: &EditorTheme,
@@ -1094,11 +1112,7 @@ pub(crate) fn proposal_buttons(
     let k = &theme.kit;
     let id = p.id;
     let mut buttons = row().gap(theme.sp(Space::S2)).center_y();
-    let whole = in_window
-        && match &p.shown {
-            PlannedChange::Rename { .. } => true,
-            PlannedChange::Write { .. } => shown_whole(s, p, 0..p.items.len()),
-        };
+    let whole = in_window && shown_whole(s, p, 0..p.items.len());
     if p.stale.is_none() {
         if whole {
             let revision = p.revision;
@@ -1118,8 +1132,12 @@ pub(crate) fn proposal_buttons(
                     .key(format!("{key}-apply-{id}")),
             );
         } else if in_window {
+            let label = match &p.shown {
+                PlannedChange::Rename { .. } => "Show all notes to apply",
+                PlannedChange::Write { .. } => "Show every line to apply",
+            };
             buttons = buttons.child(
-                text("Show every line to apply")
+                text(label)
                     .font(k.ty.small)
                     .color(k.c.warning.fg)
                     .key(format!("{key}-apply-hidden-{id}")),
@@ -1247,11 +1265,13 @@ pub(crate) fn proposal_body(
                     .color(c.text_muted)
                     .pt(theme.sp(Space::S2)),
                 );
-            // A rename has no diff rows: `range` empty means as many as fit (50).
-            let most = if range.is_empty() {
-                50
+            // A rename has no diff rows; `shown_whole` checks `MAX_RENAME_LINKS_SHOWN`.
+            debug_assert!(range.is_empty(), "rename proposals have no diff rows");
+            let expanded = s.review.rename_links_expanded.contains(&p.id);
+            let limit = if expanded {
+                links_in.len()
             } else {
-                (range.end - range.start).min(50)
+                MAX_RENAME_LINKS_SHOWN
             };
             // Agent instruction files come first, marked, and are never cut off.
             let (instructions, others): (Vec<&PathBuf>, Vec<&PathBuf>) =
@@ -1261,36 +1281,126 @@ pub(crate) fn proposal_body(
                     row()
                         .w_full()
                         .gap(theme.sp(Space::S3))
+                        .flex_wrap()
+                        .center_y()
+                        .child(show(note).font(k.ty.text_small).color(c.text_base))
+                        .child(agent_instructions_label_wrapped(theme)),
+                );
+            }
+            let most = limit.saturating_sub(instructions.len());
+            for note in others.iter().take(most) {
+                out = out.child(show(note).font(k.ty.text_small).color(c.text_muted));
+            }
+            let id = p.id;
+            if others.len() > most {
+                let remaining = others.len() - most;
+                let total = links_in.len();
+                out = out.child(
+                    row()
+                        .w_full()
+                        .gap(theme.sp(Space::S3))
+                        .flex_wrap()
                         .center_y()
                         .child(
-                            show(note)
-                                .font(k.ty.text_small)
-                                .color(c.text_base)
-                                .truncate()
-                                .shrink()
-                                .min_w(0.0),
+                            text(format!("… and {remaining} more"))
+                                .font(k.ty.small)
+                                .color(c.text_faint),
                         )
-                        .child(agent_instructions_label(theme)),
+                        .child(
+                            Button::new(format!("Show all {total} notes"))
+                                .variant(ButtonVariant::GhostMuted)
+                                .control_size(ControlSize::Small)
+                                .help("List every note whose links would be updated")
+                                .on_press(move |s: &mut AppState| s.review_toggle_rename_links(id))
+                                .build(k)
+                                .key(format!("{key}-links-toggle")),
+                        ),
                 );
-            }
-            let most = most.saturating_sub(instructions.len());
-            for note in others.iter().take(most) {
+            } else if expanded && rename_hidden_count(links_in, MAX_RENAME_LINKS_SHOWN) > 0 {
                 out = out.child(
-                    show(note)
-                        .font(k.ty.text_small)
-                        .color(c.text_muted)
-                        .truncate()
-                        .min_w(0.0),
-                );
-            }
-            if others.len() > most {
-                out = out.child(
-                    text(format!("… and {} more", others.len() - most))
-                        .font(k.ty.small)
-                        .color(c.text_faint),
+                    row().w_full().child(
+                        Button::new("Show fewer notes")
+                            .variant(ButtonVariant::GhostMuted)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |s: &mut AppState| s.review_toggle_rename_links(id))
+                            .build(k)
+                            .key(format!("{key}-links-toggle")),
+                    ),
                 );
             }
             out
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use doc_storage::config::{ApiAccess, AppConfig};
+
+    fn state_with_rename(link_count: usize) -> (tempfile::TempDir, AppState, u64) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Old.md"), "# Old\n").unwrap();
+        for i in 1..=link_count {
+            std::fs::write(dir.path().join(format!("N{i}.md")), "See [[Old]].\n").unwrap();
+        }
+        let mut s = AppState::with_config(
+            AppConfig::default(),
+            Box::new(doc_kernel::NoopPluginRuntime),
+        );
+        s.persist_enabled = false;
+        s.open_vault_path(dir.path().to_path_buf());
+        s.set_api_access(ApiAccess::ReadWrite);
+        s.set_asks_before_changes(true);
+        assert!(s.propose_api_change_for_scene("note.rename", r#"{"note": "Old", "to": "New"}"#));
+        let id = s.proposals.items[0].id;
+        match &s.proposals.items[0].shown {
+            PlannedChange::Rename { links_in, .. } => assert_eq!(links_in.len(), link_count),
+            other => panic!("expected rename proposal, got {other:?}"),
+        }
+        (dir, s, id)
+    }
+
+    #[test]
+    fn rename_hidden_count_respects_instruction_files() {
+        let regular = |n: usize| -> Vec<PathBuf> {
+            (1..=n)
+                .map(|i| PathBuf::from(format!("Note-{i}.md")))
+                .collect()
+        };
+        assert_eq!(rename_hidden_count(&[], 50), 0);
+        assert_eq!(rename_hidden_count(&regular(50), 50), 0);
+        assert_eq!(rename_hidden_count(&regular(60), 50), 10);
+
+        let mut mixed = vec![
+            PathBuf::from("AGENTS.md"),
+            PathBuf::from("CLAUDE.md"),
+            PathBuf::from("GEMINI.md"),
+        ];
+        mixed.extend(regular(57));
+        assert_eq!(rename_hidden_count(&mixed, 50), 10);
+
+        let mut many_instructions: Vec<PathBuf> = (1..=55)
+            .map(|i| PathBuf::from(format!("dir-{i}/AGENTS.md")))
+            .collect();
+        assert_eq!(rename_hidden_count(&many_instructions, 50), 0);
+        many_instructions.extend(regular(5));
+        assert_eq!(rename_hidden_count(&many_instructions, 50), 5);
+    }
+
+    #[test]
+    fn rename_over_50_links_is_not_whole_until_expanded() {
+        let (_dir50, s50, id50) = state_with_rename(50);
+        assert!(shown_whole(&s50, s50.proposals.get(id50).unwrap(), 0..0));
+
+        let (_dir60, mut s60, id60) = state_with_rename(60);
+        assert!(!shown_whole(&s60, s60.proposals.get(id60).unwrap(), 0..0));
+        // Direct apply_proposal must also refuse while hidden.
+        s60.apply_proposal(id60);
+        assert!(s60.proposals.get(id60).is_some());
+        s60.review_toggle_rename_links(id60);
+        assert!(shown_whole(&s60, s60.proposals.get(id60).unwrap(), 0..0));
+        s60.review_toggle_rename_links(id60);
+        assert!(!shown_whole(&s60, s60.proposals.get(id60).unwrap(), 0..0));
     }
 }

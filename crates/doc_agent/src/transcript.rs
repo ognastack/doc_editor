@@ -77,6 +77,8 @@ impl PermissionDiff {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PermissionEntry {
+    /// Unique per-card identifier in this transcript (monotonic, never reused).
+    pub card_id: u64,
     pub request_id: acp::RequestId,
     /// The tool's title, cleaned of control and direction-changing characters.
     pub title: String,
@@ -110,6 +112,8 @@ pub struct Transcript {
     pub items: Vec<TranscriptItem>,
     /// Values never shown: what the agent's tools were started with ([`Transcript::add_secret`]).
     secrets: Vec<String>,
+    /// Monotonic counter for [`PermissionEntry::card_id`]; kept across [`Transcript::clear`].
+    next_permission_id: u64,
 }
 
 /// Most secrets a transcript keeps (the latest).
@@ -563,12 +567,14 @@ impl Transcript {
         });
     }
 
-    /// Show a permission request as an actionable card.
+    /// Show a permission request as an actionable card, returning its unique [`PermissionEntry::card_id`].
     pub fn push_permission(
         &mut self,
         request_id: acp::RequestId,
         req: &acp::RequestPermissionRequest,
-    ) {
+    ) -> u64 {
+        self.next_permission_id += 1;
+        let card_id = self.next_permission_id;
         let tool_id = req.tool_call.tool_call_id.to_string();
         let fields = &req.tool_call.fields;
         // What the request leaves out, the tool call it is about may have said already.
@@ -619,6 +625,7 @@ impl Transcript {
             })
             .collect();
         self.items.push(TranscriptItem::Permission(PermissionEntry {
+            card_id,
             request_id,
             title,
             kind,
@@ -630,6 +637,7 @@ impl Transcript {
         }));
         self.scrub_changed(None, None);
         self.trim();
+        card_id
     }
 
     /// Mark a permission request answered. Returns `false` if it was unknown or already answered.
@@ -903,11 +911,16 @@ mod tests {
             ],
         );
         let id = acp::RequestId::Number(7);
-        tr.push_permission(id.clone(), &req);
+        let c1 = tr.push_permission(id.clone(), &req);
         assert_eq!(tr.pending_permissions(), vec![id.clone()]);
         assert!(tr.resolve_permission(&id, "Allowed"));
         assert!(!tr.resolve_permission(&id, "Again"));
         assert!(tr.pending_permissions().is_empty());
+        let c2 = tr.push_permission(id.clone(), &req);
+        assert!(c2 > c1);
+        tr.clear();
+        let c3 = tr.push_permission(id, &req);
+        assert!(c3 > c2);
     }
 
     #[test]

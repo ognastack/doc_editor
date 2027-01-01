@@ -35,9 +35,47 @@ use doc_markdown::diff::{
 use super::AppState;
 use crate::windows::{WindowContent, WindowEvent};
 
+/// Most characters of a diff line drawn unless the user asks for the whole line.
+pub const MAX_LINE_CHARS: usize = 400;
+
+/// Prefix for `ReviewWindow::full_lines` keys belonging to agent permission-card diffs.
+pub(crate) const PERM_LINE_PREFIX: &str = "perm:";
+
+/// Stable diff identifier for permission card `card_id` and its `diff_index`th diff.
+pub(crate) fn permission_diff_id(card_id: u64, diff_index: usize) -> String {
+    format!("{PERM_LINE_PREFIX}{card_id}:{diff_index}")
+}
+
+/// Stable `ReviewWindow::full_lines` key for one diff row under `diff_id`.
+pub(crate) fn diff_line_key(diff_id: &str, old_no: Option<usize>, new_no: Option<usize>) -> String {
+    format!("{diff_id}:{old_no:?}:{new_no:?}")
+}
+
+/// Extract the permission `card_id` from a `ReviewWindow::full_lines` key, if it belongs to a
+/// permission-card diff.
+pub(crate) fn permission_line_card_id(key: &str) -> Option<u64> {
+    let rest = key.strip_prefix(PERM_LINE_PREFIX)?;
+    let (card, _) = rest.split_once(':')?;
+    card.parse().ok()
+}
+
 /// Rows of a file's diff drawn at once; a longer diff is drawn in windows of this many
 /// around the selected part (with "Show earlier" / "Show later").
 pub const MAX_DRAWN_ROWS: usize = 400;
+
+/// Linking notes listed for a rename before showing "and N more" with a toggle to show all.
+pub const MAX_RENAME_LINKS_SHOWN: usize = 50;
+
+/// How many linking notes of a rename stay hidden behind a cap of `max` (agent instruction
+/// files are always shown and never counted as hidden).
+pub fn rename_hidden_count(links_in: &[PathBuf], max: usize) -> usize {
+    let instructions = links_in
+        .iter()
+        .filter(|n| doc_kernel::is_agent_instruction_file(n))
+        .count();
+    let others = links_in.len() - instructions;
+    others.saturating_sub(max.saturating_sub(instructions))
+}
 
 /// A file's change as the window shows it, computed once per version.
 #[derive(Debug, Clone)]
@@ -93,6 +131,9 @@ pub struct ReviewWindow {
     pub proposal_first_row: usize,
     /// Long diff lines shown in full, by row key (every diff view shares these).
     pub full_lines: HashSet<String>,
+    /// Rename proposals (by id) whose linking-note list is expanded past
+    /// [`MAX_RENAME_LINKS_SHOWN`].
+    pub rename_links_expanded: HashSet<u64>,
     /// The selected file's text stamp when its Undone marks were last checked.
     checked: Option<(PathBuf, TextStamp)>,
 }
@@ -417,6 +458,14 @@ impl AppState {
     pub fn review_toggle_full_line(&mut self, key: &str) {
         if !self.review.full_lines.remove(key) {
             self.review.full_lines.insert(key.to_owned());
+        }
+    }
+
+    /// Show all linking notes of rename proposal `id`, or collapse back to
+    /// [`MAX_RENAME_LINKS_SHOWN`].
+    pub fn review_toggle_rename_links(&mut self, id: u64) {
+        if !self.review.rename_links_expanded.remove(&id) {
+            self.review.rename_links_expanded.insert(id);
         }
     }
 
@@ -1188,5 +1237,24 @@ mod tests {
         s.agent_keep_changes();
         let kept = s.kernel.activity.load_current().entries.pop().unwrap();
         assert_eq!((kept.added, kept.removed), (2, 2));
+    }
+
+    #[test]
+    fn rename_links_expanded_toggles_and_is_pruned_on_finish() {
+        let (_dir, mut s) = state_with(&[("Plan.md", BEFORE)]);
+        s.set_api_access(doc_storage::config::ApiAccess::ReadWrite);
+        s.set_asks_before_changes(true);
+        assert!(
+            s.propose_api_change_for_scene("note.rename", r#"{"note": "Plan", "to": "Plan2"}"#)
+        );
+        let id = s.proposals.items[0].id;
+        s.review_toggle_rename_links(id);
+        assert!(s.review.rename_links_expanded.contains(&id));
+        s.review_toggle_rename_links(id);
+        assert!(!s.review.rename_links_expanded.contains(&id));
+        s.review_toggle_rename_links(id);
+        assert!(s.review.rename_links_expanded.contains(&id));
+        s.reject_proposal(id);
+        assert!(!s.review.rename_links_expanded.contains(&id));
     }
 }

@@ -8,8 +8,7 @@ use rune::{El, Span, text};
 
 use crate::theme::EditorTheme;
 
-/// Most characters of a diff line drawn unless the user asks for the whole line.
-pub const MAX_LINE_CHARS: usize = 400;
+pub use crate::state::review::MAX_LINE_CHARS;
 /// How many characters before the first difference a cut line still shows.
 const LEAD_CHARS: usize = 120;
 
