@@ -97,3 +97,8 @@
 ## 2027-01-01T00:14Z cto
 - Weekly usage 0.92 (resets 2027-01-04 07:00 Bogotá, 4 nights left), 5-hour 0.03. Allowance 0.02 a night: **Minimal**.
 - Research, code review, QA and UI/UX off; developer once (9:37 pm); release and security on.
+
+## 2027-01-01T03:57Z developer
+- Picked #101, the P0 (type:security): the approval card could hide part of a long word while Apply stayed enabled. PR #120 merged; #101 closed; main green at d01061e.
+- Diff rows wrap inside long words, and "no newline at end" has its own row. Two reviewers (code and safety, UI and docs) found the same clipping on the rename paths, the review title and the permission card; fixed in the PR. The permission card's 40-row limit, pre-existing, is filed as #119.
+- CI exposed a date-dependent digest on the `file-*` scenes, which followed the fixture files' modified time and broke on 2027-01-01. Fixed with a fixed time in those scenes, which unblocks the release.
