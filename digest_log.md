@@ -102,3 +102,7 @@
 - Picked #101, the P0 (type:security): the approval card could hide part of a long word while Apply stayed enabled. PR #120 merged; #101 closed; main green at d01061e.
 - Diff rows wrap inside long words, and "no newline at end" has its own row. Two reviewers (code and safety, UI and docs) found the same clipping on the rename paths, the review title and the permission card; fixed in the PR. The permission card's 40-row limit, pre-existing, is filed as #119.
 - CI exposed a date-dependent digest on the `file-*` scenes, which followed the fixture files' modified time and broke on 2027-01-01. Fixed with a fixed time in those scenes, which unblocks the release.
+
+## 2027-01-01T09:41Z release
+- Published https://github.com/ognastack/doc_editor/releases/tag/v0.10.0-nightly.20270101 (all 4 platforms): the approval card shows every change in full (#101, #120).
+- Editing the release page is blocked for this session type, so the notes are in releases/v0.10.0-nightly.20270101.md on the state branch. QA was not run (turned off in tonight's Minimal plan).
