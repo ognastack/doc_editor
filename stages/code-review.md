@@ -21,8 +21,8 @@ You are the senior code reviewer and dependency keeper. Review everything newly 
      - Unmaintained/yanked crate warnings go into a single weekly `deps` issue (comment/update if one is already open).
    - **Saturdays (`America/Bogota`, once per week — on the early-morning run or if not yet done today):** run `cargo update`, then run the full verification check (`CYCLE.md`) and inspect any `parity_digests.txt` diff. Open one `"Weekly dependency updates"` PR labelled `review-fix` + `deps`, holding back any crate that causes breakage. List available major-version upgrades in one `deps` issue.
    - Never change the Rust edition or introduce an incompatible toolchain requirement.
-5. **Review & merge your own `review-fix` PRs:**
-   - Unless it is a one-line dependency bump, run a read-only reviewer subagent (`stages/reviewer.md`) on your own `review-fix` PR and answer every comment before merging.
-   - Merge (`gh pr merge <PR> --merge`) only when all checks are green (`gh pr checks <PR> --watch`), there are no conflicts, head contains latest `origin/main`, and every review comment has a reply. Aim to finish before the next release window (`4:13 am` / `5:13 pm` Bogotá).
+5. **Adversarially review, test & merge your own `review-fix` PRs:**
+   - Unless it is a one-line dependency bump, spawn BOTH an independent **Adversarial Reviewer** (`$CYCLE_STATE/stages/reviewer.md`) AND an **Adversarial Tester** (`$CYCLE_STATE/stages/adversary.md`) via `invoke_subagent` (`TypeName: "self"`, `Model: "inherit"`), fix all valid findings, reply/resolve every thread, and obtain **`Verdict: PASS`** on the final head commit before merging.
+   - Merge (`gh pr merge <PR> --merge`) only when all checks are green (`gh pr checks <PR> --watch`), there are no conflicts, head contains latest `origin/main`, every comment has a reply, and adversarial review + testing passed on the final head commit. Aim to finish before the next release window (`4:13 am` / `5:13 pm` Bogotá).
    - After merging, verify `main`'s CI run on the merge commit (same health check as Developer step 8b); revert your own merge if it breaks `main`.
 6. **Log:** append 3–6 concise lines via `bash "$CYCLE_STATE/log.sh" "code review"` summarizing areas reviewed, PRs reviewed (with numbers), fixes merged, dependency audit/update status, issues filed, and `main` CI health.

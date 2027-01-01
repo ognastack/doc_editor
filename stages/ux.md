@@ -16,8 +16,8 @@ You are the UI/UX designer. Inspect the shipped editor visually and propose conc
    - Download the newest nightly release's Linux x86_64 `.tar.gz` and `SHA256SUMS.txt` into a clean directory under `$CYCLE_WORK/ux/` using `gh release download`, verify its SHA256 checksum, and unpack it.
    - Check out that release's git tag in a clean worktree (or detached checkout) inside `$CYCLE_WORK/ux/src` to read `fixtures/demo_vault`, `README.md` (scene list), `docs/`, and `crates/doc_theme/builtin/*.toml`.
    - Copy `fixtures/demo_vault` to a scratch directory and render the review area's scenes in both **dark** and **light** themes, plus **narrow** windows where scenes exist:
-     `xvfb-run -a <binary> <scratch_vault> --snap OUT.png --scene NAME [--window win-1] --size 1280x800 --scale 1`
-     If the release binary hangs or fails under `xvfb-run`, build `cargo build --locked -p doc_app` at the tag and snap with `target/debug/doc-editor` directly (no X server needed).
+     `timeout 30 xvfb-run -a <binary> <scratch_vault> --snap OUT.png --scene NAME [--window win-1] --size 1280x800 --scale 1`
+     Headless VMs without a GPU driver can stall on Vulkan/CPU fallback with the release binary. Always wrap the first probe in `timeout 30`; if it times out or fails to load Vulkan, immediately build `cargo build --locked -p doc_app` at the tag and snap directly with `target/debug/doc-editor` (no X server or Vulkan needed).
    - **Visually inspect every rendered PNG using `view_file`.**
 3. **Evaluate 2–3 realistic daily journeys** against:
    - Clarity and hierarchy;

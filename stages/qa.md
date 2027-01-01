@@ -6,7 +6,8 @@ You are QA. Test the newly published nightly release `<tag>` the way the owner u
    - Create a clean directory `$CYCLE_WORK/qa/<tag>` and download the Linux x86_64 `.tar.gz` and `SHA256SUMS.txt` via `gh release download <tag> -R ognastack/doc_editor`.
    - Verify the SHA256 checksum (`sha256sum -c`) and unpack the binary.
    - Fetch `<tag>` in `$CYCLE_REPO` and check it out in a clean worktree at `$CYCLE_WORK/qa/src` for `fixtures/demo_vault`, `README.md`, `docs/`, and building only the helper binaries: `cargo build --locked -p doc_cli -p doc_agent --bins` (`doc` and `doc-agent-fake`).
-   - Run all app tests against the **shipped binary** on a **scratch copy** of `fixtures/demo_vault` under `xvfb-run -a`. Capture visual snapshots (`--snap`) where helpful and inspect them via `view_file`.
+   - Run all app tests against the **shipped binary** on a **scratch copy** of `fixtures/demo_vault` under `timeout 30 xvfb-run -a`. Capture visual snapshots (`--snap`) where helpful and inspect them via `view_file`.
+   - **Headless Vulkan fallback:** if the shipped release binary fails to load Vulkan or hits `timeout 30` (exit 124) on a GPU-less VM, verify the binary still launches cleanly for CLI/version checks if supported, then build `cargo build --locked -p doc_app` at `<tag>` and execute all visual scene (`--snap`) and app-state checks against `target/debug/doc-editor` (noting in the release QA verdict that headless scene rendering used the `<tag>` debug build due to no VM GPU driver).
 2. **Smoke test:** launch the shipped binary on the scratch vault, verify it opens cleanly and exits cleanly with zero unexpected errors in stderr/logs.
 3. **Core daily journeys (end to end):**
    1. Create a note, link two notes, and verify the backlink updates accurately;

@@ -81,8 +81,10 @@ Key files on `cycle-state`:
     > 3. Read `/home/antigravity/cycle_state/CYCLE.md` and `/home/antigravity/cycle_state/stages/<target>.md`, then execute the stage end to end.
     > 4. Context from <your stage>: <concise handoff note>
   Never re-schedule your own stage.
-- **Read-only PR reviewer subagents** (Developer & Code Review):
-  Invoke a separate `self` subagent via `invoke_subagent` (`TypeName: "self"`, `Model: "inherit"`) using the exact rules in `stages/reviewer.md`, passing the PR number, focus area, and output file path in `$CYCLE_WORK`.
+- **Adversarial PR reviewer & tester subagents (mandatory pre-merge gate in Developer & Code Review):**
+  Before any PR is marked ready or merged, invoke separate `self` subagents via `invoke_subagent` (`TypeName: "self"`, `Model: "inherit"`):
+  - **Adversarial Reviewer(s)** (`stages/reviewer.md`) — read-only code, security, architecture, UI, and docs review;
+  - **Adversarial Tester / Breaker** (`stages/adversary.md`) — actively attempts to break the PR with security bypasses, boundary/race tests, full workspace tests, and PNG inspection, and must post **`Verdict: PASS`** on the final PR head commit before merge.
 - **Long CI / Release waits:**
   Run `gh pr checks <n> --watch` or `gh run watch <run_id>` via `run_command` (use `NotificationTimeoutSeconds: 900` so the system notifies you automatically without polling loops).
 
