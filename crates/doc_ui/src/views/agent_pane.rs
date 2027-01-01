@@ -1422,7 +1422,7 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
             revealed_text(theme, markers_in(&p.title))
                 .font(k.ty.text_small)
                 .color(c.text_base)
-                .wrap(),
+                .wrap_anywhere(),
         );
     if p.kind.is_some_and(bypasses_settings) && p.resolved.is_none() {
         entry = entry.child(
@@ -1455,7 +1455,7 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
                 exact_text(theme, &s.agent_display_path(loc), true)
                     .font(k.ty.mono)
                     .color(c.text_muted)
-                    .truncate()
+                    .wrap_anywhere()
                     .min_w(0.0),
             );
         }
@@ -1492,7 +1492,7 @@ fn permission_view(s: &AppState, theme: &EditorTheme, idx: usize, p: &Permission
                         revealed_text(theme, markers_in(raw))
                             .font(k.ty.mono)
                             .color(c.text_muted)
-                            .wrap(),
+                            .wrap_anywhere(),
                     ),
             );
         }
@@ -1738,7 +1738,7 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
                     .color(c.text_base)
                     .shrink()
                     .min_w(0.0)
-                    .wrap(),
+                    .wrap_anywhere(),
                 )
                 .child(row().grow(1.0).min_w(0.0))
                 .child(text(lines).font(k.ty.mono).color(c.text_faint)),
@@ -1782,9 +1782,11 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
     if shown.end < p.items.len() {
         diff = diff.child(
             text(format!(
-                "… {} more rows: Review shows the whole change",
-                p.items.len() - shown.end
+                "Showing {} of {} rows: Review to apply shows the whole change",
+                shown.end,
+                p.items.len()
             ))
+            .wrap()
             .font(k.ty.small)
             .color(c.warning.fg)
             .px(theme.sp(Space::S7))

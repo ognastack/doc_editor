@@ -11,6 +11,13 @@ fn show_file(s: &mut AppState, path: &str) {
     s.layout.backlinks_open = false;
     s.open_note(Path::new("Welcome.md"), None);
     s.open_file(Path::new(path));
+    // A fixed "changed" time: the fixture's own comes from the checkout, so the header's
+    // date (and the scene's digest) would change with the day the repo was cloned.
+    if let Some(view) = s.files.views.get_mut(Path::new(path))
+        && let Some(info) = view.info.as_mut()
+    {
+        info.modified = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_772_539_920));
+    }
 }
 
 pub fn scene_file_table(s: &mut AppState) {

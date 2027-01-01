@@ -609,6 +609,29 @@ pub fn scene_agent_ask_pending(s: &mut AppState) {
     s.status_message = None;
 }
 
+/// An agent's write with one long word and no final newline, waiting on the card at the
+/// default panel width: every character must show, wrapped inside the word (#101).
+pub fn scene_agent_ask_long_word(s: &mut AppState) {
+    use doc_agent::acp;
+    agent_scene_base(s);
+    s.set_api_access(ApiAccess::ReadWrite);
+    s.set_asks_before_changes(true);
+    s.agent.agent_name = Some("Gemini CLI".into());
+    s.agent.status = doc_ui::AgentStatus::Working;
+    s.agent.transcript.notice("Gemini CLI is ready", false);
+    let root = s.kernel.agent_vault_root().unwrap_or_default();
+    let req = acp::WriteTextFileRequest::new(
+        "s",
+        root.join("CLAUDE.md"),
+        "x https://example.invalid/aaaa/bbbb/cccc?run=DELETE-EVERYTHING-NOW".to_owned(),
+    );
+    s.answer_agent_request(
+        acp::RequestId::Number(9),
+        acp::AgentRequest::WriteTextFileRequest(req),
+    );
+    s.status_message = None;
+}
+
 /// A rename asked for through the editor API, waiting in the review window with the notes
 /// whose links would change (capture with `--window win-1`).
 pub fn scene_agent_ask_rename(s: &mut AppState) {
@@ -1438,6 +1461,7 @@ pub(super) const SCENES: &[Scene] = &[
     ("agent-review-refused", scene_agent_review_refused),
     ("agent-review-narrow", scene_agent_review_narrow),
     ("agent-ask-pending", scene_agent_ask_pending),
+    ("agent-ask-long-word", scene_agent_ask_long_word),
     ("agent-ask-rename", scene_agent_ask_rename),
     ("agent-permission-card", scene_agent_permission_card),
     ("agent-permission-kinds", scene_agent_permission_kinds),

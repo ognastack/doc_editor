@@ -881,14 +881,24 @@ fn diff_line(theme: &EditorTheme, lines: &DiffLines, r: &DiffRow) -> El {
                 } else {
                     c.text_base
                 })
-                .wrap()
+                // Break inside long words too: an address or a token with no spaces must
+                // never run past the edge, where part of it would be hidden (#101).
+                .wrap_anywhere()
                 .w_full()
                 .min_w(0.0),
         );
+    if r.no_newline {
+        // A row of its own, so it never covers the line's text (#101).
+        body = body.child(
+            text("no newline at end")
+                .font(k.ty.small)
+                .color(c.text_faint),
+        );
+    }
     if cut.is_cut() || full {
         body = body.child(line_cut_toggle(theme, key, cut, full));
     }
-    let mut line = row()
+    let line = row()
         .w_full()
         .px(theme.sp(Space::S4))
         .gap(theme.sp(Space::S3))
@@ -896,13 +906,6 @@ fn diff_line(theme: &EditorTheme, lines: &DiffLines, r: &DiffRow) -> El {
         .child(number(r.new_no))
         .child(text(sign).font(k.ty.mono).color(sign_color).w(10.0))
         .child(body);
-    if r.no_newline {
-        line = line.child(
-            text("no newline at end")
-                .font(k.ty.small)
-                .color(c.text_faint),
-        );
-    }
     match fill {
         Some(f) => line.fill(f),
         None => line,
@@ -954,7 +957,7 @@ fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
                     proposal_title(theme, p)
                         .font(k.ty.ui_medium)
                         .color(c.text_base)
-                        .truncate()
+                        .wrap_anywhere()
                         .min_w(0.0),
                 )
                 .child(
@@ -1213,7 +1216,13 @@ pub(crate) fn proposal_body(
             ))
         }
         PlannedChange::Rename { from, to, links_in } => {
-            let show = |p: &Path| exact_text(theme, &p.to_string_lossy(), true);
+            // Both paths in full, broken inside long names if need be: Apply is offered (#101).
+            let show = |p: &Path| {
+                exact_text(theme, &p.to_string_lossy(), true)
+                    .wrap_anywhere()
+                    .shrink()
+                    .min_w(0.0)
+            };
             let mut out = col()
                 .w_full()
                 .px(theme.sp(Space::S7))
@@ -1221,6 +1230,7 @@ pub(crate) fn proposal_body(
                 .gap(theme.sp(Space::S2))
                 .child(
                     row()
+                        .w_full()
                         .gap(theme.sp(Space::S3))
                         .flex_wrap()
                         .child(show(from).font(k.ty.mono).color(c.text_base))
