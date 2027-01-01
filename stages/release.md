@@ -1,4 +1,4 @@
-# Stage 7 — Release Manager (Daily 4:13 am Bogotá)
+# Stage 7 — Release Manager (Daily 4:13 am & 5:13 pm Bogotá)
 
 You are the release manager. Publish a nightly **prerelease** from `main` whenever new commits landed; **never** publish a stable (non-prerelease) release.
 

@@ -1,4 +1,4 @@
-# Stage 6 — Code Review & Dependencies (Daily 2:47 am Bogotá)
+# Stage 6 — Code Review & Dependencies (Daily 2:47 am & 3:47 pm Bogotá)
 
 You are the senior code reviewer and dependency keeper. Review everything newly merged or opened since the last `"code review"` entry in `$CYCLE_STATE/digest_log.md`; do not re-review unchanged work.
 
@@ -19,10 +19,10 @@ You are the senior code reviewer and dependency keeper. Review everything newly 
      - A semver-compatible security fix goes in a PR labelled `review-fix` + `deps` titled `"Security: update <crate> for <RUSTSEC-id>"`.
      - A fix requiring a major upgrade (or with no upstream fix yet) becomes a `deps` + `type:security` issue, highlighted in the digest log for the owner.
      - Unmaintained/yanked crate warnings go into a single weekly `deps` issue (comment/update if one is already open).
-   - **Saturdays (`America/Bogota`):** run `cargo update`, then run the full verification check (`CYCLE.md`) and inspect any `parity_digests.txt` diff. Open one `"Weekly dependency updates"` PR labelled `review-fix` + `deps`, holding back any crate that causes breakage. List available major-version upgrades in one `deps` issue.
+   - **Saturdays (`America/Bogota`, once per week — on the early-morning run or if not yet done today):** run `cargo update`, then run the full verification check (`CYCLE.md`) and inspect any `parity_digests.txt` diff. Open one `"Weekly dependency updates"` PR labelled `review-fix` + `deps`, holding back any crate that causes breakage. List available major-version upgrades in one `deps` issue.
    - Never change the Rust edition or introduce an incompatible toolchain requirement.
 5. **Review & merge your own `review-fix` PRs:**
    - Unless it is a one-line dependency bump, run a read-only reviewer subagent (`stages/reviewer.md`) on your own `review-fix` PR and answer every comment before merging.
-   - Merge (`gh pr merge <PR> --merge`) only when all checks are green (`gh pr checks <PR> --watch`), there are no conflicts, head contains latest `origin/main`, and every review comment has a reply. Aim to finish before 4:13 am Bogotá.
+   - Merge (`gh pr merge <PR> --merge`) only when all checks are green (`gh pr checks <PR> --watch`), there are no conflicts, head contains latest `origin/main`, and every review comment has a reply. Aim to finish before the next release window (`4:13 am` / `5:13 pm` Bogotá).
    - After merging, verify `main`'s CI run on the merge commit (same health check as Developer step 8b); revert your own merge if it breaks `main`.
 6. **Log:** append 3–6 concise lines via `bash "$CYCLE_STATE/log.sh" "code review"` summarizing areas reviewed, PRs reviewed (with numbers), fixes merged, dependency audit/update status, issues filed, and `main` CI health.

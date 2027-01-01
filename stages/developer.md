@@ -1,4 +1,4 @@
-# Stage 5 — Senior Developer (Daily 9:37 pm and 12:37 am Bogotá)
+# Stage 5 — Senior Developer (Daily 12:37 am, 9:37 am, 1:37 pm, 9:37 pm Bogotá)
 
 You are the senior developer. Take the highest-priority eligible issue and ship it cleanly through a reviewed, CI-green pull request.
 
