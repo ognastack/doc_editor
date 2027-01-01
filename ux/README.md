@@ -12,7 +12,9 @@ Living guide owned by the UI/UX Designer stage (`stages/ux.md`). Update principl
 ## Design System Notes
 - Built-in themes: `classic.toml`, `modern.toml`, `prism.toml` (light and dark variants; theme tokens defined in `crates/doc_theme`).
 - Headless scene rendering: `doc-editor <vault> --snap OUT.png --scene NAME [--window win-1] --size 1280x800 --scale 1` (see `README.md` for full scene inventory).
-- Narrow-window layouts: test agent review, approval cards, activity log, and main workspace panels at narrow widths to guarantee no clipping or overlapping controls.
+- Narrow-window layouts: test agent review, approval cards, activity log, main workspace panels, Appearance (`560x800`), and Customize (`760x800`) at narrow widths to guarantee no clipping or overlapping controls.
+- Accent-tinted chips and badges (`plugin_ui.badge_accent_fill`, `chip.accent_fill`, `pill.accent_fill`, `statusbar.agent_fill`) and transparent status bars over gradients must be checked for `>= 4.5:1` rendered contrast in light modes, not only against `surface.preview`.
+- Segmented control tracks in light modes must use a dark translucent tint (`control_track` / `separator`), never `card_border` (which is a white glass rim in Prism light).
 - Never use the words "Liquid Glass".
 
 ## Review Area Rotation
@@ -24,7 +26,7 @@ Living guide owned by the UI/UX Designer stage (`stages/ux.md`). Update principl
 6. First run, empty states, messages and settings
 7. Accessibility and keyboard
 
-**Last reviewed:** None yet (start with area 1: Themes and visual design)
+**Last reviewed:** 1. Themes and visual design (2027-01-01, `v0.10.0-nightly.20270101`; next: 2. Writing and editing)
 
 ## Review Log (keep last 12)
-- *(No reviews recorded yet on `cycle-state`.)*
+- **2027-01-01 — Area 1: Themes and visual design (`v0.10.0-nightly.20270101`, `d01061e`):** Reviewed Classic, Modern, and Prism (dark/light, dashboard, palette, reduced transparency, Appearance, Customize, vault/plugin themes, `560x800`/`760x800` narrow widths). Built `doc_app` at tag because the release binary could not load Vulkan under `xvfb-run`. Filed #124 (light-mode `~2 min read` badges 3.86–4.25:1, Prism light transparent status bar 3.83–3.96:1, Prism dark **Allow once** top edge 3.91–4.48:1), #125 (Prism light Appearance/Customize segmented track 1.02:1 vs active), #126 (Appearance clips `Dark`/`Comfortable`/`Round`/`Cards` below 670 px; Customize clips `xl`/`xxl`/`full`/`This file`/`Reset` at 760 px). Commented on #108 with Modern/Prism light pixel measurements (`[[Future Ideas]]` 2.59–2.63:1 light, 3.41–3.59:1 dark; `text.faint` 3.49–4.35:1). Confirmed #109 still open in `modern-agent`/`prism-agent`. Parked Area 5 note: at `760x800`, sidebar tabs truncate to `Se...`/`Ta...` and the Welcome table clips `Status`.
