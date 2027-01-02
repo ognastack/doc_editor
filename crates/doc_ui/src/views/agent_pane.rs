@@ -19,7 +19,7 @@ use crate::style::{Styled, edges};
 use crate::theme::EditorTheme;
 use crate::views::exact_text::{exact_text, markers_in, revealed_text};
 use crate::views::review_window::{
-    DiffLines, card_shows_whole, changed_notice, diff_rows, expiry_words, proposal_body,
+    ApplyFrom, DiffLines, card_shows_whole, changed_notice, diff_rows, expiry_words, proposal_body,
     proposal_buttons, proposal_summary, request_words, stale_notice,
 };
 use doc_theme::{IconSize, Space};
@@ -1894,7 +1894,13 @@ fn proposal_card(s: &AppState, theme: &EditorTheme, p: &crate::state::proposals:
             .gap(theme.sp(Space::S3))
             .flex_wrap()
             .center_y()
-            .child(proposal_buttons(s, theme, p, "agent-proposal", whole))
+            .child(proposal_buttons(
+                s,
+                theme,
+                p,
+                "agent-proposal",
+                ApplyFrom::Card(whole),
+            ))
             .child(
                 Button::new(if whole { "Review" } else { "Review to apply" })
                     .variant(if whole {

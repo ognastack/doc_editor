@@ -1002,7 +1002,7 @@ fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
                         .key("review-proposal-web")
                 })),
         )
-        .child(proposal_buttons(s, theme, p, "review", true));
+        .child(proposal_buttons(s, theme, p, "review", ApplyFrom::Window));
     let mut body = col().w_full().pb(theme.sp(Space::S8));
     if let Some(why) = &p.stale {
         body = body.child(stale_notice(theme, why));
@@ -1010,8 +1010,8 @@ fn proposal_detail(s: &AppState, theme: &EditorTheme, p: &Proposal) -> El {
         body = body.child(changed_notice(theme));
     }
     let total = p.items.len();
-    let first = s.review.proposal_first_row.min(total);
-    let last = (first + MAX_DRAWN_ROWS).min(total);
+    let drawn = s.proposal_drawn_rows(p);
+    let (first, last) = (drawn.start, drawn.end);
     if first > 0 {
         body = body.child(page_button(theme, false, first));
     }
@@ -1081,6 +1081,14 @@ fn proposal_lines<'a>(s: &'a AppState, p: &Proposal) -> DiffLines<'a> {
     }
 }
 
+/// Where Apply and Reject are drawn: in the review window, or on a card that says whether
+/// it shows all of its change.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ApplyFrom {
+    Window,
+    Card(bool),
+}
+
 /// Apply and Reject (only Reject when the change no longer fits the note). Where the change
 /// isn't all on screen (`whole` is false: a card, a long diff, a cut line, hidden rename
 /// links), Apply is replaced by a word saying where to see all of it. Apply waits a moment
@@ -1090,15 +1098,20 @@ pub(crate) fn proposal_buttons(
     theme: &EditorTheme,
     p: &Proposal,
     key: &str,
-    in_window: bool,
+    shown: ApplyFrom,
 ) -> El {
     let k = &theme.kit;
     let id = p.id;
     let mut buttons = row().gap(theme.sp(Space::S2)).center_y();
     // In the window, every page drawn of this revision counts: a change longer than
-    // `MAX_DRAWN_ROWS` is applied only once the user has paged through all of it.
-    let seen = s.proposal_rows_seen(p, in_window);
-    let whole = in_window && shown_whole(s, p, seen.clone());
+    // `MAX_DRAWN_ROWS` is applied only once the user has paged through all of it. A card
+    // says itself whether it shows all of its change (`shown == ApplyFrom::Card(true)`).
+    let seen = s.proposal_rows_seen(p, shown == ApplyFrom::Window);
+    let whole = match shown {
+        ApplyFrom::Window => shown_whole(s, p, seen.clone()),
+        ApplyFrom::Card(whole) => whole,
+    };
+    let in_window = shown == ApplyFrom::Window;
     if p.stale.is_none() {
         if whole {
             let revision = p.revision;
@@ -1121,7 +1134,7 @@ pub(crate) fn proposal_buttons(
             let label = match &p.shown {
                 PlannedChange::Rename { .. } => "Show all notes to apply",
                 PlannedChange::Write { .. } if seen.start > 0 || seen.end < p.items.len() => {
-                    "Show every page to apply"
+                    "Page through all of it to apply"
                 }
                 PlannedChange::Write { .. } => "Show every line to apply",
             };

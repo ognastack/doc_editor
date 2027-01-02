@@ -1007,7 +1007,7 @@ impl AppState {
             return;
         }
         if !self.proposal_seen_whole(id) {
-            self.set_status("Show every line of the change before applying it");
+            self.set_status("Show all of the change before applying it");
             return;
         }
         self.apply_proposal(id);
@@ -1017,7 +1017,11 @@ impl AppState {
     /// [`MAX_DRAWN_ROWS`] from the page it is on.
     pub(crate) fn proposal_drawn_rows(&self, p: &Proposal) -> std::ops::Range<usize> {
         let total = p.items.len();
-        let first = self.review.proposal_first_row.min(total);
+        // Clamped as `review_page` clamps it, so a shorter revision still draws a full page.
+        let first = self
+            .review
+            .proposal_first_row
+            .min(total.saturating_sub(MAX_DRAWN_ROWS));
         first..(first + MAX_DRAWN_ROWS).min(total)
     }
 
@@ -1047,13 +1051,17 @@ impl AppState {
     }
 
     /// The rows of waiting change `p` the user has seen in the review window: those drawn
-    /// now (when `drawn_now`) and those drawn earlier for the same revision.
+    /// now (when `drawn_now`, and only if the window shows `p`) and those drawn earlier for
+    /// the same revision.
     pub(crate) fn proposal_rows_seen(
         &self,
         p: &Proposal,
         drawn_now: bool,
     ) -> std::ops::Range<usize> {
-        let now = if drawn_now {
+        // Only the change the window shows is drawn there: a card's change isn't, whatever
+        // page the window is on.
+        let shown_in_window = self.review.show_proposal && self.proposals.selected == Some(p.id);
+        let now = if drawn_now && shown_in_window {
             self.proposal_drawn_rows(p)
         } else {
             0..0
@@ -1108,9 +1116,7 @@ impl AppState {
             return false;
         };
         let card = p.items.len() <= CARD_DIFF_ROWS && self.proposal_rows_whole(p, 0..p.items.len());
-        let in_window = self.review.show_proposal
-            && self.proposals.selected == Some(id)
-            && self.review_window_showing();
+        let in_window = self.review_window_showing();
         card || self.proposal_rows_whole(p, self.proposal_rows_seen(p, in_window))
     }
 
@@ -1274,6 +1280,7 @@ impl AppState {
             _ => outcome,
         };
         let id = p.id;
+        self.review.proposal_rows_seen.remove(&id);
         let note = p.shown.note().to_path_buf();
         let user = ActivitySource::User;
         let logged = match &outcome {
@@ -1424,6 +1431,7 @@ impl AppState {
             .is_none_or(|id| self.proposals.get(id).is_none())
         {
             self.proposals.selected = self.proposals.items.first().map(|p| p.id);
+            self.review.proposal_first_row = 0;
         }
         self.review.show_proposal = self.proposals.selected.is_some();
         self.note_proposal_rows_drawn();
@@ -2169,6 +2177,52 @@ mod tests {
         let id = s.proposals.items[0].id;
         assert!(!s.review_window_showing());
         assert!(s.proposal_seen_whole(id));
+    }
+
+    #[test]
+    fn pages_seen_of_one_change_never_count_for_another() {
+        let long: String = (0..900).map(|i| format!("line {i}\n")).collect();
+        let longer: String = (0..900).map(|i| format!("LINE {i}\n")).collect();
+        let (_dir, _logs, mut s) =
+            asking_vault(&[("Long.md", &long), ("Short.md", "a\n"), ("Mid.md", "m\n")]);
+        panel_write(&mut s, 1, "Long.md", &longer);
+        panel_write(&mut s, 2, "Short.md", "A\n");
+        let mid: String = (0..100).map(|i| format!("mid {i}\n")).collect();
+        panel_write(&mut s, 3, "Mid.md", &mid);
+        let (long_id, short_id, mid_id) = (
+            s.proposals.items[0].id,
+            s.proposals.items[1].id,
+            s.proposals.items[2].id,
+        );
+        s.review_waiting_changes();
+        assert_eq!(s.proposals.selected, Some(long_id));
+        for _ in 0..3 {
+            s.review_page(true);
+        }
+        assert!(s.review.proposal_first_row > 0);
+        // The short change's card shows all of it, whatever page the window is on.
+        let short = s.proposals.get(short_id).unwrap();
+        assert_eq!(s.proposal_rows_seen(short, true), 0..0);
+        assert!(s.proposal_seen_whole(short_id));
+        // A change of 41 to 400 rows: too long for its card, whole on the window's first page.
+        let mid_len = s.proposals.get(mid_id).unwrap().items.len();
+        assert!(
+            mid_len > CARD_DIFF_ROWS && mid_len <= MAX_DRAWN_ROWS,
+            "{mid_len}"
+        );
+        assert!(!s.proposal_seen_whole(mid_id), "not seen yet");
+        s.select_proposal(mid_id);
+        assert_eq!(s.review.proposal_first_row, 0);
+        assert!(s.proposal_seen_whole(mid_id));
+        // Back to the long one: its pages seen are kept for its revision.
+        s.select_proposal(long_id);
+        assert!(
+            !s.proposal_seen_whole(long_id),
+            "the last page wasn't reached"
+        );
+        // Answering a change forgets its pages.
+        s.reject_proposal(long_id);
+        assert!(!s.review.proposal_rows_seen.contains_key(&long_id));
     }
 
     #[test]
