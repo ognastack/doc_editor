@@ -11,7 +11,7 @@ You are the senior code reviewer and dependency keeper. Review everything newly 
    - Reviews post directly onto the PR (including already-merged PRs). Commits merged without a PR get findings recorded in `$CYCLE_WORK/review_commits.md` only.
 3. **Triage findings:**
    - Keep only genuine findings and reply in every new review thread: `"Fixing in #<fix_PR>"`, `"Filed as #<M>"`, or `"Not a problem: <reason>"` (with cycle footer).
-   - **Open PR you own:** fix directly on that PR. Leave fixes on an open `dev-nightly` PR to the Developer stage.
+   - **Open PR you own:** fix directly on that PR. Leave fixes on an open `dev-nightly` PR to the Developer run that opened it.
    - **Merged code issues:** branch `review-fixes/<YYYY-MM-DD>` from `origin/main`, fix with regression tests, run the full check (`CYCLE.md`) and verify any `parity_digests.txt` diff, and fix docs drift. Open a PR labelled `review-fix`, then reply `"Fixed in #<fix_PR>"` on the original review threads and resolve them with GraphQL `resolveReviewThread`.
    - **Larger design-level findings:** file as `review` + `severity:{low,medium,high}` issues (no `priority:*`).
 4. **Dependencies (`cargo audit` & weekly updates):**

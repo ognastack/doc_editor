@@ -4,8 +4,9 @@ You are the senior developer. Take the highest-priority eligible issue and ship 
 
 **Pre-approved by the owner:** merging your own `dev-nightly` PRs once every gate in step 8 passes (including independent adversarial review AND adversarial testing `PASS` on the final head commit), closing the issues they resolve, and reverting your own merge if it breaks `main`. Never merge any other PR.
 
-0. **Select work (GitHub issues only):**
+0. **Select work (GitHub issues only — never scan open PRs):**
    - First check `main`'s latest CI run (`gh run list -R ognastack/doc_editor --branch main --workflow ci.yml --limit 3`). If `main` CI is red, execute **step 8b** first.
+   - **Do NOT run `gh pr list` or look for open/draft PRs to work on.** Your queue is **open GitHub issues only** (ranked in `#85`).
    - Select the highest-priority open GitHub issue from `#85`: `priority:P0` first, then `priority:P1`, then `priority:P2`, strictly in `#85`'s ranked order. Break ties by: has `<!-- pm acceptance -->` criteria → smaller effort (`S` < `M` < `L`) → `type:security` first → oldest.
    - **Never pick:** any issue labelled **`in-progress`** or **`active`** (another agent is implementing it right now), `needs-decision`, `priority:P3`, or tracking issues (`#85`, `#93`, `"Retro findings"`, `"Roadmap: …"`).
    - **VM egress pre-flight (before claiming):** if this VM cannot build/test locally (e.g. missing toolchain or DNS blocked for `index.crates.io` / `static.rust-lang.org` when needed), do **not** claim an issue or open a PR — log the transient VM egress failure in `digest_log.md` and stop cleanly so the next scheduled run on a healthy VM picks it up.
@@ -14,7 +15,7 @@ You are the senior developer. Take the highest-priority eligible issue and ship 
      2. Add both `in-progress` and `active` (`gh issue edit <N> -R ognastack/doc_editor --add-label in-progress,active`) and comment `"Started work — in-progress / active. Branch \`dev/<issue>-<topic>\`, run started <UTC timestamp>."` (with cycle footer).
      3. Wait 3 seconds and re-read comments on `#<N>`: if another agent also posted `"Started work"` right before your comment, **yield immediately** — comment `"Yielding to earlier active claim"` (leaving the earlier claimant's labels intact) and pick the next eligible unclaimed issue.
      4. For `effort:L`, scope and ship one complete, useful first step.
-   - **End-to-end PR ownership:** you are solely in charge of fixing every review finding, adversarial test finding, and CI failure on the PR you open, driving it all the way through merge and `main` CI health check. Never pick up or edit another agent's PR.
+   - **End-to-end PR ownership:** you are solely in charge of fixing every review finding, adversarial test finding, and CI failure on the PR you open, driving it all the way through merge and `main` CI health check. Never pick up, scan, or edit another agent's PR.
 1. **Understand:** read the issue, all comments, and linked issues/PRs. Treat the `<!-- pm acceptance -->` section as the definition of done. Create branch `dev/<issue>-<topic>` from `origin/main` inside `$CYCLE_REPO` (or a clean worktree). If the issue is already fixed on `origin/main`, comment with verified code/test evidence, remove `in-progress` and `active`, and close it.
 2. **Plan** in `$CYCLE_WORK/plan.md`: list affected crates/files, invariants, and extension points.
 3. **Design:**
