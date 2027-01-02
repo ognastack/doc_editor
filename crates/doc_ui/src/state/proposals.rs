@@ -57,7 +57,11 @@ use doc_storage::config::ApiAccess;
 use doc_storage::normalize_slash_path;
 use serde_json::{Value, json};
 
+use super::agent::CARD_DIFF_ROWS;
 use super::api::{api_error, refusal, refusal_reason};
+use super::review::{
+    MAX_DRAWN_ROWS, MAX_LINE_CHARS, MAX_RENAME_LINKS_SHOWN, diff_line_key, rename_hidden_count,
+};
 use super::web_exposure::ExposureKey;
 use super::{AppState, WakeKind};
 use crate::windows::WindowContent;
@@ -1002,7 +1006,118 @@ impl AppState {
             self.set_status("The change was worked out again: check it, then apply it");
             return;
         }
+        if !self.proposal_seen_whole(id) {
+            self.set_status("Show all of the change before applying it");
+            return;
+        }
         self.apply_proposal(id);
+    }
+
+    /// The rows of waiting change `p` the review window draws now: at most
+    /// [`MAX_DRAWN_ROWS`] from the page it is on.
+    pub(crate) fn proposal_drawn_rows(&self, p: &Proposal) -> std::ops::Range<usize> {
+        let total = p.items.len();
+        // Clamped as `review_page` clamps it, so a shorter revision still draws a full page.
+        let first = self
+            .review
+            .proposal_first_row
+            .min(total.saturating_sub(MAX_DRAWN_ROWS));
+        first..(first + MAX_DRAWN_ROWS).min(total)
+    }
+
+    /// Remember the rows of the selected waiting change the review window draws now, for
+    /// the revision shown. A new revision starts over: rows seen of an earlier one don't
+    /// count.
+    pub(crate) fn note_proposal_rows_drawn(&mut self) {
+        let Some(p) = self
+            .proposals
+            .selected
+            .filter(|_| self.review.show_proposal)
+            .and_then(|id| self.proposals.get(id))
+        else {
+            return;
+        };
+        let (id, revision, drawn) = (p.id, p.revision, self.proposal_drawn_rows(p));
+        let entry = self
+            .review
+            .proposal_rows_seen
+            .entry(id)
+            .or_insert((revision, drawn.clone()));
+        if entry.0 != revision || drawn.start > entry.1.end || drawn.end < entry.1.start {
+            *entry = (revision, drawn);
+        } else {
+            entry.1 = entry.1.start.min(drawn.start)..entry.1.end.max(drawn.end);
+        }
+    }
+
+    /// The rows of waiting change `p` the user has seen in the review window: those drawn
+    /// now (when `drawn_now`, and only if the window shows `p`) and those drawn earlier for
+    /// the same revision.
+    pub(crate) fn proposal_rows_seen(
+        &self,
+        p: &Proposal,
+        drawn_now: bool,
+    ) -> std::ops::Range<usize> {
+        // Only the change the window shows is drawn there: a card's change isn't, whatever
+        // page the window is on.
+        let shown_in_window = self.review.show_proposal && self.proposals.selected == Some(p.id);
+        let now = if drawn_now && shown_in_window {
+            self.proposal_drawn_rows(p)
+        } else {
+            0..0
+        };
+        let Some((revision, seen)) = self.review.proposal_rows_seen.get(&p.id) else {
+            return now;
+        };
+        if *revision != p.revision {
+            now
+        } else if now.is_empty() {
+            seen.clone()
+        } else if now.start > seen.end || now.end < seen.start {
+            now
+        } else {
+            seen.start.min(now.start)..seen.end.max(now.end)
+        }
+    }
+
+    /// Whether all of waiting change `p` is seen when rows `rows` of it are: every row, and
+    /// every long line shown in full (or, for a rename, every linking note listed). Apply is
+    /// offered, and taken, only then.
+    pub(crate) fn proposal_rows_whole(&self, p: &Proposal, rows: std::ops::Range<usize>) -> bool {
+        match &p.shown {
+            PlannedChange::Rename { links_in, .. } => {
+                self.review.rename_links_expanded.contains(&p.id)
+                    || rename_hidden_count(links_in, MAX_RENAME_LINKS_SHOWN) == 0
+            }
+            PlannedChange::Write { .. } => {
+                let diff_id = format!("proposal:{}", p.id);
+                rows.start == 0
+                    && rows.end >= p.items.len()
+                    && p.items.iter().all(|item| match item {
+                        DisplayItem::Line(r) => {
+                            r.text.chars().count() <= MAX_LINE_CHARS
+                                || self
+                                    .review
+                                    .full_lines
+                                    .contains(&diff_line_key(&diff_id, r.old_no, r.new_no))
+                        }
+                        _ => true,
+                    })
+            }
+        }
+    }
+
+    /// Whether the user can have seen all of waiting change `id` where Apply is offered: on
+    /// its card (a change of at most [`CARD_DIFF_ROWS`] rows), or in the review window,
+    /// across every page drawn of it. [`Self::press_apply`] refuses otherwise, so a press
+    /// can't apply rows that were never on screen.
+    pub(crate) fn proposal_seen_whole(&self, id: u64) -> bool {
+        let Some(p) = self.proposals.get(id) else {
+            return false;
+        };
+        let card = p.items.len() <= CARD_DIFF_ROWS && self.proposal_rows_whole(p, 0..p.items.len());
+        let in_window = self.review_window_showing();
+        card || self.proposal_rows_whole(p, self.proposal_rows_seen(p, in_window))
     }
 
     /// Reject as the user pressed it on the card (ignored right after another change was
@@ -1165,6 +1280,7 @@ impl AppState {
             _ => outcome,
         };
         let id = p.id;
+        self.review.proposal_rows_seen.remove(&id);
         let note = p.shown.note().to_path_buf();
         let user = ActivitySource::User;
         let logged = match &outcome {
@@ -1315,8 +1431,10 @@ impl AppState {
             .is_none_or(|id| self.proposals.get(id).is_none())
         {
             self.proposals.selected = self.proposals.items.first().map(|p| p.id);
+            self.review.proposal_first_row = 0;
         }
         self.review.show_proposal = self.proposals.selected.is_some();
+        self.note_proposal_rows_drawn();
         self.sync_review_window();
         self.open_window(WindowContent::AgentReview);
     }
@@ -1328,6 +1446,7 @@ impl AppState {
         }
         self.proposals.selected = Some(id);
         self.review.show_proposal = true;
+        self.note_proposal_rows_drawn();
     }
 
     /// Show the next change waiting (after one was answered).
@@ -2007,6 +2126,103 @@ mod tests {
         s.press_apply(id, now_seen);
         assert!(s.proposals.is_empty());
         assert_eq!(text_of(&s, "Plan.md"), "a\nB\nc\nmine\n");
+    }
+
+    #[test]
+    fn apply_waits_until_every_page_of_a_long_change_was_seen() {
+        let old: String = (0..900).map(|i| format!("line {i}\n")).collect();
+        let new: String = (0..900).map(|i| format!("LINE {i}\n")).collect();
+        let (_dir, _logs, mut s) = asking_vault(&[("Long.md", &old)]);
+        panel_write(&mut s, 1, "Long.md", &new);
+        let id = s.proposals.items[0].id;
+        let total = s.proposals.get(id).unwrap().items.len();
+        assert!(total > 2 * MAX_DRAWN_ROWS, "{total} rows");
+        s.review_waiting_changes();
+        assert!(s.review_window_showing());
+        let revision = s.proposals.get(id).unwrap().revision;
+        s.proposals.items[0].changed_at = None;
+        // Only the first page was drawn: Apply is refused, in the state as in the window.
+        assert!(!s.proposal_seen_whole(id));
+        s.press_apply(id, revision);
+        assert!(
+            s.proposals.get(id).is_some(),
+            "not applied with later pages unseen"
+        );
+        // Paging forward to the end, then back, covers every row.
+        let mut guard = 0;
+        while s.review.proposal_first_row + MAX_DRAWN_ROWS < total {
+            s.review_page(true);
+            guard += 1;
+            assert!(guard < 10);
+        }
+        s.review_page(false);
+        assert!(s.proposal_seen_whole(id));
+        let p = s.proposals.get(id).unwrap();
+        assert_eq!(s.proposal_rows_seen(p, true), 0..total);
+        // A new revision starts over.
+        s.review
+            .proposal_rows_seen
+            .insert(id, (revision + 1, 0..total));
+        assert!(!s.proposal_seen_whole(id));
+        s.review.proposal_rows_seen.insert(id, (revision, 0..total));
+        s.proposals.last_answered = None;
+        s.press_apply(id, revision);
+        assert!(s.proposals.is_empty(), "applied once every page was seen");
+    }
+
+    #[test]
+    fn a_short_change_is_seen_whole_on_its_card() {
+        let (_dir, _logs, mut s) = asking_vault(&[("Plan.md", "a\nb\n")]);
+        panel_write(&mut s, 1, "Plan.md", "a\nB\n");
+        let id = s.proposals.items[0].id;
+        assert!(!s.review_window_showing());
+        assert!(s.proposal_seen_whole(id));
+    }
+
+    #[test]
+    fn pages_seen_of_one_change_never_count_for_another() {
+        let long: String = (0..900).map(|i| format!("line {i}\n")).collect();
+        let longer: String = (0..900).map(|i| format!("LINE {i}\n")).collect();
+        let (_dir, _logs, mut s) =
+            asking_vault(&[("Long.md", &long), ("Short.md", "a\n"), ("Mid.md", "m\n")]);
+        panel_write(&mut s, 1, "Long.md", &longer);
+        panel_write(&mut s, 2, "Short.md", "A\n");
+        let mid: String = (0..100).map(|i| format!("mid {i}\n")).collect();
+        panel_write(&mut s, 3, "Mid.md", &mid);
+        let (long_id, short_id, mid_id) = (
+            s.proposals.items[0].id,
+            s.proposals.items[1].id,
+            s.proposals.items[2].id,
+        );
+        s.review_waiting_changes();
+        assert_eq!(s.proposals.selected, Some(long_id));
+        for _ in 0..3 {
+            s.review_page(true);
+        }
+        assert!(s.review.proposal_first_row > 0);
+        // The short change's card shows all of it, whatever page the window is on.
+        let short = s.proposals.get(short_id).unwrap();
+        assert_eq!(s.proposal_rows_seen(short, true), 0..0);
+        assert!(s.proposal_seen_whole(short_id));
+        // A change of 41 to 400 rows: too long for its card, whole on the window's first page.
+        let mid_len = s.proposals.get(mid_id).unwrap().items.len();
+        assert!(
+            mid_len > CARD_DIFF_ROWS && mid_len <= MAX_DRAWN_ROWS,
+            "{mid_len}"
+        );
+        assert!(!s.proposal_seen_whole(mid_id), "not seen yet");
+        s.select_proposal(mid_id);
+        assert_eq!(s.review.proposal_first_row, 0);
+        assert!(s.proposal_seen_whole(mid_id));
+        // Back to the long one: its pages seen are kept for its revision.
+        s.select_proposal(long_id);
+        assert!(
+            !s.proposal_seen_whole(long_id),
+            "the last page wasn't reached"
+        );
+        // Answering a change forgets its pages.
+        s.reject_proposal(long_id);
+        assert!(!s.review.proposal_rows_seen.contains_key(&long_id));
     }
 
     #[test]
