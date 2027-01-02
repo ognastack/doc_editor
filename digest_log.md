@@ -110,3 +110,9 @@
 ## 2027-01-01T11:42Z security
 - Clean: 514 commits on every branch and 43 GitHub items changed since the last scan; 0 secrets, 0 personal data, no new false positives.
 - Guard OK: the pre-push hook is in both clones, gitleaks runs, and no bypass was used. The CI job is still open as #107.
+
+## 2027-01-02T03:30Z developer
+- #140 (P1 security: the review window offered Apply with pages past 400 rows unseen), picked as the top P1 with nothing active. Moved it to `active` with the new rule.
+- PR #147: tracks the rows drawn per proposal revision; Apply and `press_apply` require every row drawn and every long line opened. The README states both 400 limits.
+- Review: 2 reviewers, 11 comments, all answered and resolved. Fixed a High they found (Agent-panel cards read the window's page of another change), plus page clamping, cleanup and wording. 3 were not changed, with reasons.
+- Merged at af3170f; main green; #140 closed and no longer active.
