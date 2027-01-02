@@ -63,7 +63,7 @@ Key files on `cycle-state`:
   - `type:{bug,security,feature,performance,refactor,docs}`
   - `area:{editor,preview,markdown,agent,themes,storage,plugins,windows,ci,ui}`
   - `effort:{S,M,L}`
-- **Stage labels:** `research`, `research:*`, `review`, `severity:*`, `qa`, `qa:*`, `ux`, `retro`, `deps`, `product`, `product:*`, `roadmap`, `roadmap:*`, `plugin-idea`, `pm-set`, `pm-closed`, `in-progress`, `needs-decision`, `dev-nightly`, `review-fix`.
+- **Stage labels:** `research`, `research:*`, `review`, `severity:*`, `qa`, `qa:*`, `ux`, `retro`, `deps`, `product`, `product:*`, `roadmap`, `roadmap:*`, `plugin-idea`, `pm-set`, `pm-closed`, `active`, `in-progress`, `needs-decision`, `dev-nightly`, `review-fix`.
 - **Tracking issues (never give managed labels):** `#85` "Triage: what to fix next", `#93` "Product vision and roadmap", `"Retro findings"`, and `"Roadmap: …"`.
 
 ## Antigravity Orchestration
