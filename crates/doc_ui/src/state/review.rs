@@ -129,6 +129,10 @@ pub struct ReviewWindow {
     /// The first row drawn of the waiting change shown, for one longer than
     /// [`MAX_DRAWN_ROWS`].
     pub proposal_first_row: usize,
+    /// The rows of each waiting change the review window has drawn, by proposal id, with the
+    /// revision they were drawn for: paging through a change longer than [`MAX_DRAWN_ROWS`]
+    /// grows the range, and Apply is offered once it covers every row.
+    pub proposal_rows_seen: HashMap<u64, (u64, std::ops::Range<usize>)>,
     /// Long diff lines shown in full, by row key (every diff view shares these).
     pub full_lines: HashSet<String>,
     /// Rename proposals (by id) whose linking-note list is expanded past
@@ -441,6 +445,10 @@ impl AppState {
             },
         };
         let page = MAX_DRAWN_ROWS * 3 / 4;
+        if proposal.is_some() {
+            // The page being left was seen too.
+            self.note_proposal_rows_drawn();
+        }
         let row = if proposal.is_some() {
             &mut self.review.proposal_first_row
         } else {
@@ -452,6 +460,9 @@ impl AppState {
         } else {
             first.saturating_sub(page)
         };
+        if proposal.is_some() {
+            self.note_proposal_rows_drawn();
+        }
     }
 
     /// Show a long diff line in full, or cut again.

@@ -1065,24 +1065,7 @@ pub(crate) fn request_words(request: &str) -> &'static str {
 /// Whether every row (or linking note, for a rename) of `p` is drawn whole when rows `range`
 /// are: Apply is offered only where the whole change can be seen.
 fn shown_whole(s: &AppState, p: &Proposal, range: std::ops::Range<usize>) -> bool {
-    match &p.shown {
-        PlannedChange::Rename { links_in, .. } => {
-            s.review.rename_links_expanded.contains(&p.id)
-                || rename_hidden_count(links_in, MAX_RENAME_LINKS_SHOWN) == 0
-        }
-        PlannedChange::Write { .. } => {
-            let lines = proposal_lines(s, p);
-            range.start == 0
-                && range.end >= p.items.len()
-                && p.items.iter().all(|item| match item {
-                    DisplayItem::Line(r) => {
-                        lines.full.contains(&lines.key(r))
-                            || r.text.chars().count() <= MAX_LINE_CHARS
-                    }
-                    _ => true,
-                })
-        }
-    }
+    s.proposal_rows_whole(p, range)
 }
 
 /// Whether a card drawing at most `max_rows` rows of `p` shows all of it (every row, and
@@ -1112,7 +1095,10 @@ pub(crate) fn proposal_buttons(
     let k = &theme.kit;
     let id = p.id;
     let mut buttons = row().gap(theme.sp(Space::S2)).center_y();
-    let whole = in_window && shown_whole(s, p, 0..p.items.len());
+    // In the window, every page drawn of this revision counts: a change longer than
+    // `MAX_DRAWN_ROWS` is applied only once the user has paged through all of it.
+    let seen = s.proposal_rows_seen(p, in_window);
+    let whole = in_window && shown_whole(s, p, seen.clone());
     if p.stale.is_none() {
         if whole {
             let revision = p.revision;
@@ -1134,6 +1120,9 @@ pub(crate) fn proposal_buttons(
         } else if in_window {
             let label = match &p.shown {
                 PlannedChange::Rename { .. } => "Show all notes to apply",
+                PlannedChange::Write { .. } if seen.start > 0 || seen.end < p.items.len() => {
+                    "Show every page to apply"
+                }
                 PlannedChange::Write { .. } => "Show every line to apply",
             };
             buttons = buttons.child(
